@@ -71,12 +71,12 @@ codial/
 │   ├── 02-Agent二次强化分类方案.md    # 第 3 层：Agent 二次强化分类与覆盖持久化方案
 │   ├── 03-意图规划与链路聚合模块化.md # 第 4 层：开发者意图规划与链路聚合模块化方案
 │   ├── 04-四级单元知识绑定与研发追踪.md # 方法/类/链路/模块绑定文档、Skill 与进度方案
-│   ├── MVP.md                    # IR v2/v3 早期架构设计与核心决策沉淀
-│   ├── 方向.md                    # 分层模型与画布去重演进笔记（截至 v27）
 │   ├── uml.md                    # UML 类图六类关系建模设想
 │   ├── publishing.md             # @dustporridge/codial 发布指南
+│   ├── 画布与关联视图性能优化方案.md # 高扇入大图预算、熔断降级与主干锚定方案
 │   └── dev/                      # 内核各模块详细开发文档
-│       └── 静态分类模块开发文档.md # 通用引擎 + 框架规则包架构与扩展示例（Spring/FastAPI/Go）
+│       ├── 静态分类模块开发文档.md # 通用引擎 + 框架规则包架构与扩展示例（Spring/FastAPI/Go）
+│       └── 工作区开发记录与跨设备迁移设计.md # 独立操作日志、Git 锚点、批次回撤与跨设备导出/导入方案
 ├── scripts/                      # 辅助验证脚本（check-relation-ui/pruning/tree-scroll 等）
 │
 ├── core/                         # ★ 内核包 (@dustporridge/codial-core)
@@ -104,7 +104,7 @@ codial/
         ├── bin/codial.js         # 全局 CLI 入口（转发内核 CLI，serve 时自动注入 --static）
         ├── vite.config.ts        # Vite 配置（/api 代理至 127.0.0.1:3780，base: './'，含 libavoid.wasm 插件）
         ├── src/
-        │   ├── App.tsx           # 顶栏选择器（含日/夜主题切换）+ 2 视图导航（工程分类/模块规划）+ MCP 配置弹窗 + 状态栏
+        │   ├── App.tsx           # 顶栏选择器（含日/夜主题切换）+ 规则包开关 + MCP 配置弹窗 + 单工作台主视图
         │   ├── api/              # client.ts（纯 CodialClient 封装）& types.ts（re-export contract）
         │   ├── state/            # context.ts / provider.tsx / reducer.ts / types.ts
         │   ├── components/       # CombinedView、DomainPanel、RelationPanel、UnitDetailPanel、mcpConfig 等
@@ -264,8 +264,8 @@ flowchart TD
 | 暴露方式 | 入口文件 | 核心机制与能力 |
 | :--- | :--- | :--- |
 | **① 进程内库** | `core/src/index.ts` | 导出 `createCodial`、`Codial`、全部 IR 类型及底层算法函数；构建为 `dist/index.js` (ESM) 与 `dist/index.cjs` (CJS)，通过构建期 `moduleDirPlugin` 分别注入 `import.meta.url` 与 `__dirname` 实现无警告双格式兼容。 |
-| **② HTTP Server & Client SDK** | `core/src/expose/http/index.ts`<br>`client.ts`、`contract.ts`、`daemon.ts` | 提供 `/api/*` 完整 REST 接口（健康检查、多工作区管理与排序、工程增删与 `~`/工作区根路径 `.` 支持、规则包查询与配置 `GET/POST /api/profiles`、扫描及 `profiles` 透传、units/entries/chains/links/tables/taxonomy/domains/relations/unitDetail/context/drift/search、数据库连接测试与快照、目录浏览与原生目录/文件选择器）；静态文件托管支持 `.wasm`（`application/wasm`）等 MIME 类型；无活跃工作区时内容接口返回安全空壳，facts 过期返回 `409 STALE_FACTS`。`CodialClient` 纯 `fetch` 零 Node 依赖，提供 `profiles()` / `saveProfiles()` 等方法，支持按请求覆盖 `timeout`（原生选择框放宽至 `190_000` ms）并内置 `firstHealthy` / `discover` 实例探活。 |
-| **③ MCP Server** | `core/src/expose/mcp/index.ts` | 基于 `@modelcontextprotocol/sdk` + `zod` 的 stdio 服务，共注册 **32 个工具**：覆盖上下文与事实读取（`codial_context`、`codial_status`、`codial_modules`、`codial_units`、`codial_unit_source`、`codial_search`、`codial_facts`、`codial_graph`、`codial_drift`、`codial_tables`、`codial_requirements`）、分类队列与单元/链路 Overlay（`codial_taxonomy`、`codial_group`、`codial_entries`、`codial_chains`、`codial_links`、`codial_classify_queue`、`codial_classify_explain`、`codial_classify_units`、`codial_classify_revert`、`codial_overlay_diff`、`codial_chain_propose`、`codial_chain_apply`、`codial_chain_revert`）、领域与模块规划（`codial_domains`、`codial_domain_view`、`codial_propose_domains`、`codial_apply_domains`、`codial_plan_get`、`codial_plan_propose`、`codial_plan_apply`）及重扫（`codial_scan`）。 |
+| **② HTTP Server & Client SDK** | `core/src/expose/http/index.ts`<br>`client.ts`、`contract.ts`、`daemon.ts` | 提供 `/api/*` 完整 REST 接口与 `GET /api/events` SSE 实时推送（`fs.watch` 监听工作区 `codial/` 产物变更，防抖通知前端静默刷新）；静态文件托管支持 `.wasm` 等 MIME 类型；无活跃工作区时返回安全空壳，facts 过期返回 `409 STALE_FACTS`。`CodialClient` 纯 `fetch` 零 Node 依赖，内置 `firstHealthy` / `discover` 实例探活。 |
+| **③ MCP Server** | `core/src/expose/mcp/index.ts` | 基于 `@modelcontextprotocol/sdk` + `zod` 的 stdio 服务，支持会话内动态切换工作区，共注册 **37 个工具**：覆盖工作区/工程管理（`codial_workspaces`、`codial_workspace_use`、`codial_workspace_create`、`codial_project_add`、`codial_project_remove`）、上下文与事实读取（`codial_context`、`codial_status`、`codial_modules`、`codial_units`、`codial_unit_source`、`codial_search`、`codial_facts`、`codial_graph`、`codial_drift`、`codial_tables`、`codial_requirements`）、分类队列与单元/链路 Overlay（`codial_taxonomy`、`codial_group`、`codial_entries`、`codial_chains`、`codial_links`、`codial_classify_queue`、`codial_classify_explain`、`codial_classify_units`、`codial_classify_revert`、`codial_overlay_diff`、`codial_chain_propose`、`codial_chain_apply`、`codial_chain_revert`）、领域与模块规划（`codial_domains`、`codial_domain_view`、`codial_propose_domains`、`codial_apply_domains`、`codial_plan_get`、`codial_plan_propose`、`codial_plan_apply`）及重扫（`codial_scan`）。 |
 | **④ CLI** | `core/src/expose/cli/index.ts`<br>`serve.ts` | 提供 `codial` 命令：工作区管理（`workspace list/add/create/remove/use`）、工程管理（`init`/`add-project`/`remove-project`）、分析（`scan`/`graph`/`context`/`project`/`check`/`status`/`search`）与服务启动（`serve`/`dev`/`mcp`），支持 `--port`、`--static`、`--no-static`、`--allow-root`。 |
 
 ---
@@ -276,27 +276,27 @@ flowchart TD
 
 `plugin/web` 是目前仓库中完整实现的客户端与唯一 npm 发布包入口（`@dustporridge/codial`）：
 - **通信与类型绑定**：`src/api/client.ts` 实例化 `new CodialClient({ url: '' })`（开发环境通过 Vite proxy 将 `/api` 转发到 `127.0.0.1:3780`；生产环境由内核静态托管同源访问），`src/api/types.ts` 直接从 `@dustporridge/codial-core/http/contract` re-export 类型。
-- **全局状态流**：`src/state/provider.tsx` + `reducer.ts` 统一维护工作区列表、当前工作区、工程、数据库、快照、单元、入口、链路、关系边、表结构、粗分类、领域与 UI 折叠/视图状态，通过 `refresh()` 并发拉齐全部事实数据。
+- **全局状态流**：`src/state/provider.tsx` + `reducer.ts` 统一维护工作区列表、当前工作区、工程、数据库、快照、单元、入口、链路、关系边、表结构、粗分类、领域与 UI 折叠/视图状态，通过 `refresh()` 并发拉齐全部事实数据，并订阅 `EventSource('/api/events')` 在 MCP 或外部进程写入工作区产物后自动静默刷新。
 
 ### 6.2 界面视图与核心可视化实现
 
-顶栏（`App.tsx`）集成工作区选择器（`WorkspacePicker`，支持新建、切换、移除及 HTML5 拖拽重排）、工程/数据库资源下拉管理（`ResourcePicker` + `ConnectionModal`）、日/夜主题切换（`data-theme` 持久化至 `localStorage('codial-theme')`，默认日间模式）、可关闭错误条（`.error-bar`）、规则包开关弹层（`规则包 ▾`，支持一键切换「仅基础通用」或单独开关 `spring` / `mybatis-plus` / `fastapi` / `vue-react` 并应用重扫）、工作区专属 MCP 配置弹层（`MCP ▾` + `mcpConfig.ts`，支持 `npx` / `npx.cmd` / `codial` 三种启动模式及一键复制 JSON）及全量重扫按钮。其中添加工程 `+` 直接调用系统原生目录选择框（`picker.ts` 支持 Windows 下 UTF-8 编码、按钮屏幕锚点 `PickAnchor` 就近定位、任务栏显示、置顶焦点激活与 `WinSta0\Default` 桌面会话预检）；当后端处于隔离桌面（如 `WinSta0\exebox-*`）或无头环境无法弹窗时快速报错，并在 `+` 下方自动展开单行路径输入兜底。主体精简为 2 个主视图：**工程分类**（`CombinedView`）与**模块规划**（`DomainPanel`）：
+顶栏（`App.tsx`）集成工作区选择器（`WorkspacePicker`，支持新建、切换、移除及 HTML5 拖拽重排）、工程/数据库资源下拉管理（`ResourcePicker` + `ConnectionModal`）、日/夜主题切换（`data-theme` 持久化至 `localStorage('codial-theme')`，默认日间模式）、可关闭错误条（`.error-bar`）、规则包开关弹层（`规则包 ▾`，支持一键切换「仅基础通用」或单独开关 `spring` / `mybatis-plus` / `fastapi` / `vue-react` 并应用重扫）、工作区专属 MCP 配置弹层（`MCP ▾` + `mcpConfig.ts`，支持 `npx` / `npx.cmd` / `codial` 三种启动模式及一键复制 JSON）及全量重扫按钮。其中添加工程 `+` 直接调用系统原生目录选择框（`picker.ts` 支持 Windows 下 UTF-8 编码、按钮屏幕锚点 `PickAnchor` 就近定位、任务栏显示、置顶焦点激活与 `WinSta0\Default` 桌面会话预检）；当后端处于隔离桌面（如 `WinSta0\exebox-*`）或无头环境无法弹窗时快速报错，并在 `+` 下方自动展开单行路径输入兜底。主体收敛为**单主工作台**（`CombinedView`），按「工程分类（代码视角）→ 功能链路（能力视角）→ 业务模块（领域视角）」三层递进组织：
 
-1. **工程分类（`CombinedView` = 左树 + 右关系画布 + 详情抽屉）**：
-   - **左侧工程树（`projectTree.ts`）**：按工程组织为 6 个顺序固定的目录——**入口**（按承载文件分组）、**功能**（按包路径分组）、**基础设施**（按包路径分组）、**支撑层**（按包路径分组）、**待二次分类**（`unclassified`）、**数据体**（按归属者分组并关联数据库表）。支持方法级节点展示、辅助方法样式区分与显隐控制，以及画布双击反向展开高亮滚动定位（`revealInTree`）。
+1. **工程分类与业务模块统一工作台（`CombinedView` = 左侧双区树 + 右侧画布 + 详情抽屉）**：
+   - **左侧结构树（`CombinedView.tsx` + `projectTree.ts`）**：上方「业务模块（跨工程）」与下方「工程结构」采用统一的 `.cb-project` 卡片与分支样式。业务模块下归纳展示关联链路与数据表；工程结构按工程组织为 6 个顺序固定的目录——**入口**（按承载文件分组）、**功能**（按包路径分组）、**基础设施**（按包路径分组）、**支撑层**（按包路径分组）、**待二次分类**（`unclassified`）、**数据体**（按归属者分组并关联数据库表）。支持方法级节点展示、辅助方法样式区分与显隐控制，以及画布双击反向展开高亮滚动定位（`revealInTree`）。
    - **右侧关系面板与画布（`RelationPanel.tsx` + `canvasDisplay.ts` + `RelationCanvas.tsx` + `libavoidRouting.ts` + `edgeRouting.ts`）**：
-     - 头部支持「画布 / 分组」视图切换；工具栏保留缩放重置、布局方向（横向 / 纵向）及精简后的「**显示**」矩阵弹层（移除原「密度」与「形态」分段开关，偏好持久化至 `localStorage('codial-canvas-display')`）：针对**入口层 / 功能层 / 基础层 / 支撑层 / 数据体**五种分类，主干三层默认保留节点，支撑层与数据体可直接不显示（单框中心节点豁免）；五类均可独立控制卡片内的**属性字段 / 方法列表 / 辅助方法**显隐，并提供「标准链路 / 仅类结构 / 全部展开」快捷预设。
+     - 工程视角下以当前选中类/方法为中心展示上下游关联（支持「核心主链 / 全部关联」切换）；业务模块视角下基于功能链路聚合展示模块概览与核心关联，并支持下钻到单条链路细节。
+     - 工具栏保留缩放重置、布局方向（横向 / 纵向）及「**显示**」矩阵弹层（偏好持久化至 `localStorage('codial-canvas-display')`）：针对**入口层 / 功能层 / 基础层 / 支撑层 / 数据体**五种分类，主干三层默认保留节点，支撑层与数据体可直接不显示（单框中心节点豁免）；五类均可独立控制卡片内的**属性字段 / 方法列表 / 辅助方法**显隐，并提供「标准链路 / 仅类结构 / 全部展开」快捷预设。
      - **主题、节点与连线视觉体系**：日间模式采用白卡基调 + 左侧层色边框（夜间采用深色护眼卡），节点单击按自身所属层色整卡高亮；连线与 SVG 箭头颜色（`TONED_UML_MARKERS` + CSS 变量）以**主动依赖方所在层**为主体（`data`/`table` 被动端自动取主动代码端），并与线型（UML 实线、`code` 短虚线、`data` 点划线、`mount` 圆点线）严格正交。
      - **交互与联动高亮**：支持以鼠标光标为锚点的滚轮缩放与画布拖拽平移；支持 12px 透明命中热区的连线悬浮加粗发光置顶，单击连线同时高亮两端关联节点并淡化非关联元素；类框内区分中心方法（实心高亮）、链上涉及方法（次级高亮）、普通邻居（灰显）与辅助方法（淡显斜体），并通过 SVG 在框内绘制结构化类内自引用折返箭头（`selfRefs`）。
      - **节点合并与正交避障布线（`libavoidRouting.ts` + `edgeRouting.ts`）**：`layoutCanvas` 将同节点↔同数据体/同支撑节点的冗余或往返挂载收敛为单边并合并方法标签；连线路由异步调用 `@mr_mint/elkjs-libavoid`（`libavoid` WASM）实现避障与中间平行线段分离，配合端口按对端坐标发散与 `rowTops` 方法行对齐、`spreadEdgeLabels` 标签防碰撞，并保留 `edgeRouting.ts` 作为首帧/异常同步降级兜底；`vite.config.ts` 内置 `libavoidWasmPlugin` 在 dev/prod 下暴露 `libavoid.wasm`。
    - **单元详情抽屉（`UnitDetailPanel.tsx`）**：点击详情时滑出只读面板，展示方法签名、字段表、上下游引用及 PO↔数据库列对照结果。
-2. **模块规划（`DomainPanel.tsx`）**：管理已确认业务域与待应用提案，并展示三栏（前端 / 后端 / 数据库）及跨链证据（原有工作区画布、关系边、模块面板与漂移面板已收拢或转由模块规划与详情抽屉承载）。
 
 ### 6.3 面向多客户端插件的适配方式
 
 尽管当前仓库 `plugin/` 下仅落地了 `plugin/web/`，但整个工程的边界已为多客户端预留了明确接入路径：
 - **IDE / 桌面端插件（VSCode / Cursor / Electron）**：直接依赖 `@dustporridge/codial-core/http/client` 与 `@dustporridge/codial-core/http/contract`，连接 `codial serve --no-static` 暴露的 `127.0.0.1:3780`（或通过 `daemon.json` 发现端口）；打包时可参照 `plugin/web/build.mjs` 将 `core/dist` 内联进插件发布物。
-- **AI Agent 客户端（Cursor / Claude Code / Antigravity 等）**：通过 `codial mcp --root <workspace>`（或 Web 顶栏 `MCP ▾` 一键复制配置）以 stdio 方式接入 32 个自描述 MCP 工具，利用 `codial_classify_queue`、`codial_unit_source`、`codial_classify_units`、`codial_chain_propose/apply/revert` 与 `codial_plan_propose/apply` 完成静态分类纠偏、链路补全与模块规划闭环。
+- **AI Agent 客户端（Cursor / Claude Code / Antigravity 等）**：通过 `codial mcp`（不锁死工作区，支持会话内用 `codial_workspaces` / `codial_workspace_use` 动态切换）或 `codial mcp --root <workspace>` 以 stdio 方式接入 37 个自描述 MCP 工具，完成工作区/工程管理、静态分类纠偏、链路补全与模块规划闭环。
 
 ---
 

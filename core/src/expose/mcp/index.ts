@@ -998,6 +998,14 @@ function registerTools(server: McpServer, session: McpWorkspaceSession, includeW
                 paths: z.array(z.string()).optional(),
                 tables: z.array(z.string()).optional(),
                 dependsOn: z.array(z.string()).optional(),
+                chainIds: z
+                  .array(
+                    z.object({
+                      chainId: z.string(),
+                      belong: z.enum(['primary', 'secondary']).default('primary'),
+                    }),
+                  )
+                  .optional(),
                 rationale: z.string().optional(),
                 evidence: z.array(z.string()).optional(),
                 members: z
@@ -1032,7 +1040,10 @@ function registerTools(server: McpServer, session: McpWorkspaceSession, includeW
         },
       },
       async ({ confirmedBy }) => {
-        const plan = await session.getCodial().applyPlan(confirmedBy ?? 'agent');
+        const plan = await session.getCodial().applyPlan(confirmedBy ?? 'agent', {
+          actor: confirmedBy ?? 'agent',
+          channel: 'mcp',
+        });
         return { content: [{ type: 'text' as const, text: JSON.stringify(plan, null, 2) }] };
       },
     );
@@ -1086,7 +1097,10 @@ function registerTools(server: McpServer, session: McpWorkspaceSession, includeW
         },
       },
       async ({ decisions }) => {
-        const res = await session.getCodial().applyClassificationDecisions(decisions as never);
+        const res = await session.getCodial().applyClassificationDecisions(decisions as never, {
+          actor: 'agent',
+          channel: 'mcp',
+        });
         return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
       },
     );
@@ -1108,7 +1122,10 @@ function registerTools(server: McpServer, session: McpWorkspaceSession, includeW
         },
       },
       async ({ targets }) => {
-        const res = await session.getCodial().revertClassificationDecisions(targets);
+        const res = await session.getCodial().revertClassificationDecisions(targets, {
+          actor: 'agent',
+          channel: 'mcp',
+        });
         return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
       },
     );
@@ -1164,7 +1181,10 @@ function registerTools(server: McpServer, session: McpWorkspaceSession, includeW
         },
       },
       async ({ batchId }) => {
-        const res = await session.getCodial().applyChainPatches(batchId);
+        const res = await session.getCodial().applyChainPatches(batchId, {
+          actor: 'agent',
+          channel: 'mcp',
+        });
         return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
       },
     );
@@ -1183,8 +1203,220 @@ function registerTools(server: McpServer, session: McpWorkspaceSession, includeW
         },
       },
       async (filter) => {
-        const res = await session.getCodial().revertChainPatches(filter);
+        const res = await session.getCodial().revertChainPatches(filter, {
+          actor: 'agent',
+          channel: 'mcp',
+        });
         return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
+      },
+    );
+  }
+
+  // ── 意图契约与四级单元知识绑定 ──
+  server.registerTool(
+    'codial_intent_get',
+    {
+      title: '读取模块意图契约',
+      description: '读取工作区 codial/intent.md（开发者声明的目标业务模块清单与边界约束）。',
+      inputSchema: {},
+    },
+    async () => {
+      const res = await session.getCodial().getIntent();
+      return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
+    },
+  );
+
+  if (includeWrite) {
+    server.registerTool(
+      'codial_intent_set',
+      {
+        title: '保存模块意图契约',
+        description: '写入工作区 codial/intent.md 开发者模块规划意图。',
+        inputSchema: {
+          content: z.string().describe('intent.md Markdown 正文'),
+        },
+      },
+      async ({ content }) => {
+        const res = await session.getCodial().saveIntent(content, {
+          actor: 'agent',
+          channel: 'mcp',
+        });
+        return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
+      },
+    );
+  }
+
+  server.registerTool(
+    'codial_annotations_list',
+    {
+      title: '读取四级知识绑定',
+      description: '列出 method / unit / chain / module 级绑定的目标、进度、文档与 Skill。',
+      inputSchema: {
+        kind: z.enum(['method', 'unit', 'chain', 'module']).optional(),
+        id: z.string().optional(),
+      },
+    },
+    async ({ kind, id }) => {
+      const items = await session.getCodial().listAnnotations({ kind, id });
+      return { content: [{ type: 'text' as const, text: JSON.stringify(items, null, 2) }] };
+    },
+  );
+
+  server.registerTool(
+    'codial_target_context',
+    {
+      title: '聚合四级目标上下文',
+      description: '沿方法→类→链路→业务模块自底向上聚合关联的开发文档与专属 Skill。',
+      inputSchema: {
+        kind: z.enum(['method', 'unit', 'chain', 'module']),
+        id: z.string().describe('目标 id（如 unitId、unitId#method、entryId、moduleId）'),
+      },
+    },
+    async ({ kind, id }) => {
+      const res = await session.getCodial().targetContext({ kind, id });
+      return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
+    },
+  );
+
+  if (includeWrite) {
+    server.registerTool(
+      'codial_annotation_set',
+      {
+        title: '写入四级知识绑定',
+        description: '为方法、类、链路或业务模块设置开发目标、状态、进度 checklist、文档或 Skill 绑定。',
+        inputSchema: {
+          target: z.object({
+            kind: z.enum(['method', 'unit', 'chain', 'module']),
+            id: z.string(),
+          }),
+          goal: z.string().optional(),
+          status: z.enum(['todo', 'analyzing', 'developing', 'verifying', 'done']).optional(),
+          progress: z.number().min(0).max(100).optional(),
+          summary: z.string().optional(),
+          owner: z.string().optional(),
+          signatureHint: z.string().optional(),
+          checklist: z.array(z.object({ item: z.string(), done: z.boolean() })).optional(),
+          docs: z
+            .array(
+              z.object({
+                title: z.string(),
+                pathOrUrl: z.string(),
+                kind: z.enum(['req', 'design', 'api', 'note']).optional(),
+              }),
+            )
+            .optional(),
+          skills: z
+            .array(
+              z.object({
+                id: z.string(),
+                path: z.string(),
+                trigger: z.string().optional(),
+              }),
+            )
+            .optional(),
+        },
+      },
+      async (input) => {
+        const saved = await session.getCodial().upsertAnnotation(input, {
+          actor: 'agent',
+          channel: 'mcp',
+        });
+        return { content: [{ type: 'text' as const, text: JSON.stringify(saved, null, 2) }] };
+      },
+    );
+
+    server.registerTool(
+      'codial_doc_create',
+      {
+        title: '创建并绑定开发文档',
+        description: '在工作区 codial/docs/ 下创建开发文档并自动绑定到目标链路或模块。',
+        inputSchema: {
+          target: z.object({
+            kind: z.enum(['method', 'unit', 'chain', 'module']),
+            id: z.string(),
+          }),
+          title: z.string(),
+          kind: z.enum(['req', 'design', 'api', 'note']).optional(),
+          content: z.string().optional(),
+        },
+      },
+      async (input) => {
+        const res = await session.getCodial().createAnnotationDoc(input, {
+          actor: 'agent',
+          channel: 'mcp',
+        });
+        return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
+      },
+    );
+
+    server.registerTool(
+      'codial_skill_create',
+      {
+        title: '创建并绑定专属 Skill',
+        description: '在工作区 codial/skills/<id>/SKILL.md 创建 Skill 并自动绑定到目标链路或模块。',
+        inputSchema: {
+          target: z.object({
+            kind: z.enum(['method', 'unit', 'chain', 'module']),
+            id: z.string(),
+          }),
+          id: z.string().describe('Skill 标识（小写连字符，如 auth-login-flow）'),
+          description: z.string().optional(),
+          content: z.string().optional(),
+        },
+      },
+      async (input) => {
+        const res = await session.getCodial().createAnnotationSkill(input, {
+          actor: 'agent',
+          channel: 'mcp',
+        });
+        return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
+      },
+    );
+  }
+
+  // ── 操作审计与批次回撤 ──
+  server.registerTool(
+    'codial_activity_list',
+    {
+      title: '读取操作审计日志',
+      description: '读取工作区 codial/activity.jsonl 中的操作记录（含 before/after 与工程 Git 版本锚点）。',
+      inputSchema: {
+        limit: z.number().int().min(1).max(200).optional().describe('返回条数上限，默认 50'),
+        actor: z.enum(['agent', 'human', 'system']).optional().describe('按操作者过滤'),
+        target: z.string().optional().describe('按目标 unitId / 关键字过滤'),
+      },
+    },
+    async ({ limit, actor, target }) => {
+      const list = await session.getCodial().listActivity({ limit, actor, target });
+      return { content: [{ type: 'text' as const, text: JSON.stringify(list, null, 2) }] };
+    },
+  );
+
+  if (includeWrite) {
+    server.registerTool(
+      'codial_activity_revert',
+      {
+        title: '按操作日志批次回撤',
+        description:
+          '按 activity.jsonl 的记录 ID 整批回撤变更（支持 classify.apply / chain.apply / plan.apply），' +
+          '自动同步恢复 overrides.json 与 facts.json，并追加回撤审计记录。',
+        inputSchema: {
+          entryId: z.string().describe('要回撤的操作日志条目 id'),
+        },
+      },
+      async ({ entryId }) => {
+        try {
+          const res = await session.getCodial().revertActivity(entryId, {
+            actor: 'agent',
+            channel: 'mcp',
+          });
+          return { content: [{ type: 'text' as const, text: JSON.stringify(res, null, 2) }] };
+        } catch (err) {
+          return {
+            isError: true,
+            content: [{ type: 'text' as const, text: `回撤失败：${(err as Error).message}` }],
+          };
+        }
       },
     );
   }
@@ -1204,10 +1436,13 @@ function registerTools(server: McpServer, session: McpWorkspaceSession, includeW
     },
     async ({ projects, stacks }) => {
       try {
-        const facts = await session.getCodial().scan({
-          projects,
-          stacks: stacks as never,
-        });
+        const facts = await session.getCodial().scan(
+          {
+            projects,
+            stacks: stacks as never,
+          },
+          { actor: 'agent', channel: 'mcp' },
+        );
         return {
           content: [
             {

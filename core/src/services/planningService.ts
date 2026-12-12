@@ -1,3 +1,5 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import type {
   Domain,
   DomainIndex,
@@ -17,10 +19,15 @@ import {
   type PlanFile,
   type PlanModule,
 } from '../engine/planning/index.js';
+import type { ActivityMeta } from '../kernel/store/activityStore.js';
+import type { ActivityService } from './activityService.js';
 import type { ServiceContext } from './types.js';
 
 export class PlanningService {
-  constructor(private readonly ctx: ServiceContext) {}
+  constructor(
+    private readonly ctx: ServiceContext,
+    private readonly activity?: ActivityService,
+  ) {}
 
   private async syncFactsProjection(plan: PlanFile): Promise<void> {
     const facts = await this.ctx.factsStore.readTolerant();
@@ -32,6 +39,29 @@ export class PlanningService {
     await this.ctx.factsStore.write(facts);
   }
 
+  async getIntent(): Promise<{ content: string; exists: boolean }> {
+    try {
+      const content = await fs.readFile(this.ctx.paths.intentFile, 'utf8');
+      return { content, exists: true };
+    } catch {
+      return { content: '', exists: false };
+    }
+  }
+
+  async saveIntent(content: string, meta: ActivityMeta = {}): Promise<{ content: string; exists: true }> {
+    const before = await this.getIntent();
+    await fs.mkdir(path.dirname(this.ctx.paths.intentFile), { recursive: true });
+    await fs.writeFile(this.ctx.paths.intentFile, content, 'utf8');
+    await this.activity?.record({
+      actor: meta.actor ?? 'human',
+      channel: meta.channel ?? 'http',
+      action: 'plan.propose',
+      summary: '更新开发者模块意图契约 intent.md',
+      items: [{ target: 'intent.md', before: before.content, after: content }],
+    });
+    return { content, exists: true };
+  }
+
   async getPlan(): Promise<PlanFile> {
     return this.ctx.planStore.readOrMigrate(this.ctx.domainStore, this.ctx.factsStore);
   }
@@ -40,13 +70,30 @@ export class PlanningService {
     return this.ctx.planStore.saveProposals(modules, this.ctx.domainStore, this.ctx.factsStore);
   }
 
-  async applyPlan(confirmedBy: 'agent' | 'human' = 'agent'): Promise<PlanFile> {
+  async applyPlan(
+    confirmedBy: 'agent' | 'human' = 'agent',
+    meta: ActivityMeta = {},
+  ): Promise<PlanFile> {
+    const beforePlan = await this.getPlan();
     const plan = await this.ctx.planStore.applyProposals(
       confirmedBy,
       this.ctx.domainStore,
       this.ctx.factsStore,
     );
     await this.syncFactsProjection(plan);
+    await this.activity?.record({
+      actor: meta.actor ?? confirmedBy,
+      channel: meta.channel ?? 'http',
+      action: 'plan.apply',
+      summary: `应用模块规划（共 ${plan.modules.length} 个模块）`,
+      items: [
+        {
+          target: 'plan',
+          before: { modules: beforePlan.modules },
+          after: { modules: plan.modules },
+        },
+      ],
+    });
     return plan;
   }
 

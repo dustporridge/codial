@@ -62,6 +62,7 @@ export interface AppState {
   scanning: boolean;
   /** 上次扫描完成时间 */
   scannedAt?: string;
+  sseTick: number;
   error: string | null;
   /** 折叠的分组 id 集合 */
   collapsed: Record<string, boolean>;

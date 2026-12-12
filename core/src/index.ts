@@ -72,6 +72,16 @@ export { buildEntries, entryId, groupEntriesByProject } from './kernel/taxonomy/
 export { buildChains, groupChainsByProject, statsOf, LAYER_LABEL } from './kernel/taxonomy/chains.js';
 export { buildCandidateDomains } from './kernel/taxonomy/domains.js';
 export { buildDomainView } from './kernel/domain/view.js';
+export {
+  buildFunctionalChains,
+  buildModuleOverview,
+  type FunctionalChain,
+  type FunctionalChainEntry,
+  type FunctionalChainUnit,
+  type ModuleOverview,
+  type ModuleOverviewLane,
+  type ModuleOverviewCrossLink,
+} from './engine/graph/functionalChains.js';
 export { adapters, ALL_STACKS } from './kernel/scan/index.js';
 export { SymbolTableImpl } from './kernel/scan/symbolTable.js';
 export type { StackAdapter, RawEntry, ScanContext } from './kernel/scan/adapter.js';

@@ -17,8 +17,14 @@ import {
   type ChainRevertFilter,
 } from '../kernel/store/chainOverrideStore.js';
 import { projectAbsPath, toAbsolute } from '../kernel/store/paths.js';
+import type { ActivityMeta, ActivityItem } from '../kernel/store/activityStore.js';
+import type { ActivityService } from './activityService.js';
 import type { ScanService } from './scanService.js';
 import type { ServiceContext } from './types.js';
+
+function decisionTargetKey(t: ClassificationTarget): string {
+  return t.method ? `${t.unitId}#${t.method}` : t.unitId;
+}
 
 export interface UnitSourceResult {
   unitId: string;
@@ -56,6 +62,7 @@ export class ClassificationService {
   constructor(
     private readonly ctx: ServiceContext,
     private readonly scan?: ScanService,
+    private readonly activity?: ActivityService,
   ) {}
 
   async taxonomy(): Promise<TaxonomyIndex> {
@@ -96,9 +103,32 @@ export class ClassificationService {
 
   async applyDecisions(
     decisions: ClassificationDecision[],
-  ): Promise<{ updated: number; totalOverrides: number }> {
+    meta: ActivityMeta = {},
+  ): Promise<{ updated: number; totalOverrides: number; activityId?: string }> {
     const facts = await this.ctx.factsStore.readTolerant();
+    const existingOverrides = await this.ctx.overrideStore.read();
+    const existingMap = new Map(existingOverrides.map((d) => [decisionTargetKey(d.target), d]));
     const unitById = new Map((facts?.units ?? []).map((u) => [u.id, u]));
+
+    const activityItems: ActivityItem[] = decisions.map((d) => {
+      const key = decisionTargetKey(d.target);
+      const unit = unitById.get(d.target.unitId);
+      return {
+        target: key,
+        before: {
+          override: existingMap.get(key),
+          role: unit?.role,
+          ...(d.target.method ? { methodRole: unit?.methodRoles?.[d.target.method] } : {}),
+        },
+        after: {
+          role: d.role,
+          source: d.source,
+        },
+        reason: d.reason,
+        confidence: d.confidence,
+      };
+    });
+
     const stamped = decisions.map((d) => {
       const u = unitById.get(d.target.unitId);
       return {
@@ -139,12 +169,53 @@ export class ClassificationService {
       }
     }
 
-    return { updated, totalOverrides: saved.decisions.length };
+    const actor = meta.actor ?? (decisions[0]?.source === 'human' ? 'human' : 'agent');
+    const entry = decisions.length
+      ? await this.activity?.record({
+          actor,
+          channel: meta.channel ?? 'http',
+          action: 'classify.apply',
+          summary: `${actor === 'human' ? '人工' : 'Agent'} 分类了 ${decisions.length} 个目标`,
+          items: activityItems,
+        })
+      : undefined;
+
+    return {
+      updated,
+      totalOverrides: saved.decisions.length,
+      ...(entry ? { activityId: entry.id } : {}),
+    };
   }
 
-  async revertDecisions(targets: ClassificationTarget[]): Promise<{ remaining: number }> {
+  async revertDecisions(
+    targets: ClassificationTarget[],
+    meta: ActivityMeta = {},
+  ): Promise<{ remaining: number; activityId?: string }> {
+    const existingOverrides = await this.ctx.overrideStore.read();
+    const existingMap = new Map(existingOverrides.map((d) => [decisionTargetKey(d.target), d]));
     const saved = await this.ctx.overrideStore.revert(targets);
-    return { remaining: saved.decisions.length };
+
+    const entry = targets.length
+      ? await this.activity?.record({
+          actor: meta.actor ?? 'human',
+          channel: meta.channel ?? 'http',
+          action: 'classify.revert',
+          summary: `撤销了 ${targets.length} 个分类覆写`,
+          items: targets.map((t) => {
+            const key = decisionTargetKey(t);
+            return {
+              target: key,
+              before: existingMap.get(key),
+              after: null,
+            };
+          }),
+        })
+      : undefined;
+
+    return {
+      remaining: saved.decisions.length,
+      ...(entry ? { activityId: entry.id } : {}),
+    };
   }
 
   async unitSource(
@@ -230,24 +301,53 @@ export class ClassificationService {
 
   async applyChainPatches(
     batchId?: string,
+    meta: ActivityMeta = {},
   ): Promise<{ file: ChainOverridesFile; appliedCount: number; rescanned: boolean }> {
+    const beforeFile = await this.ctx.chainOverrideStore.readFile();
+    const pendingPatches = batchId
+      ? beforeFile.proposals.filter((p) => p.batchId === batchId)
+      : beforeFile.proposals;
     const res = await this.ctx.chainOverrideStore.apply(batchId);
     let rescanned = false;
     if (res.appliedCount > 0 && this.scan && (await this.ctx.factsStore.readTolerant())) {
-      await this.scan.scan();
+      await this.scan.scan(undefined, meta);
       rescanned = true;
+    }
+    if (res.appliedCount > 0) {
+      await this.activity?.record({
+        actor: meta.actor ?? 'agent',
+        channel: meta.channel ?? 'http',
+        action: 'chain.apply',
+        summary: `应用了 ${res.appliedCount} 条链路增强补丁`,
+        items: pendingPatches.map((p) => ({
+          target: p.id,
+          before: null,
+          after: p,
+          reason: p.reason,
+          confidence: p.confidence,
+        })),
+      });
     }
     return { ...res, rescanned };
   }
 
   async revertChainPatches(
     filter: ChainRevertFilter,
+    meta: ActivityMeta = {},
   ): Promise<{ file: ChainOverridesFile; removedCount: number; rescanned: boolean }> {
     const res = await this.ctx.chainOverrideStore.revert(filter);
     let rescanned = false;
     if (res.removedCount > 0 && this.scan && (await this.ctx.factsStore.readTolerant())) {
-      await this.scan.scan();
+      await this.scan.scan(undefined, meta);
       rescanned = true;
+    }
+    if (res.removedCount > 0) {
+      await this.activity?.record({
+        actor: meta.actor ?? 'human',
+        channel: meta.channel ?? 'http',
+        action: 'chain.revert',
+        summary: `撤销了 ${res.removedCount} 条链路增强补丁`,
+      });
     }
     return { ...res, rescanned };
   }

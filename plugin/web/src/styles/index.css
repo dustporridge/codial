@@ -3078,7 +3078,9 @@ button.cb-group-head:hover { background: var(--panel2); }
   text-align: left;
 }
 .cb-item:hover { background: var(--hover-bg); }
-.cb-item.selected {
+.cb-item.selected,
+button.cb-branch-head.selected,
+button.cb-group-head.selected {
   background: var(--accent-dim);
   border-color: var(--accent);
 }
@@ -4232,3 +4234,186 @@ button.cb-group-head:hover { background: var(--panel2); }
 .rc-legend-item.rc-layer-table::before { background: var(--layer-table); }
 
 
+
+
+/* ══════════════════════════════════════════════════════════
+   业务模块聚合概览（横向分端 + 纵向功能链路）
+   ══════════════════════════════════════════════════════════ */
+.mo-root {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mo-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.mo-purpose {
+  margin-left: auto;
+  opacity: 0.85;
+}
+.mo-lanes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.mo-lane {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  overflow: hidden;
+}
+.mo-lane-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  background: var(--panel2);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.mo-lane-body {
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mo-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mo-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.mo-chains {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mo-chain-card {
+  width: 100%;
+  text-align: left;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel2);
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mo-chain-card:hover {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+.mo-chain-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mo-chain-name {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.mo-chain-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.mo-roles {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mo-role-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mo-role-label {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.mo-role-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.mo-unit-chip {
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.mo-unit-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+.mo-cross {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mo-cross-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  font-family: var(--mono);
+}
+.mo-cross-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mo-cross-arrow { color: var(--accent); }
+.mo-cross-via { color: var(--muted); font-size: 10.5px; }
+
+/* ── 固定三层泳道槽位 ── */
+.rc-lane-slot {
+  position: absolute;
+  border-radius: 10px;
+  border: 1px solid rgba(127, 127, 127, 0.14);
+  background: rgba(127, 127, 127, 0.025);
+  pointer-events: none;
+}
+.rc-lane-slot.is-empty {
+  border-style: dashed;
+  border-color: rgba(127, 127, 127, 0.22);
+  background: transparent;
+}
+.rc-lane-head {
+  position: absolute;
+  top: 5px;
+  left: 10px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+  opacity: 0.72;
+}

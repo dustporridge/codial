@@ -3,13 +3,12 @@ import type React from 'react';
 import { api } from './api/client';
 import type { ProfileMeta } from '@dustporridge/codial-core/http/contract';
 import { useAppActions, useAppState } from './state/context';
-import type { ViewMode } from './state/types';
 import { WorkspacePicker } from './components/WorkspacePicker';
 import { ResourcePicker } from './components/ResourcePicker';
 import { CombinedView } from './components/CombinedView';
-import { DomainPanel } from './components/DomainPanel';
 import { ModalHost } from './components/modals/ModalHost';
 import { buildMcpConfigJson, type McpLaunchMode, type McpScopeMode } from './components/mcpConfig';
+import { ActivityMenu } from './components/ActivityMenu';
 
 /**
  * 主界面 —— 顶栏（工作区 / 工程 / 数据库 + 视图切换）+ 主内容区。
@@ -137,11 +136,6 @@ export function App(): React.ReactElement {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   };
 
-  const views: { id: ViewMode; label: string }[] = [
-    { id: 'combined', label: '工程分类' },
-    { id: 'plan', label: '模块规划' },
-  ];
-
   return (
     <div className="app">
       <main className="main">
@@ -152,17 +146,6 @@ export function App(): React.ReactElement {
           {/* ── 工程 / 数据库选择 ── */}
           <ResourcePicker />
 
-          <nav className="tabs">
-            {views.map((v) => (
-              <button
-                key={v.id}
-                className={`tab ${state.view === v.id ? 'active' : ''}`}
-                onClick={() => actions.setView(v.id)}
-              >
-                {v.label}
-              </button>
-            ))}
-          </nav>
           <div className="topbar-right">
             {state.loading && !state.scanning && <span className="loading">加载中…</span>}
             {state.scanning && <span className="loading">扫描中…</span>}
@@ -175,6 +158,7 @@ export function App(): React.ReactElement {
             >
               {theme === 'light' ? '🌙 夜间' : '☀ 日间'}
             </button>
+            <ActivityMenu />
             <div className="rp-display-menu" ref={mcpRef}>
               <button
                 type="button"
@@ -371,8 +355,7 @@ export function App(): React.ReactElement {
         )}
 
         <div className="content">
-          {state.view === 'combined' && <CombinedView />}
-          {state.view === 'plan' && <DomainPanel />}
+          <CombinedView />
         </div>
 
         {state.status && (

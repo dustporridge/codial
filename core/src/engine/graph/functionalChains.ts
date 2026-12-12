@@ -1,0 +1,489 @@
+import type {
+  Chain,
+  CodeUnit,
+  Entry,
+  FoundationKind,
+  HttpMethod,
+  MethodEdge,
+  Stack,
+} from '../../kernel/ir/index.js';
+import type { Link } from '../../kernel/ir/link.js';
+import type { PlanModule } from '../planning/plan.js';
+
+export interface FunctionalChainEntry {
+  id: string;
+  label: string;
+  path?: string;
+  method?: HttpMethod;
+  ownerUnitId?: string;
+}
+
+export interface FunctionalChainUnit {
+  unitId: string;
+  label: string;
+  file: string;
+  kind?: string;
+  foundationKind?: FoundationKind;
+}
+
+/**
+ * 功能链路（Capability / Functional Chain）—— 以功能层（function）方法为核心锚点归纳的完整原子能力。
+ * - 上游汇聚所有调用它的入口（entries）
+ * - 下游关联它依赖的基础层单元（foundations）与物理表（tables）
+ * - 横向伴随流转的数据体（dataUnits）与支撑层（supportUnits）
+ * - 无功能层方法的直连/脚本入口，以入口方法自身兜底成链（anchorKind='entry'）
+ */
+export interface FunctionalChain {
+  id: string;
+  label: string;
+  projectId: string;
+  stack: Stack;
+  anchorKind: 'function' | 'entry';
+  anchorUnitId: string;
+  anchorMethod?: string;
+  anchorFile: string;
+  entries: FunctionalChainEntry[];
+  foundations: FunctionalChainUnit[];
+  tables: string[];
+  dataUnits: FunctionalChainUnit[];
+  supportUnits: FunctionalChainUnit[];
+  sourceChainIds: string[];
+}
+
+export interface ModuleOverviewLane {
+  projectId: string;
+  stack: Stack;
+  functionalChains: FunctionalChain[];
+  roles: {
+    entry: FunctionalChainUnit[];
+    function: FunctionalChainUnit[];
+    foundation: FunctionalChainUnit[];
+    data: FunctionalChainUnit[];
+    support: FunctionalChainUnit[];
+  };
+}
+
+export interface ModuleOverviewCrossLink {
+  fromProject: string;
+  toProject: string;
+  fromUnitId: string;
+  toUnitId: string;
+  fromLabel: string;
+  toLabel: string;
+  kind: string;
+  via?: string;
+}
+
+export interface ModuleOverview {
+  id: string;
+  name?: string;
+  summary?: string;
+  purpose?: string;
+  status?: string;
+  dependsOn?: string[];
+  functionalChains: FunctionalChain[];
+  lanes: ModuleOverviewLane[];
+  tables: string[];
+  crossProjectLinks: ModuleOverviewCrossLink[];
+}
+
+function shortName(fqnOrId: string): string {
+  const noPrefix = fqnOrId.includes(':') ? (fqnOrId.split(':').pop() ?? fqnOrId) : fqnOrId;
+  return noPrefix.split('.').pop() ?? noPrefix;
+}
+
+function stripArity(name: string): string {
+  const at = name.lastIndexOf('@');
+  if (at === -1) return name;
+  return /^\d+$/.test(name.slice(at + 1)) ? name.slice(0, at) : name;
+}
+
+function parseMethodNodeId(id: string): { unitId: string; method: string } | null {
+  const hash = id.indexOf('#');
+  if (hash <= 0) return null;
+  return {
+    unitId: id.slice(0, hash),
+    method: stripArity(id.slice(hash + 1)),
+  };
+}
+
+export interface BuildFunctionalChainsInput {
+  units: CodeUnit[];
+  entries: Entry[];
+  chains: Chain[];
+  methodEdges?: MethodEdge[];
+  links?: Link[];
+}
+
+export function buildFunctionalChains(input: BuildFunctionalChainsInput): FunctionalChain[] {
+  const { units, entries, chains, methodEdges = [], links = [] } = input;
+  const unitById = new Map(units.map((u) => [u.id, u]));
+  const entryById = new Map(entries.map((e) => [e.id, e]));
+
+  // 单元 → 触达的表 key 索引（来自 table link）
+  const tablesByUnit = new Map<string, Set<string>>();
+  for (const l of links) {
+    if (l.kind !== 'table') continue;
+    const tKey = l.tableKey ?? (l.to.startsWith('db:') ? l.to.slice(3) : l.to);
+    if (!tKey) continue;
+    const set = tablesByUnit.get(l.from) ?? new Set<string>();
+    set.add(tKey);
+    tablesByUnit.set(l.from, set);
+  }
+
+  // 全局方法出边索引，用于在 Chain.methodEdges 缺失时补充查找
+  const globalMethodOut = new Map<string, MethodEdge[]>();
+  for (const me of methodEdges) {
+    const parsed = parseMethodNodeId(me.from);
+    if (!parsed) continue;
+    const key = `${parsed.unitId}#${parsed.method}`;
+    const arr = globalMethodOut.get(key) ?? [];
+    arr.push(me);
+    globalMethodOut.set(key, arr);
+  }
+
+  interface MutableFC {
+    id: string;
+    label: string;
+    projectId: string;
+    stack: Stack;
+    anchorKind: 'function' | 'entry';
+    anchorUnitId: string;
+    anchorMethod?: string;
+    anchorFile: string;
+    entries: Map<string, FunctionalChainEntry>;
+    foundations: Map<string, FunctionalChainUnit>;
+    tables: Set<string>;
+    dataUnits: Map<string, FunctionalChainUnit>;
+    supportUnits: Map<string, FunctionalChainUnit>;
+    sourceChainIds: Set<string>;
+  }
+
+  const acc = new Map<string, MutableFC>();
+
+  const ensureFC = (
+    id: string,
+    init: Omit<
+      MutableFC,
+      'entries' | 'foundations' | 'tables' | 'dataUnits' | 'supportUnits' | 'sourceChainIds'
+    >,
+  ): MutableFC => {
+    let fc = acc.get(id);
+    if (!fc) {
+      fc = {
+        ...init,
+        entries: new Map(),
+        foundations: new Map(),
+        tables: new Set(),
+        dataUnits: new Map(),
+        supportUnits: new Map(),
+        sourceChainIds: new Set(),
+      };
+      acc.set(id, fc);
+    }
+    return fc;
+  };
+
+  const toUnitRef = (u: CodeUnit): FunctionalChainUnit => ({
+    unitId: u.id,
+    label: shortName(u.fqn),
+    file: u.file,
+    kind: u.kind,
+    foundationKind: u.role.foundationKind,
+  });
+
+  const attachChainData = (fc: MutableFC, c: Chain): void => {
+    fc.sourceChainIds.add(c.id);
+    const entry = entryById.get(c.entryId);
+    fc.entries.set(c.entryId, {
+      id: c.entryId,
+      label: entry?.label ?? c.label,
+      path: entry?.path ?? c.path,
+      method: entry?.method ?? c.method,
+      ownerUnitId: entry?.ownerUnitId,
+    });
+
+    for (const node of c.layers) {
+      if (node.layer === 'foundation') {
+        const u = unitById.get(node.unitId);
+        fc.foundations.set(
+          node.unitId,
+          u
+            ? toUnitRef(u)
+            : {
+                unitId: node.unitId,
+                label: node.label,
+                file: node.file,
+              },
+        );
+      }
+      for (const t of tablesByUnit.get(node.unitId) ?? []) {
+        fc.tables.add(t);
+      }
+    }
+
+    for (const sat of c.satellites ?? []) {
+      const u = unitById.get(sat.unitId);
+      const ref: FunctionalChainUnit = u
+        ? toUnitRef(u)
+        : { unitId: sat.unitId, label: shortName(sat.unitId), file: '' };
+      if (sat.kind === 'util' || sat.kind === 'config') {
+        fc.supportUnits.set(sat.unitId, ref);
+      } else {
+        fc.foundations.set(sat.unitId, ref);
+      }
+      for (const t of tablesByUnit.get(sat.unitId) ?? []) {
+        fc.tables.add(t);
+      }
+    }
+
+    for (const d of c.data ?? []) {
+      const u = unitById.get(d.unitId);
+      fc.dataUnits.set(
+        d.unitId,
+        u ? toUnitRef(u) : { unitId: d.unitId, label: d.label, file: d.file },
+      );
+    }
+
+    for (const m of c.mounts ?? []) {
+      const u = unitById.get(m.unitId);
+      if (m.domain === 'data') {
+        fc.dataUnits.set(
+          m.unitId,
+          u ? toUnitRef(u) : { unitId: m.unitId, label: shortName(m.unitId), file: '' },
+        );
+      } else if (m.domain === 'support') {
+        fc.supportUnits.set(
+          m.unitId,
+          u ? toUnitRef(u) : { unitId: m.unitId, label: shortName(m.unitId), file: '' },
+        );
+      }
+    }
+  };
+
+  for (const c of chains) {
+    const fnNodes = c.layers.filter((n) => n.layer === 'function');
+    const fnAnchors: { unitId: string; method?: string; unit?: CodeUnit; file: string; label: string }[] = [];
+    const seenAnchor = new Set<string>();
+
+    // 1. 优先从链路的 methodEdges 中提取被调用的 function 层方法
+    const candidateEdges: MethodEdge[] = [...(c.methodEdges ?? [])];
+    const entry = entryById.get(c.entryId);
+    if (c.entryMethod && entry?.ownerUnitId) {
+      const key = `${entry.ownerUnitId}#${stripArity(c.entryMethod.name)}`;
+      candidateEdges.push(...(globalMethodOut.get(key) ?? []));
+    }
+
+    for (const me of candidateEdges) {
+      const toParsed = parseMethodNodeId(me.to);
+      if (!toParsed) continue;
+      const toUnit = unitById.get(toParsed.unitId);
+      if (toUnit?.role.category === 'component' && toUnit.role.layer === 'function') {
+        const anchorId = `${toUnit.id}#${toParsed.method}`;
+        if (!seenAnchor.has(anchorId)) {
+          seenAnchor.add(anchorId);
+          fnAnchors.push({
+            unitId: toUnit.id,
+            method: toParsed.method,
+            unit: toUnit,
+            file: toUnit.file,
+            label: `${shortName(toUnit.fqn)}.${toParsed.method}`,
+          });
+        }
+      }
+    }
+
+    // 2. 若方法边未命中，但链路层中有 function 单元，则退化为该 function 单元锚点
+    if (!fnAnchors.length && fnNodes.length) {
+      for (const fn of fnNodes) {
+        const u = unitById.get(fn.unitId);
+        if (!seenAnchor.has(fn.unitId)) {
+          seenAnchor.add(fn.unitId);
+          fnAnchors.push({
+            unitId: fn.unitId,
+            unit: u,
+            file: fn.file,
+            label: u ? shortName(u.fqn) : fn.label,
+          });
+        }
+      }
+    }
+
+    if (fnAnchors.length) {
+      for (const a of fnAnchors) {
+        const id = a.method ? `${a.unitId}#${a.method}` : a.unitId;
+        const fc = ensureFC(id, {
+          id,
+          label: a.label,
+          projectId: a.unit?.projectId ?? c.projectId,
+          stack: a.unit?.stack ?? c.stack,
+          anchorKind: 'function',
+          anchorUnitId: a.unitId,
+          anchorMethod: a.method,
+          anchorFile: a.file,
+        });
+        attachChainData(fc, c);
+      }
+    } else {
+      // 3. 兜底：无功能层（直连透传或脚本路由），以入口方法或入口节点本身成链
+      const ownerUnit = entry?.ownerUnitId ? unitById.get(entry.ownerUnitId) : undefined;
+      const methodName = c.entryMethod ? stripArity(c.entryMethod.name) : entry?.handler;
+      const id =
+        ownerUnit && methodName ? `${ownerUnit.id}#${methodName}` : `entry:${c.entryId}`;
+      const label =
+        ownerUnit && methodName
+          ? `${shortName(ownerUnit.fqn)}.${methodName}`
+          : entry?.label ?? c.label;
+      const fc = ensureFC(id, {
+        id,
+        label,
+        projectId: ownerUnit?.projectId ?? c.projectId,
+        stack: ownerUnit?.stack ?? c.stack,
+        anchorKind: 'entry',
+        anchorUnitId: ownerUnit?.id ?? `entry:${c.entryId}`,
+        anchorMethod: methodName,
+        anchorFile: ownerUnit?.file ?? c.layers[0]?.file ?? '',
+      });
+      attachChainData(fc, c);
+    }
+  }
+
+  return [...acc.values()]
+    .map((fc) => ({
+      id: fc.id,
+      label: fc.label,
+      projectId: fc.projectId,
+      stack: fc.stack,
+      anchorKind: fc.anchorKind,
+      anchorUnitId: fc.anchorUnitId,
+      anchorMethod: fc.anchorMethod,
+      anchorFile: fc.anchorFile,
+      entries: [...fc.entries.values()],
+      foundations: [...fc.foundations.values()],
+      tables: [...fc.tables].sort(),
+      dataUnits: [...fc.dataUnits.values()],
+      supportUnits: [...fc.supportUnits.values()],
+      sourceChainIds: [...fc.sourceChainIds],
+    }))
+    .sort((a, b) => b.entries.length - a.entries.length || a.label.localeCompare(b.label));
+}
+
+export function buildModuleOverview(
+  mod: PlanModule,
+  input: {
+    units: CodeUnit[];
+    entries: Entry[];
+    chains: Chain[];
+    methodEdges?: MethodEdge[];
+    links?: Link[];
+  },
+): ModuleOverview {
+  const { units, entries, chains, methodEdges = [], links = [] } = input;
+  const unitById = new Map(units.map((u) => [u.id, u]));
+  const memberIds = new Set((mod.members ?? []).map((m) => m.unitId));
+  const declaredChainIds = new Set((mod.chainIds ?? []).map((r) => r.chainId));
+
+  const allFCs = buildFunctionalChains({ units, entries, chains, methodEdges, links });
+  const moduleFCs = allFCs.filter((fc) => {
+    if (declaredChainIds.has(fc.id) || fc.sourceChainIds.some((sid) => declaredChainIds.has(sid))) {
+      return true;
+    }
+    if (memberIds.has(fc.anchorUnitId)) return true;
+    if (fc.entries.some((e) => e.ownerUnitId && memberIds.has(e.ownerUnitId))) return true;
+    return false;
+  });
+
+  // 收集模块内所有相关单元（显式成员 + 功能链路覆盖的单元）
+  const relevantUnitIds = new Set<string>(memberIds);
+  for (const fc of moduleFCs) {
+    relevantUnitIds.add(fc.anchorUnitId);
+    for (const e of fc.entries) if (e.ownerUnitId) relevantUnitIds.add(e.ownerUnitId);
+    for (const f of fc.foundations) relevantUnitIds.add(f.unitId);
+    for (const d of fc.dataUnits) relevantUnitIds.add(d.unitId);
+    for (const s of fc.supportUnits) relevantUnitIds.add(s.unitId);
+  }
+
+  const lanesMap = new Map<string, ModuleOverviewLane>();
+  const ensureLane = (projectId: string, stack: Stack): ModuleOverviewLane => {
+    let lane = lanesMap.get(projectId);
+    if (!lane) {
+      lane = {
+        projectId,
+        stack,
+        functionalChains: [],
+        roles: { entry: [], function: [], foundation: [], data: [], support: [] },
+      };
+      lanesMap.set(projectId, lane);
+    }
+    return lane;
+  };
+
+  for (const fc of moduleFCs) {
+    ensureLane(fc.projectId, fc.stack).functionalChains.push(fc);
+  }
+
+  const seenInLane = new Set<string>();
+  for (const uid of relevantUnitIds) {
+    const u = unitById.get(uid);
+    if (!u || seenInLane.has(uid)) continue;
+    seenInLane.add(uid);
+    const lane = ensureLane(u.projectId, u.stack);
+    const ref: FunctionalChainUnit = {
+      unitId: u.id,
+      label: shortName(u.fqn),
+      file: u.file,
+      kind: u.kind,
+      foundationKind: u.role.foundationKind,
+    };
+    if (u.role.category === 'data') {
+      lane.roles.data.push(ref);
+    } else if (u.role.category === 'support') {
+      lane.roles.support.push(ref);
+    } else if (u.role.category === 'component') {
+      if (u.role.layer === 'entry') lane.roles.entry.push(ref);
+      else if (u.role.layer === 'foundation') lane.roles.foundation.push(ref);
+      else lane.roles.function.push(ref);
+    }
+  }
+
+  const tableSet = new Set<string>(mod.tables ?? []);
+  for (const fc of moduleFCs) {
+    for (const t of fc.tables) tableSet.add(t);
+  }
+
+  const crossProjectLinks: ModuleOverviewCrossLink[] = [];
+  const crossSeen = new Set<string>();
+  for (const l of links) {
+    if (l.kind !== 'http' && l.kind !== 'code') continue;
+    const fromU = unitById.get(l.from);
+    const toU = unitById.get(l.to);
+    if (!fromU || !toU || fromU.projectId === toU.projectId) continue;
+    if (!relevantUnitIds.has(fromU.id) && !relevantUnitIds.has(toU.id)) continue;
+    const key = `${fromU.id}->${toU.id}:${l.kind}`;
+    if (crossSeen.has(key)) continue;
+    crossSeen.add(key);
+    crossProjectLinks.push({
+      fromProject: fromU.projectId,
+      toProject: toU.projectId,
+      fromUnitId: fromU.id,
+      toUnitId: toU.id,
+      fromLabel: shortName(fromU.fqn),
+      toLabel: shortName(toU.fqn),
+      kind: l.kind,
+      via: l.via,
+    });
+  }
+
+  return {
+    id: mod.id,
+    name: mod.name,
+    summary: mod.summary,
+    purpose: mod.purpose,
+    status: mod.status,
+    dependsOn: mod.dependsOn,
+    functionalChains: moduleFCs,
+    lanes: [...lanesMap.values()],
+    tables: [...tableSet].sort(),
+    crossProjectLinks,
+  };
+}

@@ -355,8 +355,7 @@ npm test                                   # vitest
 | [docs/02-Agent二次强化分类方案.md](./docs/02-Agent二次强化分类方案.md) | 第 3 层：Agent 二次强化分类与持久化覆盖闭环 |
 | [docs/03-意图规划与链路聚合模块化.md](./docs/03-意图规划与链路聚合模块化.md) | 第 4 层：开发者意图规划与链路聚合模块化方案 |
 | [docs/04-四级单元知识绑定与研发追踪.md](./docs/04-四级单元知识绑定与研发追踪.md) | 方法 / 类 / 链路 / 模块绑定文档、Skill、进度与目标方案 |
-| [docs/MVP.md](./docs/MVP.md) | IR v2 数据模型、角色分类规则、接入方式的设计说明 |
-| [docs/方向.md](./docs/方向.md) | 方向判断与演进记录 |
+| [docs/dev/工作区开发记录与跨设备迁移设计.md](./docs/dev/工作区开发记录与跨设备迁移设计.md) | 独立操作日志、Git 版本锚点、批次回撤与跨设备迁移方案 |
 | [docs/uml.md](./docs/uml.md) | UML 建模说明 |
 | [docs/publishing.md](./docs/publishing.md) | `@dustporridge/codial` 发布指南 |
 | `core/src/` 各模块头注释 | 详细的模块级设计说明 |

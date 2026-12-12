@@ -4,6 +4,7 @@ import type { AppState, ViewMode } from './types';
 export type Action =
   | { type: 'loading'; value: boolean }
   | { type: 'scanning'; value: boolean }
+  | { type: 'sseTick' }
   | { type: 'scannedAt'; value: string | undefined }
   | { type: 'error'; message: string | null }
   | { type: 'view'; view: ViewMode }
@@ -54,6 +55,7 @@ export const initialState: AppState = {
   modal: null,
   loading: false,
   scanning: false,
+  sseTick: 0,
   error: null,
   collapsed: {},
 };
@@ -65,6 +67,8 @@ export function reducer(state: AppState, action: Action): AppState {
       return { ...state, loading: action.value };
     case 'scanning':
       return { ...state, scanning: action.value };
+    case 'sseTick':
+      return { ...state, sseTick: state.sseTick + 1 };
     case 'scannedAt':
       return { ...state, scannedAt: action.value };
     case 'error':

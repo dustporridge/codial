@@ -22,11 +22,11 @@
 
 当前工程已打通**单元/方法级分类覆写**的读写闭环，但**链路与关系增强层**及源码按需上下文读取尚待补齐：
 
-| 环节 | 当前状态（已落地） | 下一步缺口（待建设） |
+| 环节 | 当前状态（已落地） | 下一步演进 |
 | :--- | :--- | :--- |
-| **分类队列与可解释性** | [mcp/index.ts](file:///d:/codes/tblsharness/codial/core/src/expose/mcp/index.ts) 已提供 `codial_classify_queue`（未分类/低置信/方法冲突/覆写过期队列）与 `codial_classify_explain`（判定轨迹） | 缺少按需读取指定单元/方法源码片段的 `codial_unit_source`，Agent 判断多态、MQ、动态路由时仍需自行翻文件 |
-| **独立覆写持久化** | [overrideStore.ts](file:///d:/codes/tblsharness/codial/core/src/kernel/store/overrideStore.ts) 已实现 `codial/overrides.json` 独立持久化，重扫自动回放不丢失 | 仅覆盖“节点/方法角色”，**缺少独立的“链路与关系补丁层”**（`chainOverrides.json`），无法持久化隐式补边或噪音边屏蔽 |
-| **MCP 写回与撤销** | 已注册 `codial_classify_units`（支持 `unitId` + 可选 `method` 级角色写入）与 `codial_classify_revert`（按目标撤销） | 缺少面向边与链路的 `codial_chain_propose` / `codial_chain_apply` / `codial_chain_revert` 及差异对比 `codial_overlay_diff` |
+| **分类队列与可解释性** | [mcp/index.ts](file:///d:/codes/tblsharness/codial/core/src/expose/mcp/index.ts) 已提供 `codial_classify_queue`、`codial_classify_explain` 与源码片段读取 `codial_unit_source` | — |
+| **独立覆写持久化** | [overrideStore.ts](file:///d:/codes/tblsharness/codial/core/src/kernel/store/overrideStore.ts)（`overrides.json`）与 `chainOverrideStore.ts`（`chainOverrides.json`）均已落地，重扫自动回放不丢失 | 补齐 Web 端「纯静态基准 vs Agent 增强」对比切换 |
+| **MCP 写回与撤销** | 已注册 `codial_classify_units` / `codial_classify_revert`、`codial_chain_propose/apply/revert` 及 `codial_overlay_diff` | 接入统一操作日志 `activity.jsonl` 与按批次回撤 `activity.revert`（见 [工作区开发记录与跨设备迁移设计.md](./dev/工作区开发记录与跨设备迁移设计.md)） |
 
 ---
 
@@ -43,7 +43,7 @@ Layer 0（唯一静态真相源）: codial/facts.json
 Layer 1（单元/方法分类覆写）: codial/overrides.json  [已落地]
   └─ 记录 unitId / method 级的角色修正、置信度、reason、evidence 与源码指纹。
 
-Layer 2（链路与关系增强补丁）: codial/chainOverrides.json  [待建设]
+Layer 2（链路与关系增强补丁）: codial/chainOverrides.json  [已落地]
   └─ 记录 Agent/人工补充的隐式调用边、降级/屏蔽的噪音边、主链/旁挂界定与 patchId/batchId。
 
 最终呈现 = Layer 0 ⊕ Layer 1 ⊕ Layer 2（Web 画布支持在“纯静态基准”与“Agent 增强”之间切换对比）

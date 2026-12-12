@@ -19,6 +19,13 @@
 
 // ★ 显式逐个 re-export —— `export type *` 在 isolatedModules 下不可靠。
 export type {
+  ActivityAction,
+  ActivityActor,
+  ActivityChannel,
+  ActivityEntry,
+  ActivityItem,
+  ActivityListResult,
+  ActivityRevertResult,
   Belong,
   Category,
   Chain,
@@ -47,6 +54,9 @@ export type {
   Facts,
   FieldRow,
   FoundationKind,
+  FunctionalChain,
+  FunctionalChainEntry,
+  FunctionalChainUnit,
   ImplementationRef,
   Layer,
   Link,
@@ -56,6 +66,9 @@ export type {
   MethodRef,
   MethodRole,
   ModuleFact,
+  ModuleOverview,
+  ModuleOverviewCrossLink,
+  ModuleOverviewLane,
   Peripheral,
   PeripheralKind,
   PickResult,

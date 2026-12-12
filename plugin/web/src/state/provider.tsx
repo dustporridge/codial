@@ -90,11 +90,12 @@ export function AppProvider({ children }: { children: ReactNode }): React.ReactE
     void refresh();
   }, [refresh]);
 
-  // 订阅服务端 SSE：MCP 或外部进程更新工作区产物时，静默刷新前端视图
+  // 订阅服务端 SSE：MCP 或外部进程更新工作区产物时，静默刷新前端视图并通知动态面板
   useEffect(() => {
     if (typeof EventSource === 'undefined') return;
     const es = new EventSource('/api/events');
     const onChanged = () => {
+      dispatchSafe({ type: 'sseTick' });
       void refresh({ silent: true });
     };
     es.addEventListener('workspace-changed', onChanged);
@@ -102,7 +103,7 @@ export function AppProvider({ children }: { children: ReactNode }): React.ReactE
       es.removeEventListener('workspace-changed', onChanged);
       es.close();
     };
-  }, [refresh]);
+  }, [dispatchSafe, refresh]);
 
   // 驱动列表（连接表单要用）
   useEffect(() => {

@@ -475,10 +475,22 @@ export interface CanvasMount {
   hostMethod?: string;
 }
 
+/** 固定主干泳道槽位（即使某层为空也保留列/行位置）。 */
+export interface CanvasLaneSlot {
+  layer: string;
+  label: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  empty: boolean;
+}
+
 /** 画布的完整数据。 */
 export interface CanvasData {
   nodes: CanvasNode[];
   edges: CanvasEdge[];
+  lanes?: CanvasLaneSlot[];
 }
 
 // ══════════════════════════════════════════════════════════
@@ -992,16 +1004,28 @@ export function layoutCanvas(
    *   就得知道**每一层具体占了哪一段**。
    */
   const bandRange = new Map<string, { lo: number; hi: number }>();
+  const lanes: CanvasLaneSlot[] = [];
+  const CORE_TRUNK_SLOTS = ['entry', 'function', 'foundation'] as const;
+  const LANE_LABELS: Record<string, string> = {
+    entry: '入口层',
+    function: '功能层',
+    foundation: '基础层',
+    table: '数据表',
+  };
+  const slotLayers =
+    trunkNodes.length > 0
+      ? [
+          ...CORE_TRUNK_SLOTS,
+          ...layers.filter((l) => !CORE_TRUNK_SLOTS.includes(l as (typeof CORE_TRUNK_SLOTS)[number])),
+        ]
+      : [];
 
-  for (const layer of layers) {
-    const ids = buckets.get(layer)!;
-    const span = bandSpan.get(layer)!;
+  for (const layer of slotLayers) {
+    const ids = buckets.get(layer) ?? [];
+    const span = bandSpan.get(layer) ?? 0;
 
     if (direction === 'horizontal') {
       // ★ 竖排 —— 逐个累加高度，在**主干统一跨度**里居中
-      //
-      //   ★ v35：跨度从「各带最大」改成「**固定的主干跨度**」——
-      //     三层的上下边界完全对齐 → 一条笔直的「脊柱」✅
       let y = CROSS_START + (trunkSpan - span) / 2;
       for (const id of ids) {
         const meta = metaById.get(id)!;
@@ -1011,6 +1035,17 @@ export function layoutCanvas(
       }
       // ★ 推进方向是 x —— 整条带占 `[offset, offset + NODE_W]`
       bandRange.set(layer, { lo: offset, hi: offset + NODE_W });
+      if (CORE_TRUNK_SLOTS.includes(layer as (typeof CORE_TRUNK_SLOTS)[number])) {
+        lanes.push({
+          layer,
+          label: LANE_LABELS[layer] ?? layer,
+          x: offset - 10,
+          y: CROSS_START - 28,
+          w: NODE_W + 20,
+          h: trunkSpan + 38,
+          empty: ids.length === 0,
+        });
+      }
     } else {
       // ★ 横排 —— 沿 x 排，在**主干统一宽度**里居中
       for (let i = 0; i < ids.length; i++) {
@@ -1019,8 +1054,19 @@ export function layoutCanvas(
       }
       // ★ 推进方向是 y —— 整条带占 `[offset, offset + NODE_H]`
       bandRange.set(layer, { lo: offset, hi: offset + NODE_H });
+      if (CORE_TRUNK_SLOTS.includes(layer as (typeof CORE_TRUNK_SLOTS)[number])) {
+        lanes.push({
+          layer,
+          label: LANE_LABELS[layer] ?? layer,
+          x: CROSS_START - 12,
+          y: offset - 22,
+          w: trunkSpan + 24,
+          h: NODE_H + 32,
+          empty: ids.length === 0,
+        });
+      }
     }
-    // ★ 推进步长 —— **每层都一样**
+    // ★ 推进步长 —— **每层都一样**（即使某层为空也保留槽位，不往前挤）
     offset +=
       direction === 'horizontal'
         ? NODE_W + BAND_GAP
@@ -2398,7 +2444,7 @@ export function layoutCanvas(
     }
   }
 
-  return { nodes: out, edges: outEdges };
+  return { nodes: out, edges: outEdges, lanes };
 }
 
 // ══════════════════════════════════════════════════════════
@@ -2793,6 +2839,12 @@ export function RelationCanvas({
       minX = Math.min(minX, n.x);
       minY = Math.min(minY, n.y);
     }
+    for (const lane of data.lanes ?? []) {
+      maxX = Math.max(maxX, lane.x + lane.w);
+      maxY = Math.max(maxY, lane.y + lane.h);
+      minX = Math.min(minX, lane.x);
+      minY = Math.min(minY, lane.y);
+    }
     return {
       w: maxX - minX + 60,
       h: maxY - minY + 60,
@@ -2901,11 +2953,13 @@ export function RelationCanvas({
     if (!data.nodes.length) return;
     if (anchoredFocusRef.current === focusId) return;
     anchoredFocusRef.current = focusId;
+    // 切换画布中心时复原缩放为 100%，并回到左上初始视角
+    setScale(1);
     setOffset({
-      x: -bounds.minX * scale,
-      y: -bounds.minY * scale,
+      x: -bounds.minX + 16,
+      y: -bounds.minY + 16,
     });
-  }, [focusId, data.nodes.length, bounds.minX, bounds.minY, scale]);
+  }, [focusId, data.nodes.length, bounds.minX, bounds.minY]);
 
   // ── 适配窗口 ──
   const fit = useCallback(() => {
@@ -3183,6 +3237,24 @@ export function RelationCanvas({
             transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
           }}
         >
+          {/* ── 固定三层泳道槽位（入口层 / 功能层 / 基础层）── */}
+          {(data.lanes ?? []).map((lane) => (
+            <div
+              key={lane.layer}
+              className={`rc-lane-slot ${lane.empty ? 'is-empty' : ''}`}
+              style={{
+                left: lane.x,
+                top: lane.y,
+                width: lane.w,
+                height: lane.h,
+              }}
+            >
+              <span className="rc-lane-head">
+                {lane.label}
+                {lane.empty ? ' · 无' : ''}
+              </span>
+            </div>
+          ))}
           {/* ── 边（先画，压在节点下面；悬浮/选中边排到最后置顶绘制）── */}
           <svg className="rc-edges" width={bounds.w} height={bounds.h}>
             {renderEdges.map(({ e, key, route, label, semantics, marker, labelPos, isSelected, isHovered, isDimmed }) => (

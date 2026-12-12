@@ -4,6 +4,8 @@ import { buildLinks } from '../engine/graph/index.js';
 import { applyLinkPatches } from '../kernel/taxonomy/chainOverlay.js';
 import { projectPlanToModules } from '../engine/planning/index.js';
 import { listProfiles, type ProfileMeta } from '../kernel/taxonomy/profiles/index.js';
+import type { ActivityMeta } from '../kernel/store/activityStore.js';
+import type { ActivityService } from './activityService.js';
 import type { ScanOptions, SearchHit, ServiceContext, StatusSummary } from './types.js';
 import type { WorkspaceService } from './workspaceService.js';
 import type { DatabaseService } from './databaseService.js';
@@ -13,6 +15,7 @@ export class ScanService {
     private readonly ctx: ServiceContext,
     private readonly workspaces: WorkspaceService,
     private readonly databases: DatabaseService,
+    private readonly activity?: ActivityService,
   ) {}
 
   async getProfiles(): Promise<{
@@ -42,7 +45,7 @@ export class ScanService {
     return next.profiles ?? {};
   }
 
-  async scan(options: ScanOptions = {}): Promise<Facts> {
+  async scan(options: ScanOptions = {}, meta: ActivityMeta = {}): Promise<Facts> {
     const config = await this.ctx.getWorkspace();
     const previous = (await this.ctx.factsStore.readTolerant()) ?? undefined;
     const overrides = await this.ctx.overrideStore.read();
@@ -72,6 +75,12 @@ export class ScanService {
       ? applyLinkPatches(rawLinks, facts.units ?? [], chainPatches)
       : rawLinks;
     await this.ctx.linkStore.write(links);
+    await this.activity?.record({
+      actor: meta.actor ?? 'system',
+      channel: meta.channel ?? 'http',
+      action: 'scan',
+      summary: `扫描工作区（${facts.units?.length ?? 0} 个单元，${facts.entries?.length ?? 0} 个入口）`,
+    });
     return facts;
   }
 

@@ -18,6 +18,10 @@ import type {
   WorkspaceConfig,
   WorkspaceDatabase,
 } from '../model/index.js';
+import type {
+  FunctionalChain,
+  ModuleOverview,
+} from '../engine/graph/functionalChains.js';
 import { readWorkspace } from './store/config.js';
 import { FactsStore } from './store/factsStore.js';
 import { resolvePaths } from './store/paths.js';
@@ -31,6 +35,19 @@ import {
   type ChainRevertFilter,
 } from './store/chainOverrideStore.js';
 import { PlanStore } from './store/planStore.js';
+import {
+  ActivityStore,
+  type ActivityEntry,
+  type ActivityListOptions,
+  type ActivityMeta,
+} from './store/activityStore.js';
+import {
+  AnnotationStore,
+  type AnnotationDoc,
+  type TargetKind,
+  type TargetRef,
+  type UnitAnnotation,
+} from './store/annotationStore.js';
 import { RequirementStore } from './store/requirementStore.js';
 import { ConnectionStore } from './connection/store.js';
 import type { ConnectionDriver, ConnectionProfile } from './connection/profile.js';
@@ -92,6 +109,8 @@ export class Codial {
     const overrideStore = new OverrideStore(this.paths);
     const chainOverrideStore = new ChainOverrideStore(this.paths);
     const planStore = new PlanStore(this.paths);
+    const activityStore = new ActivityStore(this.paths);
+    const annotationStore = new AnnotationStore(this.paths);
 
     this.services = createServices({
       root: this.root,
@@ -104,6 +123,8 @@ export class Codial {
       overrideStore,
       chainOverrideStore,
       planStore,
+      activityStore,
+      annotationStore,
       host: this.host,
       getWorkspace: async () => {
         if (this.configCache) return this.configCache;
@@ -246,8 +267,8 @@ export class Codial {
   }
 
   // ── 扫描与事实查询 ──
-  scan(options: ScanOptions = {}): Promise<Facts> {
-    return this.services.scan.scan(options);
+  scan(options: ScanOptions = {}, meta?: ActivityMeta): Promise<Facts> {
+    return this.services.scan.scan(options, meta);
   }
   facts(): Promise<Facts> {
     return this.services.scan.facts();
@@ -292,11 +313,15 @@ export class Codial {
   }
   applyClassificationDecisions(
     decisions: ClassificationDecision[],
-  ): Promise<{ updated: number; totalOverrides: number }> {
-    return this.services.classification.applyDecisions(decisions);
+    meta?: ActivityMeta,
+  ): Promise<{ updated: number; totalOverrides: number; activityId?: string }> {
+    return this.services.classification.applyDecisions(decisions, meta);
   }
-  revertClassificationDecisions(targets: ClassificationTarget[]): Promise<{ remaining: number }> {
-    return this.services.classification.revertDecisions(targets);
+  revertClassificationDecisions(
+    targets: ClassificationTarget[],
+    meta?: ActivityMeta,
+  ): Promise<{ remaining: number; activityId?: string }> {
+    return this.services.classification.revertDecisions(targets, meta);
   }
   unitSource(unitId: string, options?: { method?: string; maxLines?: number }) {
     return this.services.classification.unitSource(unitId, options);
@@ -304,25 +329,67 @@ export class Codial {
   proposeChainPatches(patches: ChainPatch[], batchId?: string): Promise<ChainOverridesFile> {
     return this.services.classification.proposeChainPatches(patches, batchId);
   }
-  applyChainPatches(batchId?: string) {
-    return this.services.classification.applyChainPatches(batchId);
+  applyChainPatches(batchId?: string, meta?: ActivityMeta) {
+    return this.services.classification.applyChainPatches(batchId, meta);
   }
-  revertChainPatches(filter: ChainRevertFilter) {
-    return this.services.classification.revertChainPatches(filter);
+  revertChainPatches(filter: ChainRevertFilter, meta?: ActivityMeta) {
+    return this.services.classification.revertChainPatches(filter, meta);
+  }
+  listActivity(options: ActivityListOptions = {}): Promise<{ items: ActivityEntry[]; total: number }> {
+    return this.services.activity.list(options);
+  }
+  revertActivity(entryId: string, meta?: ActivityMeta) {
+    return this.services.activity.revert(entryId, meta);
   }
   overlayDiff() {
     return this.services.classification.overlayDiff();
   }
 
   // ── 规划、领域与需求 ──
+  getIntent() {
+    return this.services.planning.getIntent();
+  }
+  saveIntent(content: string, meta?: ActivityMeta) {
+    return this.services.planning.saveIntent(content, meta);
+  }
+  listAnnotations(filter?: { kind?: TargetKind; id?: string }): Promise<UnitAnnotation[]> {
+    return this.services.annotation.list(filter);
+  }
+  getAnnotation(kind: TargetKind, id: string): Promise<UnitAnnotation | undefined> {
+    return this.services.annotation.get(kind, id);
+  }
+  upsertAnnotation(
+    input: Omit<UnitAnnotation, 'updatedAt'> & { updatedAt?: string },
+    meta?: ActivityMeta,
+  ): Promise<UnitAnnotation> {
+    return this.services.annotation.upsert(input, meta);
+  }
+  removeAnnotation(kind: TargetKind, id: string, meta?: ActivityMeta): Promise<boolean> {
+    return this.services.annotation.remove(kind, id, meta);
+  }
+  createAnnotationDoc(
+    input: { target: TargetRef; title: string; kind?: AnnotationDoc['kind']; content?: string },
+    meta?: ActivityMeta,
+  ) {
+    return this.services.annotation.createDoc(input, meta);
+  }
+  createAnnotationSkill(
+    input: { target: TargetRef; id: string; description?: string; content?: string },
+    meta?: ActivityMeta,
+  ) {
+    return this.services.annotation.createSkill(input, meta);
+  }
+  targetContext(target: TargetRef) {
+    return this.services.view.targetContext(target);
+  }
   getPlan(): Promise<PlanFile> {
     return this.services.planning.getPlan();
   }
   proposePlan(modules: PlanModule[]): Promise<PlanFile> {
     return this.services.planning.proposePlan(modules);
   }
-  applyPlan(confirmedBy: 'agent' | 'human' = 'agent'): Promise<PlanFile> {
-    return this.services.planning.applyPlan(confirmedBy);
+  applyPlan(confirmedBy: 'agent' | 'human' = 'agent', meta?: ActivityMeta): Promise<PlanFile> {
+    return this.services.planning.applyPlan(confirmedBy, meta);
   }
   listDomains(): Promise<Domain[]> {
     return this.services.planning.listDomains();
@@ -332,6 +399,12 @@ export class Codial {
   }
   domainView(domainId: string): Promise<DomainView | undefined> {
     return this.services.planning.domainView(domainId);
+  }
+  functionalChains(projectId?: string): Promise<FunctionalChain[]> {
+    return this.services.view.functionalChains(projectId);
+  }
+  moduleOverview(moduleId: string): Promise<ModuleOverview | null> {
+    return this.services.view.moduleOverview(moduleId);
   }
   proposeDomains(domains: Domain[]): Promise<DomainIndex> {
     return this.services.planning.proposeDomains(domains);

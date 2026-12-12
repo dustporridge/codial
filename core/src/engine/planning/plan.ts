@@ -10,6 +10,11 @@ import type {
   ModuleSemanticsPatch,
 } from '../../model/index.js';
 
+export interface PlanChainRef {
+  chainId: string;
+  belong: 'primary' | 'secondary';
+}
+
 export interface PlanModule {
   id: string;
   name?: string;
@@ -21,6 +26,7 @@ export interface PlanModule {
   notes?: string;
   paths?: string[];
   tables?: string[];
+  chainIds?: PlanChainRef[];
   members: DomainMember[];
   rationale?: string;
   evidence?: string[];

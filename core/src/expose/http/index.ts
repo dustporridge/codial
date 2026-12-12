@@ -118,6 +118,9 @@ export async function startServer(options: {
     'plan.json',
     'domains.json',
     'links.json',
+    'activity.jsonl',
+    'intent.md',
+    'annotations.json',
   ]);
   const sseClients = new Set<ServerResponse>();
   let watcher: FSWatcher | undefined;
@@ -805,6 +808,78 @@ async function dispatchApi(
       return json(200, trace);
     }
 
+    case '/api/intent': {
+      if (req.method === 'POST') {
+        const body = await readBody(req);
+        const content = typeof body.content === 'string' ? body.content : '';
+        return json(200, await codial.saveIntent(content, { actor: 'human', channel: 'http' }));
+      }
+      return json(200, await codial.getIntent());
+    }
+
+    case '/api/annotations': {
+      if (req.method === 'POST') {
+        const body = await readBody(req);
+        return json(200, await codial.upsertAnnotation(body as never, { actor: 'human', channel: 'http' }));
+      }
+      const kind = (params.get('kind') ?? undefined) as 'method' | 'unit' | 'chain' | 'module' | undefined;
+      const id = params.get('id') ?? undefined;
+      return json(200, await codial.listAnnotations({ kind, id }));
+    }
+
+    case '/api/annotations/remove': {
+      if (req.method !== 'POST') return json(405, { error: 'method not allowed' });
+      const body = await readBody(req);
+      const removed = await codial.removeAnnotation(body.kind as never, String(body.id ?? ''), {
+        actor: 'human',
+        channel: 'http',
+      });
+      return json(200, { removed });
+    }
+
+    case '/api/annotations/doc': {
+      if (req.method !== 'POST') return json(405, { error: 'method not allowed' });
+      const body = await readBody(req);
+      return json(200, await codial.createAnnotationDoc(body as never, { actor: 'human', channel: 'http' }));
+    }
+
+    case '/api/annotations/skill': {
+      if (req.method !== 'POST') return json(405, { error: 'method not allowed' });
+      const body = await readBody(req);
+      return json(200, await codial.createAnnotationSkill(body as never, { actor: 'human', channel: 'http' }));
+    }
+
+    case '/api/target-context': {
+      const kind = (params.get('kind') ?? 'unit') as 'method' | 'unit' | 'chain' | 'module';
+      const id = params.get('id') ?? '';
+      if (!id) return json(400, { error: '缺少 id' });
+      return json(200, await codial.targetContext({ kind, id }));
+    }
+
+    case '/api/activity': {
+      const limitRaw = params.get('limit');
+      const limit = limitRaw ? Number(limitRaw) : undefined;
+      const actor = params.get('actor') as 'agent' | 'human' | 'system' | null;
+      const action = params.get('action') ?? undefined;
+      const target = params.get('target') ?? undefined;
+      const list = await codial.listActivity({
+        limit: limit && Number.isFinite(limit) ? limit : undefined,
+        actor: actor ?? undefined,
+        action: action as never,
+        target,
+      });
+      return json(200, list);
+    }
+
+    case '/api/activity/revert': {
+      if (req.method !== 'POST') return json(405, { error: 'method not allowed' });
+      const body = await readBody(req);
+      const entryId = typeof body.entryId === 'string' ? body.entryId.trim() : '';
+      if (!entryId) return json(400, { error: '缺少 entryId' });
+      const result = await codial.revertActivity(entryId, { actor: 'human', channel: 'http' });
+      return json(200, result);
+    }
+
     case '/api/classify/units': {
       if (req.method !== 'POST') return json(405, { error: 'method not allowed' });
       const body = await readBody(req);
@@ -1011,6 +1086,17 @@ async function dispatchApi(
         const domainId = decodeURIComponent(pathname.slice('/api/domain-view/'.length));
         const view = await codial.domainView(domainId);
         if (!view) return json(404, { error: `找不到领域 ${domainId}` });
+        return json(200, view);
+      }
+      if (pathname === '/api/functional-chains') {
+        const projectId = params.get('project') || undefined;
+        const list = await codial.functionalChains(projectId);
+        return json(200, list);
+      }
+      if (pathname.startsWith('/api/module-overview/')) {
+        const moduleId = decodeURIComponent(pathname.slice('/api/module-overview/'.length));
+        const view = await codial.moduleOverview(moduleId);
+        if (!view) return json(404, { error: `找不到业务模块 ${moduleId}` });
         return json(200, view);
       }
       return json(404, { error: `未知 API：${pathname}` });

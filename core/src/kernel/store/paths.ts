@@ -45,6 +45,16 @@ export interface WorkspacePaths {
   chainOverridesFile: string;
   /** plan.json（L4 统一模块规划真相源） */
   planFile: string;
+  /** activity.jsonl（工作区操作审计日志） */
+  activityFile: string;
+  /** intent.md（开发者模块规划意图契约） */
+  intentFile: string;
+  /** annotations.json（四级单元知识绑定档案） */
+  annotationsFile: string;
+  /** 工作区级绑定文档目录 */
+  docsDir: string;
+  /** 工作区级绑定 Skill 目录 */
+  skillsDir: string;
   /** 需求目录 */
   requirementsDir: string;
   /** 需求索引 */
@@ -80,6 +90,11 @@ export function resolvePaths(root: string): WorkspacePaths {
     overridesFile: path.join(codialDir, 'overrides.json'),
     chainOverridesFile: path.join(codialDir, 'chainOverrides.json'),
     planFile: path.join(codialDir, 'plan.json'),
+    activityFile: path.join(codialDir, 'activity.jsonl'),
+    intentFile: path.join(codialDir, 'intent.md'),
+    annotationsFile: path.join(codialDir, 'annotations.json'),
+    docsDir: path.join(codialDir, 'docs'),
+    skillsDir: path.join(codialDir, 'skills'),
     requirementsDir: path.join(codialDir, 'requirements'),
     requirementsIndex: path.join(codialDir, 'requirements', 'index.json'),
     standardsDir: path.join(codialDir, 'standards'),

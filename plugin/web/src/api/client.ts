@@ -196,6 +196,8 @@ export const api = {
   proposeDomains: (domains: Domain[]) => client.proposeDomains(domains),
   applyDomains: (confirmedBy: 'human' | 'agent' = 'human') => client.applyDomains(confirmedBy),
   domainView: (id: string) => client.domainView(id),
+  functionalChains: (projectId?: string) => client.functionalChains(projectId),
+  moduleOverview: (moduleId: string) => client.moduleOverview(moduleId),
 
   // ── 目录浏览 ──
   listDirectories: (cwd?: string) => client.directories(cwd),
@@ -209,6 +211,30 @@ export const api = {
     filter?: string,
     anchor?: { x: number; y: number },
   ) => client.pickFile(title, undefined, filter, anchor),
+
+  // ── 操作审计与批次回撤 ──
+  activity: (options?: Parameters<typeof client.activity>[0]) => client.activity(options ?? {}),
+  revertActivity: (entryId: string) => client.revertActivity(entryId),
+
+  // ── 意图契约与四级单元知识绑定 ──
+  intent: () => client.intent(),
+  saveIntent: (content: string) => client.saveIntent(content),
+  annotations: (filter?: Parameters<typeof client.annotations>[0]) =>
+    client.annotations(filter ?? {}),
+  upsertAnnotation: (input: Parameters<typeof client.upsertAnnotation>[0]) =>
+    client.upsertAnnotation(input),
+  removeAnnotation: (
+    kind: Parameters<typeof client.removeAnnotation>[0],
+    id: string,
+  ) => client.removeAnnotation(kind, id),
+  createAnnotationDoc: (input: Parameters<typeof client.createAnnotationDoc>[0]) =>
+    client.createAnnotationDoc(input),
+  createAnnotationSkill: (input: Parameters<typeof client.createAnnotationSkill>[0]) =>
+    client.createAnnotationSkill(input),
+  targetContext: (
+    kind: Parameters<typeof client.targetContext>[0],
+    id: string,
+  ) => client.targetContext(kind, id),
 };
 
 /** 供组件按需引用的类型（避免组件各处重复 import 路径）。 */

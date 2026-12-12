@@ -3,6 +3,7 @@ import type React from 'react';
 import { api } from '../api/client';
 import type { FieldRow, UnitDetail } from '../api/types';
 import { roleClass, roleLabel } from './chainModel';
+import { KnowledgeBindingSection } from './KnowledgeBindingSection';
 
 /**
  * ★★★ 单元详情面板 —— 「点开一个类，看清它到底是什么」。
@@ -233,6 +234,9 @@ export function UnitDetailPanel({
           ))}
         </section>
       )}
+
+      {/* ── 四级知识绑定（目标 / 文档 / Skill）── */}
+      <KnowledgeBindingSection unitId={unit.id} />
 
       {/* ── 上下游引用 ── */}
       {(upstream.length > 0 || downstream.length > 0 || refs.length > 0) && (

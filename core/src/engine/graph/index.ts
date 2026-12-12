@@ -8,3 +8,4 @@ export * from '../../kernel/taxonomy/chains.js';
 export * from '../../kernel/taxonomy/implMerge.js';
 export * from '../../kernel/taxonomy/implFold.js';
 export * from '../../kernel/taxonomy/providers.js';
+export * from './functionalChains.js';

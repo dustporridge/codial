@@ -5,6 +5,8 @@ import type { DomainStore } from '../kernel/store/domainStore.js';
 import type { OverrideStore } from '../kernel/store/overrideStore.js';
 import type { ChainOverrideStore } from '../kernel/store/chainOverrideStore.js';
 import type { PlanStore } from '../kernel/store/planStore.js';
+import type { ActivityStore } from '../kernel/store/activityStore.js';
+import type { AnnotationStore } from '../kernel/store/annotationStore.js';
 import type { RequirementStore } from '../kernel/store/requirementStore.js';
 import type { ConnectionStore } from '../kernel/connection/store.js';
 import type { WorkspacePaths } from '../kernel/store/paths.js';
@@ -87,6 +89,8 @@ export interface ServiceContext {
   readonly overrideStore: OverrideStore;
   readonly chainOverrideStore: ChainOverrideStore;
   readonly planStore: PlanStore;
+  readonly activityStore: ActivityStore;
+  readonly annotationStore: AnnotationStore;
   readonly requirementStore: RequirementStore;
   readonly connectionStore: ConnectionStore;
   readonly host: HostCapabilities;

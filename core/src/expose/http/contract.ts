@@ -1456,6 +1456,80 @@ export interface DomainView {
 }
 
 // ══════════════════════════════════════════════════════════
+// 功能链路 & 业务模块聚合概览
+// ══════════════════════════════════════════════════════════
+
+export interface FunctionalChainEntry {
+  id: string;
+  label: string;
+  path?: string;
+  method?: HttpMethod;
+  ownerUnitId?: string;
+}
+
+export interface FunctionalChainUnit {
+  unitId: string;
+  label: string;
+  file: string;
+  kind?: string;
+  foundationKind?: FoundationKind;
+}
+
+export interface FunctionalChain {
+  id: string;
+  label: string;
+  projectId: string;
+  stack: Stack;
+  anchorKind: 'function' | 'entry';
+  anchorUnitId: string;
+  anchorMethod?: string;
+  anchorFile: string;
+  entries: FunctionalChainEntry[];
+  foundations: FunctionalChainUnit[];
+  tables: string[];
+  dataUnits: FunctionalChainUnit[];
+  supportUnits: FunctionalChainUnit[];
+  sourceChainIds: string[];
+}
+
+export interface ModuleOverviewLane {
+  projectId: string;
+  stack: Stack;
+  functionalChains: FunctionalChain[];
+  roles: {
+    entry: FunctionalChainUnit[];
+    function: FunctionalChainUnit[];
+    foundation: FunctionalChainUnit[];
+    data: FunctionalChainUnit[];
+    support: FunctionalChainUnit[];
+  };
+}
+
+export interface ModuleOverviewCrossLink {
+  fromProject: string;
+  toProject: string;
+  fromUnitId: string;
+  toUnitId: string;
+  fromLabel: string;
+  toLabel: string;
+  kind: string;
+  via?: string;
+}
+
+export interface ModuleOverview {
+  id: string;
+  name?: string;
+  summary?: string;
+  purpose?: string;
+  status?: string;
+  dependsOn?: string[];
+  functionalChains: FunctionalChain[];
+  lanes: ModuleOverviewLane[];
+  tables: string[];
+  crossProjectLinks: ModuleOverviewCrossLink[];
+}
+
+// ══════════════════════════════════════════════════════════
 // 数据库连接
 // ══════════════════════════════════════════════════════════
 
@@ -1601,6 +1675,114 @@ export {
   type ProjectTree,
   type BuildTreeOptions,
 } from '../../engine/views/projectTree.js';
+
+/** 工程 Git 状态坐标（零 Node 依赖纯类型）。 */
+export interface GitAnchor {
+  projectId: string;
+  remoteUrl?: string;
+  branch?: string;
+  commit?: string;
+  dirty?: boolean;
+  capturedAt: string;
+}
+
+export type ActivityActor = 'agent' | 'human' | 'system';
+export type ActivityChannel = 'mcp' | 'http' | 'cli';
+export type ActivityAction =
+  | 'classify.apply'
+  | 'classify.revert'
+  | 'chain.propose'
+  | 'chain.apply'
+  | 'chain.revert'
+  | 'plan.propose'
+  | 'plan.apply'
+  | 'activity.revert'
+  | 'scan';
+
+export interface ActivityItem {
+  target: string;
+  before?: unknown;
+  after?: unknown;
+  reason?: string;
+  confidence?: number;
+}
+
+export interface ActivityEntry {
+  id: string;
+  at: string;
+  actor: ActivityActor;
+  channel: ActivityChannel;
+  action: ActivityAction;
+  summary: string;
+  revertedEntryId?: string;
+  gitAnchors?: GitAnchor[];
+  items?: ActivityItem[];
+}
+
+export interface ActivityListResult {
+  items: ActivityEntry[];
+  total: number;
+}
+
+export interface ActivityRevertResult {
+  revertedEntry: ActivityEntry;
+  auditEntry: ActivityEntry;
+  restoredCount: number;
+  rescanned?: boolean;
+}
+
+export interface IntentResult {
+  content: string;
+  exists: boolean;
+}
+
+export type TargetKind = 'method' | 'unit' | 'chain' | 'module';
+
+export interface TargetRef {
+  kind: TargetKind;
+  id: string;
+}
+
+export type AnnotationStatus = 'todo' | 'analyzing' | 'developing' | 'verifying' | 'done';
+
+export interface AnnotationDoc {
+  title: string;
+  pathOrUrl: string;
+  kind?: 'req' | 'design' | 'api' | 'note';
+}
+
+export interface AnnotationSkill {
+  id: string;
+  path: string;
+  trigger?: string;
+}
+
+export interface AnnotationChecklistItem {
+  item: string;
+  done: boolean;
+}
+
+export interface UnitAnnotation {
+  target: TargetRef;
+  goal?: string;
+  status?: AnnotationStatus;
+  progress?: number;
+  checklist?: AnnotationChecklistItem[];
+  summary?: string;
+  docs?: AnnotationDoc[];
+  skills?: AnnotationSkill[];
+  owner?: string;
+  signatureHint?: string;
+  updatedAt: string;
+}
+
+export interface TargetContextResult {
+  target: TargetRef;
+  chainOfScope: { kind: string; id: string }[];
+  annotations: UnitAnnotation[];
+  docs: AnnotationDoc[];
+  skills: AnnotationSkill[];
+}
 
 /** 内核统一错误响应 —— 客户端据此抛错。 */
 export interface ErrorResponse {

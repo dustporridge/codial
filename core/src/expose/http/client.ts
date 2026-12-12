@@ -12,6 +12,8 @@ import type {
   Domain,
   DomainIndex,
   DomainView,
+  FunctionalChain,
+  ModuleOverview,
   Drift,
   DriverInfo,
   DsnExample,
@@ -482,6 +484,15 @@ export class CodialClient {
     return this.get(`/api/domain-view/${encodeURIComponent(domainId)}`);
   }
 
+  async functionalChains(projectId?: string): Promise<FunctionalChain[]> {
+    const q = projectId ? `?project=${encodeURIComponent(projectId)}` : '';
+    return this.get(`/api/functional-chains${q}`);
+  }
+
+  async moduleOverview(moduleId: string): Promise<ModuleOverview> {
+    return this.get(`/api/module-overview/${encodeURIComponent(moduleId)}`);
+  }
+
   async proposeDomains(domains: Domain[]): Promise<{ applied: boolean }> {
     return this.post('/api/domains', { domains });
   }
@@ -690,6 +701,85 @@ export class CodialClient {
       throw new Error(message);
     }
     return data as T;
+  }
+
+  // ── 操作审计与批次回撤 ──
+  async activity(
+    options: { limit?: number; actor?: string; action?: string; target?: string } = {},
+  ): Promise<{
+    items: import('./contract.js').ActivityEntry[];
+    total: number;
+  }> {
+    return this.get(
+      `/api/activity${qs({
+        limit: options.limit ? String(options.limit) : undefined,
+        actor: options.actor,
+        action: options.action,
+        target: options.target,
+      })}`,
+    );
+  }
+
+  async revertActivity(entryId: string): Promise<import('./contract.js').ActivityRevertResult> {
+    return this.post('/api/activity/revert', { entryId });
+  }
+
+  // ── 意图契约与四级单元知识绑定 ──
+  async intent(): Promise<import('./contract.js').IntentResult> {
+    return this.get('/api/intent');
+  }
+
+  async saveIntent(content: string): Promise<import('./contract.js').IntentResult> {
+    return this.post('/api/intent', { content });
+  }
+
+  async annotations(
+    filter: { kind?: import('./contract.js').TargetKind; id?: string } = {},
+  ): Promise<import('./contract.js').UnitAnnotation[]> {
+    return this.get(`/api/annotations${qs({ kind: filter.kind, id: filter.id })}`);
+  }
+
+  async upsertAnnotation(
+    input: Omit<import('./contract.js').UnitAnnotation, 'updatedAt'> & { updatedAt?: string },
+  ): Promise<import('./contract.js').UnitAnnotation> {
+    return this.post('/api/annotations', input);
+  }
+
+  async removeAnnotation(kind: import('./contract.js').TargetKind, id: string): Promise<{ removed: boolean }> {
+    return this.post('/api/annotations/remove', { kind, id });
+  }
+
+  async createAnnotationDoc(input: {
+    target: import('./contract.js').TargetRef;
+    title: string;
+    kind?: 'req' | 'design' | 'api' | 'note';
+    content?: string;
+  }): Promise<{
+    annotation: import('./contract.js').UnitAnnotation;
+    doc: import('./contract.js').AnnotationDoc;
+    filePath: string;
+  }> {
+    return this.post('/api/annotations/doc', input);
+  }
+
+  async createAnnotationSkill(input: {
+    target: import('./contract.js').TargetRef;
+    id: string;
+    description?: string;
+    content?: string;
+  }): Promise<{
+    annotation: import('./contract.js').UnitAnnotation;
+    skill: import('./contract.js').AnnotationSkill;
+    filePath: string;
+  }> {
+    return this.post('/api/annotations/skill', input);
+  }
+
+  async targetContext(
+    kind: import('./contract.js').TargetKind,
+    id: string,
+  ): Promise<import('./contract.js').TargetContextResult> {
+    return this.get(`/api/target-context${qs({ kind, id })}`);
   }
 }
 
