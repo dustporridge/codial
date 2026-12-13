@@ -273,6 +273,9 @@ export class CodialDatabase {
       const insFCT = this.db.prepare(
         'INSERT OR IGNORE INTO fchain_tables(fchain_id, table_key) VALUES(?, ?)',
       );
+      const insCall = this.db.prepare(
+        "INSERT OR IGNORE INTO fchain_links(from_fchain, to_fchain, kind, label) VALUES(?, ?, 'call', '调用')",
+      );
 
       for (const fc of fcs) {
         insFC.run(
@@ -308,11 +311,13 @@ export class CodialDatabase {
         for (const d of fc.dataUnits) insFCU.run(fc.id, d.unitId, 'data', d.label, d.file);
         for (const s of fc.supportUnits) insFCU.run(fc.id, s.unitId, 'support', s.label, s.file);
         for (const t of fc.tables) insFCT.run(fc.id, t);
+        // L2 调用关系独立于模块规划，跨模块调用也要保留。
+        for (const to of fc.calledChainIds ?? []) insCall.run(fc.id, to);
       }
 
       // L3: 物化业务模块与功能链路关联
       if (plan) {
-        this.materializeModules(plan, facts, links);
+        this.materializeModules(plan, facts, links, fcs);
       }
 
       this.setMeta('facts_version', String(facts.version ?? 4));
@@ -320,7 +325,7 @@ export class CodialDatabase {
     });
   }
 
-  materializeModules(plan: PlanFile, facts: Facts, links: Link[]): void {
+  materializeModules(plan: PlanFile, facts: Facts, links: Link[], fcs?: FunctionalChain[]): void {
     this.db.prepare('DELETE FROM modules').run();
     this.db.prepare('DELETE FROM module_fchains').run();
     this.db.prepare('DELETE FROM module_links').run();
@@ -344,14 +349,13 @@ export class CodialDatabase {
     );
 
     const allMods: PlanModule[] = [...(plan.modules ?? []), ...(plan.proposals ?? [])];
+    const input = {
+      units: facts.units ?? [], entries: facts.entries ?? [], chains: facts.chains ?? [],
+      methodEdges: facts.methodEdges, links,
+    };
+    const allChains = fcs ?? buildFunctionalChains(input);
     for (const mod of allMods) {
-      const ov = buildModuleOverview(mod, {
-        units: facts.units ?? [],
-        entries: facts.entries ?? [],
-        chains: facts.chains ?? [],
-        methodEdges: facts.methodEdges ?? [],
-        links,
-      });
+      const ov = buildModuleOverview(mod, input, allChains);
       insMod.run(
         mod.id,
         mod.name ?? null,
@@ -364,7 +368,8 @@ export class CodialDatabase {
         JSON.stringify(mod),
       );
       for (const fc of ov.functionalChains) {
-        insMF.run(mod.id, fc.id, 'primary');
+        const ref = mod.chainIds?.find(r => r.chainId === fc.id || fc.sourceChainIds.includes(r.chainId));
+        insMF.run(mod.id, fc.id, ref?.belong ?? 'primary');
       }
       for (const lk of ov.chainLinks) {
         insFCL.run(lk.fromChainId, lk.toChainId, lk.kind, lk.label ?? null);

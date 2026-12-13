@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import { api } from '../api/client';
 import type { FunctionalChain } from '../api/types';
+import { projectModules, type ProjectModule } from './projectModules';
 import { useAppActions, useAppState } from '../state/context';
 import { ModuleOverviewPanel } from './ModuleOverviewPanel';
 import { RelationPanel } from './RelationPanel';
@@ -49,11 +50,11 @@ export function CombinedView(): React.ReactElement {
   const actions = useAppActions();
 
   /** 展开的节点 id 集合（折叠状态）。 */
-  const [open, setOpen] = useState<Set<string>>(() => new Set(['domains:root']));
+  const [open, setOpen] = useState<Set<string>>(() => new Set());
   /** ★ 选中的节点 id —— 右侧显示它的关联（支持 module:<id> / entry:<id> / unitId / table:<key>） */
   const [selected, setSelected] = useState<string | null>(null);
   /** ★ 当前激活的业务模块 id（主画板展示该模块的三层类图） */
-  const [activeModuleId, setActiveModuleId] = useState<string | null>(null);
+  const [activeModuleKey, setActiveModuleKey] = useState<string | null>(null);
   /** ★ 在业务模块视图中当前高亮的功能链路 id（左侧目录与主画板双向同步） */
   const [highlightedChainId, setHighlightedChainId] = useState<string | null>(null);
   /** ★ 左侧目录是否收起（类 VS Code 折叠侧边栏） */
@@ -90,7 +91,7 @@ export function CombinedView(): React.ReactElement {
   /** ★ 选中一个树节点 —— 右侧显示它的关联。 */
   const selectNode = (item: TreeItem) => {
     const picked = pickTreeTarget(item);
-    setActiveModuleId(null);
+    setActiveModuleKey(null);
     setHighlightedChainId(null);
     setSubCenterId(null);
     setSubCenterLabel(undefined);
@@ -121,34 +122,14 @@ export function CombinedView(): React.ReactElement {
     [state.domains],
   );
 
-  const functionalChainsByModule = useMemo(() => {
-    const map = new Map<string, FunctionalChain[]>();
-    for (const mod of allModules) {
-      const memberIds = new Set((mod.members ?? []).map((m) => m.unitId));
-      const matched = functionalChains.filter((fc) => {
-        if (memberIds.has(fc.anchorUnitId)) return true;
-        if (fc.entries.some((e) => e.ownerUnitId && memberIds.has(e.ownerUnitId))) return true;
-        return false;
-      });
-      map.set(mod.id, matched);
-    }
-    return map;
-  }, [allModules, functionalChains]);
-
-  const functionalChainsByProject = useMemo(() => {
-    const map = new Map<string, FunctionalChain[]>();
-    for (const fc of functionalChains) {
-      const arr = map.get(fc.projectId) ?? [];
-      arr.push(fc);
-      map.set(fc.projectId, arr);
-    }
-    return map;
-  }, [functionalChains]);
-
-  const activeModule = useMemo(() => {
-    if (!activeModuleId) return null;
-    return allModules.find((m) => m.id === activeModuleId) ?? null;
-  }, [activeModuleId, allModules]);
+  const projects = useMemo(() => buildProjectTrees(state), [state]);
+  const modules = useMemo(() => projectModules(
+    projects.map(p => p.id), allModules, functionalChains, state.units ?? [],
+  ), [projects, allModules, functionalChains, state.units]);
+  const current = activeModuleKey
+    ? [...modules.values()].flat().find(m => m.key === activeModuleKey)
+    : undefined;
+  const activeModule = current?.domain;
 
   const activeDocTarget = useMemo((): {
     kind: BindingTargetKind;
@@ -205,8 +186,6 @@ export function CombinedView(): React.ReactElement {
     return () => window.removeEventListener('keydown', onKey);
   }, [subCenterId]);
 
-  // ── 每个工程的树 ──
-  const projects = useMemo(() => buildProjectTrees(state), [state]);
 
   /**
    * ★★★ 双击画布节点 / 方法 —— **在左边的树里展开并定位**。
@@ -329,7 +308,7 @@ function stripArity(name: string): string {
       }`}
     >
       {/* ══════════════════════════════════════════════════════════
-          左：两层结构树（上方：跨工程业务模块 / 下方：工程分类，可折叠）
+          左：工程 → 业务模块 → 功能链路，以及工程基础分类
           ══════════════════════════════════════════════════════════ */}
       {treeCollapsed ? (
         <div className="combined-tree-rail">
@@ -355,111 +334,30 @@ function stripArity(name: string): string {
             «
           </button>
         </div>
-        <section className="cb-project">
-          <button
-            type="button"
-            className="cb-root"
-            aria-expanded={open.has('domains:root')}
-            onClick={() => toggle('domains:root')}
-          >
-            <span className="cb-caret">{open.has('domains:root') ? '▾' : '▸'}</span>
-            <span className="cb-root-name">业务模块</span>
-            <span className="cb-root-stack">跨工程</span>
-            <span className="cb-root-stats">{allModules.length} 模块</span>
-          </button>
-
-          {open.has('domains:root') && (
-            <div className="cb-children">
-              {!allModules.length ? (
-                <div className="ov-none">暂无业务模块，可让 Agent 基于链路聚合规划</div>
-              ) : (
-                allModules.map((mod) => {
-                  const modKey = `mod:${mod.id}`;
-                  const modCenterId = `module:${mod.id}`;
-                  const isModOpen = open.has(modKey);
-                  const isProposal = mod.status === 'proposed';
-                  const modFCs = functionalChainsByModule.get(mod.id) ?? [];
-                  return (
-                    <div key={`${mod.id}-${mod.status}`} className="cb-branch">
-                      <button
-                        type="button"
-                        className={`cb-branch-head ${activeModuleId === mod.id && !highlightedChainId ? 'selected' : ''}`}
-                        aria-expanded={isModOpen}
-                        title={mod.summary ?? mod.name ?? mod.id}
-                        onClick={() => {
-                          setActiveModuleId(mod.id);
-                          setHighlightedChainId(null);
-                          setSubCenterId(null);
-                          setSubCenterLabel(undefined);
-                          setSelected(modCenterId);
-                          setSelectedLabel(mod.name ?? mod.id);
-                          actions.selectDomain(mod.id);
-                          toggle(modKey);
-                        }}
-                      >
-                        <span className="cb-caret">{isModOpen ? '▾' : '▸'}</span>
-                        <span className="cb-branch-label">{mod.name ?? mod.id}</span>
-                        <span className="cb-branch-count">
-                          {isProposal ? '提案' : modFCs.length}
-                        </span>
-                      </button>
-
-                      {isModOpen && (
-                        <div className="cb-branch-body">
-                          {modFCs.length === 0 && (
-                            <div className="ov-none">暂无归属功能链路</div>
-                          )}
-                          {modFCs.map((fc) => {
-                            const isChainSelected =
-                              activeModuleId === mod.id && highlightedChainId === fc.id;
-                            return (
-                              <button
-                                key={`modfc:${mod.id}:${fc.id}`}
-                                type="button"
-                                className={`cb-item ${isChainSelected ? 'selected' : ''}`}
-                                title={`${fc.label}（${fc.entries.length} 个入口）· 点击在画布高亮`}
-                                onClick={() => {
-                                  const same =
-                                    activeModuleId === mod.id && highlightedChainId === fc.id;
-                                  setActiveModuleId(mod.id);
-                                  setSelected(modCenterId);
-                                  setSelectedLabel(mod.name ?? mod.id);
-                                  setHighlightedChainId(same ? null : fc.id);
-                                }}
-                              >
-                                <span className="cb-item-name">{fc.label}</span>
-                                <span className="cb-group-count">{fc.entries.length} 入口</span>
-                              </button>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          )}
-        </section>
-
         {projects.map((p) => (
           <ProjectBranch
             key={p.tree.projectId}
             project={p}
-            functionalChains={functionalChainsByProject.get(p.id) ?? []}
+            modules={modules.get(p.id) ?? []}
+            activeModuleKey={activeModuleKey}
+            highlightedChainId={highlightedChainId}
+            onModule={(item, fc) => {
+              const mod = item.domain;
+              const same = item.key === activeModuleKey && fc?.id === highlightedChainId;
+              setDetailUnitId(null);
+              setSubCenterId(!same && mod && fc ? fc.id : null);
+              setSubCenterLabel(!same && mod ? fc?.label : undefined);
+              setActiveModuleKey(mod ? item.key : null);
+              setHighlightedChainId(!same && mod && fc ? fc.id : null);
+              setSelected(mod ? 'module:' + mod.id : fc?.id ?? null);
+              setSelectedLabel(mod?.name ?? mod?.id ?? fc?.label);
+              if (mod) actions.selectDomain(mod.id);
+            }}
             open={open}
             toggle={toggle}
             selected={selected}
             revealed={revealed}
             onSelect={selectNode}
-            onSelectFunctionalChain={(fc) => {
-              setActiveModuleId(null);
-              setHighlightedChainId(null);
-              setSubCenterId(null);
-              setSubCenterLabel(undefined);
-              setSelected(fc.id);
-              setSelectedLabel(fc.label);
-            }}
           />
         ))}
       </div>
@@ -470,9 +368,11 @@ function stripArity(name: string): string {
           ══════════════════════════════════════════════════════════ */}
       <div className="combined-board">
         <div className="cb-main-canvas">
-          {activeModule ? (
+          {activeModule && current ? (
             <ModuleOverviewPanel
+              key={current.key}
               moduleId={activeModule.id}
+              chains={current.chains}
               highlightedChainId={highlightedChainId}
               onHighlightChain={(chainId, fc) => {
                 setHighlightedChainId(chainId);
@@ -483,8 +383,9 @@ function stripArity(name: string): string {
                 }
                 setOpen((prev) => {
                   const next = new Set(prev);
-                  next.add('domains:root');
-                  next.add(`mod:${activeModule.id}`);
+                  next.add(current.projectId);
+                  next.add(current.projectId + ':modules');
+                  next.add(current.key);
                   return next;
                 });
                 if (fc) {
@@ -714,34 +615,70 @@ function buildProjectTrees(state: ReturnType<typeof useAppState>): ProjectNode[]
 // 左：工程树
 // ══════════════════════════════════════════════════════════
 
+function ModuleChainRows({ chains, selectedId, groupByAnchor, onSelect }: {
+  chains: FunctionalChain[];
+  selectedId: string | null;
+  groupByAnchor: boolean;
+  onSelect: (fc: FunctionalChain) => void;
+}): React.ReactElement {
+  const row = (fc: FunctionalChain) => (
+    <button key={fc.id} type="button" className={'cb-item' + (selectedId === fc.id ? ' selected' : '')}
+      title={fc.label + ' · ' + fc.anchorFile} onClick={() => onSelect(fc)}>
+      <span className="cb-item-name">{fc.label}</span>
+      <span className="cb-group-count">{fc.entries.length} 入口</span>
+    </button>
+  );
+  if (!groupByAnchor) return <>{chains.map(row)}</>;
+  const groups = new Map<string, FunctionalChain[]>();
+  for (const fc of chains) {
+    const list = groups.get(fc.anchorUnitId) ?? [];
+    list.push(fc);
+    groups.set(fc.anchorUnitId, list);
+  }
+  return <>{[...groups].map(([id, list]) => (
+    <details key={id}>
+      <summary className="cb-group-head" title={list[0].anchorFile}>
+        <span className="cb-group-name">{list[0].anchorFile.split('/').pop() || id}</span>
+        <span className="cb-group-count">{list.length}</span>
+      </summary>
+      {list.map(row)}
+    </details>
+  ))}</>;
+}
+
 interface ProjectBranchProps {
   project: ProjectNode;
-  functionalChains: FunctionalChain[];
+  modules: ProjectModule[];
+  activeModuleKey: string | null;
+  highlightedChainId: string | null;
+  onModule: (item: ProjectModule, chain?: FunctionalChain) => void;
   open: Set<string>;
   toggle: (id: string) => void;
   selected: string | null;
   /** ★ 被双击定位到的节点 —— 临时高亮 */
   revealed: string | null;
   onSelect: (item: TreeItem) => void;
-  onSelectFunctionalChain: (fc: FunctionalChain) => void;
+
 }
 
 function ProjectBranch({
   project,
-  functionalChains,
+  modules, activeModuleKey, highlightedChainId, onModule,
   open,
   toggle,
   selected,
   revealed,
   onSelect,
-  onSelectFunctionalChain,
+
 }: ProjectBranchProps): React.ReactElement {
   const p = project;
+  const [filter, setFilter] = useState('');
+  const query = filter.trim().toLowerCase();
   const isOpen = open.has(p.id);
   const baseKey = `${p.id}:base`;
-  const fcKey = `${p.id}:fchains`;
+  const moduleKey = p.id + ":modules";
   const isBaseOpen = open.has(baseKey);
-  const isFcOpen = open.has(fcKey);
+
   const stackLabel = p.stacks.map(stackName).join(' / ') || '未知技术栈';
 
   return (
@@ -763,6 +700,45 @@ function ProjectBranch({
 
       {isOpen && (
         <div className="cb-children">
+          <Group id={moduleKey} label="业务模块" count={modules.filter(m => m.domain).length}
+            open={open} toggle={toggle}>
+            {!modules.length && <div className="ov-none">暂无业务模块或功能链路</div>}
+            {modules.length > 0 && (
+              <input type="search" aria-label={p.name + ' 搜索模块或链路'} placeholder="搜索模块、链路或接口"
+                className="cb-module-filter" value={filter} onChange={e => setFilter(e.target.value)} />
+            )}
+            {modules.map(item => {
+              const mod = item.domain;
+              const showAll = !query || (mod?.name ?? mod?.id ?? '未归类').toLowerCase().includes(query);
+              const visible = showAll ? item.chains : item.chains.filter(fc =>
+                [fc.label, fc.anchorMethod, fc.anchorFile, ...fc.entries.map(e => e.path)]
+                  .some(value => value?.toLowerCase().includes(query)));
+              if (!showAll && !visible.length) return null;
+              const expanded = Boolean(query) || open.has(item.key);
+              const active = activeModuleKey === item.key;
+              return (
+                <div className="cb-group" key={item.key}>
+                  <button type="button" className={'cb-group-head' + (active ? ' selected' : '')}
+                    aria-expanded={expanded} title={mod?.summary ?? mod?.name ?? mod?.id ?? '未归类功能链路'}
+                    onClick={() => {
+                      toggle(item.key);
+                      if (mod) onModule(item);
+                    }}>
+                    <span className="cb-caret">{expanded ? '▾' : '▸'}</span>
+                    <span className="cb-group-name">{mod?.name ?? mod?.id ?? '未归类'}</span>
+                    {mod?.status === 'proposed' && <span className="cb-group-sub">提案</span>}
+                    <span className="cb-group-count">{visible.length}</span>
+                  </button>
+                  {expanded && <div className="cb-group-body">
+                    {!item.chains.length && <div className="ov-none">暂无归属功能链路</div>}
+                    <ModuleChainRows chains={visible} groupByAnchor={!mod && !query && visible.length > 20}
+                      selectedId={mod ? (active ? highlightedChainId : null) : selected}
+                      onSelect={fc => onModule(item, fc)} />
+                  </div>}
+                </div>
+              );
+            })}
+          </Group>
           {/* ── 目录 1：基础分类（静态分类 + Agent 强化）── */}
           <div className="cb-branch">
             <button
@@ -812,39 +788,7 @@ function ProjectBranch({
             )}
           </div>
 
-          {/* ── 目录 2：功能链路（基于功能层抽象出的工程内原子能力）── */}
-          <div className="cb-branch">
-            <button
-              type="button"
-              className="cb-branch-head"
-              aria-expanded={isFcOpen}
-              onClick={() => toggle(fcKey)}
-            >
-              <span className="cb-caret">{isFcOpen ? '▾' : '▸'}</span>
-              <span className="cb-branch-label">功能链路</span>
-              <span className="cb-branch-count">{functionalChains.length}</span>
-            </button>
-            {isFcOpen && (
-              <div className="cb-branch-body">
-                {!functionalChains.length ? (
-                  <div className="ov-none">暂无功能链路</div>
-                ) : (
-                  functionalChains.map((fc) => (
-                    <button
-                      key={fc.id}
-                      type="button"
-                      className={`cb-item ${selected === fc.id ? 'selected' : ''}`}
-                      title={`${fc.label}（${fc.entries.length} 个入口 · ${fc.foundations.length} 基础）`}
-                      onClick={() => onSelectFunctionalChain(fc)}
-                    >
-                      <span className="cb-item-name">{fc.label}</span>
-                      <span className="cb-group-count">{fc.entries.length} 入口</span>
-                    </button>
-                  ))
-                )}
-              </div>
-            )}
-          </div>
+
         </div>
       )}
     </section>

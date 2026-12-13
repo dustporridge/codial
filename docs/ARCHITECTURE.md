@@ -1,6 +1,6 @@
 # Codial 当前工程实现总结与架构文档
 
-> **状态**：`权威实现文档（与代码同步）` | **最后核对**：2026-12-13
+> **最后核对** 2026-12-13。本文记录当前实现。标有“目标”或“待实现”的部分用于说明后续改动。
 > 本文档基于当前仓库源码（`core/`、`plugin/web/` 及根目录配置与脚本）整理，用于快速理解 **Codial** 的整体定位、模块职责、数据模型、扫描与分类流水线、协议暴露方式、Web 客户端实现及工程化现状。
 
 ---
@@ -8,6 +8,8 @@
 ## 1. 项目定位与整体架构
 
 **Codial** 是一个面向多语言/跨端大型代码库的**工程理解内核与可视化分析工具**。它通过对工程源码和数据库结构的静态/快照分析，生成结构化、可被程序和 AI Agent 消费的工程事实（统一持久化至 `codial/codial.db` SQLite 分层表），再通过统一的协议注册表暴露给不同客户端（Web 画布、CLI、MCP Agent、未来 IDE 插件等）。
+
+**首扫目标**是让用户在未接入 Agent 的情况下直接浏览工程业务模块。L0 提供源码与数据事实。L1 判定基础职责，L2 识别功能链路，L3 在工程内归纳模块。每层先静态计算，再选择是否单独调用 Agent 优化。当前 L3 尚缺少从自动归纳到工作台的完整流程，见 [功能链路与业务模块](./dev/功能链路与业务模块.md)。
 
 ### 1.1 核心架构原则：「一个内核七层边界，单一协议契约，共享插件 Kit」
 
@@ -66,18 +68,13 @@ codial/
 ├── package.json                  # npm workspaces 根配置（build / test / typecheck 脚本）
 ├── tsconfig.base.json            # 严格 TypeScript 基线配置（ES2022, strict: true）
 ├── README.md                     # 项目简介、CLI 用法与快速上手
-├── docs/                         # ★ 工程架构、设计与演进文档目录
-│   ├── ARCHITECTURE.md           # 当前工程实现总结与架构文档（本文档）
-│   ├── 01-静态分类体系与规则分层.md   # 第 1～2 层：基础通用规则与框架增强规则方案
-│   ├── 02-Agent二次强化分类方案.md    # 第 3 层：Agent 二次强化分类与覆盖持久化方案
-│   ├── 03-意图规划与链路聚合模块化.md # 第 4 层：开发者意图规划与链路聚合模块化方案
-│   ├── 04-四级单元知识绑定与研发追踪.md # 方法/类/链路/模块绑定文档、Skill 与进度方案
-│   ├── 设计思路.md               # 核心四层抽象、画布开发工作台设想与版本追踪总览
-│   ├── publishing.md             # @dustporridge/codial 发布指南
-│   ├── 画布与关联视图性能优化方案.md # 高扇入大图预算、熔断降级与主干锚定方案
-│   └── dev/                      # 内核各模块详细开发文档
-│       ├── 静态分类模块开发文档.md # 通用引擎 + 框架规则包架构与扩展示例（Spring/FastAPI/Go）
-│       └── 工作区开发记录与跨设备迁移设计.md # 独立操作日志、Git 锚点、批次回撤与跨设备导出/导入方案
+├── docs/
+│   ├── 设计思路.md               # 产品目标与专题索引
+│   ├── ARCHITECTURE.md           # 工程架构与实现
+│   ├── publishing.md             # 发布指南
+│   ├── backend/                  # 后端通用规则与框架增强
+│   ├── front/                    # 前端通用规则与框架增强
+│   └── dev/                      # 分类、链路、模块、工作台与工作区专题
 ├── uml.md                        # UML 类图六类关系建模设想
 ├── scripts/                      # 辅助验证脚本（check-relation-ui/pruning/tree-scroll 等）
 │
@@ -126,10 +123,10 @@ codial/
    - `component`：有行为的实现单元，占链路层位。
    - `data`：层间流动的数据载体（PO / DO / Entity / DTO / VO / BO / Request / Response），**不占层**。
    - `support`：横切支撑单元（工具类 / 配置 / AOP / 异常处理），**不占层**。
-   - `unclassified`：**未分类**（宁缺毋滥原则：扫描期、拓扑修正期、方法汇总期都无法给出结论的单元归入此类，交给 Agent 二次划分）。
+   - `unclassified` 表示证据不足或冲突。保留待复核原因，允许后续静态重算、人工或 Agent 修正。
 2. **`Layer`（在链路的哪一格）**——前后端共用三层：
    - `entry`：入口层（后端 Controller / Router / MQ Listener / Scheduled / 前端路由表）。
-   - `function`：功能层（后端 Service / UseCase / Handler / 前端页面、组件、Store）。
+   - `function` 表示功能层，包括后端业务服务与用例、前端页面及承担具体业务行为的方法。子组件、Hook 和 Store 依据实际职责分类。
    - `foundation`：基础层（访问外部资源的技术实现，细分 `foundationKind` 为 `storage` | `cache` | `mq` | `remote` | `sdk`；包含后端 Mapper / Repository / RedisClient / FeignClient 以及前端请求层 `api.ts`）。
 3. **判定来源 `RoleSource`（可纠正性分级与权威排序 `ROLE_SOURCE_PRIORITY`）**：
    - `human`（60）与 `agent`（50）：人工与 Agent 二次确认覆盖，**静态分类管道全步骤严格保护，绝不覆写**；
@@ -150,10 +147,11 @@ codial/
 | **`CodeUnit`** | 代码单元（类/接口/模块/Vue或React文件） | `id` (`<projectId>:<stack>:<fqn>`)、`role`、`kind`、`methods`（含 `calls`、`visibility`、`internal`）、`fields`（含 `modifiers`）、`deps`（含 `via` 与 `final`）、`refs`、`touches`、`resourceUse`、`methodRoles`、`roleSummary`、`implementation`、`providers`、`tables`、`extraFiles` |
 | **`Entry`** | 对外暴露的功能入口 | `id` (`<projectId>:<kind>:<key>`)、`kind` (`http` / `frontend-route` / `rpc` / `mq` / `schedule` / `cli` / `websocket` / `hook` / `other`)、`path`、`method`、`ownerUnitId`、`handler`、`counterparts` |
 | **`Chain`** | 纵向实现链路 | `entryId`、`layers: ChainNode[]`、`entryMethod`、`methodEdges`、`data`（层间数据体）、`satellites: Peripheral[]`、`mounts: CrossCutMount[]`（`data` 流向边与 `support` 宿主挂载）、`counterparts` |
+| **`FunctionalChain`** | 工程内的一项功能 | `projectId`、`anchorUnitId`、`anchorMethod`、`entries`、`foundations`、`tables`、`dataUnits`、`supportUnits`、`sourceChainIds`。多个入口可汇入同一功能 |
 | **`MethodEdge`** | 全局方法级调用边 | `from` / `to` (`<unitId>#<methodName>` / 带 `@arity`)、`via` (`resolved` / `inferred` / `fallback`)、`confidence` (0.9 / 0.6 / 0.3)、`evidence` |
 | **`Link`** | 单元级关系网 | `kind` (`http` / `table` / `code` / `project`)、`from`、`to`、`via`、`confidence`、`tableKey`、`note` |
 | **`TaxonomyIndex`** | 多维度确定性粗分类 | 6 个维度：`cluster`（主维度，工程内链路聚类候选域）、`stack`、`module`、`layer`、`package`、`unclassified` |
-| **`Domain` / `DomainView`** | Agent 与人确认的业务域 | 状态流转 `proposed` → `confirmed` / `rejected`；`DomainView` 聚合前端、后端、数据库表及跨链证据 |
+| **`PlanModule` / `Domain`** | 业务模块规划及其领域视图 | 新规划使用 `projectId`、`chainIds`（主次归属）与 `members`。规划记录与提案分别保存。旧数据允许缺少所属工程 |
 | **`TableSnapshot`** | 数据库物理表快照（来自 `tbls`） | `db`、`key`、`schema`、`columns`（类型/主键/非空/唯一/注释）、`relations`（外键） |
 | **`Facts`** | 事实层顶层快照结构（存 `codial.db`） | 当前 `FACTS_VERSION = 4`，包含 `projects`、`modules`（由统一规划投影的只读视图）、`bindings`、`units`、`implSources`、`entries`、`chains`、`methodEdges`、`tables` |
 
@@ -165,7 +163,7 @@ Codial 将**工作区目录**与**代码工程目录**分离（工作区只存�
   - `workspaces.json`：已注册工作区列表、活跃工作区 ID 与排序顺序（`workspaceRegistry.ts`）。
   - `daemon.json`：本机运行的 HTTP 内核实例注册表（`pid`、`port`、`host`、`root`、`daemon.ts`）。
 - **工作区目录**（`<workspace>/codial/`，见 `store/paths.ts`）：
-  - `codial.db`：唯一主存储（嵌入式单文件 SQLite，`better-sqlite3` WAL 模式，见 `core/src/kernel/db/`）。统一承载 **L0（`projects` / `scan_runs` / `db_tables`）→ L1（`units` / `unit_methods` / `unit_fields` / `method_edges` / `code_links` / `overrides` / `chain_overrides`）→ L2（`fchains` / `fchain_entries` / `fchain_units` / `fchain_tables` / `fchain_links`）→ L3（`modules` / `module_fchains` / `module_links` / `module_tables` / `annotations` / `activity_logs`）** 全部数据与元信息，不再写入历史 `facts.json` / `links.json` / `overrides.json` / `chainOverrides.json` / `plan.json` / `domains.json` / `annotations.json` / `activity.jsonl`。
+  - `codial.db` 是运行时主存储，使用 `better-sqlite3` 和 WAL。现有表包含工程与扫描元数据（`projects`、`scan_runs`、`db_tables`）、基础事实（`units`、`unit_methods`、`unit_fields`、`method_edges`、`code_links`）、功能链路（`fchains`、`fchain_entries`、`fchain_units`、`fchain_tables`、`fchain_links`）和业务模块（`modules`、`module_fchains`、`module_links`、`module_tables`）。分类覆写、链路补丁、知识绑定和审计分别由 `overrides`、`chain_overrides`、`annotations`、`activity_logs` 等表承载。
   - `workspace.json`：工作区名称、关联工程列表 `projects[]`（含 `gitAnchor`）、数据库元数据 `databases[]`（不含密码）、模块路径配置（`config.ts`）。
   - `connections/<id>.json`：数据库密码或自定义 DSN 独立存储，权限收紧至 `0o600`（`connection/store.ts`）。
   - `db/<id>.json`：`tbls` 导出的数据库结构快照。
@@ -194,7 +192,7 @@ Codial 将**工作区目录**与**代码工程目录**分离（工作区只存�
 | **Java / Spring** | `java.ts` + `java/*`（9 个子模块） | 类/接口/方法签名与可见性、`UnitSignals`（注解/方法注解/超类/修饰符/导入列表）、`@RestController` / `@Service` / `@Mapper` / `@FeignClient` 等注解、`@GetMapping` 等路由、字段/构造/参数注入 `deps`（记录 `final` 修饰符以区分 UML 组合/聚合）、方法体 `calls` 与实参、资源使用画像、Lombok 访问器与 MyBatis-Plus `BaseMapper` 继承方法合成 |
 | **MyBatis XML** | `mybatis.ts` | `needsSymbolTable: true`，读取 `*Mapper.xml` / `.mapper.xml`，结合阶段 1 Java 符号表解析 `resultType` / `resultMap` 到表名与 statement 方法 |
 | **Python / FastAPI** | `python.ts` + `python/*`（4 个子模块） | `@router.get/post/...`、`APIRouter`、`UnitSignals`（方法级装饰器/基类/导入/`__main__`/事务上下文）、Pydantic `BaseModel`、SQLAlchemy `DeclarativeBase`（排除 `*ServiceBase` 等业务基类）与 `__tablename__`、`async def`、`_` 私有方法、`Depends(...)` 与 `__init__` 注入 `deps`、相对导入与导入符号裸函数调用抽取、直接/持有资源检测；`links.ts` 与 `methodEdges.ts` 支持完整 FQN 与相对导入精确匹配；`mounts.ts` 支持嵌套泛型（如 `Result<List<T>>`）与联合类型拆包挂载 |
-| **Vue** | `vue.ts` + `frontend.ts` | `.vue` / `.ts`（显式排除 Next.js App Router 文件）、Vue Router 路由表、模板组件引用、出站 `api.ts` 调用（自动拼接 `baseUrl`）、TS 导出函数级调用 |
+| **Vue** | `vue.ts`、`frontend.ts`、`frontendMethods.ts` | 提取 Vue Router 路由、模板组件引用、部分交互处理方法及请求调用。结合 `taxonomy/vuePages.ts` 识别页面职责，未解析的动态关系需要保留证据 |
 | **React / Next.js** | `react.ts` + `frontend.ts` | `.tsx` / `.jsx` 及 React 相关 `.ts`、`createBrowserRouter` / `<Route>` 路由表、Next.js App Router（`app/**/route.ts` / `page.tsx`）、出站 HTTP 请求与组件引用 |
 
 **`scanWorkspace()`（`scan/index.ts`）完整执行流水线：**
@@ -215,15 +213,15 @@ flowchart TD
   P6["Step 6: applyTopologyShapeRules() 高扇入工具 / 隐式入口 / 伪入口复核"]
   HM["matchHttpRoutes() 跨工程匹配 + buildEntries() 汇总全工作区入口"]
   MR["classifyMethods() + applyMethodClassification() 方法级分类与加权汇总"]
-  UN["Step 7: settleUnclassified() 未决结算为 unclassified（留待 Agent 二次分类）"]
-  ME["buildMethodEdges() + buildChains() + foldImplsIntoInterfaces()"]
+  UN["Step 7: settleUnclassified() 保留未决项"]
+  ME["应用可选关系补丁 → buildMethodEdges() → buildChains() → 应用可选链路补丁 → foldImplsIntoInterfaces()"]
 
   S0 --> S1a --> S1 --> S2 --> S3 --> M1 --> PC --> P2 --> P3 --> P4 --> P5 --> P6 --> HM --> MR --> UN --> ME
 ```
 
 ### 4.3 规则包、分层静态分类与聚类引擎（`core/src/kernel/taxonomy/`）
 
-- **通用引擎 + 可开关框架规则包（`profiles/`）**：静态分类引擎（`structure.ts`、`touches.ts`、`roles.ts`、`inheritance.ts`、`topologyShape.ts`、`methodRoles.ts`、`chains.ts`）零框架硬编码，仅通过 `ProfileContext` 消费规则；`listProfiles()` 暴露全部内置规则包元信息，`detectProjectProfiles()` / `activateProfiles()` 支持按 `ProfileSelection`（`genericOnly` 关闭全部非通用框架增强，`enabled[id]` 单独开关如 `spring: false`）在 `config.profiles` 或单次 `scan({ profiles })` 中动态启用/停用规则包（见 [静态分类模块开发文档.md](./dev/静态分类模块开发文档.md)）：
+- **通用引擎 + 可开关框架规则包（`profiles/`）**：静态分类引擎（`structure.ts`、`touches.ts`、`roles.ts`、`inheritance.ts`、`topologyShape.ts`、`methodRoles.ts`、`chains.ts`）通过 `ProfileContext` 消费已启用的规则，适配器仍负责解析具体语法与框架声明；`listProfiles()` 暴露全部内置规则包元信息，`detectProjectProfiles()` / `activateProfiles()` 支持按 `ProfileSelection`（`genericOnly` 关闭全部非通用框架增强，`enabled[id]` 单独开关如 `spring: false`）在 `config.profiles` 或单次 `scan({ profiles })` 中动态启用/停用规则包（见 [静态分类模块开发文档.md](./dev/静态分类模块开发文档.md)）：
   - `generic-io`（`generic: true`, `priority: 0`）：跨语言通用标准库/外部资源 IO 规则（Java / Python / Node / TS 的 JDBC、MyBatis、SQLAlchemy、Redis、Kafka/RabbitMQ、HttpClient/OkHttp/httpx/axios 等）。
   - `spring`（`priority: 10`）：`@RestController` / `@Controller` / `@Repository` / `@FeignClient` / `@Configuration` / `@Aspect` 等强事实注解，以及 `@Service` / `@Component` 容器弱提示（`framework-hint`）、`@Transactional` 事务边界和隐式入口注解（`@KafkaListener` / `@Scheduled` / `@EventListener`）。
   - `mybatis-plus`（`priority: 15`）：`@Mapper` 注解与 `BaseMapper` / `BaseMapperPlus` / `IService` 等存储契约识别。
@@ -232,9 +230,16 @@ flowchart TD
 - **七步静态分类流水线**：依次执行结构与注解（`structure.ts`）、外部 IO 触达（`touches.ts`）、强依赖图不动点传播（`roles.ts`）、同工程继承传播（`inheritance.ts`）、全局拓扑形状复核（`topologyShape.ts`）、方法级分类与核心方法加权投票（`methodRoles.ts` + `helper.ts`），最终由 `unclassified.ts` 将仍无充分证据的单元结算为 `unclassified`，严格避免基于类名/文件名的猜测。
 - **辅助方法识别（`helper.ts`）**：双信号判定 `core` vs `helper`——语法事实（`private` / Python `_` 前缀 + 无行为性注解，排除 `@SuppressWarnings`/`@Override` 等非行为注解）结合拓扑事实（仅被同类调用），同时强制保留入口 handler、有外部调用者的非私有方法以及接口契约方法为核心方法。
 - **架构铁律检测（`architecture.ts`）**：维护跨语言 `IO_LIBRARIES` 清单与 `CORE_ZERO_IO_RULES`，检查纯计算层（如 `core/`）是否违规引入 IO 依赖。
-- **粗分类与候选域聚类（`taxonomy/index.ts` & `domains.ts`）**：
-  - `cluster`（主维度）：**仅在单工程内部**对链路做连通分量聚类（信号强度：共享 `function`/`foundation` 实现单元 → 共享表 → 表名前缀），绝不跨工程混合，跨工程语义由 `counterparts` 表达；附带三端覆盖率 `coverage`（frontend / backend / database）与置信度 `confidence`。
+- **现有候选域**（[`taxonomy/index.ts`](../core/src/kernel/taxonomy/index.ts) 与 [`domains.ts`](../core/src/kernel/taxonomy/domains.ts)）
+  - `cluster` 按工程组织入口链 `Chain`，按共享功能或基础单元、共享表、表名前缀计算连通分量。公共依赖容易导致传递合并。共享表的合并循环还需按工程过滤索引，避免将其他工程的局部下标用于当前工程。该结果仅用作排查线索。
   - 其余 5 个正交证据维度：`stack`、`module`、`layer`（直接读取 `CodeUnit.role` 保证与事实层同源）、`package`、`unclassified`。
+
+#### 从入口链到工程业务模块
+
+1. **L2 现状**。[`buildFunctionalChains`](../core/src/engine/graph/functionalChains.ts) 按功能方法汇聚入口，通过 `sourceChainIds` 回到原始路径。[Java 调用路径](../core/src/engine/graph/javaFunctionalPaths.ts) 从入口方法出发，记录辅助方法、直接触达的基础单元和下一项独立功能。扫描时即写入功能间的调用边，不依赖模块规划。模块画布仅展示两端均在当前模块中的边。
+2. **L3 现状**。[`PlanModule`](../core/src/engine/planning/plan.ts) 保存规划。已有 [规划服务](../core/src/services/planningService.ts) 与 [模块存储和查询](../core/src/kernel/db/database.ts)。仅有 `cluster` 不能保证空白工作区出现可浏览的业务模块。
+3. **L3 目标**。以工程内 `FunctionalChain` 为单位，交叉验证业务声明、结构、接口及直接访问证据。自动结果独立保存且可重算。内核优先保留已有确认，自动补齐无主归属的链路，证据冲突时待复核。草稿单独预览。目录、画布、CLI 和 MCP 读取同一份生效归属。
+4. **分层优化目标**。L1 修正可以触发受影响的 L2 和 L3 重算。L2 补丁保留原始边及证据，L3 调整只改变归属和模块关系。各层均可独立发起和撤销优化，失效引用提示复核。详见 [Agent 分类修正](./dev/Agent分类修正.md)。
 
 ### 4.4 数据库接入与 `tbls` 集成（`core/src/kernel/connection/`）
 
@@ -280,10 +285,10 @@ flowchart TD
 顶栏（`App.tsx`）集成工作区选择器（`WorkspacePicker`，支持新建、切换、移除及 HTML5 拖拽重排）、工程/数据库资源下拉管理（`ResourcePicker` + `ConnectionModal`）、日/夜主题切换（`data-theme` 持久化至 `localStorage('codial-theme')`，默认日间模式）、可关闭错误条（`.error-bar`）、规则包开关弹层（`规则包 ▾`，支持一键切换「仅基础通用」或单独开关 `spring` / `mybatis-plus` / `fastapi` / `vue-react` 并应用重扫）、工作区专属 MCP 配置弹层（`MCP ▾` + `mcpConfig.ts`，支持 `npx` / `npx.cmd` / `codial` 三种启动模式及一键复制 JSON）及全量重扫按钮。其中添加工程 `+` 直接调用系统原生目录选择框（`picker.ts` 支持 Windows 下 UTF-8 编码、按钮屏幕锚点 `PickAnchor` 就近定位、任务栏显示、置顶焦点激活与 `WinSta0\Default` 桌面会话预检）；当后端处于隔离桌面（如 `WinSta0\exebox-*`）或无头环境无法弹窗时快速报错，并在 `+` 下方自动展开单行路径输入兜底。主体收敛为**单主工作台**（`CombinedView`），按「工程分类（代码视角）→ 功能链路（能力视角）→ 业务模块（领域视角）」三层递进组织：
 
 1. **工程分类与业务模块统一工作台（`CombinedView` = 可折叠左树 + 中上主画布 + 中下子画布 + 右侧可折叠文档与详情边栏）**：
-   - **左侧结构树（`CombinedView.tsx` + `projectTree.ts`）**：支持一键收起/展开（`«` / `»`）。上方「业务模块（跨工程）」按模块列出归属的功能链路；下方为各工程独立的 `cb-project` 卡片，每个工程内部固定分为**`基础分类`**（入口 / 功能 / 基础设施 / 支撑层 / 待二次分类 / 数据体，支持方法级展示与双击画布反向定位 `revealInTree`）与**`功能链路`**（工程内基于功能层方法归纳的原子能力链路）两个子目录。
+   - **工程目录**（`CombinedView.tsx` 和 [`projectModules.ts`](../plugin/web/src/components/projectModules.ts)）每个工程下展示「业务模块」与「基础分类」。前者按模块展开功能链路，未命中的链路留在「未归类」。旧模块按所属链路与成员分工程展示。目前提案也可能占用目录中的链路，目标是将未应用提案与生效归属分开。
    - **中间主画布与固定子画布（`ModuleOverviewPanel.tsx` + `RelationPanel.tsx` + `RelationCanvas.tsx` + `libavoidRouting.ts` + `edgeRouting.ts`）**：
      - 工程视角下以当前选中类/方法/功能链路为中心展示上下游关联（支持「核心主链 / 全部关联」切换），并固定 `入口层 / 功能层 / 基础层` 三层泳道槽位与切换中心时的 `100%` 缩放复原；其中入口层与功能层展示对应功能链路，基础层仅聚焦直接关联的类与方法（不再展开同层兄弟基础类），支撑层与数据体保持单框中心直连视图；画布内点击节点仅选中高亮，不再自动跳转中心；
-     - 业务模块视角下主画布（`ModuleOverviewPanel`）通过 `GET /api/modules/:id/fchains` 按需拉取并仅展示模块内的**功能链路节点与链路间关联**（`call` / `shared-table`），不平铺大量底层类；左侧目录点击功能链路做双向高亮，点击主画布中的功能链路节点则在**下方固定分栏子画布（`.subcanvas-panel`，类 VS Code 终端区）**按需拉取 `GET /api/fchains/:id/units` 并展开独立可缩放平移的 `RelationPanel` 展示该链路完整类/方法详情。
+     - 选中模块时，`ModuleOverviewPanel` 通过 `GET /api/modules/:id/fchains` 展示功能链路及调用、共享表关联。点击链路时，下方子画布通过 `GET /api/fchains/:id/units` 展开类与方法。后续自动模块也要走相同的查询路径，目录和画布必须只返回当前工程内属于该模块的链路。
      - 工具栏保留缩放重置、布局方向（横向 / 纵向）及「**显示**」矩阵弹层（偏好持久化至 `localStorage('codial-canvas-display')`）：针对**入口层 / 功能层 / 基础层 / 支撑层 / 数据体**五种分类，主干三层默认保留节点，支撑层与数据体可直接不显示（单框中心节点豁免）；五类均可独立控制卡片内的**属性字段 / 方法列表 / 辅助方法**显隐，并提供「标准链路 / 仅类结构 / 全部展开」快捷预设。
      - **主题、节点与连线视觉体系**：日间模式采用白卡基调 + 左侧层色边框（夜间采用深色护眼卡），节点单击按自身所属层色整卡高亮；连线与 SVG 箭头颜色（`TONED_UML_MARKERS` + CSS 变量）以**主动依赖方所在层**为主体（`data`/`table` 被动端自动取主动代码端），并与线型（UML 实线、`code` 短虚线、`data` 点划线、`mount` 圆点线）严格正交。
      - **交互与联动高亮**：支持以鼠标光标为锚点的滚轮缩放与画布拖拽平移；支持 12px 透明命中热区的连线悬浮加粗发光置顶，单击连线同时高亮两端关联节点并淡化非关联元素；类框内区分中心方法（实心高亮）、链上涉及方法（次级高亮）、普通邻居（灰显）与辅助方法（淡显斜体），并通过 SVG 在框内绘制结构化类内自引用折返箭头（`selfRefs`）。
@@ -325,19 +330,19 @@ flowchart TD
 ## 8. 当前实现边界与后续演进路线
 
 ### 8.1 当前实现边界
-1. **静态扫描器处于正则/词法阶段（Phase 0）**：Java/Python/Vue/React 适配器目前基于正则表达式与词法剥离实现，尚未切换为 tree-sitter 或语言原生 AST；动态派发、反射或复杂泛型链会按设计降级为 `inferred` / `fallback` 或落入 `unclassified` 交由 Agent 处理。
+1. **扫描能力边界**。Java 和 Python 主要使用正则与词法分析，前端部分方法分析已使用 TypeScript AST。动态派发、反射与复杂泛型仍可能无法解析，应标明推断依据或保留未决项，允许人工或 Agent 复核。
 2. **客户端落地范围**：仓库内目前仅实现 `plugin/web/` 客户端；文档与注释中提到的 Cursor/VSCode 插件（如 `codial-cursor`）及 Electron 宿主属于通过 HTTP 契约对接的独立客户端形态，源码不在本仓库内。
 3. **画布布局与路由依赖现状**：节点布局继续由 `RelationCanvas.tsx` 中的 `layoutCanvas()`（六区主干+挂载网格）承担；连线路由已通过 `libavoidRouting.ts` 正式接入 `@mr_mint/elkjs-libavoid`（`libavoid` WASM）并保留 `edgeRouting.ts` 作为同步降级兜底；`plugin/web/package.json` 中同时声明的 `elkjs` 依赖用于后续自动排版扩展预留，当前尚未启用。
 4. **早期模块编码细节**：`core/src/kernel/views/render.ts` 与 `core/src/kernel/views/check.ts` 内部部分早期字符串/注释存在字符编码占位符（`?`）残留。
 
 ### 8.2 后续性能与开发流工作台演进路线
 1. **前端渲染策略（坚持 Web 架构，不盲目重写原生 App）**：
-   - 通过「工程内基础分类 → 工程内功能链路 → 跨工程业务模块」层层抽象控制单屏节点粒度（模块视图仅渲染功能链路、子画布仅渲染单条链路局部图），现有 React + SVG + `libavoid` WASM 在 Web 端即可稳定支撑；
+   - 工程内按「基础分类 → 功能链路 → 业务模块」组织结果。首屏从模块摘要进入，选择模块才展示内部功能链路，选择链路后加载局部实现图。
    - 后续面对超大图场景时，优先通过 **Web Worker 异步布线**、**视口裁剪（Viewport Culling）** 及必要时的 **Canvas 2D / WebGL 连线层**提速。
 2. **后端内核与存储优化（保持 Node.js + TypeScript 整体架构）**：
    - **已落地（统一 SQLite 四层存储 + 分层按需接口）**：已全面切换至 `better-sqlite3`（`codial/codial.db` WAL 模式）作为唯一持久化真相源，完成 L0～L3 四层表建模、单事务物化、历史 JSON 存储清除，以及 `GET /api/modules/:id/fchains`、`GET /api/fchains/:id/units`、`GET /api/projects/:id/units` 按需查询接口与文件指纹采集；
    - **下一步优化**：推进基于文件指纹的增量扫描跳过；若演进为多人线上平台，可直接将存储层平滑切换为 PostgreSQL / MySQL。
 3. **局部原生加速（Rust NAPI-RS）**：
    - 整体保持 Node.js 协议、规则引擎与 TypeScript IR 契约不变；当超大型仓库冷扫描与符号抽取成为 CPU 瓶颈时，仅在 `StackAdapter` / `scanWorkspace` 边界之下将「文件遍历 + 语法解析 + 符号抽取」替换为 Rust（NAPI-RS）原生模块，向上输出标准 `CodeUnit` 与 `SymbolTable`。
-4. **Agent 驱动开发流工作台（左中右 + 中下布局）**：
-   - 左侧可折叠目录 + 中上主画布 + 中下固定子画布 + 右侧可折叠文档/详情侧边栏，后续支持在业务模块中直接点选 `UI / 前端 / 后端 / 数据库` 环节并联动右侧文档与 `targetContext` 驱动 Agent 开发。
+4. **跨工程工作台（后续独立建设）**
+   - 用户把各工程已有的模块添加到画布，以工程 ID 和模块 ID 引用。画布保留布局及跨端契约关系，不改变模块归属。开发者可按需把选中范围和绑定文档提供给 Agent。

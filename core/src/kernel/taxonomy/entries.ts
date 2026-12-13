@@ -55,7 +55,21 @@ export function buildEntries(units: CodeUnit[], options: BuildEntriesOptions = {
   const byId = new Map<string, Entry>();
 
   for (const unit of units) {
-    // ★ 只有入口层的单元才产出入口。
+    for (const method of unit.methods ?? []) {
+      const kind = method.signals?.registeredEntry;
+      const event = method.signals?.uiEvent;
+      if (!kind && (!event || unit.stack === 'vue')) continue;
+      const entry = event ? uiTrigger(unit, method.name, event) : {
+        id: unit.id + '#' + kind + ':' + method.name,
+        projectId: unit.projectId, stack: unit.stack, kind: kind!,
+        label: unit.fqn + '.' + method.name, ownerUnitId: unit.id,
+        handler: method.name, directUnitIds: [unit.id],
+      };
+      if (byId.has(entry.id)) continue;
+      entries.push(entry);
+      byId.set(entry.id, entry);
+    }
+    // 路由入口要求单元本身处于入口层。
     //   数据结构（category='data'）没有 layer，直接排除。
     if (unit.role.layer !== 'entry') continue;
     if (!unit.routes?.length) continue;
@@ -221,3 +235,13 @@ export function entryKindBreakdown(entries: Entry[]): Record<string, number> {
  * @deprecated 用 `entryKindBreakdown` —— 入口维度已从「角色」改为「种类」。
  */
 export const entryRoleBreakdown = entryKindBreakdown;
+
+/** L2 trigger identity remains stable across the migration from hook entries. */
+export function uiTrigger(unit: CodeUnit, name: string, event: string): Entry {
+  return {
+    id: unit.id + '#event:' + name,
+    projectId: unit.projectId, stack: unit.stack, kind: 'hook',
+    label: event + ' → ' + name, ownerUnitId: unit.id,
+    handler: name, directUnitIds: [unit.id],
+  };
+}

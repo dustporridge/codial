@@ -1,3 +1,4 @@
+import { classifyVuePages } from '../taxonomy/vuePages.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type {
@@ -189,13 +190,29 @@ export async function scanWorkspace(
           }
         }
 
+        // Mixed roots can claim the same plain JS/TS file. Prefer the sibling framework.
+        const shared = new Map<string, typeof pending[number]>();
+        const reactDirs = new Set(pending.filter(item => /\.[jt]sx$/.test(item.file))
+          .map(item => path.dirname(item.absPath)));
+        const vueDirs = new Set(pending.filter(item => item.file.endsWith('.vue'))
+          .map(item => path.dirname(item.absPath)));
+        for (const item of pending) {
+          if (!/\.[jt]s$/.test(item.file)) continue;
+          const dir = path.dirname(item.absPath);
+          const preferReact = reactDirs.has(dir) || (!vueDirs.has(dir) && reactDirs.size && !vueDirs.size);
+          if (!shared.has(item.absPath) || item.adapter.stack === (preferReact ? 'react' : 'vue')) {
+            shared.set(item.absPath, item);
+          }
+        }
+        const filesToScan = pending.filter(item => (shared.get(item.absPath) ?? item) === item);
+
         // ── 阶段 1：先扫不依赖符号表的 ──
         const symbolTable = new SymbolTableImpl();
-        const phase1 = pending.filter((p) => !p.adapter.needsSymbolTable);
-        const phase2 = pending.filter((p) => p.adapter.needsSymbolTable);
+        const phase1 = filesToScan.filter((p) => !p.adapter.needsSymbolTable);
+        const phase2 = filesToScan.filter((p) => p.adapter.needsSymbolTable);
 
         /** 扫一个文件，产物喂给符号表。 */
-        const scanOne = async (item: (typeof pending)[number]) => {
+        const scanOne = async (item: (typeof filesToScan)[number]) => {
           const ctx: ScanContext = {
             projectId: project.id,
             root: absRoot,
@@ -254,7 +271,7 @@ export async function scanWorkspace(
         //   结果合并回拥有它的 CodeUnit.routes —— 这样 buildEntries 只需读 units，
         //   不用再扫一遍文件，也保证 units 和 entries 永远一致。
         const rawEntries: RawEntry[] = [];
-        for (const item of pending) {
+        for (const item of filesToScan) {
           if (item.adapter === mybatisAdapter) continue;
           try {
             const source = await fs.readFile(item.absPath, 'utf8');
@@ -264,6 +281,7 @@ export async function scanWorkspace(
               file: item.relFile,
               modulePaths,
               symbolTable,
+              profiles: options.profiles ?? config.profiles,
             };
             rawEntries.push(...item.adapter.findEntries(item.relFile, source, ctx));
           } catch {
@@ -534,6 +552,7 @@ export async function scanWorkspace(
     index: buildMethodTypeIndex(allUnits),
   });
   applyMethodClassification(allUnits, methodRoles);
+  if (profileCtx.activeProfiles().some(p => p.id === 'vue-react')) classifyVuePages(allUnits);
 
   // ── Step 7：未分类结算（宁缺毋滥，留待 Agent 二次强化）──
   settleUnclassified(allUnits);
@@ -714,8 +733,8 @@ function defaultRoots(stacks?: Stack[]): { stack: Stack; path: string; include: 
   const map: Record<string, string[]> = {
     java: ['**/*.java', '**/*Mapper.xml'],
     python: ['**/*.py'],
-    vue: ['**/*.vue', '**/*.ts'],
-    react: ['**/*.tsx', '**/*.ts'],
+    vue: ['**/*.vue', '**/*.ts', '**/*.js'],
+    react: ['**/*.tsx', '**/*.jsx', '**/*.ts', '**/*.js'],
   };
   return (stacks ?? ALL_STACKS).map((stack) => ({
     stack,
@@ -732,18 +751,9 @@ export function matchHttpRoutes(units: CodeUnit[]): {
   path: string;
 }[] {
   const edges: { feUnitId: string; beUnitId: string; method: string; path: string }[] = [];
-  // ★ 前端单元的特征：
-  //   · stack 在前端清单里（vue / react / …）—— 最可靠
-  //   · 或者是「入口层」（前端路由）
-  //
-  // ★ v4 修复：旧版靠 `role.layer === 'ui' || 'request'` 判断前端 ——
-  //   但 v4 把前端的界面/请求都归到了「功能层」，
-  //   所以旧判据会**把所有前端单元当成后端**，跨栈匹配全断。
-  //   → 改用 FRONTEND_STACKS 判定。
-  const isFrontend = (u: CodeUnit): boolean =>
-    isFrontendStack(u.stack) || u.role.layer === 'entry';
-  const backend = units.filter((u) => !isFrontend(u) && u.routes?.length);
-  const frontend = units.filter((u) => isFrontend(u) && u.routes?.length);
+  // 页面导航不等于 HTTP 请求，后端控制器本身通常就是入口层。
+  const backend = units.filter(u => !isFrontendStack(u.stack) && u.routes?.length);
+  const frontend = units.filter(u => isFrontendStack(u.stack) && u.role.layer !== 'entry' && u.routes?.length);
 
   for (const feUnit of frontend) {
     for (const feRoute of feUnit.routes ?? []) {

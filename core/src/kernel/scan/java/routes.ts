@@ -1,6 +1,6 @@
 import type { Route } from '../../ir/index.js';
-import { parseParams, unwrapType } from './params.js';
-import { collectAnnotations, parseStringArg } from './annotations.js';
+import { parseParams, splitTopLevel, unwrapType } from './params.js';
+import { collectAnnotations, parseStringArg, parseStringList } from './annotations.js';
 import type { RawJavaMethod } from './types.js';
 
 /**
@@ -93,6 +93,21 @@ export function isOutboundClient(classAnnotations: string[]): boolean {
   return classAnnotations.some((a) => OUTBOUND_CLIENT_ANNOTATIONS.has(a));
 }
 
+/** Only value/path declare URLs. Names, headers and media types are not paths. */
+export function mappingPaths(args = ''): string[] {
+  const paths = splitTopLevel(args).find(arg => /^(?:(?:path|value)\s*=|["{])/.test(arg.trim()));
+  if (!paths) return args.trim() && !args.includes('=') ? [] : [''];
+  const value = paths.replace(/^\s*(?:path|value)\s*=\s*/, '').trim();
+  const items = value.startsWith('{') ? splitTopLevel(value.slice(1, -1)) : [value];
+  return [...new Set(items.filter(item => /^"[^"]*"$/.test(item.trim())).flatMap(parseStringList))];
+}
+
+function requestMethods(args = ''): Route['method'][] {
+  const verbs = splitTopLevel(args).find(arg => /^method\s*=/.test(arg.trim()));
+  return [...new Set(Array.from((verbs ?? '').matchAll(/\bRequestMethod\.(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)\b/g),
+    match => match[1] as Route['method']))];
+}
+
 /**
  * ★★★ 抽取路由。
  *
@@ -102,8 +117,9 @@ export function isOutboundClient(classAnnotations: string[]): boolean {
  */
 export function extractRoutes(
   methods: RawJavaMethod[],
-  routeBase: string | undefined,
+  routeBase: string | string[] | undefined,
   outboundClient: boolean,
+  classArgs?: string,
 ): Route[] {
   const routes: Route[] = [];
 
@@ -113,24 +129,14 @@ export function extractRoutes(
   for (const raw of methods) {
     if (raw.isDeclaration) continue;
 
-    const methodAnnotations = collectAnnotations(raw.raw);
-
-    // ★ 必须优先找具体方法注解（@GetMapping 等）。
-    //   方法切片会带上类级 @RequestMapping（它在 180 字窗口内），
-    //   若按顺序 find 会先命中 RequestMapping，而它没有对应 HTTP 方法 → 路由被丢掉。
-    const specific = methodAnnotations.filter((a) =>
-      Object.keys(HTTP_METHOD_ANNOTATIONS).includes(a.name),
-    );
-    // 多个 RequestMapping 时取最后一个 —— 切片里靠后的那个才是方法自己的
-    const requestMappings = methodAnnotations.filter((a) => a.name === 'RequestMapping');
-    const httpAnn = specific[specific.length - 1] ?? requestMappings[requestMappings.length - 1];
+    // Keep only annotations attached to this signature, never the preceding method.
+    const methodAnnotations = collectAnnotations(raw.annotationPrefix ?? raw.raw);
+    const httpAnn = methodAnnotations.find(a => a.name === 'RequestMapping' || HTTP_METHOD_ANNOTATIONS[a.name]);
     if (!httpAnn) continue;
-
-    const method = httpMethodOf(httpAnn.name, httpAnn.args);
-    if (!method) continue;
-
-    const subPath = parseStringArg(httpAnn.args ?? '') ?? '';
-    const path = joinPath(routeBase ?? '', subPath);
+    const specific = HTTP_METHOD_ANNOTATIONS[httpAnn.name];
+    const verbs = specific ? [specific] : requestMethods(httpAnn.args);
+    const bases = Array.isArray(routeBase) ? routeBase : [routeBase ?? ''];
+    const paths = mappingPaths(httpAnn.args);
     const params = parseParams(raw.params);
     const returnType = unwrapType(raw.returnType);
 
@@ -139,16 +145,15 @@ export function extractRoutes(
     );
     const permission = permAnn ? parseStringArg(permAnn.args ?? '') : undefined;
 
-    routes.push({
-      method,
-      path,
-      rawPath: path,
-      handler: raw.name,
-      params,
-      returns: returnType,
-      permission: permission ?? undefined,
-      stack: 'java',
-    });
+    for (const method of verbs.length ? verbs : requestMethods(classArgs)) {
+      for (const base of bases) {
+        for (const sub of paths) {
+          const path = joinPath(base, sub);
+          routes.push({ method, path, rawPath: path, handler: raw.name, params,
+            returns: returnType, permission, stack: 'java' });
+        }
+      }
+    }
   }
 
   return routes;

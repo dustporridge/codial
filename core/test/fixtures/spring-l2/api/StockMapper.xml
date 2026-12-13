@@ -1,0 +1,6 @@
+<mapper namespace="shop.inventory.StockMapper">
+  <resultMap id="row" type="shop.inventory.StockRow">
+    <id property="id" column="id"/>
+  </resultMap>
+  <update id="release">UPDATE inventory SET reserved = false WHERE order_id = #{id}</update>
+</mapper>

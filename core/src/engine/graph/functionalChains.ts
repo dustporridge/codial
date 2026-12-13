@@ -9,6 +9,7 @@ import type {
 } from '../../kernel/ir/index.js';
 import type { Link } from '../../kernel/ir/link.js';
 import type { PlanModule } from '../planning/plan.js';
+import { createJavaPathResolver, indexMethodEdges, type JavaFunctionalPath } from './javaFunctionalPaths.js';
 
 export interface FunctionalChainEntry {
   id: string;
@@ -48,6 +49,10 @@ export interface FunctionalChain {
   dataUnits: FunctionalChainUnit[];
   supportUnits: FunctionalChainUnit[];
   sourceChainIds: string[];
+  /** Java 方法路径中的辅助步骤，保留源码定位。 */
+  helperMethodIds?: string[];
+  /** 直接调用的独立功能，包含经内部步骤发起的调用。 */
+  calledChainIds?: string[];
 }
 
 export interface ModuleOverviewLane {
@@ -127,6 +132,8 @@ export function buildFunctionalChains(input: BuildFunctionalChainsInput): Functi
   const { units, entries, chains, methodEdges = [], links = [] } = input;
   const unitById = new Map(units.map((u) => [u.id, u]));
   const entryById = new Map(entries.map((e) => [e.id, e]));
+  const methodIndex = indexMethodEdges(methodEdges);
+  const resolveJava = createJavaPathResolver(units, unitById, methodIndex);
 
   // 单元 → 触达的表 key 索引（来自 table link）
   const tablesByUnit = new Map<string, Set<string>>();
@@ -137,17 +144,6 @@ export function buildFunctionalChains(input: BuildFunctionalChainsInput): Functi
     const set = tablesByUnit.get(l.from) ?? new Set<string>();
     set.add(tKey);
     tablesByUnit.set(l.from, set);
-  }
-
-  // 全局方法出边索引，用于在 Chain.methodEdges 缺失时补充查找
-  const globalMethodOut = new Map<string, MethodEdge[]>();
-  for (const me of methodEdges) {
-    const parsed = parseMethodNodeId(me.from);
-    if (!parsed) continue;
-    const key = `${parsed.unitId}#${parsed.method}`;
-    const arr = globalMethodOut.get(key) ?? [];
-    arr.push(me);
-    globalMethodOut.set(key, arr);
   }
 
   interface MutableFC {
@@ -165,6 +161,8 @@ export function buildFunctionalChains(input: BuildFunctionalChainsInput): Functi
     dataUnits: Map<string, FunctionalChainUnit>;
     supportUnits: Map<string, FunctionalChainUnit>;
     sourceChainIds: Set<string>;
+    helperMethodIds?: Set<string>;
+    calledChainIds?: Set<string>;
   }
 
   const acc = new Map<string, MutableFC>();
@@ -200,7 +198,7 @@ export function buildFunctionalChains(input: BuildFunctionalChainsInput): Functi
     foundationKind: u.role.foundationKind,
   });
 
-  const attachChainData = (fc: MutableFC, c: Chain): void => {
+  const attachChainData = (fc: MutableFC, c: Chain, path?: JavaFunctionalPath): void => {
     fc.sourceChainIds.add(c.id);
     const entry = entryById.get(c.entryId);
     fc.entries.set(c.entryId, {
@@ -211,27 +209,33 @@ export function buildFunctionalChains(input: BuildFunctionalChainsInput): Functi
       ownerUnitId: entry?.ownerUnitId,
     });
 
-    for (const node of c.layers) {
-      if (node.layer === 'foundation') {
-        const u = unitById.get(node.unitId);
-        fc.foundations.set(
-          node.unitId,
-          u
-            ? toUnitRef(u)
-            : {
-                unitId: node.unitId,
-                label: node.label,
-                file: node.file,
-              },
-        );
+    if (path) {
+      fc.helperMethodIds ??= new Set();
+      fc.calledChainIds ??= new Set();
+      for (const id of path.helpers) fc.helperMethodIds.add(id);
+      for (const id of path.calls) fc.calledChainIds.add(id);
+      for (const [id, kind] of path.foundations) {
+        const unit = unitById.get(id)!;
+        fc.foundations.set(id, { ...toUnitRef(unit), foundationKind: kind });
+        for (const table of tablesByUnit.get(id) ?? []) fc.tables.add(table);
       }
-      for (const t of tablesByUnit.get(node.unitId) ?? []) {
-        fc.tables.add(t);
+    } else {
+      for (const node of c.layers) {
+        const u = unitById.get(node.unitId);
+        if (u && u.projectId !== c.projectId) continue;
+        if (node.layer === 'foundation') {
+          fc.foundations.set(node.unitId, u ? toUnitRef(u) : {
+            unitId: node.unitId, label: node.label, file: node.file,
+          });
+        }
+        for (const t of tablesByUnit.get(node.unitId) ?? []) fc.tables.add(t);
       }
     }
 
     for (const sat of c.satellites ?? []) {
+      if (path && sat.kind !== 'util' && sat.kind !== 'config') continue;
       const u = unitById.get(sat.unitId);
+      if (u && u.projectId !== c.projectId) continue;
       const ref: FunctionalChainUnit = u
         ? toUnitRef(u)
         : { unitId: sat.unitId, label: shortName(sat.unitId), file: '' };
@@ -240,12 +244,16 @@ export function buildFunctionalChains(input: BuildFunctionalChainsInput): Functi
       } else {
         fc.foundations.set(sat.unitId, ref);
       }
-      for (const t of tablesByUnit.get(sat.unitId) ?? []) {
-        fc.tables.add(t);
+      if (!path) {
+        for (const t of tablesByUnit.get(sat.unitId) ?? []) fc.tables.add(t);
       }
     }
 
+    const mounts = (c.mounts ?? []).filter(m => !path ||
+      [m.host, m.from, m.to].some(id => id && path.units.has(id)));
+    const mounted = new Set(mounts.map(m => m.unitId));
     for (const d of c.data ?? []) {
+      if (path && !mounted.has(d.unitId) && !path.units.has(d.unitId)) continue;
       const u = unitById.get(d.unitId);
       fc.dataUnits.set(
         d.unitId,
@@ -253,7 +261,7 @@ export function buildFunctionalChains(input: BuildFunctionalChainsInput): Functi
       );
     }
 
-    for (const m of c.mounts ?? []) {
+    for (const m of mounts) {
       const u = unitById.get(m.unitId);
       if (m.domain === 'data') {
         fc.dataUnits.set(
@@ -270,23 +278,45 @@ export function buildFunctionalChains(input: BuildFunctionalChainsInput): Functi
   };
 
   for (const c of chains) {
-    const fnNodes = c.layers.filter((n) => n.layer === 'function');
+    const entry = entryById.get(c.entryId);
+    const paths = c.stack === 'java' ? resolveJava(c, entry) : undefined;
+    if (paths) {
+      for (const path of paths) {
+        const { id, unit, method, kind } = path;
+        const fc = ensureFC(id, {
+          id, label: `${shortName(unit.fqn)}.${method}`,
+          projectId: unit.projectId, stack: unit.stack,
+          anchorKind: kind, anchorUnitId: unit.id, anchorMethod: method, anchorFile: unit.file,
+        });
+        // 只有入口到单一功能的边、没有任何方法声明的旧快照仍使用类级资源。
+        const legacy = paths.length === 1 && kind === 'function' &&
+          !unitById.get(entry?.ownerUnitId ?? '')?.methods?.length &&
+          !unit.methods?.length && !unit.methodRoles && !path.foundations.size &&
+          !path.helpers.size && c.layers.filter(n => n.layer === 'function').length === 1;
+        attachChainData(fc, c, legacy ? undefined : path);
+      }
+      continue;
+    }
+    const fnNodes = c.layers.filter((n) => n.layer === 'function' &&
+      (unitById.get(n.unitId)?.projectId ?? c.projectId) === c.projectId);
     const fnAnchors: { unitId: string; method?: string; unit?: CodeUnit; file: string; label: string }[] = [];
     const seenAnchor = new Set<string>();
 
     // 1. 优先从链路的 methodEdges 中提取被调用的 function 层方法
     const candidateEdges: MethodEdge[] = [...(c.methodEdges ?? [])];
-    const entry = entryById.get(c.entryId);
     if (c.entryMethod && entry?.ownerUnitId) {
       const key = `${entry.ownerUnitId}#${stripArity(c.entryMethod.name)}`;
-      candidateEdges.push(...(globalMethodOut.get(key) ?? []));
+      candidateEdges.push(...(methodIndex.outgoing.get(key) ?? []));
     }
 
     for (const me of candidateEdges) {
       const toParsed = parseMethodNodeId(me.to);
       if (!toParsed) continue;
       const toUnit = unitById.get(toParsed.unitId);
-      if (toUnit?.role.category === 'component' && toUnit.role.layer === 'function') {
+      if (!toUnit || toUnit.projectId !== c.projectId) continue;
+      const role = c.stack === 'java' ? toUnit.methodRoles?.[toParsed.method] : undefined;
+      if (c.stack === 'java' && (me.via === 'fallback' || role?.helper)) continue;
+      if (role ? role.layer === 'function' : toUnit.role.category === 'component' && toUnit.role.layer === 'function') {
         const anchorId = `${toUnit.id}#${toParsed.method}`;
         if (!seenAnchor.has(anchorId)) {
           seenAnchor.add(anchorId);
@@ -372,29 +402,26 @@ export function buildFunctionalChains(input: BuildFunctionalChainsInput): Functi
       dataUnits: [...fc.dataUnits.values()],
       supportUnits: [...fc.supportUnits.values()],
       sourceChainIds: [...fc.sourceChainIds],
+      ...(fc.helperMethodIds && { helperMethodIds: [...fc.helperMethodIds].sort() }),
+      ...(fc.calledChainIds && { calledChainIds: [...fc.calledChainIds].sort() }),
     }))
     .sort((a, b) => b.entries.length - a.entries.length || a.label.localeCompare(b.label));
 }
 
 export function buildModuleOverview(
   mod: PlanModule,
-  input: {
-    units: CodeUnit[];
-    entries: Entry[];
-    chains: Chain[];
-    methodEdges?: MethodEdge[];
-    links?: Link[];
-  },
+  input: BuildFunctionalChainsInput,
+  allFCs = buildFunctionalChains(input),
 ): ModuleOverview {
-  const { units, entries, chains, methodEdges = [], links = [] } = input;
+  const { units, methodEdges = [], links = [] } = input;
   const unitById = new Map(units.map((u) => [u.id, u]));
   const memberIds = new Set((mod.members ?? []).map((m) => m.unitId));
   const declaredChainIds = new Set((mod.chainIds ?? []).map((r) => r.chainId));
 
-  const allFCs = buildFunctionalChains({ units, entries, chains, methodEdges, links });
   const moduleFCs = allFCs.filter((fc) => {
-    if (declaredChainIds.has(fc.id) || fc.sourceChainIds.some((sid) => declaredChainIds.has(sid))) {
-      return true;
+    if (mod.projectId && fc.projectId !== mod.projectId) return false;
+    if (declaredChainIds.size) {
+      return declaredChainIds.has(fc.id) || fc.sourceChainIds.some(sid => declaredChainIds.has(sid));
     }
     if (memberIds.has(fc.anchorUnitId)) return true;
     if (fc.entries.some((e) => e.ownerUnitId && memberIds.has(e.ownerUnitId))) return true;
@@ -433,7 +460,7 @@ export function buildModuleOverview(
   const seenInLane = new Set<string>();
   for (const uid of relevantUnitIds) {
     const u = unitById.get(uid);
-    if (!u || seenInLane.has(uid)) continue;
+    if (!u || (mod.projectId && u.projectId !== mod.projectId) || seenInLane.has(uid)) continue;
     seenInLane.add(uid);
     const lane = ensureLane(u.projectId, u.stack);
     const ref: FunctionalChainUnit = {
@@ -493,6 +520,17 @@ export function buildModuleOverview(
   }
 
   const moduleFCSet = new Set(moduleFCs.map((f) => f.id));
+  // Java 已沿内部方法找到下一项独立功能。避免类级引用把同类中所有方法两两相连。
+  const traced = new Set<string>();
+  for (const fc of moduleFCs) {
+    if (!fc.calledChainIds) continue;
+    traced.add(fc.id);
+    for (const to of fc.calledChainIds) {
+      if (!moduleFCSet.has(to)) continue;
+      chainLinkSeen.add(`${fc.id}->${to}:call`);
+      chainLinks.push({ fromChainId: fc.id, toChainId: to, kind: 'call', label: '调用' });
+    }
+  }
   // 1. 方法级调用边：fcA.anchorUnitId#method -> fcB.anchorUnitId#method
   for (const me of methodEdges) {
     const fromP = parseMethodNodeId(me.from);
@@ -500,7 +538,7 @@ export function buildModuleOverview(
     if (!fromP || !toP) continue;
     const fromId = `${fromP.unitId}#${fromP.method}`;
     const toId = `${toP.unitId}#${toP.method}`;
-    if (fromId === toId || !moduleFCSet.has(fromId) || !moduleFCSet.has(toId)) continue;
+    if (traced.has(fromId) || fromId === toId || !moduleFCSet.has(fromId) || !moduleFCSet.has(toId)) continue;
     const key = `${fromId}->${toId}:call`;
     if (chainLinkSeen.has(key)) continue;
     chainLinkSeen.add(key);
@@ -514,6 +552,7 @@ export function buildModuleOverview(
     const toFCs = chainsByAnchorUnit.get(l.to);
     if (!fromFCs?.length || !toFCs?.length) continue;
     for (const a of fromFCs) {
+      if (l.kind === 'code' && traced.has(a.id)) continue;
       for (const b of toFCs) {
         if (a.id === b.id) continue;
         const callKey = `${a.id}->${b.id}:call`;

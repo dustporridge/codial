@@ -150,17 +150,17 @@ export const springProfile: FrameworkProfile = {
     { name: 'RequestMapping', layer: 'entry' },
 
     // ── 消息驱动 ──
-    { name: 'KafkaListener', layer: 'entry' },
-    { name: 'RabbitListener', layer: 'entry' },
-    { name: 'JmsListener', layer: 'entry' },
+    { name: 'KafkaListener', layer: 'entry', entryKind: 'mq' },
+    { name: 'RabbitListener', layer: 'entry', entryKind: 'mq' },
+    { name: 'JmsListener', layer: 'entry', entryKind: 'mq' },
     { name: 'RocketMQMessageListener', layer: 'entry' },
-    { name: 'StreamListener', layer: 'entry' },
-    { name: 'SqsListener', layer: 'entry' },
+    { name: 'StreamListener', layer: 'entry', entryKind: 'mq' },
+    { name: 'SqsListener', layer: 'entry', entryKind: 'mq' },
 
     // ── 定时任务 / 生命周期 / 事件监听 ──
-    { name: 'Scheduled', layer: 'entry' },
-    { name: 'EventListener', layer: 'entry' },
-    { name: 'TransactionalEventListener', layer: 'entry' },
+    { name: 'Scheduled', layer: 'entry', entryKind: 'schedule' },
+    { name: 'EventListener', layer: 'entry', entryKind: 'hook' },
+    { name: 'TransactionalEventListener', layer: 'entry', entryKind: 'hook' },
     { name: 'PostConstruct', layer: 'entry' },
   ],
 

@@ -349,13 +349,8 @@ npm test                                   # vitest
 
 | 文档 | 内容 |
 | :-- | :-- |
-| [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) | 当前工程架构、模块职责与实现总结 |
-| [docs/01-静态分类体系与规则分层.md](./docs/01-静态分类体系与规则分层.md) | 第 1～2 层：基础通用规则与框架增强规则演进方案 |
-| [docs/dev/静态分类模块开发文档.md](./docs/dev/静态分类模块开发文档.md) | 静态分类模块开发指南（通用引擎 + 插件化多框架扩展） |
-| [docs/02-Agent二次强化分类方案.md](./docs/02-Agent二次强化分类方案.md) | 第 3 层：Agent 二次强化分类与持久化覆盖闭环 |
-| [docs/03-意图规划与链路聚合模块化.md](./docs/03-意图规划与链路聚合模块化.md) | 第 4 层：开发者意图规划与链路聚合模块化方案 |
-| [docs/04-四级单元知识绑定与研发追踪.md](./docs/04-四级单元知识绑定与研发追踪.md) | 方法 / 类 / 链路 / 模块绑定文档、Skill、进度与目标方案 |
-| [docs/dev/工作区开发记录与跨设备迁移设计.md](./docs/dev/工作区开发记录与跨设备迁移设计.md) | 独立操作日志、Git 版本锚点、批次回撤与跨设备迁移方案 |
+| [设计思路与专题索引](./docs/设计思路.md) | 四层抽象、工作台目标与各专题开发文档 |
+| [工程架构](./docs/ARCHITECTURE.md) | 核心模型、模块职责与实现 |
 | [uml.md](./uml.md) | UML 建模说明 |
 | [docs/publishing.md](./docs/publishing.md) | `@dustporridge/codial` 发布指南 |
 | `core/src/` 各模块头注释 | 详细的模块级设计说明 |

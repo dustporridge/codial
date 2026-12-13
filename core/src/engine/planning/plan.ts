@@ -16,6 +16,8 @@ export interface PlanChainRef {
 }
 
 export interface PlanModule {
+  /** 新规划指定所属工程。旧数据按链路和成员所在工程分别展示。 */
+  projectId?: string;
   id: string;
   name?: string;
   summary?: string;
@@ -47,6 +49,8 @@ export interface PlanFile {
 export function domainToPlanModule(d: Domain): PlanModule {
   return {
     id: d.id,
+    projectId: d.projectId,
+    chainIds: d.chainIds,
     name: d.name,
     summary: d.summary,
     purpose: d.purpose,
@@ -64,6 +68,8 @@ export function domainToPlanModule(d: Domain): PlanModule {
 export function planModuleToDomain(m: PlanModule): Domain {
   return {
     id: m.id,
+    projectId: m.projectId,
+    chainIds: m.chainIds,
     name: m.name,
     summary: m.summary,
     purpose: m.purpose,
@@ -152,12 +158,12 @@ export function projectPlanToModules(
 
   for (const pm of plan.modules) {
     const existing = byId.get(pm.id);
-    const mergedUnits = existing?.codeUnits ? [...existing.codeUnits] : [];
+    const mergedUnits = (existing?.codeUnits ?? []).filter(u => !pm.projectId || u.projectId === pm.projectId);
     const seenIds = new Set(mergedUnits.map((u) => u.id));
     for (const member of pm.members ?? []) {
       if (!seenIds.has(member.unitId)) {
         const u = unitById.get(member.unitId);
-        if (u) {
+        if (u && (!pm.projectId || u.projectId === pm.projectId)) {
           mergedUnits.push(u);
           seenIds.add(member.unitId);
         }
@@ -175,7 +181,7 @@ export function projectPlanToModules(
       ...(pm.notes !== undefined ? { notes: pm.notes } : {}),
       ...(pm.paths !== undefined ? { paths: pm.paths } : {}),
       ...(pm.dependsOn !== undefined ? { dependsOn: pm.dependsOn } : {}),
-      ...(mergedUnits.length ? { codeUnits: mergedUnits } : {}),
+      codeUnits: mergedUnits.length ? mergedUnits : undefined,
     });
   }
 
@@ -197,4 +203,41 @@ export function applySemanticsPatchToPlanModule(
     ...(patch.notes !== undefined ? { notes: patch.notes } : {}),
     updatedAt: new Date().toISOString(),
   };
+}
+
+
+/** Preserve existing IDs for links and knowledge bindings. Never overwrite another project's plan. */
+export function scopeProjectModules(
+  proposals: PlanModule[], existing: PlanModule[], facts?: Facts,
+): PlanModule[] {
+  const owners = new Map<string, string>();
+  for (const u of facts?.units ?? []) owners.set(u.id, u.projectId);
+  for (const c of facts?.chains ?? []) owners.set(c.id, c.projectId);
+  for (const e of facts?.entries ?? []) owners.set('entry:' + e.id, e.projectId);
+  const byId = new Map(existing.map(m => [m.id, m]));
+  const seen = new Set<string>();
+  function projects(mod: PlanModule): Set<string> {
+    const ids = new Set<string>();
+    if (mod.projectId) ids.add(mod.projectId);
+    for (const m of mod.members ?? []) {
+      if (m.projectId) ids.add(m.projectId);
+      const owner = owners.get(m.unitId);
+      if (owner) ids.add(owner);
+    }
+    for (const ref of mod.chainIds ?? []) {
+      const owner = owners.get(ref.chainId) ?? owners.get(ref.chainId.split('#')[0]!);
+      if (owner) ids.add(owner);
+    }
+    return ids;
+  }
+  return proposals.map(mod => {
+    if (seen.has(mod.id)) throw new Error('模块 ID 重复，请使用工程内独立名称和工作区唯一 ID：' + mod.id);
+    seen.add(mod.id);
+    const ids = projects(mod);
+    const previous = byId.get(mod.id);
+    if (previous) for (const id of projects(previous)) ids.add(id);
+    if (ids.size > 1) throw new Error('模块不能跨工程或覆盖其他工程的同 ID 模块：' + mod.id);
+    const [projectId] = ids;
+    return projectId ? { ...mod, projectId } : mod;
+  });
 }

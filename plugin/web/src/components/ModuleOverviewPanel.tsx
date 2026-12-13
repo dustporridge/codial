@@ -10,6 +10,7 @@ import type {
 
 export interface ModuleOverviewPanelProps {
   moduleId: string;
+  chains: FunctionalChain[];
   highlightedChainId: string | null;
   onHighlightChain: (chainId: string | null, chain?: Pick<FunctionalChain, 'id' | 'label'>) => void;
 }
@@ -130,10 +131,11 @@ function layoutFunctionalChains(
 
 export function ModuleOverviewPanel({
   moduleId,
+  chains,
   highlightedChainId,
   onHighlightChain,
 }: ModuleOverviewPanelProps): React.ReactElement {
-  const [overview, setOverview] = useState<ModuleFchainsPreview | null>(null);
+  const [preview, setOverview] = useState<ModuleFchainsPreview | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -162,6 +164,22 @@ export function ModuleOverviewPanel({
       cancelled = true;
     };
   }, [moduleId]);
+
+  // 左侧和画布共享工程内链路集合。历史模块可能同时包含多个工程。
+  const overview = useMemo(() => {
+    if (!preview) return null;
+    const ids = new Set(chains.map(fc => fc.id));
+    const rows = new Map(preview.chains.map(row => [row.id, row]));
+    return {
+      chains: chains.map(fc => rows.get(fc.id) ?? {
+        id: fc.id, projectId: fc.projectId, stack: fc.stack, label: fc.label,
+        anchorKind: fc.anchorKind, anchorUnit: fc.anchorUnitId, anchorMethod: fc.anchorMethod ?? null,
+        anchorFile: fc.anchorFile, entryCount: fc.entries.length, foundationCount: fc.foundations.length,
+        tableCount: fc.tables.length, dataCount: fc.dataUnits.length, supportCount: fc.supportUnits.length,
+      }),
+      links: preview.links.filter(l => ids.has(l.fromChainId) && ids.has(l.toChainId)),
+    };
+  }, [preview, chains]);
 
   const layout = useMemo(() => {
     if (!overview) return { nodes: [], w: 400, h: 240 };
@@ -309,7 +327,6 @@ export function ModuleOverviewPanel({
               const y1 = a.y + a.h / 2;
               const x2 = b.x + b.w / 2;
               const y2 = b.y + b.h / 2;
-              const dx = x2 - x1;
               const dy = y2 - y1;
               const mx = (x1 + x2) / 2;
               const my = (y1 + y2) / 2 - (Math.abs(dy) < 20 ? 22 : 0);

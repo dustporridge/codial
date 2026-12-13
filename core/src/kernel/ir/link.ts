@@ -221,6 +221,9 @@ export interface DomainMember {
 
 /** 领域 —— 一个业务域，贯穿前后端与数据库。 */
 export interface Domain {
+  /** 新规划指定所属工程。旧数据按链路和成员所在工程分别展示。 */
+  projectId?: string;
+  chainIds?: { chainId: string; belong: 'primary' | 'secondary' }[];
   id: string;
   name?: string;
   /** 一句话职责 */

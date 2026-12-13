@@ -29,6 +29,7 @@ export interface JavaAnnotation {
 export interface RawJavaMethod {
   /** 方法前的注解窗口 + 签名（用于路由识别） */
   raw: string;
+  annotationPrefix?: string;
   /** 返回类型（原始文本，可能带泛型） */
   returnType: string;
   /** 方法名 */

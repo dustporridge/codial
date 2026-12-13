@@ -1,3 +1,4 @@
+import { frontendMethods } from './frontendMethods.js';
 import type { CodeUnit, Route, StructuralSignals } from '../ir/index.js';
 import { unknownRole } from '../ir/index.js';
 import { createProfileContext } from '../taxonomy/profiles/index.js';
@@ -26,7 +27,7 @@ import {
 } from './frontend.js';
 
 /**
- * React 适配器（Phase 0：正则版）。
+ * React 适配器。
  *
  * ★ 与 Vue 适配器同构，只是路由语法不同：
  *   `createBrowserRouter([{ path: '/agent', element: <Agent/> }])`
@@ -40,12 +41,9 @@ import {
 export const reactAdapter: StackAdapter = {
   stack: 'react',
   label: 'React',
-  matches: (file) =>
-    file.endsWith('.tsx') ||
-    file.endsWith('.jsx') ||
-    (file.endsWith('.ts') && isReactSource(file)),
+  matches: (file) => /\.[jt]sx?$/.test(file),
   scan(file, source, ctx): CodeUnit[] {
-    const fqn = file.replace(/\.(tsx|jsx|ts)$/, '');
+    const fqn = file.replace(/\.(tsx|jsx|ts|js)$/, '');
     const parsedRoutes = parseReactRoutes(source);
     const nextHandler = isNextRouteHandler(source);
     const hasRoutes = parsedRoutes.length > 0 || nextHandler;
@@ -88,6 +86,9 @@ export const reactAdapter: StackAdapter = {
       moduleCandidates: inferModuleCandidates(file, ctx),
       signals,
     };
+
+    const methods = frontendMethods(file, source, ctx.profiles);
+    if (methods.length) unit.methods = methods;
 
     if (nextHandler) {
       const methods = nextRouteHandlerMethods(source);
@@ -156,7 +157,7 @@ export const reactAdapter: StackAdapter = {
     const flat = flattenRoutes(parsed);
     if (!flat.length) return [];
 
-    const fqn = file.replace(/\.(tsx|jsx|ts)$/, '');
+    const fqn = file.replace(/\.(tsx|jsx|ts|js)$/, '');
     const ownerUnitId = unitId(ctx.projectId, 'react', fqn);
 
     return flat.map((route) => {
@@ -231,7 +232,7 @@ function kindFromPath(
     return 'composable';
   }
   if (/\/stores?\//.test(file)) return 'store';
-  if (file.endsWith('.ts')) return 'support';
+  if (/\.[jt]s$/.test(file)) return 'support';
   return undefined;
 }
 
@@ -241,17 +242,6 @@ function isRouterFile(file: string): boolean {
     /\/router\//.test(file) ||
     /\/routes?\//.test(file) ||
     /routes?\.(tsx?|jsx?)$/.test(file)
-  );
-}
-
-/** ★ 判断是不是 React 源码（.ts 文件可能是任何东西）。 */
-function isReactSource(file: string): boolean {
-  return (
-    /\/pages?\//.test(file) ||
-    /\/components?\//.test(file) ||
-    /\/hooks?\//.test(file) ||
-    /\/stores?\//.test(file) ||
-    /\/app\//.test(file)
   );
 }
 

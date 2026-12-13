@@ -1,4 +1,4 @@
-import type { CodeUnit, MethodCall, MethodSig, StructuralSignals } from '../ir/index.js';
+import type { CodeUnit, FieldSig, StructuralSignals } from '../ir/index.js';
 import { unknownRole } from '../ir/index.js';
 import { createProfileContext } from '../taxonomy/profiles/index.js';
 import {
@@ -12,7 +12,7 @@ import {
   type RawEntry,
   type StackAdapter,
 } from './adapter.js';
-import { indexOfTopLevel, splitTopLevel } from './split.js';
+import { frontendMethods } from './frontendMethods.js';
 import {
   extractLocalImports,
   extractTemplateComponents,
@@ -59,17 +59,18 @@ export const vueAdapter: StackAdapter = {
    */
   matches: (file) => {
     if (file.endsWith('.vue')) return true;
-    if (!file.endsWith('.ts')) return false;
+    if (!/\.[jt]s$/.test(file)) return false;
     // ★ Next.js App Router —— 排除
     if (/(^|\/)app\/.*\/(route|page)\.(tsx?|jsx?)$/.test(file)) return false;
     if (/(^|\/)app\/(route|page)\.(tsx?|jsx?)$/.test(file)) return false;
     return true;
   },
   scan(file, source, ctx): CodeUnit[] {
-    const fqn = file.replace(/\.(vue|ts)$/, '');
+    const fqn = file.replace(/\.(vue|ts|js)$/, '');
     const isSfc = file.endsWith('.vue');
     const isComp = isVueComponentSource(source, isSfc);
-    const parsedRoutes = parseVueRoutes(source);
+    const enhanced = !ctx.profiles?.genericOnly && ctx.profiles?.enabled?.['vue-react'] !== false;
+    const parsedRoutes = enhanced && !isSfc ? parseVueRoutes(source) : [];
     const hasRoutes = parsedRoutes.length > 0;
     const httpCall = hasHttpCall(source);
     const sdkImport = hasExternalSdkImport(source);
@@ -128,7 +129,7 @@ export const vueAdapter: StackAdapter = {
     }
 
     // 出站调用（api 客户端）保留出边 routes 供跨端匹配
-    if (kind === 'api') {
+    if (kind === 'api' || (!hasRoutes && httpCall)) {
       const baseUrl = ctx.symbolTable?.baseUrl ?? resolveBaseUrl(source);
       const calls = outboundRoutes(source);
       if (calls.length) {
@@ -140,7 +141,9 @@ export const vueAdapter: StackAdapter = {
       }
     }
 
-    const tsMethods = extractTsMethods(source);
+    const fields: FieldSig[] = [];
+    const tsMethods = frontendMethods(file, source, ctx.profiles, fields);
+    if (fields.length) unit.fields = fields;
     if (tsMethods.length) unit.methods = tsMethods;
 
     if (kind === 'view' || file.includes('/router/')) {
@@ -156,12 +159,12 @@ export const vueAdapter: StackAdapter = {
       }
     }
 
-    const componentRefs = extractComponentRefs(file, source);
+    const componentRefs = enhanced ? extractComponentRefs(file, source) : [];
     if (componentRefs.length) {
       unit.refs = [...(unit.refs ?? []), ...componentRefs];
     }
 
-    if (isRouterPath(file) || hasRoutes) {
+    if (hasRoutes) {
       const routeRefs = extractRouteComponentRefs(source);
       if (routeRefs.length) {
         unit.refs = [...(unit.refs ?? []), ...routeRefs];
@@ -184,12 +187,12 @@ export const vueAdapter: StackAdapter = {
    *   → Entry { role: 'route', label: '/agent', path: '/agent' }
    */
   findEntries(file, source, ctx): RawEntry[] {
-    if (!isRouterFile(file)) return [];
+    if (file.endsWith('.vue') || ctx.profiles?.genericOnly || ctx.profiles?.enabled?.['vue-react'] === false) return [];
     const parsed = parseVueRoutes(source);
     const flat = flattenRoutes(parsed);
     if (!flat.length) return [];
 
-    const fqn = file.replace(/\.(vue|ts)$/, '');
+    const fqn = file.replace(/\.(vue|ts|js)$/, '');
     const ownerUnitId = unitId(ctx.projectId, 'vue', fqn);
 
     const entries: RawEntry[] = [];
@@ -328,11 +331,6 @@ function isVueComponentSource(source: string, isSfc: boolean): boolean {
   return /\bdefine(?:Props|Emits|Model|Expose|Options|Slots)\b/.test(source);
 }
 
-/** ★ 是否是路由文件 —— 前端链路的入口。 */
-function isRouterPath(file: string): boolean {
-  return /\/router\//.test(file) || /\/routes\.ts$/.test(file) || /\/router\.(ts|js)$/.test(file);
-}
-
 /**
  * ★★★ 基于语法与特征定位 Vue unit 的 `kind`（分层完全由 `taxonomy/` 计算）。
  */
@@ -341,30 +339,19 @@ function kindFromPath(
   source: string,
   hints: { hasRoutes: boolean; httpCall: boolean; typeOnly: boolean; isComp: boolean },
 ): CodeUnit['kind'] | undefined {
-  if (!file.includes('features/') && !file.includes('/app/') && !file.includes('/shared/')) {
-    return undefined;
-  }
   if (hints.hasRoutes) return 'router';
+  if (hints.isComp) return 'component';
+  if (/\bdefineStore\s*\(/.test(source)) return 'store';
   if (hints.httpCall) return 'api';
   if (hints.typeOnly) return 'dto';
-  if (hints.isComp) return /View\.vue$/.test(file) ? 'view' : 'component';
-  if (/\bdefineStore\s*\(/.test(source) || /\/stores?\//.test(file)) return 'store';
+  if (/\/stores?\//.test(file)) return 'store';
   if (/\bexport\s+(?:async\s+)?(?:function|const)\s+use[A-Z]\w*/.test(source) || /\/composables?\//.test(file)) {
     return 'composable';
   }
   if (/\/router\//.test(file) || file.endsWith('/routes.ts')) return 'config';
   if (/\/shared\//.test(file)) return 'support';
-  if (file.endsWith('.ts')) return 'support';
+  if (/\.[jt]s$/.test(file)) return 'support';
   return undefined;
-}
-
-/** ★ 判断是不是路由文件。 */
-function isRouterFile(file: string): boolean {
-  return (
-    /\/router\//.test(file) ||
-    /\/routes\.(ts|tsx|js|jsx)$/.test(file) ||
-    /routes?\.(ts|tsx|js|jsx)$/.test(file)
-  );
 }
 
 /**
@@ -401,190 +388,4 @@ function joinBaseUrl(base: string, path: string): string {
   if (!b) return path;
   if (path.startsWith(b)) return path; // 已经带前缀了
   return `${b}${path.startsWith('/') ? '' : '/'}${path}`;
-}
-
-/**
- * ★★ TS / Vue 的方法签名 + 方法级调用。
- *
- *   形态：
- *     `export function listPools(q: Query): Promise<Pool[]> { ... }`
- *     `export const listPools = async (q: Query) => { ... }`
- *
- * ★ 只对「函数」做，不对组件的 `data()` / `computed` 做 ——
- *   前端真正有业务含义的是导出的函数。
- */
-function extractTsMethods(source: string): MethodSig[] {
-  const out: MethodSig[] = [];
-
-  // 1) function 声明
-  //
-  // ★★★ v12：参数列表**不能用正则的 `([^)]*)`** ——
-  //   函数类型参数里自带右括号：
-  //
-  //     function f(cb: (token: string | null) => void, n: number)
-  //                                         ↑ 正则在这里就停了
-  //
-  //   `[^)]*` 会在这个 `)` 处截断 → 后面的参数全丢。
-  //   所以改成：正则只匹配到左括号，参数内容用**括号配平**取。
-  const fnRe = /(?:^|\n)\s*(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\(/g;
-  let m: RegExpExecArray | null;
-  while ((m = fnRe.exec(source))) {
-    const name = m[1]!;
-    const openIdx = m.index + m[0].length - 1;
-    const paramsRaw = extractBalancedParams(source, openIdx);
-    // ★ 返回类型 —— 从右括号往后找 `: Type`
-    const after = source.slice(openIdx + 1 + paramsRaw.length);
-    const retMatch = /^\s*:\s*([^={\n]+)/.exec(after);
-    const body = extractTsBody(source, openIdx + 1 + paramsRaw.length);
-    const calls = extractTsCalls(body);
-    out.push({
-      name,
-      params: parseTsParams(paramsRaw),
-      returns: retMatch?.[1]?.trim(),
-      async: /async\s+function/.test(m[0]),
-      calls: calls.length ? calls : undefined,
-    });
-  }
-
-  // 2) const 箭头函数
-  const arrowRe = /(?:^|\n)\s*(?:export\s+)?const\s+(\w+)\s*=\s*(async\s+)?\(/g;
-  while ((m = arrowRe.exec(source))) {
-    const name = m[1]!;
-    const openIdx = m.index + m[0].length - 1;
-    const paramsRaw = extractBalancedParams(source, openIdx);
-    const after = source.slice(openIdx + 1 + paramsRaw.length);
-    const retMatch = /^\s*:\s*([^={\n]+)?\s*=>/.exec(after);
-    const body = extractTsBody(source, openIdx + 1 + paramsRaw.length);
-    const calls = extractTsCalls(body);
-    out.push({
-      name,
-      params: parseTsParams(paramsRaw),
-      returns: retMatch?.[1]?.trim(),
-      async: Boolean(m[2]),
-      calls: calls.length ? calls : undefined,
-    });
-  }
-
-  return out;
-}
-
-/**
- * ★★★ v12：从左括号开始，按**括号配平**取参数列表原文。
- *
- *   ★ 为什么不能用正则 `[^)]*`：
- *     函数类型参数里自带右括号 ——
- *     `f(cb: (token: string | null) => void, n: number)`
- *     正则会在内层 `)` 处截断，后面的参数全丢。
- *
- * @param source 源码
- * @param openIdx 左括号位置
- * @returns 括号内的内容（不含首尾括号）
- */
-function extractBalancedParams(source: string, openIdx: number): string {
-  let depth = 0;
-  let inString: string | null = null;
-  for (let i = openIdx; i < source.length; i++) {
-    const c = source[i]!;
-    if (inString) {
-      if (c === '\\') {
-        i++;
-        continue;
-      }
-      if (c === inString) inString = null;
-      continue;
-    }
-    if (c === '"' || c === "'" || c === '`') {
-      inString = c;
-      continue;
-    }
-    if (c === '(' || c === '[' || c === '{') depth++;
-    else if (c === ')' || c === ']' || c === '}') {
-      depth--;
-      if (depth === 0) return source.slice(openIdx + 1, i);
-    }
-  }
-  // ★ 没配平 —— 返回剩下的全部（宁可多也不要丢）
-  return source.slice(openIdx + 1);
-}
-
-/**
- * TS 参数解析 —— `name: Type = default` → { name, type, default }。
- *
- * ★★★ v12：用 `splitTopLevel` —— 裸 `split(',')` 会把函数类型参数切坏：
- *
- *   `cb: (token: string | null) => void, n: number`
- *                     ↑ 这里面的逗号不是分隔符
- *
- *   裸切会得到 `{ name: 'cb', type: '(token: string | null) => void' }` 和
- *   `{ name: 'n', type: 'number' }` —— 第一个还算对，
- *   但 `cb: (a: string, b: number) => void` 这类就会被切碎。
- */
-function parseTsParams(params: string): { name: string; type: string; default?: string }[] {
-  if (!params.trim()) return [];
-  return splitTopLevel(params)
-    .map((p) => {
-      // ★ 默认值也要按顶层 `=` 切 —— `x: number = (1, 2)` 的默认值里有逗号
-      //
-      // ★★ 但**不能**把 `=>` 当成默认值分隔符 ——
-      //   `cb: (token: string | null) => void` 里的 `=>` 是箭头函数，
-      //   误当成默认值会把类型截成 `(token: string | null)`，
-      //   把 `> void` 塞进 default —— 完全是垃圾。
-      const eqIdx = indexOfTopLevel(p, '=');
-      const left = eqIdx === -1 ? p : p.slice(0, eqIdx);
-      const def = eqIdx === -1 ? '' : p.slice(eqIdx + 1).trim();
-      // ★ 冒号也要按顶层找 —— `cb: (a: string) => void` 的类型里有冒号
-      const colonIdx = indexOfTopLevel(left, ':');
-      if (colonIdx === -1) return { name: left.trim(), type: 'any', default: def || undefined };
-      return {
-        name: left.slice(0, colonIdx).trim(),
-        type: left.slice(colonIdx + 1).trim(),
-        default: def || undefined,
-      };
-    })
-    .filter((p) => p.name);
-}
-
-/** TS 函数体 —— 从 `{` 开始，按花括号配平。 */
-function extractTsBody(source: string, from: number): string {
-  const start = source.indexOf('{', from);
-  if (start === -1) return '';
-  let depth = 0;
-  for (let i = start; i < source.length; i++) {
-    if (source[i] === '{') depth++;
-    else if (source[i] === '}') {
-      depth--;
-      if (depth === 0) return source.slice(start + 1, i);
-    }
-  }
-  return source.slice(start + 1);
-}
-
-/**
- * ★ TS 方法级调用 —— `api.listPools()` / `http.get('/x')`。
- *
- *   ★ 只记带接收者的 —— 裸函数调用多半是同文件函数。
- */
-function extractTsCalls(body: string): MethodCall[] {
-  const out: MethodCall[] = [];
-  const seen = new Set<string>();
-  // ★★★ v5 修复：**嵌套调用被吃掉**（与 Java / Python 同一个坑）
-  //   消费式前缀会把 `foo(bar.baz())` 里的 `bar.baz` 吃掉。
-  //   改用零宽 lookbehind。
-  const re = /(?<![\w.$])([A-Za-z_$][\w$]*)\s*\.\s*(\w+)\s*\(/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(body))) {
-    const owner = m[1]!;
-    const target = m[2]!;
-    // 噪音：控制台 / 断言 / 集合方法
-    if (['log', 'warn', 'error', 'info', 'debug'].includes(target)) continue;
-    if (['push', 'pop', 'shift', 'unshift', 'slice', 'splice', 'map', 'filter', 'forEach', 'find', 'includes', 'join', 'toString', 'hasOwnProperty'].includes(target)) {
-      continue;
-    }
-    // 保留原始形态：`api.listPools`
-    const raw = `${owner}.${target}`;
-    if (seen.has(raw)) continue;
-    seen.add(raw);
-    out.push({ target, owner, raw });
-  }
-  return out;
 }

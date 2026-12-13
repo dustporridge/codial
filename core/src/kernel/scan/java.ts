@@ -9,7 +9,6 @@ import {
 } from '../taxonomy/structure.js';
 import { CLASS_RE } from './java/types.js';
 import {
-  collectAnnotations,
   parseClassAnnotations,
   parseStringArg,
   parseStringList,
@@ -18,7 +17,7 @@ import {
 import { buildMethodSigs, extractFieldTypes, extractMethods } from './java/methods.js';
 import { extractFields, splitTopLevel, unwrapType } from './java/params.js';
 import { extractAllImports, extractDeps, extractJavaRefs, extractSuperTypes } from './java/refs.js';
-import { extractRoutes, httpMethodOf, isOutboundClient, joinPath } from './java/routes.js';
+import { extractRoutes, isOutboundClient, mappingPaths } from './java/routes.js';
 import { detectJavaResourceUse } from './java/resources.js';
 import {
   LOMBOK_DATA_ANNOTATIONS,
@@ -93,7 +92,8 @@ export const javaAdapter: StackAdapter = {
     //     （spring / mybatis-plus / generic-java）
     const profileCtx = createProfileContext(['java'], ctx.profiles);
 
-    const { annotations, routeBase } = parseClassAnnotations(source, classMatch.index);
+    const { annotations } = parseClassAnnotations(source, classMatch.index);
+    const classArgs = annotations.find(a => a.name === 'RequestMapping')?.args;
     const annotationNames = annotations.map((a) => a.name);
 
     // 领域标注
@@ -153,6 +153,16 @@ export const javaAdapter: StackAdapter = {
       className,
       unwrapType,
     );
+
+    for (const method of methods) {
+      for (const annotation of method.annotations ?? []) {
+        const registeredEntry = profileCtx.methodAnnotationRule(annotation)?.entryKind;
+        if (registeredEntry) {
+          method.signals = { ...method.signals, registeredEntry };
+          break;
+        }
+      }
+    }
 
     const rawFields = extractFields(source);
     const recordFields = extractRecordFields(source, modifiers);
@@ -220,7 +230,8 @@ export const javaAdapter: StackAdapter = {
       profileCtx.isOutboundContract(unitStub) || isOutboundClient(annotationNames);
 
     // 路由
-    const routes: Route[] = extractRoutes(rawMethods, routeBase, outboundClient);
+    const routes: Route[] = profileCtx.activeProfiles().some(p => p.id === 'spring')
+      ? extractRoutes(rawMethods, mappingPaths(classArgs), outboundClient, classArgs) : [];
 
     // 跨文件引用与类级依赖
     const refs = extractJavaRefs(source, className);
@@ -308,12 +319,13 @@ export const javaAdapter: StackAdapter = {
    *   路径拼接：类级 @RequestMapping + 方法级 @XxxMapping。
    */
   findEntries(file, source, ctx): RawEntry[] {
-    if (!file.endsWith('.java')) return [];
+    if (!file.endsWith('.java') || ctx.profiles?.genericOnly || ctx.profiles?.enabled?.spring === false) return [];
     const classMatch = CLASS_RE.exec(source);
     if (!classMatch) return [];
 
     const className = classMatch[1]!;
-    const { annotations, routeBase } = parseClassAnnotations(source, classMatch.index);
+    const { annotations } = parseClassAnnotations(source, classMatch.index);
+    const classArgs = annotations.find(a => a.name === 'RequestMapping')?.args;
     const annotationNames = annotations.map((a) => a.name);
 
     // ★★★ v25：出站客户端**不产生入口** ★★★
@@ -321,41 +333,11 @@ export const javaAdapter: StackAdapter = {
     if (isOutboundClient(annotationNames)) return [];
 
     const unitIdValue = unitId(ctx.projectId, 'java', className);
-    const entries: RawEntry[] = [];
-
-    for (const raw of extractMethods(source)) {
-      if (raw.isDeclaration) continue;
-      const methodAnnotations = collectAnnotations(raw.raw);
-      const specific = methodAnnotations.filter((a) =>
-        ['GetMapping', 'PostMapping', 'PutMapping', 'DeleteMapping', 'PatchMapping'].includes(a.name),
-      );
-      const requestMappings = methodAnnotations.filter((a) => a.name === 'RequestMapping');
-      const httpAnn = specific[specific.length - 1] ?? requestMappings[requestMappings.length - 1];
-      if (!httpAnn) continue;
-      const method = httpMethodOf(httpAnn.name, httpAnn.args);
-      if (!method) continue;
-      const subPath = parseStringArg(httpAnn.args ?? '') ?? '';
-      const path = joinPath(routeBase ?? '', subPath);
-      const permAnn = methodAnnotations.find(
-        (a) => a.name === 'RequirePermission' || a.name === 'RBACRequirePermission',
-      );
-      const permission = permAnn ? parseStringArg(permAnn.args ?? '') : undefined;
-
-      entries.push({
-        kind: 'http',
-        label: `${method} ${path}`,
-        path,
-        method,
-        ownerUnitId: unitIdValue,
-        permission: permission ?? undefined,
-        // ★★★ v6：方法名 —— 「这个接口是哪个方法实现的」。
-        //   ★ 方法级链路的锚点：`@GetMapping("/api/roles")` → `all`
-        //   ★ 之前这里没设，导致 `Entry.handler` 兜底成路由串，
-        //   方法级链路降级成文件级。
-        handler: raw.name,
-      });
-    }
-    return entries;
+    const routes = extractRoutes(extractMethods(source), mappingPaths(classArgs), false, classArgs);
+    return routes.map(({ method, path, permission, handler }) => ({
+      kind: 'http', label: method + ' ' + path, method, path, permission, handler,
+      ownerUnitId: unitIdValue,
+    }));
   },
 
   /**

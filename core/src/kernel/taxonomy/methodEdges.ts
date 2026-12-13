@@ -506,7 +506,12 @@ export function buildMethodEdges(options: BuildMethodEdgesOptions): MethodEdgeRe
           }
         }
 
-        if (receiverType) {
+        if (call.importFqn) {
+          const key = unit.projectId + ':' + call.importFqn;
+          target = index.byProjectFqn.get(key) ?? index.byProjectFqn.get(key + '/index');
+          if (!target) continue;
+          how = '静态导入 ' + call.importFqn;
+        } else if (receiverType) {
           const resolvedReceiver =
             unit.stack === 'python' && receiverType.startsWith('.')
               ? resolvePythonRelativeModule(unit.fqn, receiverType)

@@ -1389,6 +1389,9 @@ export interface DomainMember {
 }
 
 export interface Domain {
+  /** 新规划指定所属工程。旧数据按链路和成员所在工程分别展示。 */
+  projectId?: string;
+  chainIds?: { chainId: string; belong: 'primary' | 'secondary' }[];
   id: string;
   name?: string;
   summary?: string;
@@ -1490,6 +1493,8 @@ export interface FunctionalChain {
   dataUnits: FunctionalChainUnit[];
   supportUnits: FunctionalChainUnit[];
   sourceChainIds: string[];
+  helperMethodIds?: string[];
+  calledChainIds?: string[];
 }
 
 export interface ModuleOverviewLane {

@@ -151,6 +151,8 @@ export interface StorageContractRule {
  *     有了它，「哪些方法是入口」就是事实，而不是推断。
  */
 export interface MethodAnnotationRule {
+  /** Non-HTTP entry emitted for this method registration. */
+  entryKind?: 'schedule' | 'mq' | 'hook';
   /** 注解简单名（不带包名） */
   name: string;
   /** 命中后的层 */

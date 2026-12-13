@@ -253,12 +253,37 @@ function classifyMethod(
   // ══════════════════════════════════════════════════════════
   // ① 入口层 —— 注解事实，最强
   // ══════════════════════════════════════════════════════════
+  if (ctx.isOutboundContract(unit)) {
+    return { layer: 'foundation', foundationKind: 'remote', roleSource: 'fact',
+      state: 'resolved', evidence: ['出站客户端契约'] };
+  }
   if (entryHandlers.has(`${unit.id}#${method.name}`)) {
     return {
       layer: 'entry',
       roleSource: 'fact',
       state: 'resolved',
-      evidence: ['是某个入口的 handler（路由注解事实）'],
+      evidence: [method.signals?.uiEvent ? '界面事件 ' + method.signals.uiEvent : '是某个入口的 handler（路由注解事实）'],
+    };
+  }
+
+  if (method.signals?.directResource) {
+    return {
+      layer: 'foundation', foundationKind: method.signals.directResource,
+      roleSource: 'graph', state: 'resolved',
+      evidence: ['方法直接访问资源 ' + method.signals.directResource],
+    };
+  }
+
+  const resourceCall = method.calls?.find(call => {
+    if (!call.self && !call.importFqn) return false;
+    const key = unit.projectId + ':' + call.importFqn;
+    const owner = call.self ? unit : index.byProjectFqn.get(key) ?? index.byProjectFqn.get(key + '/index');
+    return owner?.methods?.some(other => other.name === call.target && other.signals?.directResource);
+  });
+  if (resourceCall) {
+    return {
+      layer: 'function', roleSource: 'graph', state: 'resolved',
+      evidence: ['调用资源封装方法 ' + resourceCall.target],
     };
   }
 

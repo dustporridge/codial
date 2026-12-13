@@ -1,4 +1,5 @@
 import type { MethodCall, MethodSig, MethodSignals, MethodVisibility } from '../../ir/index.js';
+import { collectAnnotations } from './annotations.js';
 import { parseParams } from './params.js';
 import {
   CONTROL_KEYWORDS,
@@ -40,7 +41,7 @@ import {
  *
  *   2. **raw 窗口不能太大**
  *      窗口太大会把**上一个方法的注解**捞进来，导致路由挂错方法。
- *      保持 180 字符。
+ *      实现方法只保留紧贴签名的注解，允许多行数组。
  *
  *   3. **类声明要排除**
  *      正则会把 `class Foo extends Bar` 误当成方法。
@@ -57,14 +58,17 @@ export function extractMethods(source: string): RawJavaMethod[] {
     const params = m[4] ?? '';
 
     // ── raw 窗口：方法前的注解 + 签名 ──
-    const before = source.slice(Math.max(0, m.index - 180), m.index);
+    const window = source.slice(Math.max(0, m.index - 2048), m.index);
+    const before = /(?:@[\w.]+(?:\s*\([^)]*\))?\s*)+$/.exec(
+      window.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, ''),
+    )?.[0] ?? '';
     const raw = before + m[0];
 
     // ── 方法体：从 '{' 开始按花括号配平 ──
     const body = extractJavaBody(source, m.index + m[0].length);
 
     // ── 注解：只看紧挨着方法签名的那一段 ──
-    const annotations = extractTrailingAnnotations(before);
+    const annotations = collectAnnotations(before).map(a => a.name);
 
     // ★ 判定「是不是真方法」——
     //   1. 返回类型是 class/interface/enum/record → 类声明
@@ -81,6 +85,7 @@ export function extractMethods(source: string): RawJavaMethod[] {
 
     results.push({
       raw,
+      annotationPrefix: before,
       returnType,
       name,
       params,

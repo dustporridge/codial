@@ -983,11 +983,12 @@ function registerTools(server: McpServer, session: McpWorkspaceSession, includeW
       'codial_plan_propose',
       {
         title: '提交模块规划提案',
-        description: '结合开发者意图提交模块规划草稿提案（写入 codial/plan.json 的 proposals，不直接覆盖已确认模块）。',
+        description: '按工程提交业务模块提案，每个模块指定 projectId，使用工作区唯一 id 和工程内的 chainIds。',
         inputSchema: {
           modules: z
             .array(
               z.object({
+                projectId: z.string().min(1),
                 id: z.string(),
                 name: z.string().optional(),
                 summary: z.string().optional(),

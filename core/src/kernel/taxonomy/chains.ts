@@ -1,3 +1,5 @@
+import { vuePageIndex } from './vuePages.js';
+import { uiTrigger } from './entries.js';
 import type {
   Chain,
   ChainLayer,
@@ -198,12 +200,38 @@ export function buildChains(options: BuildChainsOptions): Chain[] {
   //     每次 buildChains 重建（见下方 reset）。
   buildOutEdgeIndex(links, unitById);
 
+  const resolvePage = vuePageIndex(units);
+  const triggers = new Map<string, Entry>();
+  for (const unit of units) {
+    if (unit.stack !== 'vue') continue;
+    for (const method of unit.methods ?? []) {
+      const event = method.signals?.uiEvent;
+      if (!event) continue;
+      const trigger = uiTrigger(unit, method.name, event);
+      triggers.set(trigger.id, trigger);
+    }
+  }
+  const navigationByPage = new Map<string, Set<string>>();
   for (const entry of entries) {
+    triggers.delete(entry.id);
+    if (entry.stack !== 'vue' || !entry.ownerUnitId || entry.kind !== 'frontend-route') continue;
+    const router = unitById.get(entry.ownerUnitId);
+    const spec = router?.routes?.find(route => route.path === entry.path)?.component;
+    const page = router && spec && resolvePage(router, spec);
+    if (!page) continue;
+    const ids = navigationByPage.get(page.id) ?? new Set<string>();
+    ids.add(entry.id);
+    navigationByPage.set(page.id, ids);
+  }
+  for (const entry of [...entries, ...triggers.values()]) {
     const owner = entry.ownerUnitId ? unitById.get(entry.ownerUnitId) : undefined;
     if (!owner) continue;
 
     // ★ 找这条路由对应的页面组件
-    const routeComponent = findRouteComponent(owner, entry, routeComponentIndex, units);
+    const trigger = triggers.get(entry.id);
+    const routeComponent = owner.stack === 'vue'
+      ? resolvePage(owner, owner.routes?.find(r => r.path === entry.path)?.component ?? '')
+      : findRouteComponent(owner, entry, routeComponentIndex, units);
 
     // ★ 沿引用边往下走，收集每一层的单元
     const visited = new Set<string>([owner.id]);
@@ -216,7 +244,7 @@ export function buildChains(options: BuildChainsOptions): Chain[] {
       layerUnits.set(layer, arr);
     };
 
-    push('entry', owner);
+    push(trigger ? 'function' : 'entry', owner);
 
     // ★ 前端：页面组件是「功能层」的第一站
     //   ★ v4：前端页面归功能层（与后端 Service 对齐）
@@ -312,6 +340,7 @@ export function buildChains(options: BuildChainsOptions): Chain[] {
     /** 单元 id → 该单元在链路上代表的方法 */
     const methodOfUnit = new Map<string, MethodRef>();
 
+    const seenMethods = new Set<string>();
     if (entryMethod) {
       methodOfUnit.set(ownerUnitId, entryMethod);
 
@@ -321,7 +350,7 @@ export function buildChains(options: BuildChainsOptions): Chain[] {
       const methodQueue: { methodId: string; unitId: string }[] = [
         { methodId: entryMethod.id, unitId: ownerUnitId },
       ];
-      const seenMethods = new Set<string>([entryMethod.id]);
+      seenMethods.add(entryMethod.id);
 
       while (methodQueue.length) {
         const cur = methodQueue.shift()!;
@@ -529,16 +558,21 @@ export function buildChains(options: BuildChainsOptions): Chain[] {
     const mounts = collectMounts(visited, unitById, canonicalOf);
 
     // ★ 方法级边 —— 只收**两端都在链路上**的
-    const chainMethodIds = new Set<string>([...methodOfUnit.values()].map((m) => m.id));
-    const chainMethodEdges = methodEdges.filter(
-      (e) => chainMethodIds.has(e.from) && chainMethodIds.has(e.to),
+    // 画布每个类只选一个代表方法。Java 的私有步骤和 Vue 的本地回调仍需保留完整调用路径。
+    const chainMethodIds = trigger || entry.stack === 'java'
+      ? seenMethods
+      : new Set([...methodOfUnit.values()].map(m => m.id));
+    const chainMethodEdges = [...chainMethodIds].flatMap(id =>
+      (methodEdgesByFrom.get(id) ?? []).filter(edge => chainMethodIds.has(edge.to)),
     );
 
+    const navigation = trigger && navigationByPage.get(owner.id);
     chains.push({
       id: entry.id,
       projectId: entry.projectId,
       stack: entry.stack,
-      entryId: entry.id,
+      entryId: navigation?.size === 1 ? [...navigation][0]! : entry.id,
+      trigger,
       label: entry.label,
       path: entry.path,
       method: entry.method,

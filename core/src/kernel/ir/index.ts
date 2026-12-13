@@ -783,6 +783,11 @@ export type MethodVisibility = 'public' | 'protected' | 'private';
 
 /** 方法级客观结构信号（扫描期抽取）。 */
 export interface MethodSignals {
+  /** Direct UI binding, e.g. click or onSubmit. */
+  uiEvent?: string;
+  registeredEntry?: 'schedule' | 'mq' | 'hook';
+  /** Direct resource access inside this method only. */
+  directResource?: FoundationKind;
   /** 是否纯读写访问器（getter / setter / equals / hashCode / toString） */
   isTrivialAccessor?: boolean;
   /** 方法体内部是否有显式事务控制 / 连接管理语句 */
@@ -860,6 +865,8 @@ export interface MethodSig {
  *   · receiver —— 接收者的类型线索（从字段声明 / 局部变量推断）
  */
 export interface MethodCall {
+  /** Project-relative module identified by a static import. */
+  importFqn?: string;
   /** 被调用的方法名 */
   target: string;
   /** 接收者的变量名（`this.poolService` → `poolService`；`this` → `this`） */
@@ -1736,6 +1743,8 @@ export interface Chain {
   stack: Stack;
   /** 入口 */
   entryId: string;
+  /** UI 行为使用独立触发点，保留原始链路标识。 */
+  trigger?: Entry;
   /** 入口显示名 */
   label: string;
   /** 归一化路径 */

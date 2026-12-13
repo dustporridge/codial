@@ -29,6 +29,15 @@ exports[`P0 Golden Snapshot —— 多技术栈扫描与分类回归基线 > Jav
         "foundation:java-backend:java:OrderMapper",
       ],
     },
+    {
+      "data": [],
+      "entryId": "vue-frontend:frontend-route:GET /orders",
+      "id": "vue-frontend:frontend-route:GET /orders",
+      "layers": [
+        "entry:vue-frontend:vue:src/router/index",
+        "function:vue-frontend:vue:src/views/OrderPage",
+      ],
+    },
   ],
   "entries": [
     {
@@ -46,6 +55,14 @@ exports[`P0 Golden Snapshot —— 多技术栈扫描与分类回归基线 > Jav
       "method": "POST",
       "ownerUnitId": "java-backend:java:OrderController",
       "path": "/api/orders",
+    },
+    {
+      "handler": "/orders",
+      "id": "vue-frontend:frontend-route:GET /orders",
+      "kind": "frontend-route",
+      "method": "GET",
+      "ownerUnitId": "vue-frontend:vue:src/router/index",
+      "path": "/orders",
     },
   ],
   "implSources": {
@@ -135,6 +152,27 @@ exports[`P0 Golden Snapshot —— 多技术栈扫描与分类回归基线 > Jav
       "note": "构造注入",
       "tableKey": undefined,
       "to": "py-service:python:app.repo.task_repo",
+    },
+    {
+      "from": "vue-frontend:vue:src/router/index",
+      "kind": "code",
+      "note": "路由组件",
+      "tableKey": undefined,
+      "to": "vue-frontend:vue:src/views/OrderPage",
+    },
+    {
+      "from": "vue-frontend:vue:src/router/index",
+      "kind": "code",
+      "note": "import OrderPage",
+      "tableKey": undefined,
+      "to": "vue-frontend:vue:src/views/OrderPage",
+    },
+    {
+      "from": "vue-frontend:vue:src/api/order",
+      "kind": "http",
+      "note": "路由路径一致",
+      "tableKey": undefined,
+      "to": "java-backend:java:OrderController",
     },
   ],
   "units": [
@@ -449,10 +487,45 @@ exports[`P0 Golden Snapshot —— 多技术栈扫描与分类回归基线 > Jav
       "tables": [],
     },
     {
+      "file": "src/api/tasks.ts",
+      "id": "react-frontend:react:src/api/tasks",
+      "methodRoles": [
+        {
+          "helper": undefined,
+          "methodId": "fetchTasks",
+          "role": undefined,
+          "status": undefined,
+        },
+      ],
+      "methods": [
+        "fetchTasks",
+      ],
+      "role": {
+        "category": "component",
+        "foundationKind": "remote",
+        "layer": "foundation",
+        "roleSource": "structure",
+      },
+      "routes": [
+        "GET /api/py/tasks -> frontend:api-call",
+      ],
+      "stack": "react",
+      "tables": [],
+    },
+    {
       "file": "src/pages/TaskPage.tsx",
       "id": "react-frontend:react:src/pages/TaskPage",
-      "methodRoles": [],
-      "methods": [],
+      "methodRoles": [
+        {
+          "helper": undefined,
+          "methodId": "TaskPage",
+          "role": undefined,
+          "status": undefined,
+        },
+      ],
+      "methods": [
+        "TaskPage",
+      ],
       "role": {
         "category": "component",
         "layer": "function",
@@ -460,6 +533,84 @@ exports[`P0 Golden Snapshot —— 多技术栈扫描与分类回归基线 > Jav
       },
       "routes": [],
       "stack": "react",
+      "tables": [],
+    },
+    {
+      "file": "src/api/client.ts",
+      "id": "vue-frontend:vue:src/api/client",
+      "methodRoles": [],
+      "methods": [],
+      "role": {
+        "category": "unclassified",
+        "roleSource": "guess",
+      },
+      "routes": [],
+      "stack": "vue",
+      "tables": [],
+    },
+    {
+      "file": "src/api/order.ts",
+      "id": "vue-frontend:vue:src/api/order",
+      "methodRoles": [
+        {
+          "helper": undefined,
+          "methodId": "fetchOrder",
+          "role": undefined,
+          "status": undefined,
+        },
+      ],
+      "methods": [
+        "fetchOrder",
+      ],
+      "role": {
+        "category": "component",
+        "foundationKind": "remote",
+        "layer": "foundation",
+        "roleSource": "structure",
+      },
+      "routes": [
+        "GET /api/orders/{param} -> frontend:api-call",
+      ],
+      "stack": "vue",
+      "tables": [],
+    },
+    {
+      "file": "src/router/index.ts",
+      "id": "vue-frontend:vue:src/router/index",
+      "methodRoles": [],
+      "methods": [],
+      "role": {
+        "category": "component",
+        "layer": "entry",
+        "roleSource": "fact",
+      },
+      "routes": [
+        "GET /orders -> /orders",
+      ],
+      "stack": "vue",
+      "tables": [],
+    },
+    {
+      "file": "src/views/OrderPage.vue",
+      "id": "vue-frontend:vue:src/views/OrderPage",
+      "methodRoles": [
+        {
+          "helper": undefined,
+          "methodId": "loadOrder",
+          "role": undefined,
+          "status": undefined,
+        },
+      ],
+      "methods": [
+        "loadOrder",
+      ],
+      "role": {
+        "category": "component",
+        "layer": "function",
+        "roleSource": "fact",
+      },
+      "routes": [],
+      "stack": "vue",
       "tables": [],
     },
   ],

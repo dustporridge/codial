@@ -41,6 +41,7 @@ const shared = {
     // "Dynamic require is not supported"。
   external: [
     'vscode',
+    'typescript',
     'better-sqlite3',
     'web-tree-sitter',
     'fast-glob',

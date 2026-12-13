@@ -105,7 +105,8 @@ export function buildHttpLinks(units: CodeUnit[]): Link[] {
   const links: Link[] = [];
   const isFrontend = (u: CodeUnit): boolean => FRONTEND_STACKS.has(u.stack);
   const backend = units.filter((u) => !isFrontend(u) && u.routes?.length);
-  const frontend = units.filter((u) => isFrontend(u) && u.routes?.length);
+  const frontend = units.filter((u) => isFrontend(u) && u.routes?.length &&
+    !(u.stack === 'vue' && u.kind === 'router'));
 
   for (const fe of frontend) {
     for (const feRoute of fe.routes ?? []) {

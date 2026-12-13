@@ -1,3 +1,4 @@
+import ts from 'typescript';
 import type { Route } from '../ir/index.js';
 
 /**
@@ -184,36 +185,68 @@ export interface ParsedRoute {
  *   - `AgentView` ← 直接引用
  */
 export function parseVueRoutes(source: string): ParsedRoute[] {
-  const routes: ParsedRoute[] = [];
-  const re =
-    /\{\s*path\s*:\s*[`'"]([^`'"]+)[`'"][\s\S]{0,400}?\}\s*(?:,|\n|;)/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(source))) {
-    const path = m[1]!;
-    // 从这个 `{` 开始的窗口里找 component
-    const window = source.slice(m.index, m.index + 500);
-    const component = extractVueComponent(window);
-    const meta = extractMeta(window);
-    const children = parseVueChildren(window);
-    routes.push({ path, component, children, meta, method: 'GET' });
+  if (!source.includes('path') || !/\b(?:component|children)\b/.test(source)) return [];
+  const file = ts.createSourceFile('router.ts', source, ts.ScriptTarget.Latest, true);
+  const imports = new Map<string, string>();
+  for (const stmt of file.statements) {
+    if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue;
+    const name = stmt.importClause?.name;
+    if (name) imports.set(name.text, stmt.moduleSpecifier.text);
   }
+  function field(obj: ts.ObjectLiteralExpression, key: string) {
+    for (const p of obj.properties) {
+      if (ts.isPropertyAssignment(p) && (ts.isIdentifier(p.name) || ts.isStringLiteral(p.name)) &&
+          p.name.text === key) return p.initializer;
+    }
+    return undefined;
+  }
+  function read(obj: ts.ObjectLiteralExpression): ParsedRoute | undefined {
+    const path = field(obj, 'path');
+    if (!path || !ts.isStringLiteralLike(path)) return;
+    const target = field(obj, 'component');
+    const nested = field(obj, 'children');
+    if (!target && !nested) return;
+    const children: ParsedRoute[] = [];
+    if (nested && ts.isArrayLiteralExpression(nested)) {
+      for (const el of nested.elements) {
+        const child = ts.isObjectLiteralExpression(el) && read(el);
+        if (child) children.push(child);
+      }
+    }
+    let component: string | undefined;
+    if (target && ts.isIdentifier(target)) component = imports.get(target.text) ?? target.text;
+    if (target && ts.isArrowFunction(target)) {
+      let body = target.body;
+      if (ts.isCallExpression(body) && ts.isPropertyAccessExpression(body.expression) &&
+          body.expression.name.text === 'then') body = body.expression.expression;
+      if (ts.isCallExpression(body) && body.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        const arg = body.arguments[0];
+        if (arg && ts.isStringLiteralLike(arg)) component = arg.text;
+      }
+    }
+    const meta: Record<string, string> = {};
+    const info = field(obj, 'meta');
+    if (info && ts.isObjectLiteralExpression(info)) {
+      for (const p of info.properties) {
+        if (ts.isPropertyAssignment(p) && ts.isIdentifier(p.name) && ts.isStringLiteralLike(p.initializer))
+          meta[p.name.text] = p.initializer.text;
+      }
+    }
+    const name = field(obj, 'name');
+    if (name && ts.isStringLiteralLike(name)) meta.name = name.text;
+    return { path: path.text, component, children, meta, method: 'GET' };
+  }
+  const routes: ParsedRoute[] = [];
+  function visit(node: ts.Node): void {
+    if (ts.isObjectLiteralExpression(node) && field(node, 'path')) {
+      const route = read(node);
+      if (route) routes.push(route);
+      return;
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(file);
   return routes;
-}
-
-/** 抽 Vue 组件标识。 */
-function extractVueComponent(window: string): string | undefined {
-  // 1) () => import('...')
-  const lazy = /component\s*:\s*\(\s*\)\s*=>\s*import\s*\(\s*[`'"]([^`'"]+)[`'"]/.exec(window);
-  if (lazy) return lazy[1]!;
-  // 2) () => import('...').then(m => m.Xxx)
-  const lazyThen =
-    /component\s*:\s*\(\s*\)\s*=>\s*import\s*\(\s*[`'"]([^`'"]+)[`'"]\s*\)\s*\.then/.exec(window);
-  if (lazyThen) return lazyThen[1]!;
-  // 3) component: XxxView
-  const direct = /component\s*:\s*([A-Z][A-Za-z0-9_]*)/.exec(window);
-  if (direct) return direct[1]!;
-  // 4) component: { ... } —— 组件内联，忽略
-  return undefined;
 }
 
 /** 抽路由元信息。 */
@@ -232,35 +265,7 @@ function extractMeta(window: string): Record<string, string> {
   return meta;
 }
 
-/** 抽嵌套子路由。 */
-function parseVueChildren(window: string): ParsedRoute[] {
-  const idx = window.search(/children\s*:\s*\[/);
-  if (idx < 0) return [];
-  const slice = window.slice(idx);
-  // 粗略取到匹配的 ] —— 深度计数
-  let depth = 0;
-  let end = slice.length;
-  for (let i = 0; i < slice.length; i++) {
-    if (slice[i] === '[') depth++;
-    else if (slice[i] === ']') {
-      depth--;
-      if (depth === 0) {
-        end = i;
-        break;
-      }
-    }
-  }
-  const inner = slice.slice(slice.indexOf('[') + 1, end);
-  return parseVueRoutes(inner);
-}
-
-/**
- * React Router 路由解析。
- *
- * ★ 处理两种写法：
- *   1. `createBrowserRouter([{ path: '/agent', element: <Agent/> }])`
- *   2. `<Route path="/agent" element={<Agent/>} />`
- */
+/** React Router 对象和 JSX 路由。 */
 export function parseReactRoutes(source: string): ParsedRoute[] {
   const routes: ParsedRoute[] = [];
 
@@ -329,7 +334,7 @@ export function flattenRoutes(
   const out: { path: string; component?: string; meta: Record<string, string> }[] = [];
   for (const route of routes) {
     const full = joinRoutePath(parentPath, route.path);
-    if (route.component) {
+    if (route.component && !route.children.some(child => child.path === '')) {
       out.push({ path: full, component: route.component, meta: route.meta });
     }
     if (route.children.length) {
@@ -342,6 +347,7 @@ export function flattenRoutes(
 /** 拼路由路径。 */
 export function joinRoutePath(parent: string, child: string): string {
   if (!child) return parent || '/';
+  if (child.startsWith('/')) return child;
   const c = child.startsWith('/') ? child : `/${child}`;
   if (!parent || parent === '/') return c;
   return `${parent.replace(/\/$/, '')}${c}`;
@@ -456,9 +462,9 @@ export function extractTemplateComponents(source: string): string[] {
   const out = new Set<string>();
   // 只取 <template> 段
   const tmpl = /<template[^>]*>([\s\S]*?)<\/template>/.exec(source);
-  const body = tmpl?.[1] ?? source;
-  for (const m of body.matchAll(/<([A-Z][A-Za-z0-9_]*)\b/g)) {
-    out.add(m[1]!);
+  const body = (tmpl?.[1] ?? source).replace(/<!--[\s\S]*?-->/g, '');
+  for (const m of body.matchAll(/<([A-Z][\w]*|[a-z][\w]*(?:-[\w]+)+)(?=[\s/>])/g)) {
+    out.add(m[1]!.replace(/(?:^|-)([a-z])/g, (_, c: string) => c.toUpperCase()));
   }
   return [...out];
 }
@@ -497,6 +503,34 @@ export function normalizeApiPath(path: string): string {
 /** 出站调用 → Route（前端 api.ts 的 routes 字段）。 */
 export function outboundRoutes(source: string): Route[] {
   const routes: Route[] = [];
+  if (source.includes('fetch')) {
+    const scripts = [...source.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)];
+    const root = ts.createSourceFile('requests.ts', scripts.length ? scripts.map(m => m[1]).join('\n') : source,
+      ts.ScriptTarget.Latest, true);
+    function visit(node: ts.Node): void {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'fetch') {
+        const [url, options] = node.arguments;
+        let method = 'GET';
+        if (options) {
+          if (!ts.isObjectLiteralExpression(options)) return;
+          for (const p of options.properties) {
+            if (ts.isSpreadAssignment(p) || !p.name || ts.isComputedPropertyName(p.name)) return;
+            if (p.name.getText().replace(/['"]/g, '') !== 'method') continue;
+            if (!ts.isPropertyAssignment(p) || !ts.isStringLiteralLike(p.initializer)) return;
+            method = p.initializer.text.toUpperCase();
+          }
+        }
+        if (url && (ts.isStringLiteralLike(url) || ts.isTemplateExpression(url)) &&
+            /^(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)$/.test(method)) {
+          const rawPath = url.getText().slice(1, -1);
+          routes.push({ method: method as Route['method'], path: normalizeApiPath(rawPath),
+            rawPath, handler: 'frontend:api-call', stack: 'frontend' });
+        }
+      }
+      ts.forEachChild(node, visit);
+    }
+    visit(root);
+  }
   const re =
     /http\.(get|post|put|delete|patch)\s*<\s*[^>]*>\s*\(\s*[`'"]([^`'"]+)[`'"]|\.http\.(get|post|put|delete|patch)\s*\(\s*[`'"]([^`'"]+)[`'"]/g;
   const simple = /\.(get|post|put|delete|patch)\s*\(\s*[`'"]([^`'"]+)[`'"]/g;

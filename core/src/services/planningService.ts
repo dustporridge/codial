@@ -16,6 +16,7 @@ import {
   planModuleToDomain,
   planToDomainIndex,
   projectPlanToModules,
+  scopeProjectModules,
   type PlanFile,
   type PlanModule,
 } from '../engine/planning/index.js';
@@ -69,11 +70,12 @@ export class PlanningService {
   }
 
   async proposePlan(modules: PlanModule[]): Promise<PlanFile> {
+    const facts = await this.ctx.factsStore.readTolerant();
+    const current = await this.getPlan();
     const plan = await this.ctx.planStore.saveProposals(
-      modules,
+      scopeProjectModules(modules, current.modules, facts ?? undefined),
       this.ctx.factsStore,
     );
-    const facts = await this.ctx.factsStore.readTolerant();
     if (facts) {
       const links = await this.ctx.linkStore.read();
       this.ctx.withDb((db) => db.transaction(() => db.materializeModules(plan, facts, links)));
