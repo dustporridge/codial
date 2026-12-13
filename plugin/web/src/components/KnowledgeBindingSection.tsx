@@ -11,7 +11,18 @@ const STATUS_OPTIONS: { value: AnnotationStatus; label: string }[] = [
   { value: 'done', label: '已完成' },
 ];
 
-export function KnowledgeBindingSection({ unitId }: { unitId: string }): React.ReactElement {
+export type BindingTargetKind = 'unit' | 'module' | 'chain' | 'method';
+
+export function KnowledgeBindingSection({
+  unitId,
+  targetKind = 'unit',
+  targetId,
+}: {
+  unitId?: string;
+  targetKind?: BindingTargetKind;
+  targetId?: string;
+}): React.ReactElement {
+  const effectiveId = targetId ?? unitId ?? '';
   const [ctx, setCtx] = useState<TargetContextResult | null>(null);
   const [goal, setGoal] = useState('');
   const [status, setStatus] = useState<AnnotationStatus>('todo');
@@ -21,16 +32,22 @@ export function KnowledgeBindingSection({ unitId }: { unitId: string }): React.R
   const [msg, setMsg] = useState<string | null>(null);
 
   const load = useCallback(async () => {
+    if (!effectiveId) {
+      setCtx(null);
+      return;
+    }
     try {
-      const res = await api.targetContext('unit', unitId);
+      const res = await api.targetContext(targetKind, effectiveId);
       setCtx(res);
-      const own = res.annotations.find((a) => a.target.kind === 'unit' && a.target.id === unitId);
+      const own = res.annotations.find(
+        (a) => a.target.kind === targetKind && a.target.id === effectiveId,
+      );
       setGoal(own?.goal ?? '');
       setStatus(own?.status ?? 'todo');
     } catch {
       setCtx(null);
     }
-  }, [unitId]);
+  }, [targetKind, effectiveId]);
 
   useEffect(() => {
     void load();
@@ -40,9 +57,11 @@ export function KnowledgeBindingSection({ unitId }: { unitId: string }): React.R
     setSaving(true);
     setMsg(null);
     try {
-      const own = ctx?.annotations.find((a) => a.target.kind === 'unit' && a.target.id === unitId);
+      const own = ctx?.annotations.find(
+        (a) => a.target.kind === targetKind && a.target.id === effectiveId,
+      );
       await api.upsertAnnotation({
-        ...(own ?? { target: { kind: 'unit', id: unitId } }),
+        ...(own ?? { target: { kind: targetKind, id: effectiveId } }),
         goal: goal.trim() || undefined,
         status,
       });
@@ -62,7 +81,7 @@ export function KnowledgeBindingSection({ unitId }: { unitId: string }): React.R
     setMsg(null);
     try {
       const res = await api.createAnnotationDoc({
-        target: { kind: 'unit', id: unitId },
+        target: { kind: targetKind, id: effectiveId },
         title,
         kind: 'design',
       });
@@ -83,7 +102,7 @@ export function KnowledgeBindingSection({ unitId }: { unitId: string }): React.R
     setMsg(null);
     try {
       const res = await api.createAnnotationSkill({
-        target: { kind: 'unit', id: unitId },
+        target: { kind: targetKind, id: effectiveId },
         id,
       });
       setNewSkillId('');

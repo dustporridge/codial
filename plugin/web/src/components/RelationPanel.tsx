@@ -201,8 +201,8 @@ export interface RelationPanelProps {
   centerId: string | null;
   /** 中心节点的显示名（树里点过来的） */
   centerLabel?: string;
-  /** 点击邻居节点 —— 保留 prop 兼容调用方 */
-  onSelectNode?: (id: string) => void;
+  /** 点击节点（传 null 表示点击空白取消选中） */
+  onSelectNode?: (id: string | null) => void;
   /** 打开单元详情 —— 保留 prop 兼容调用方 */
   onOpenUnit?: (unitId: string) => void;
   /**
@@ -212,12 +212,16 @@ export interface RelationPanelProps {
    *   和「以它为中心重画关系」是两件不同的事。
    */
   onRevealInTree?: (id: string) => void;
+  /** 外部联动高亮的节点 id 集合 */
+  externalHighlightIds?: string[];
 }
 
 export function RelationPanel({
   centerId,
   centerLabel,
+  onSelectNode,
   onRevealInTree,
+  externalHighlightIds,
 }: RelationPanelProps): React.ReactElement {
   const [view, setView] = useState<RelationView | null>(null);
   const [loading, setLoading] = useState(false);
@@ -509,6 +513,8 @@ export function RelationPanel({
           edges={canvasData.edges}
           mounts={canvasData.mounts}
           focusId={view.center.id}
+          externalHighlightIds={externalHighlightIds}
+          onHighlight={onSelectNode}
           /* ★★★ v12：高亮状态**移出面板层** ——
              高亮条被移除后，面板不再需要知道「谁被高亮了」；
              画布内部自己维护高亮（`RelationCanvas.highlighted`）。 */

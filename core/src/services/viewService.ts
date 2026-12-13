@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import type { Drift, Graph } from '../model/index.js';
 import {
   buildContext,
@@ -27,11 +28,31 @@ import type { WorkspaceService } from './workspaceService.js';
 import type { DatabaseService } from './databaseService.js';
 
 export class ViewService {
+  private fcCache: { stamp: string; list: FunctionalChain[] } | null = null;
+  private moCache = new Map<string, { stamp: string; value: ModuleOverview }>();
+
   constructor(
     private readonly ctx: ServiceContext,
     private readonly workspaces: WorkspaceService,
     private readonly databases: DatabaseService,
   ) {}
+
+  private async fileStamp(filePath: string): Promise<string> {
+    try {
+      const st = await fs.stat(filePath);
+      return `${st.mtimeMs}:${st.size}`;
+    } catch {
+      return '0';
+    }
+  }
+
+  private async factsStamp(): Promise<string> {
+    const [f, l] = await Promise.all([
+      this.fileStamp(this.ctx.paths.factsFile),
+      this.fileStamp(path.join(this.ctx.paths.codialDir, 'links.json')),
+    ]);
+    return `${this.ctx.paths.root}|${f}|${l}`;
+  }
 
   async graph(): Promise<Graph> {
     const facts = await this.ctx.factsStore.read();
@@ -39,19 +60,32 @@ export class ViewService {
   }
 
   async functionalChains(projectId?: string): Promise<FunctionalChain[]> {
-    const facts = await this.ctx.factsStore.read();
-    const links = await this.ctx.linkStore.read();
-    const list = buildFunctionalChains({
-      units: facts.units ?? [],
-      entries: facts.entries ?? [],
-      chains: facts.chains ?? [],
-      methodEdges: facts.methodEdges ?? [],
-      links,
-    });
+    const stamp = await this.factsStamp();
+    if (!this.fcCache || this.fcCache.stamp !== stamp) {
+      const facts = await this.ctx.factsStore.read();
+      const links = await this.ctx.linkStore.read();
+      const list = buildFunctionalChains({
+        units: facts.units ?? [],
+        entries: facts.entries ?? [],
+        chains: facts.chains ?? [],
+        methodEdges: facts.methodEdges ?? [],
+        links,
+      });
+      this.fcCache = { stamp, list };
+    }
+    const list = this.fcCache.list;
     return projectId ? list.filter((c) => c.projectId === projectId) : list;
   }
 
   async moduleOverview(moduleId: string): Promise<ModuleOverview | null> {
+    const [fStamp, pStamp] = await Promise.all([
+      this.factsStamp(),
+      this.fileStamp(this.ctx.planStore.file),
+    ]);
+    const stamp = `${fStamp}|${pStamp}`;
+    const hit = this.moCache.get(moduleId);
+    if (hit && hit.stamp === stamp) return hit.value;
+
     const facts = await this.ctx.factsStore.read();
     const links = await this.ctx.linkStore.read();
     const plan = await this.ctx.planStore.readOrMigrate(this.ctx.domainStore, this.ctx.factsStore);
@@ -59,13 +93,15 @@ export class ViewService {
       plan.modules.find((m) => m.id === moduleId) ??
       plan.proposals?.find((m) => m.id === moduleId);
     if (!mod) return null;
-    return buildModuleOverview(mod, {
+    const value = buildModuleOverview(mod, {
       units: facts.units ?? [],
       entries: facts.entries ?? [],
       chains: facts.chains ?? [],
       methodEdges: facts.methodEdges ?? [],
       links,
     });
+    this.moCache.set(moduleId, { stamp, value });
+    return value;
   }
 
   async tree(projectId = ''): Promise<ProjectTree> {
@@ -203,7 +239,6 @@ export class ViewService {
       if (!mod) return null;
 
       const unitById = new Map((facts.units ?? []).map((u) => [u.id, u]));
-      const tableByKey = new Map(tables.map((t) => [t.key, t]));
       const entryByUnit = new Map<string, string[]>();
       for (const e of facts.entries ?? []) {
         if (!e.ownerUnitId) continue;
@@ -212,26 +247,39 @@ export class ViewService {
         entryByUnit.set(e.ownerUnitId, arr);
       }
 
-      const memberIds = new Set((mod.members ?? []).map((m) => m.unitId));
-      for (const ref of mod.chainIds ?? []) {
-        const ch = (facts.chains ?? []).find(
-          (c) => c.id === ref.chainId || c.entryId === ref.chainId,
-        );
-        if (ch) {
-          for (const layerNode of ch.layers) memberIds.add(layerNode.unitId);
-        }
+      // 业务模块主画板：按功能链路汇聚入口层 / 功能层 / 基础层三类节点（不显示支撑层与数据体）
+      const overview = buildModuleOverview(mod, {
+        units: facts.units ?? [],
+        entries: facts.entries ?? [],
+        chains: facts.chains ?? [],
+        methodEdges: facts.methodEdges ?? [],
+        links,
+      });
+
+      const memberIds = new Set<string>();
+      for (const fc of overview.functionalChains) {
+        for (const e of fc.entries) if (e.ownerUnitId) memberIds.add(e.ownerUnitId);
+        memberIds.add(fc.anchorUnitId);
+        for (const f of fc.foundations) memberIds.add(f.unitId);
+      }
+      for (const m of mod.members ?? []) {
+        memberIds.add(m.unitId);
       }
 
-      // 粗颗粒度模块画布：只取主干三层（entry / function / foundation）+ 模块表，避免大模块卡顿
-      const MAX_MODULE_NODES = 40;
       const nodes: RelationView['nodes'] = [];
       const includedIds = new Set<string>();
 
       for (const uid of memberIds) {
-        if (nodes.length >= MAX_MODULE_NODES) break;
         const u = unitById.get(uid);
         if (!u) continue;
         if (u.role.category !== 'component') continue;
+        if (
+          u.role.layer !== 'entry' &&
+          u.role.layer !== 'function' &&
+          u.role.layer !== 'foundation'
+        ) {
+          continue;
+        }
         includedIds.add(u.id);
         const routeLabels = entryByUnit.get(u.id);
         nodes.push({
@@ -245,36 +293,17 @@ export class ViewService {
         });
       }
 
-      const tableNodes: RelationView['nodes'] = [];
-      for (const tKey of mod.tables ?? []) {
-        if (nodes.length >= MAX_MODULE_NODES + 12) break;
-        const t = tableByKey.get(tKey);
-        const tId = `table:${tKey}`;
-        includedIds.add(tId);
-        const tNode: RelationView['nodes'][number] = {
-          id: tId,
-          kind: 'table',
-          label: tKey,
-          depth: 1,
-          sub: t?.comment ?? (t ? `${t.columns?.length ?? 0} 列` : undefined),
-        };
-        nodes.push(tNode);
-        tableNodes.push(tNode);
-      }
-
       const edges: RelationView['edges'] = [];
       const edgeSeen = new Set<string>();
       for (const l of links) {
-        if (l.kind === 'project') continue;
-        const fromId = l.from.startsWith('db:') ? `table:${l.from.slice(3)}` : l.from;
-        const toId = l.to.startsWith('db:') ? `table:${l.to.slice(3)}` : l.to;
-        if (!includedIds.has(fromId) || !includedIds.has(toId) || fromId === toId) continue;
-        const eKey = `${fromId}->${toId}:${l.kind}`;
+        if (l.kind !== 'code' && l.kind !== 'http') continue;
+        if (!includedIds.has(l.from) || !includedIds.has(l.to) || l.from === l.to) continue;
+        const eKey = `${l.from}->${l.to}:${l.kind}`;
         if (edgeSeen.has(eKey)) continue;
         edgeSeen.add(eKey);
         edges.push({
-          from: fromId,
-          to: toId,
+          from: l.from,
+          to: l.to,
           kind: l.kind,
           via: l.via,
           direction: 'out',
@@ -305,7 +334,7 @@ export class ViewService {
         nodes,
         edges,
         groups,
-        tables: tableNodes,
+        tables: [],
         entries: [],
         mounts: [],
         relatedChains: [],

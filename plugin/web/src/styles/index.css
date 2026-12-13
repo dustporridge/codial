@@ -4417,3 +4417,251 @@ button.cb-group-head.selected {
   color: var(--muted);
   opacity: 0.72;
 }
+
+/* ── 业务模块功能链路画布节点与边 ── */
+.mc-node {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  background: var(--panel);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease;
+}
+.mc-node:hover {
+  border-color: var(--accent);
+  background: var(--panel2);
+}
+.mc-node.is-highlighted {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-dim), 0 4px 14px rgba(0, 0, 0, 0.14);
+  background: var(--accent-dim);
+}
+.mc-node.is-neighbor {
+  border-color: var(--accent);
+}
+.mc-node.is-dimmed {
+  opacity: 0.28;
+}
+.mc-node-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.mc-node-title {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mc-node-badge {
+  flex: none;
+  font-size: 10px;
+  color: var(--muted);
+  background: rgba(127, 127, 127, 0.12);
+  border-radius: 9px;
+  padding: 0 6px;
+}
+.mc-node-sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 10px;
+  color: var(--muted);
+}
+.mc-edge {
+  color: rgba(127, 127, 127, 0.55);
+}
+.mc-edge.call {
+  color: var(--accent);
+}
+.mc-edge.is-highlighted {
+  color: var(--accent);
+}
+.mc-edge.is-dimmed {
+  opacity: 0.18;
+}
+.mc-edge-label {
+  font-size: 10px;
+  fill: var(--muted);
+  font-family: var(--mono);
+}
+
+/* ── 画中画（PiP）功能链路详情浮窗 ── */
+.pip-panel {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;
+  width: min(680px, calc(100% - 32px));
+  height: min(460px, calc(100% - 76px));
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  background: var(--bg);
+  box-shadow: 0 14px 38px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+}
+.pip-panel.is-expanded {
+  inset: 14px;
+  width: auto;
+  height: auto;
+}
+.pip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--panel2);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  flex: none;
+}
+.pip-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  min-width: 0;
+}
+.pip-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+.pip-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+}
+
+/* ── 左侧目录折叠与中下固定子画布（VS Code 终端区风格）── */
+.combined.is-tree-collapsed {
+  grid-template-columns: 30px 1fr;
+}
+.combined-tree-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.cb-tree-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 0;
+}
+.cb-tree-bar-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.cb-main-canvas {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.subcanvas-panel {
+  flex: 0 0 46%;
+  min-height: 240px;
+  display: flex;
+  flex-direction: column;
+  margin-top: 8px;
+  border: 1px solid var(--border);
+  border-top: 2px solid var(--accent);
+  border-radius: 10px;
+  background: var(--panel2);
+  overflow: hidden;
+}
+.subcanvas-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  flex: none;
+}
+.subcanvas-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.subcanvas-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-dim);
+  padding: 1px 7px;
+  border-radius: 9px;
+}
+.subcanvas-module {
+  font-size: 11px;
+  color: var(--muted);
+}
+.subcanvas-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 8px;
+}
+
+/* ── 类 VS Code 左中右三栏（含右侧可折叠文档与详情边栏）── */
+.combined {
+  grid-template-columns: minmax(226px, 306px) 1fr 30px;
+}
+.combined.is-right-open {
+  grid-template-columns: minmax(226px, 306px) 1fr minmax(300px, 360px);
+}
+.combined.is-tree-collapsed {
+  grid-template-columns: 30px 1fr 30px;
+}
+.combined.is-tree-collapsed.is-right-open {
+  grid-template-columns: 30px 1fr minmax(300px, 360px);
+}
+.combined-right-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.cb-right-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  overflow: hidden;
+}
+.cb-right-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}

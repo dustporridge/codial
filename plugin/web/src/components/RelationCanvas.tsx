@@ -2495,6 +2495,8 @@ export interface RelationCanvasProps {
   direction: CanvasDirection;
   /** 切换方向 */
   onDirectionChange: (d: CanvasDirection) => void;
+  /** 外部联动高亮的节点 id 集合（如业务模块视图下选中功能链路时） */
+  externalHighlightIds?: string[];
   /**
    * ★★★ 工具栏右侧的**扩展插槽** —— 深度（1/2/3 跳）控件。
    *
@@ -2522,6 +2524,7 @@ export function RelationCanvas({
   onRevealInTree,
   direction,
   onDirectionChange,
+  externalHighlightIds,
   toolbarExtra,
 }: RelationCanvasProps): React.ReactElement {
   // ── 视口状态 ──
@@ -2730,13 +2733,15 @@ export function RelationCanvas({
     return data.edges.find((e, i) => edgeKey(e, i) === selectedEdgeKey) ?? null;
   }, [data.edges, selectedEdgeKey]);
 
-  const highlightedNodeIds = useMemo(
-    () => resolveHighlightedNodeIds(selectedNodeId, selectedEdge),
-    [selectedNodeId, selectedEdge],
-  );
+  const highlightedNodeIds = useMemo(() => {
+    const local = resolveHighlightedNodeIds(selectedNodeId, selectedEdge);
+    if (local.size > 0) return local;
+    return new Set(externalHighlightIds ?? []);
+  }, [selectedNodeId, selectedEdge, externalHighlightIds]);
 
   const renderEdges = useMemo(() => {
     const nodeById = new Map(data.nodes.map((n) => [n.id, n]));
+    const hasExtHighlight = Boolean(!selectedNodeId && !selectedEdge && externalHighlightIds?.length);
     const items = data.edges
       .map((e, i) => {
         const a = nodeById.get(e.from);
@@ -2750,9 +2755,14 @@ export function RelationCanvas({
         const labelPos = label
           ? labelPositions.get(key) ?? { x: route.mid.x, y: route.mid.y - 6 }
           : undefined;
-        const isSelected = selectedEdgeKey === key;
+        const isExtRelated =
+          hasExtHighlight && highlightedNodeIds.has(e.from) && highlightedNodeIds.has(e.to);
+        const isSelected = selectedEdgeKey === key || isExtRelated;
         const isHovered = hoveredEdgeKey === key;
-        const isDimmed = Boolean(selectedEdge && !isSelected && !isHovered);
+        const isDimmed = Boolean(
+          (selectedEdge && !isSelected && !isHovered) ||
+            (hasExtHighlight && !isExtRelated && !isHovered),
+        );
         return { e, key, route, label, semantics, marker, labelPos, isSelected, isHovered, isDimmed };
       })
       .filter((item): item is NonNullable<typeof item> => item !== null);
@@ -2762,7 +2772,18 @@ export function RelationCanvas({
       (lhs, rhs) => Number(lhs.isHovered || lhs.isSelected) - Number(rhs.isHovered || rhs.isSelected),
     );
     return items;
-  }, [data.nodes, data.edges, routeFor, labelPositions, selectedEdgeKey, hoveredEdgeKey, selectedEdge]);
+  }, [
+    data.nodes,
+    data.edges,
+    routeFor,
+    labelPositions,
+    selectedEdgeKey,
+    hoveredEdgeKey,
+    selectedEdge,
+    selectedNodeId,
+    externalHighlightIds,
+    highlightedNodeIds,
+  ]);
 
   // ══════════════════════════════════════════════════════════
   // ★★★ v32：**图例里要显示哪些 UML 关系** ★★★
@@ -3301,7 +3322,9 @@ export function RelationCanvas({
               ★ 单击节点高亮自身，单击连线高亮两端关联节点；双击让左树展开定位 —— 都不换中心 */}
           {data.nodes.map((n) => {
             const isHi = highlightedNodeIds.has(n.id);
-            const isDim = Boolean(selectedEdge && !isHi);
+            const isDim = Boolean(
+              (selectedEdge || (!selectedNodeId && externalHighlightIds?.length)) && !isHi,
+            );
               // ★★★ v8：方法列表 —— 文件框里列方法
               //
               //   ★ **按源文件里的位置排序**，高亮方法**留在原位**。

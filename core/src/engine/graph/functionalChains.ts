@@ -74,6 +74,13 @@ export interface ModuleOverviewCrossLink {
   via?: string;
 }
 
+export interface ModuleChainLink {
+  fromChainId: string;
+  toChainId: string;
+  kind: 'call' | 'shared-table';
+  label?: string;
+}
+
 export interface ModuleOverview {
   id: string;
   name?: string;
@@ -82,6 +89,7 @@ export interface ModuleOverview {
   status?: string;
   dependsOn?: string[];
   functionalChains: FunctionalChain[];
+  chainLinks: ModuleChainLink[];
   lanes: ModuleOverviewLane[];
   tables: string[];
   crossProjectLinks: ModuleOverviewCrossLink[];
@@ -474,6 +482,81 @@ export function buildModuleOverview(
     });
   }
 
+  // 计算模块内功能链路之间的关联边（直接调用 + 共享表）
+  const chainLinks: ModuleChainLink[] = [];
+  const chainLinkSeen = new Set<string>();
+  const chainsByAnchorUnit = new Map<string, FunctionalChain[]>();
+  for (const fc of moduleFCs) {
+    const arr = chainsByAnchorUnit.get(fc.anchorUnitId) ?? [];
+    arr.push(fc);
+    chainsByAnchorUnit.set(fc.anchorUnitId, arr);
+  }
+
+  const moduleFCSet = new Set(moduleFCs.map((f) => f.id));
+  // 1. 方法级调用边：fcA.anchorUnitId#method -> fcB.anchorUnitId#method
+  for (const me of methodEdges) {
+    const fromP = parseMethodNodeId(me.from);
+    const toP = parseMethodNodeId(me.to);
+    if (!fromP || !toP) continue;
+    const fromId = `${fromP.unitId}#${fromP.method}`;
+    const toId = `${toP.unitId}#${toP.method}`;
+    if (fromId === toId || !moduleFCSet.has(fromId) || !moduleFCSet.has(toId)) continue;
+    const key = `${fromId}->${toId}:call`;
+    if (chainLinkSeen.has(key)) continue;
+    chainLinkSeen.add(key);
+    chainLinks.push({ fromChainId: fromId, toChainId: toId, kind: 'call', label: '调用' });
+  }
+
+  // 2. 类级代码/HTTP 边：fcA.anchorUnitId -> fcB.anchorUnitId
+  for (const l of links) {
+    if (l.kind !== 'code' && l.kind !== 'http') continue;
+    const fromFCs = chainsByAnchorUnit.get(l.from);
+    const toFCs = chainsByAnchorUnit.get(l.to);
+    if (!fromFCs?.length || !toFCs?.length) continue;
+    for (const a of fromFCs) {
+      for (const b of toFCs) {
+        if (a.id === b.id) continue;
+        const callKey = `${a.id}->${b.id}:call`;
+        if (chainLinkSeen.has(callKey)) continue;
+        chainLinkSeen.add(callKey);
+        chainLinks.push({
+          fromChainId: a.id,
+          toChainId: b.id,
+          kind: 'call',
+          label: l.kind === 'http' ? l.via ?? 'HTTP' : '引用',
+        });
+      }
+    }
+  }
+
+  // 3. 共享数据库表关联（无直接调用时补充展示数据耦合）
+  for (let i = 0; i < moduleFCs.length; i++) {
+    const a = moduleFCs[i]!;
+    if (!a.tables.length) continue;
+    const aTables = new Set(a.tables);
+    for (let j = i + 1; j < moduleFCs.length; j++) {
+      const b = moduleFCs[j]!;
+      if (!b.tables.length) continue;
+      if (
+        chainLinkSeen.has(`${a.id}->${b.id}:call`) ||
+        chainLinkSeen.has(`${b.id}->${a.id}:call`)
+      ) {
+        continue;
+      }
+      const shared = b.tables.filter((t) => aTables.has(t));
+      if (!shared.length) continue;
+      const key = `${a.id}<->${b.id}:shared-table`;
+      if (chainLinkSeen.has(key)) continue;
+      chainLinkSeen.add(key);
+      chainLinks.push({
+        fromChainId: a.id,
+        toChainId: b.id,
+        kind: 'shared-table',
+        label: shared.slice(0, 2).join(', ') + (shared.length > 2 ? ` 等${shared.length}表` : ''),
+      });
+    }
+  }
+
   return {
     id: mod.id,
     name: mod.name,
@@ -482,6 +565,7 @@ export function buildModuleOverview(
     status: mod.status,
     dependsOn: mod.dependsOn,
     functionalChains: moduleFCs,
+    chainLinks,
     lanes: [...lanesMap.values()],
     tables: [...tableSet].sort(),
     crossProjectLinks,

@@ -1516,6 +1516,13 @@ export interface ModuleOverviewCrossLink {
   via?: string;
 }
 
+export interface ModuleChainLink {
+  fromChainId: string;
+  toChainId: string;
+  kind: 'call' | 'shared-table';
+  label?: string;
+}
+
 export interface ModuleOverview {
   id: string;
   name?: string;
@@ -1524,6 +1531,7 @@ export interface ModuleOverview {
   status?: string;
   dependsOn?: string[];
   functionalChains: FunctionalChain[];
+  chainLinks: ModuleChainLink[];
   lanes: ModuleOverviewLane[];
   tables: string[];
   crossProjectLinks: ModuleOverviewCrossLink[];

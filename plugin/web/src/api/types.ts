@@ -66,6 +66,7 @@ export type {
   MethodRef,
   MethodRole,
   ModuleFact,
+  ModuleChainLink,
   ModuleOverview,
   ModuleOverviewCrossLink,
   ModuleOverviewLane,

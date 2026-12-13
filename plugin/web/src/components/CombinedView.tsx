@@ -6,6 +6,7 @@ import { useAppActions, useAppState } from '../state/context';
 import { ModuleOverviewPanel } from './ModuleOverviewPanel';
 import { RelationPanel } from './RelationPanel';
 import { UnitDetailPanel } from './UnitDetailPanel';
+import { KnowledgeBindingSection, type BindingTargetKind } from './KnowledgeBindingSection';
 import {
   buildProjectTree,
   CATEGORY_META,
@@ -48,9 +49,20 @@ export function CombinedView(): React.ReactElement {
   const actions = useAppActions();
 
   /** 展开的节点 id 集合（折叠状态）。 */
-  const [open, setOpen] = useState<Set<string>>(() => new Set(['domains:root', 'projects:root']));
+  const [open, setOpen] = useState<Set<string>>(() => new Set(['domains:root']));
   /** ★ 选中的节点 id —— 右侧显示它的关联（支持 module:<id> / entry:<id> / unitId / table:<key>） */
   const [selected, setSelected] = useState<string | null>(null);
+  /** ★ 当前激活的业务模块 id（主画板展示该模块的三层类图） */
+  const [activeModuleId, setActiveModuleId] = useState<string | null>(null);
+  /** ★ 在业务模块视图中当前高亮的功能链路 id（左侧目录与主画板双向同步） */
+  const [highlightedChainId, setHighlightedChainId] = useState<string | null>(null);
+  /** ★ 左侧目录是否收起（类 VS Code 折叠侧边栏） */
+  const [treeCollapsed, setTreeCollapsed] = useState(false);
+  /** ★ 右侧文档与详情侧边栏是否展开（默认收起，点开或查看详情时展开） */
+  const [rightOpen, setRightOpen] = useState(false);
+  /** ★ 下方固定子画布：在业务模块主画板点击某个类节点时展开 */
+  const [subCenterId, setSubCenterId] = useState<string | null>(null);
+  const [subCenterLabel, setSubCenterLabel] = useState<string | undefined>();
   /** 选中的节点显示名 */
   const [selectedLabel, setSelectedLabel] = useState<string | undefined>();
   /** ★ 展开详情的单元 id —— 点看板方块时设置 */
@@ -69,14 +81,19 @@ export function CombinedView(): React.ReactElement {
     });
   };
 
-  /** ★ 打开单元详情 —— 右侧抽屉滑出。 */
+  /** ★ 打开单元详情 —— 展开右侧文档与详情侧边栏。 */
   const openUnit = (unitId: string) => {
     setDetailUnitId(unitId);
+    setRightOpen(true);
   };
 
   /** ★ 选中一个树节点 —— 右侧显示它的关联。 */
   const selectNode = (item: TreeItem) => {
     const picked = pickTreeTarget(item);
+    setActiveModuleId(null);
+    setHighlightedChainId(null);
+    setSubCenterId(null);
+    setSubCenterLabel(undefined);
     setSelected(picked.centerId);
     setSelectedLabel(picked.label);
   };
@@ -118,11 +135,75 @@ export function CombinedView(): React.ReactElement {
     return map;
   }, [allModules, functionalChains]);
 
+  const functionalChainsByProject = useMemo(() => {
+    const map = new Map<string, FunctionalChain[]>();
+    for (const fc of functionalChains) {
+      const arr = map.get(fc.projectId) ?? [];
+      arr.push(fc);
+      map.set(fc.projectId, arr);
+    }
+    return map;
+  }, [functionalChains]);
+
   const activeModule = useMemo(() => {
-    if (!selected?.startsWith('module:')) return null;
-    const modId = selected.slice('module:'.length);
-    return allModules.find((m) => m.id === modId) ?? null;
-  }, [selected, allModules]);
+    if (!activeModuleId) return null;
+    return allModules.find((m) => m.id === activeModuleId) ?? null;
+  }, [activeModuleId, allModules]);
+
+  const activeDocTarget = useMemo((): {
+    kind: BindingTargetKind;
+    id: string;
+    label: string;
+  } | null => {
+    if (detailUnitId) {
+      return {
+        kind: 'unit',
+        id: detailUnitId,
+        label: detailUnitId.split(':').pop() ?? detailUnitId,
+      };
+    }
+    if (highlightedChainId) {
+      const fc = functionalChains.find((c) => c.id === highlightedChainId);
+      return {
+        kind: 'chain',
+        id: highlightedChainId,
+        label: fc?.label ?? highlightedChainId,
+      };
+    }
+    if (activeModule) {
+      return {
+        kind: 'module',
+        id: activeModule.id,
+        label: activeModule.name ?? activeModule.id,
+      };
+    }
+    if (
+      selected &&
+      !selected.startsWith('entry:') &&
+      !selected.startsWith('table:') &&
+      !selected.startsWith('module:')
+    ) {
+      const isMethod = selected.includes('#');
+      return {
+        kind: isMethod ? 'method' : 'unit',
+        id: selected,
+        label: selected.split(':').pop() ?? selected,
+      };
+    }
+    return null;
+  }, [detailUnitId, highlightedChainId, functionalChains, activeModule, selected]);
+
+  useEffect(() => {
+    if (!subCenterId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSubCenterId(null);
+        setSubCenterLabel(undefined);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [subCenterId]);
 
   // ── 每个工程的树 ──
   const projects = useMemo(() => buildProjectTrees(state), [state]);
@@ -179,11 +260,11 @@ export function CombinedView(): React.ReactElement {
             const catId = `${projectId}:cat:${cat.category}`;
             const groupId = g.id;
 
-            // ① 展开三层（含顶层「工程分类」目录）
+            // ① 展开工程 → 基础分类 → 分类 → 分组
             setOpen((prev) => {
               const next = new Set(prev);
-              next.add('projects:root');
               next.add(projectId);
+              next.add(`${projectId}:base`);
               next.add(catId);
               next.add(groupId);
               return next;
@@ -242,11 +323,38 @@ function stripArity(name: string): string {
   }
 
   return (
-    <div className="combined">
+    <div
+      className={`combined ${treeCollapsed ? 'is-tree-collapsed' : ''} ${
+        rightOpen ? 'is-right-open' : ''
+      }`}
+    >
       {/* ══════════════════════════════════════════════════════════
-          左：两层结构树（上方：跨工程业务模块 / 下方：工程结构）
+          左：两层结构树（上方：跨工程业务模块 / 下方：工程分类，可折叠）
           ══════════════════════════════════════════════════════════ */}
+      {treeCollapsed ? (
+        <div className="combined-tree-rail">
+          <button
+            type="button"
+            className="btn-icon"
+            title="展开左侧目录"
+            onClick={() => setTreeCollapsed(false)}
+          >
+            »
+          </button>
+        </div>
+      ) : (
       <div className="combined-tree">
+        <div className="cb-tree-bar">
+          <span className="cb-tree-bar-title">目录</span>
+          <button
+            type="button"
+            className="btn-icon sm"
+            title="收起左侧目录"
+            onClick={() => setTreeCollapsed(true)}
+          >
+            «
+          </button>
+        </div>
         <section className="cb-project">
           <button
             type="button"
@@ -275,10 +383,14 @@ function stripArity(name: string): string {
                     <div key={`${mod.id}-${mod.status}`} className="cb-branch">
                       <button
                         type="button"
-                        className={`cb-branch-head ${selected === modCenterId ? 'selected' : ''}`}
+                        className={`cb-branch-head ${activeModuleId === mod.id && !highlightedChainId ? 'selected' : ''}`}
                         aria-expanded={isModOpen}
                         title={mod.summary ?? mod.name ?? mod.id}
                         onClick={() => {
+                          setActiveModuleId(mod.id);
+                          setHighlightedChainId(null);
+                          setSubCenterId(null);
+                          setSubCenterLabel(undefined);
                           setSelected(modCenterId);
                           setSelectedLabel(mod.name ?? mod.id);
                           actions.selectDomain(mod.id);
@@ -294,87 +406,32 @@ function stripArity(name: string): string {
 
                       {isModOpen && (
                         <div className="cb-branch-body">
-                          {modFCs.length === 0 && !mod.tables?.length && (
+                          {modFCs.length === 0 && (
                             <div className="ov-none">暂无归属功能链路</div>
                           )}
                           {modFCs.map((fc) => {
-                            const fcKey = `modfc:${mod.id}:${fc.id}`;
-                            const isFcOpen = open.has(fcKey);
-                            const relatedUnits = [
-                              ...fc.entries
-                                .filter((e) => e.ownerUnitId)
-                                .map((e) => ({
-                                  unitId: e.ownerUnitId!,
-                                  label: `入口 · ${e.label}`,
-                                  file: fc.anchorFile,
-                                })),
-                              ...fc.foundations.map((f) => ({
-                                unitId: f.unitId,
-                                label: `基础 · ${f.label}`,
-                                file: f.file,
-                              })),
-                              ...fc.dataUnits.map((d) => ({
-                                unitId: d.unitId,
-                                label: `数据 · ${d.label}`,
-                                file: d.file,
-                              })),
-                              ...fc.supportUnits.map((s) => ({
-                                unitId: s.unitId,
-                                label: `支撑 · ${s.label}`,
-                                file: s.file,
-                              })),
-                            ];
+                            const isChainSelected =
+                              activeModuleId === mod.id && highlightedChainId === fc.id;
                             return (
-                              <div key={fcKey} className="cb-group">
-                                <button
-                                  type="button"
-                                  className={`cb-group-head ${selected === fc.id ? 'selected' : ''}`}
-                                  aria-expanded={isFcOpen}
-                                  title={`${fc.label}（${fc.entries.length} 个入口）`}
-                                  onClick={() => {
-                                    setSelected(fc.id);
-                                    setSelectedLabel(fc.label);
-                                    toggle(fcKey);
-                                  }}
-                                >
-                                  <span className="cb-caret">{isFcOpen ? '▾' : '▸'}</span>
-                                  <span className="cb-group-name">{fc.label}</span>
-                                  <span className="cb-group-count">
-                                    {fc.entries.length} 入口
-                                  </span>
-                                </button>
-                                {isFcOpen && (
-                                  <div className="cb-group-body">
-                                    {relatedUnits.map((node, idx) => (
-                                      <button
-                                        key={`${node.unitId}-${idx}`}
-                                        type="button"
-                                        className={`cb-item ${selected === node.unitId ? 'selected' : ''}`}
-                                        title={`定位到下方工程结构：${node.file}`}
-                                        onClick={() => {
-                                          setSelected(node.unitId);
-                                          setSelectedLabel(node.label);
-                                          revealInTree(node.unitId);
-                                        }}
-                                      >
-                                        <span className="cb-item-name">{node.label}</span>
-                                      </button>
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
+                              <button
+                                key={`modfc:${mod.id}:${fc.id}`}
+                                type="button"
+                                className={`cb-item ${isChainSelected ? 'selected' : ''}`}
+                                title={`${fc.label}（${fc.entries.length} 个入口）· 点击在画布高亮`}
+                                onClick={() => {
+                                  const same =
+                                    activeModuleId === mod.id && highlightedChainId === fc.id;
+                                  setActiveModuleId(mod.id);
+                                  setSelected(modCenterId);
+                                  setSelectedLabel(mod.name ?? mod.id);
+                                  setHighlightedChainId(same ? null : fc.id);
+                                }}
+                              >
+                                <span className="cb-item-name">{fc.label}</span>
+                                <span className="cb-group-count">{fc.entries.length} 入口</span>
+                              </button>
                             );
                           })}
-                          {Boolean(mod.tables?.length) && (
-                            <div className="cb-group">
-                              <div className="cb-group-head" style={{ cursor: 'default' }}>
-                                <span className="cb-group-sub" style={{ maxWidth: '100%' }}>
-                                  表：{mod.tables!.slice(0, 6).join(', ')}
-                                  {mod.tables!.length > 6 ? ` 等 ${mod.tables!.length} 张` : ''}
-                                </span>
-                              </div>
-                            </div>
-                          )}
                         </div>
                       )}
                     </div>
@@ -385,113 +442,149 @@ function stripArity(name: string): string {
           )}
         </section>
 
-        <section className="cb-project">
-          <button
-            type="button"
-            className="cb-root"
-            aria-expanded={open.has('projects:root')}
-            onClick={() => toggle('projects:root')}
-          >
-            <span className="cb-caret">{open.has('projects:root') ? '▾' : '▸'}</span>
-            <span className="cb-root-name">工程分类</span>
-            <span className="cb-root-stack">单工程</span>
-            <span className="cb-root-stats">{projects.length} 工程</span>
-          </button>
-
-          {open.has('projects:root') && (
-            <div className="cb-children">
-              {projects.map((p) => (
-                <ProjectBranch
-                  key={p.tree.projectId}
-                  project={p}
-                  open={open}
-                  toggle={toggle}
-                  selected={selected}
-                  revealed={revealed}
-                  onSelect={selectNode}
-                />
-              ))}
-            </div>
-          )}
-        </section>
-      </div>
-
-      {/* ══════════════════════════════════════════════════════════
-          右：业务模块粗粒度画布 / 链路细节画布
-          ══════════════════════════════════════════════════════════ */}
-      <div className="combined-board">
-        {activeModule && (
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 10,
-              padding: '6px 12px',
-              borderBottom: '1px solid var(--border, rgba(127,127,127,0.2))',
-              background: 'var(--bg-subtle, rgba(127,127,127,0.06))',
-              fontSize: 12,
-              flexShrink: 0,
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-              <strong>📦 {activeModule.name ?? activeModule.id}</strong>
-              <span style={{ opacity: 0.75, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {activeModule.summary ?? '粗粒度模块核心节点视图（点击任意节点/链路可下钻）'}
-              </span>
-            </div>
-            {activeModule.status === 'proposed' && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                <button
-                  type="button"
-                  className="btn sm primary"
-                  onClick={() => void actions.applyDomains('human')}
-                >
-                  确认应用提案
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-        {activeModule ? (
-          <ModuleOverviewPanel
-            moduleId={activeModule.id}
-            onSelectChain={(fc) => {
+        {projects.map((p) => (
+          <ProjectBranch
+            key={p.tree.projectId}
+            project={p}
+            functionalChains={functionalChainsByProject.get(p.id) ?? []}
+            open={open}
+            toggle={toggle}
+            selected={selected}
+            revealed={revealed}
+            onSelect={selectNode}
+            onSelectFunctionalChain={(fc) => {
+              setActiveModuleId(null);
+              setHighlightedChainId(null);
+              setSubCenterId(null);
+              setSubCenterLabel(undefined);
               setSelected(fc.id);
               setSelectedLabel(fc.label);
             }}
-            onSelectUnit={(uid, label) => {
-              setSelected(uid);
-              setSelectedLabel(label);
-              if (!uid.startsWith('table:')) revealInTree(uid);
-            }}
           />
-        ) : (
-          <RelationPanel
-            centerId={selected}
-            centerLabel={selectedLabel}
-            onSelectNode={(id) => {
-              setSelected(id);
-              setSelectedLabel(undefined);
-            }}
-            onOpenUnit={openUnit}
-            onRevealInTree={revealInTree}
-          />
+        ))}
+      </div>
+      )}
+
+      {/* ══════════════════════════════════════════════════════════
+          右：主画布（上）+ 固定子画布（下，类似 VS Code 终端区）
+          ══════════════════════════════════════════════════════════ */}
+      <div className="combined-board">
+        <div className="cb-main-canvas">
+          {activeModule ? (
+            <ModuleOverviewPanel
+              moduleId={activeModule.id}
+              highlightedChainId={highlightedChainId}
+              onHighlightChain={(chainId, fc) => {
+                setHighlightedChainId(chainId);
+                if (!chainId) {
+                  setSubCenterId(null);
+                  setSubCenterLabel(undefined);
+                  return;
+                }
+                setOpen((prev) => {
+                  const next = new Set(prev);
+                  next.add('domains:root');
+                  next.add(`mod:${activeModule.id}`);
+                  return next;
+                });
+                if (fc) {
+                  setSubCenterId(fc.id);
+                  setSubCenterLabel(fc.label);
+                }
+              }}
+            />
+          ) : (
+            <RelationPanel
+              centerId={selected}
+              centerLabel={selectedLabel}
+              onSelectNode={(id) => {
+                if (id) setSelected(id);
+              }}
+              onOpenUnit={openUnit}
+              onRevealInTree={revealInTree}
+            />
+          )}
+        </div>
+
+        {activeModule && subCenterId && (
+          <section className="subcanvas-panel" aria-label="链路详情子画布">
+            <header className="subcanvas-head">
+              <div className="subcanvas-title">
+                <span className="subcanvas-badge">↳ 子画布 · 链路详情</span>
+                <strong>{subCenterLabel ?? subCenterId}</strong>
+                <span className="subcanvas-module">({activeModule.name ?? activeModule.id})</span>
+              </div>
+              <button
+                type="button"
+                className="btn sm"
+                onClick={() => {
+                  setSubCenterId(null);
+                  setSubCenterLabel(undefined);
+                }}
+                title="收起子画布 (Esc)"
+              >
+                × 收起
+              </button>
+            </header>
+            <div className="subcanvas-body">
+              <RelationPanel
+                centerId={subCenterId}
+                centerLabel={subCenterLabel}
+                onOpenUnit={openUnit}
+                onRevealInTree={revealInTree}
+              />
+            </div>
+          </section>
         )}
       </div>
 
       {/* ══════════════════════════════════════════════════════════
-          ★ 单元详情 —— **右侧抽屉**
-
-          注意：里面不能再套 <button>（PO 子项是可点的），
-          所以用 div + role="dialog"。
+          右：可折叠文档与单元详情侧边栏（类 VS Code 右侧边栏）
           ══════════════════════════════════════════════════════════ */}
-      {detailUnitId && (
-        <div className="udp-drawer" role="dialog" aria-label="单元详情">
-          <div ref={detailRef}>
-            <UnitDetailPanel unitId={detailUnitId} onClose={() => setDetailUnitId(null)} />
-          </div>
+      {!rightOpen ? (
+        <div className="combined-right-rail">
+          <button
+            type="button"
+            className="btn-icon"
+            title="展开文档与详情侧边栏"
+            onClick={() => setRightOpen(true)}
+          >
+            «
+          </button>
         </div>
+      ) : (
+        <aside className="cb-right-sidebar" aria-label="文档与详情">
+          <div className="cb-tree-bar" style={{ padding: '6px 10px', borderBottom: '1px solid var(--border)' }}>
+            <span className="cb-tree-bar-title">
+              文档与详情
+              {activeDocTarget ? ` · ${activeDocTarget.label}` : ''}
+            </span>
+            <button
+              type="button"
+              className="btn-icon sm"
+              title="收起右侧边栏"
+              onClick={() => setRightOpen(false)}
+            >
+              »
+            </button>
+          </div>
+          <div className="cb-right-body" ref={detailRef}>
+            {detailUnitId ? (
+              <UnitDetailPanel unitId={detailUnitId} onClose={() => setDetailUnitId(null)} />
+            ) : activeDocTarget ? (
+              <div className="udp-body">
+                <KnowledgeBindingSection
+                  targetKind={activeDocTarget.kind}
+                  targetId={activeDocTarget.id}
+                />
+              </div>
+            ) : (
+              <div className="empty" style={{ padding: 16 }}>
+                选中业务模块、功能链路或代码单元后，可在此绑定研发目标、文档与 Skill。
+              </div>
+            )}
+          </div>
+        </aside>
       )}
     </div>
   );
@@ -626,82 +719,138 @@ function buildProjectTrees(state: ReturnType<typeof useAppState>): ProjectNode[]
 
 interface ProjectBranchProps {
   project: ProjectNode;
+  functionalChains: FunctionalChain[];
   open: Set<string>;
   toggle: (id: string) => void;
   selected: string | null;
   /** ★ 被双击定位到的节点 —— 临时高亮 */
   revealed: string | null;
   onSelect: (item: TreeItem) => void;
+  onSelectFunctionalChain: (fc: FunctionalChain) => void;
 }
 
 function ProjectBranch({
   project,
+  functionalChains,
   open,
   toggle,
   selected,
   revealed,
   onSelect,
+  onSelectFunctionalChain,
 }: ProjectBranchProps): React.ReactElement {
   const p = project;
   const isOpen = open.has(p.id);
+  const baseKey = `${p.id}:base`;
+  const fcKey = `${p.id}:fchains`;
+  const isBaseOpen = open.has(baseKey);
+  const isFcOpen = open.has(fcKey);
   const stackLabel = p.stacks.map(stackName).join(' / ') || '未知技术栈';
 
   return (
-    <div className="cb-branch">
+    <section className="cb-project">
       {/* ★ 用 button —— 键盘可达，自动化也能定位
           ★ title 挂绝对路径 —— 路径是「偶尔要看」的信息 */}
       <button
         type="button"
-        className="cb-branch-head"
+        className="cb-root"
         title={p.path ? `${p.name} — ${p.path}` : p.name}
         aria-expanded={isOpen}
         onClick={() => toggle(p.id)}
       >
         <span className="cb-caret">{isOpen ? '▾' : '▸'}</span>
-        <span className="cb-branch-label">{p.name}</span>
+        <span className="cb-root-name">{p.name}</span>
         <span className="cb-root-stack">{stackLabel}</span>
-        <span className="cb-branch-count">{p.unitCount} 单元</span>
+        <span className="cb-root-stats">{p.unitCount} 单元</span>
       </button>
 
       {isOpen && (
-        <div className="cb-branch-body">
-          {/* ── 四类 ── */}
-          {p.tree.categories.map((cat) => (
-            <CategoryBranch
-              key={cat.category}
-              projectId={p.id}
-              category={cat}
-              open={open}
-              toggle={toggle}
-              selected={selected}
-              revealed={revealed}
-              onSelect={onSelect}
-            />
-          ))}
-
-          {/* ── 扫描问题 ── */}
-          {p.errors && p.errors.length > 0 && (
-            <Group
-              id={`${p.id}:errors`}
-              label="扫描问题"
-              count={p.errors.length}
-              open={open}
-              toggle={toggle}
+        <div className="cb-children">
+          {/* ── 目录 1：基础分类（静态分类 + Agent 强化）── */}
+          <div className="cb-branch">
+            <button
+              type="button"
+              className="cb-branch-head"
+              aria-expanded={isBaseOpen}
+              onClick={() => toggle(baseKey)}
             >
-              {open.has(`${p.id}:errors`) && (
-                <ul className="cb-errors">
-                  {p.errors.map((err, i) => (
-                    <li key={i} className="cb-error">
-                      {err}
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </Group>
-          )}
+              <span className="cb-caret">{isBaseOpen ? '▾' : '▸'}</span>
+              <span className="cb-branch-label">基础分类</span>
+              <span className="cb-branch-count">{p.unitCount}</span>
+            </button>
+            {isBaseOpen && (
+              <div className="cb-branch-body">
+                {p.tree.categories.map((cat) => (
+                  <CategoryBranch
+                    key={cat.category}
+                    projectId={p.id}
+                    category={cat}
+                    open={open}
+                    toggle={toggle}
+                    selected={selected}
+                    revealed={revealed}
+                    onSelect={onSelect}
+                  />
+                ))}
+                {p.errors && p.errors.length > 0 && (
+                  <Group
+                    id={`${p.id}:errors`}
+                    label="扫描问题"
+                    count={p.errors.length}
+                    open={open}
+                    toggle={toggle}
+                  >
+                    {open.has(`${p.id}:errors`) && (
+                      <ul className="cb-errors">
+                        {p.errors.map((err, i) => (
+                          <li key={i} className="cb-error">
+                            {err}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </Group>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* ── 目录 2：功能链路（基于功能层抽象出的工程内原子能力）── */}
+          <div className="cb-branch">
+            <button
+              type="button"
+              className="cb-branch-head"
+              aria-expanded={isFcOpen}
+              onClick={() => toggle(fcKey)}
+            >
+              <span className="cb-caret">{isFcOpen ? '▾' : '▸'}</span>
+              <span className="cb-branch-label">功能链路</span>
+              <span className="cb-branch-count">{functionalChains.length}</span>
+            </button>
+            {isFcOpen && (
+              <div className="cb-branch-body">
+                {!functionalChains.length ? (
+                  <div className="ov-none">暂无功能链路</div>
+                ) : (
+                  functionalChains.map((fc) => (
+                    <button
+                      key={fc.id}
+                      type="button"
+                      className={`cb-item ${selected === fc.id ? 'selected' : ''}`}
+                      title={`${fc.label}（${fc.entries.length} 个入口 · ${fc.foundations.length} 基础）`}
+                      onClick={() => onSelectFunctionalChain(fc)}
+                    >
+                      <span className="cb-item-name">{fc.label}</span>
+                      <span className="cb-group-count">{fc.entries.length} 入口</span>
+                    </button>
+                  ))
+                )}
+              </div>
+            )}
+          </div>
         </div>
       )}
-    </div>
+    </section>
   );
 }
 

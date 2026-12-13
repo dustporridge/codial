@@ -79,6 +79,7 @@ export {
   type FunctionalChainEntry,
   type FunctionalChainUnit,
   type ModuleOverview,
+  type ModuleChainLink,
   type ModuleOverviewLane,
   type ModuleOverviewCrossLink,
 } from './engine/graph/functionalChains.js';

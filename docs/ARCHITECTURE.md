@@ -282,10 +282,11 @@ flowchart TD
 
 顶栏（`App.tsx`）集成工作区选择器（`WorkspacePicker`，支持新建、切换、移除及 HTML5 拖拽重排）、工程/数据库资源下拉管理（`ResourcePicker` + `ConnectionModal`）、日/夜主题切换（`data-theme` 持久化至 `localStorage('codial-theme')`，默认日间模式）、可关闭错误条（`.error-bar`）、规则包开关弹层（`规则包 ▾`，支持一键切换「仅基础通用」或单独开关 `spring` / `mybatis-plus` / `fastapi` / `vue-react` 并应用重扫）、工作区专属 MCP 配置弹层（`MCP ▾` + `mcpConfig.ts`，支持 `npx` / `npx.cmd` / `codial` 三种启动模式及一键复制 JSON）及全量重扫按钮。其中添加工程 `+` 直接调用系统原生目录选择框（`picker.ts` 支持 Windows 下 UTF-8 编码、按钮屏幕锚点 `PickAnchor` 就近定位、任务栏显示、置顶焦点激活与 `WinSta0\Default` 桌面会话预检）；当后端处于隔离桌面（如 `WinSta0\exebox-*`）或无头环境无法弹窗时快速报错，并在 `+` 下方自动展开单行路径输入兜底。主体收敛为**单主工作台**（`CombinedView`），按「工程分类（代码视角）→ 功能链路（能力视角）→ 业务模块（领域视角）」三层递进组织：
 
-1. **工程分类与业务模块统一工作台（`CombinedView` = 左侧双区树 + 右侧画布 + 详情抽屉）**：
-   - **左侧结构树（`CombinedView.tsx` + `projectTree.ts`）**：上方「业务模块（跨工程）」与下方「工程结构」采用统一的 `.cb-project` 卡片与分支样式。业务模块下归纳展示关联链路与数据表；工程结构按工程组织为 6 个顺序固定的目录——**入口**（按承载文件分组）、**功能**（按包路径分组）、**基础设施**（按包路径分组）、**支撑层**（按包路径分组）、**待二次分类**（`unclassified`）、**数据体**（按归属者分组并关联数据库表）。支持方法级节点展示、辅助方法样式区分与显隐控制，以及画布双击反向展开高亮滚动定位（`revealInTree`）。
-   - **右侧关系面板与画布（`RelationPanel.tsx` + `canvasDisplay.ts` + `RelationCanvas.tsx` + `libavoidRouting.ts` + `edgeRouting.ts`）**：
-     - 工程视角下以当前选中类/方法为中心展示上下游关联（支持「核心主链 / 全部关联」切换）；业务模块视角下基于功能链路聚合展示模块概览与核心关联，并支持下钻到单条链路细节。
+1. **工程分类与业务模块统一工作台（`CombinedView` = 可折叠左树 + 中上主画布 + 中下子画布 + 右侧详情抽屉）**：
+   - **左侧结构树（`CombinedView.tsx` + `projectTree.ts`）**：支持一键收起/展开（`«` / `»`）。上方「业务模块（跨工程）」按模块列出归属的功能链路；下方为各工程独立的 `cb-project` 卡片，每个工程内部固定分为**`基础分类`**（入口 / 功能 / 基础设施 / 支撑层 / 待二次分类 / 数据体，支持方法级展示与双击画布反向定位 `revealInTree`）与**`功能链路`**（工程内基于功能层方法归纳的原子能力链路）两个子目录。
+   - **右侧主画布与固定子画布（`ModuleOverviewPanel.tsx` + `RelationPanel.tsx` + `RelationCanvas.tsx` + `libavoidRouting.ts` + `edgeRouting.ts`）**：
+     - 工程视角下以当前选中类/方法/功能链路为中心展示上下游关联（支持「核心主链 / 全部关联」切换），并固定 `入口层 / 功能层 / 基础层` 三层泳道槽位与切换中心时的 `100%` 缩放复原；
+     - 业务模块视角下主画布（`ModuleOverviewPanel`）仅展示模块内的**功能链路节点与链路间关联**（`call` / `shared-table`），不平铺大量底层类；左侧目录点击功能链路做双向高亮，点击主画布中的功能链路节点则在**下方固定分栏子画布（`.subcanvas-panel`，类 VS Code 终端区）**展开独立可缩放平移的 `RelationPanel` 展示该链路完整类/方法详情。
      - 工具栏保留缩放重置、布局方向（横向 / 纵向）及「**显示**」矩阵弹层（偏好持久化至 `localStorage('codial-canvas-display')`）：针对**入口层 / 功能层 / 基础层 / 支撑层 / 数据体**五种分类，主干三层默认保留节点，支撑层与数据体可直接不显示（单框中心节点豁免）；五类均可独立控制卡片内的**属性字段 / 方法列表 / 辅助方法**显隐，并提供「标准链路 / 仅类结构 / 全部展开」快捷预设。
      - **主题、节点与连线视觉体系**：日间模式采用白卡基调 + 左侧层色边框（夜间采用深色护眼卡），节点单击按自身所属层色整卡高亮；连线与 SVG 箭头颜色（`TONED_UML_MARKERS` + CSS 变量）以**主动依赖方所在层**为主体（`data`/`table` 被动端自动取主动代码端），并与线型（UML 实线、`code` 短虚线、`data` 点划线、`mount` 圆点线）严格正交。
      - **交互与联动高亮**：支持以鼠标光标为锚点的滚轮缩放与画布拖拽平移；支持 12px 透明命中热区的连线悬浮加粗发光置顶，单击连线同时高亮两端关联节点并淡化非关联元素；类框内区分中心方法（实心高亮）、链上涉及方法（次级高亮）、普通邻居（灰显）与辅助方法（淡显斜体），并通过 SVG 在框内绘制结构化类内自引用折返箭头（`selfRefs`）。
@@ -324,9 +325,22 @@ flowchart TD
 
 ---
 
-## 8. 当前实现边界与现状说明
+## 8. 当前实现边界与后续演进路线
 
+### 8.1 当前实现边界
 1. **静态扫描器处于正则/词法阶段（Phase 0）**：Java/Python/Vue/React 适配器目前基于正则表达式与词法剥离实现，尚未切换为 tree-sitter 或语言原生 AST；动态派发、反射或复杂泛型链会按设计降级为 `inferred` / `fallback` 或落入 `unclassified` 交由 Agent 处理。
 2. **客户端落地范围**：仓库内目前仅实现 `plugin/web/` 客户端；文档与注释中提到的 Cursor/VSCode 插件（如 `codial-cursor`）及 Electron 宿主属于通过 HTTP 契约对接的独立客户端形态，源码不在本仓库内。
 3. **画布布局与路由依赖现状**：节点布局继续由 `RelationCanvas.tsx` 中的 `layoutCanvas()`（六区主干+挂载网格）承担；连线路由已通过 `libavoidRouting.ts` 正式接入 `@mr_mint/elkjs-libavoid`（`libavoid` WASM）并保留 `edgeRouting.ts` 作为同步降级兜底；`plugin/web/package.json` 中同时声明的 `elkjs` 依赖用于后续自动排版扩展预留，当前尚未启用。
 4. **早期模块编码细节**：`core/src/kernel/views/render.ts` 与 `core/src/kernel/views/check.ts` 内部部分早期字符串/注释存在字符编码占位符（`?`）残留。
+
+### 8.2 后续性能与开发流工作台演进路线
+1. **前端渲染策略（坚持 Web 架构，不盲目重写原生 App）**：
+   - 通过「工程内基础分类 → 工程内功能链路 → 跨工程业务模块」层层抽象控制单屏节点粒度（模块视图仅渲染功能链路、子画布仅渲染单条链路局部图），现有 React + SVG + `libavoid` WASM 在 Web 端即可稳定支撑；
+   - 后续面对超大图场景时，优先通过 **Web Worker 异步布线**、**视口裁剪（Viewport Culling）** 及必要时的 **Canvas 2D / WebGL 连线层**提速。
+2. **后端内核与存储优化（保持 Node.js + TypeScript 整体架构）**：
+   - **阶段 1（预计算物化）**：将 `buildFunctionalChains()` 与 `buildModuleOverview()` 从“每次请求全量重算”改为扫描/规划变更时预计算物化缓存，查询期直接索引读取；
+   - **阶段 2（文件级增量扫描 + 嵌入式 SQLite 分层建表）**：中大型仓库下引入单文件 SQLite 替代全量 JSON 读写，按三层分别建表索引（L1 基础分类 `units`/`code_links`/`method_edges`、L2 功能链路 `functional_chains`/`chain_links`、L3 业务模块 `modules`/`module_chains`/`module_cross_links`）。
+3. **局部原生加速（Rust NAPI-RS）**：
+   - 整体保持 Node.js 协议、规则引擎与 TypeScript IR 契约不变；当超大型仓库冷扫描与符号抽取成为 CPU 瓶颈时，仅在 `StackAdapter` / `scanWorkspace` 边界之下将「文件遍历 + 语法解析 + 符号抽取」替换为 Rust（NAPI-RS）原生模块，向上输出标准 `CodeUnit` 与 `SymbolTable`。
+4. **Agent 驱动开发流工作台（左中右 + 中下布局）**：
+   - 左侧可折叠目录 + 中上主画布 + 中下固定子画布 + 右侧可折叠文档/详情侧边栏，后续支持在业务模块中直接点选 `UI / 前端 / 后端 / 数据库` 环节并联动右侧文档与 `targetContext` 驱动 Agent 开发。
