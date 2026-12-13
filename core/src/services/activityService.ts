@@ -137,7 +137,6 @@ export class ActivityService {
         throw new Error(`该规划记录缺少变更前快照，无法回撤：${entryId}`);
       }
       const currentPlan = await this.ctx.planStore.readOrMigrate(
-        this.ctx.domainStore,
         this.ctx.factsStore,
       );
       const restoredPlan = await this.ctx.planStore.write({

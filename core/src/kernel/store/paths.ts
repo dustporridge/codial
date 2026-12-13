@@ -33,24 +33,10 @@ export interface WorkspacePaths {
   workspaceFile: string;
   /** 旧格式 .codial.json（兼容） */
   configFile: string;
-  /** facts.json */
-  factsFile: string;
-  /** edges.json */
-  edgesFile: string;
-  /** bindings.json（Agent 裁决） */
-  bindingsFile: string;
-  /** overrides.json（L3 Agent/人工分类裁决，跨重扫保留） */
-  overridesFile: string;
-  /** chainOverrides.json（L3 Agent/人工链路与关系补丁，跨重扫保留） */
-  chainOverridesFile: string;
-  /** plan.json（L4 统一模块规划真相源） */
-  planFile: string;
-  /** activity.jsonl（工作区操作审计日志） */
-  activityFile: string;
+  /** codial.db（SQLite 主数据库） */
+  dbFile: string;
   /** intent.md（开发者模块规划意图契约） */
   intentFile: string;
-  /** annotations.json（四级单元知识绑定档案） */
-  annotationsFile: string;
   /** 工作区级绑定文档目录 */
   docsDir: string;
   /** 工作区级绑定 Skill 目录 */
@@ -84,15 +70,8 @@ export function resolvePaths(root: string): WorkspacePaths {
     codialDir,
     workspaceFile: path.join(codialDir, 'workspace.json'),
     configFile: path.join(codialDir, '.codial.json'),
-    factsFile: path.join(codialDir, 'facts.json'),
-    edgesFile: path.join(codialDir, 'edges.json'),
-    bindingsFile: path.join(codialDir, 'bindings.json'),
-    overridesFile: path.join(codialDir, 'overrides.json'),
-    chainOverridesFile: path.join(codialDir, 'chainOverrides.json'),
-    planFile: path.join(codialDir, 'plan.json'),
-    activityFile: path.join(codialDir, 'activity.jsonl'),
+    dbFile: path.join(codialDir, 'codial.db'),
     intentFile: path.join(codialDir, 'intent.md'),
-    annotationsFile: path.join(codialDir, 'annotations.json'),
     docsDir: path.join(codialDir, 'docs'),
     skillsDir: path.join(codialDir, 'skills'),
     requirementsDir: path.join(codialDir, 'requirements'),

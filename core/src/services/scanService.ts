@@ -58,7 +58,7 @@ export class ScanService {
     });
     facts.tables = await this.databases.collectTables(config);
 
-    const plan = await this.ctx.planStore.readOrMigrate(this.ctx.domainStore, this.ctx.factsStore);
+    const plan = await this.ctx.planStore.readOrMigrate(this.ctx.factsStore);
     if (plan.bindings?.length) {
       facts.bindings = plan.bindings;
     }
@@ -75,6 +75,32 @@ export class ScanService {
       ? applyLinkPatches(rawLinks, facts.units ?? [], chainPatches)
       : rawLinks;
     await this.ctx.linkStore.write(links);
+
+    // 采集源码文件指纹（mtime:size），用于 SQLite 物化与增量扫描比对
+    const fileHashes = new Map<string, string>();
+    const fsPromises = await import('node:fs/promises');
+    const pathMod = await import('node:path');
+    const projPathById = new Map(
+      (config.projects ?? []).map((p) => [p.id, pathMod.resolve(this.ctx.root, p.path)]),
+    );
+    await Promise.all(
+      (facts.units ?? []).map(async (u) => {
+        const base = projPathById.get(u.projectId);
+        if (!base || !u.file) return;
+        const key = `${u.projectId}:${u.file}`;
+        if (fileHashes.has(key)) return;
+        try {
+          const st = await fsPromises.stat(pathMod.join(base, u.file));
+          fileHashes.set(key, `${st.mtimeMs}:${st.size}`);
+        } catch {
+          /* ignore missing files */
+        }
+      }),
+    );
+
+    // 原子写入 SQLite（L0/L1/L2/L3 全量物化）
+    this.ctx.withDb((db) => db.materializeAll(facts, links, plan, fileHashes));
+
     await this.activity?.record({
       actor: meta.actor ?? 'system',
       channel: meta.channel ?? 'http',

@@ -1,5 +1,7 @@
 # 发布指南
 
+> **状态**：`已落地（与当前打包配置同步）` | **最后核对**：2026-12-13
+
 本仓库**只发布一个 npm 包**：`@dustporridge/codial`。
 
 | 包名 | 说明 | 内容 |
@@ -92,8 +94,8 @@ curl -I http://127.0.0.1:3780/api/health   # 内核 API
 curl -I http://127.0.0.1:3780/              # Web 界面
 ```
 
-> 注意：`@dustporridge/codial` 的 `dependencies` 只有 `fast-glob` / `zod` / `@modelcontextprotocol/sdk`，
-> **没有**内核包 —— 内核已经内联进产物了。装完只有一个包，这是预期行为。
+> 注意：`@dustporridge/codial` 的 `dependencies` 包含 `@modelcontextprotocol/sdk` / `@mr_mint/elkjs-libavoid` / `better-sqlite3` / `elkjs` / `fast-glob` / `zod`，
+> **没有**内核包 —— 内核已经内联进产物了（其中 `better-sqlite3` 为原生 SQLite 模块，由 esbuild 保持外部依赖并在用户安装时随包解析）。
 
 ## 迭代发布
 

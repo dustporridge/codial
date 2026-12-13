@@ -1537,6 +1537,56 @@ export interface ModuleOverview {
   crossProjectLinks: ModuleOverviewCrossLink[];
 }
 
+// ── SQLite 分层按需预览（L3 -> L2 -> L1）────────────────────
+
+export interface UnitSummaryRow {
+  id: string;
+  projectId: string;
+  stack: string;
+  fqn: string;
+  file: string;
+  kind: string;
+  category: string;
+  layer: string | null;
+  roleSource: string | null;
+  methodCount: number;
+  fieldCount: number;
+}
+
+export interface FchainPreviewRow {
+  id: string;
+  projectId: string;
+  stack: string;
+  label: string;
+  anchorKind: string;
+  anchorUnit: string;
+  anchorMethod: string | null;
+  anchorFile: string;
+  entryCount: number;
+  foundationCount: number;
+  tableCount: number;
+  dataCount: number;
+  supportCount: number;
+}
+
+export interface FchainUnitPreviewRow {
+  fchainId: string;
+  unitId: string;
+  role: string;
+  label: string;
+  file: string;
+  kind?: string;
+  category?: string;
+  layer?: string | null;
+  methodCount?: number;
+}
+
+export interface ModuleFchainsPreview {
+  chains: FchainPreviewRow[];
+  links: ModuleChainLink[];
+  tables: string[];
+}
+
 // ══════════════════════════════════════════════════════════
 // 数据库连接
 // ══════════════════════════════════════════════════════════

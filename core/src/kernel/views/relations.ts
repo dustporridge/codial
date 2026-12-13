@@ -1017,13 +1017,8 @@ export function buildRelations(
 
     const soloCenter: RelationNode = {
       ...center,
-      // ★ 副标题 = 文件路径
       sub: centerUnit.file,
-      // ★ 字段 —— 数据体的框显示的是它（支撑层支持从 deps 投影）
-      //
-      // ★★★ v29：受「字段」开关控制 —— 关掉就不下发字段。
       fields: shows.fields ? unitFieldsOf(centerUnit) : undefined,
-      // ★ 方法只留「有业务含义的」
       method: businessMethods.length
         ? methodRefOf(centerUnit, businessMethods[0]!)
         : undefined,
@@ -1036,7 +1031,6 @@ export function buildRelations(
       center: soloCenter,
       nodes: [soloCenter],
       edges: [],
-      // ★ 没有分组 —— 只有一个框，分组没意义
       groups: [],
       tables: [],
       entries: [],
@@ -1447,6 +1441,10 @@ export function buildRelations(
 
       for (const node of chain.layers) {
         if (nodes.has(node.unitId)) continue;
+        // 基础层为中心时，不再拉入同链路上的其它兄弟基础层（避免无关 Mapper/Client 扩散）
+        if (isFoundationCenter && node.layer === 'foundation' && node.unitId !== center.id) {
+          continue;
+        }
         const unit = unitById.get(node.unitId);
         if (!unit || (node.unitId !== center.id && isTestUnit(unit))) continue;
         const info = methodInfoOf(node.unitId, [chain.id]);

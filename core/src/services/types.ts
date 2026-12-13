@@ -1,7 +1,6 @@
 import type { WorkspaceConfig } from '../model/index.js';
 import type { FactsStore } from '../kernel/store/factsStore.js';
 import type { LinkStore } from '../kernel/store/linkStore.js';
-import type { DomainStore } from '../kernel/store/domainStore.js';
 import type { OverrideStore } from '../kernel/store/overrideStore.js';
 import type { ChainOverrideStore } from '../kernel/store/chainOverrideStore.js';
 import type { PlanStore } from '../kernel/store/planStore.js';
@@ -11,6 +10,7 @@ import type { RequirementStore } from '../kernel/store/requirementStore.js';
 import type { ConnectionStore } from '../kernel/connection/store.js';
 import type { WorkspacePaths } from '../kernel/store/paths.js';
 import type { HostCapabilities } from '../host/index.js';
+import type { CodialDatabase } from '../kernel/db/database.js';
 
 export interface ScanOptions {
   /** 只扫这些工程 id */
@@ -85,7 +85,6 @@ export interface ServiceContext {
   readonly paths: WorkspacePaths;
   readonly factsStore: FactsStore;
   readonly linkStore: LinkStore;
-  readonly domainStore: DomainStore;
   readonly overrideStore: OverrideStore;
   readonly chainOverrideStore: ChainOverrideStore;
   readonly planStore: PlanStore;
@@ -96,4 +95,5 @@ export interface ServiceContext {
   readonly host: HostCapabilities;
   getWorkspace(): Promise<WorkspaceConfig>;
   setWorkspaceCache(cfg: WorkspaceConfig | undefined): void;
+  withDb<T>(fn: (db: CodialDatabase) => T): T;
 }

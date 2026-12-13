@@ -12,8 +12,11 @@ import type {
   Domain,
   DomainIndex,
   DomainView,
+  FchainUnitPreviewRow,
   FunctionalChain,
+  ModuleFchainsPreview,
   ModuleOverview,
+  UnitSummaryRow,
   Drift,
   DriverInfo,
   DsnExample,
@@ -491,6 +494,27 @@ export class CodialClient {
 
   async moduleOverview(moduleId: string): Promise<ModuleOverview> {
     return this.get(`/api/module-overview/${encodeURIComponent(moduleId)}`);
+  }
+
+  async moduleFchains(moduleId: string): Promise<ModuleFchainsPreview> {
+    return this.get(`/api/modules/${encodeURIComponent(moduleId)}/fchains`);
+  }
+
+  async fchainUnits(fchainId: string): Promise<FchainUnitPreviewRow[]> {
+    return this.get(`/api/fchains/${encodeURIComponent(fchainId)}/units`);
+  }
+
+  async projectUnits(
+    projectId: string,
+    opts?: { layer?: string; category?: string; page?: number; pageSize?: number },
+  ): Promise<{ items: UnitSummaryRow[]; total: number }> {
+    const qs = new URLSearchParams();
+    if (opts?.layer) qs.set('layer', opts.layer);
+    if (opts?.category) qs.set('category', opts.category);
+    if (opts?.page) qs.set('page', String(opts.page));
+    if (opts?.pageSize) qs.set('pageSize', String(opts.pageSize));
+    const q = qs.toString();
+    return this.get(`/api/projects/${encodeURIComponent(projectId)}/units${q ? `?${q}` : ''}`);
   }
 
   async proposeDomains(domains: Domain[]): Promise<{ applied: boolean }> {

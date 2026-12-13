@@ -41,7 +41,7 @@ describe('createWorkspace —— 新建默认工作区', () => {
     // codial/ 骨架就位
     const files = await fs.readdir(path.join(result.root, 'codial'));
     expect(files).toContain('workspace.json');
-    expect(files).toContain('facts.json');
+    expect(files).toContain('codial.db');
 
     // workspace.json 里的名字对得上
     const cfg = JSON.parse(

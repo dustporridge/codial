@@ -1,10 +1,9 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import type {
   ClassificationDecision,
   ClassificationTarget,
   OverridesFile,
 } from '../../engine/classify/decisions.js';
+import { CodialDatabase } from '../db/database.js';
 import type { WorkspacePaths } from './paths.js';
 
 function targetKey(t: ClassificationTarget): string {
@@ -12,27 +11,19 @@ function targetKey(t: ClassificationTarget): string {
 }
 
 /**
- * L3 分类裁决持久化存储 —— `codial/overrides.json`。
+ * L3 分类裁决持久化存储 —— 基于 SQLite (`codial/codial.db` 的 `overrides` 表)。
  *
- * 与 `facts.json` 分离：扫描器只读不覆写，Agent 与人工提交的裁决跨重扫永久保留。
+ * 扫描器只读不覆写，Agent 与人工提交的裁决跨重扫永久保留。
  */
 export class OverrideStore {
   constructor(private readonly paths: WorkspacePaths) {}
 
-  private get file(): string {
-    return this.paths.overridesFile;
-  }
-
   async readFile(): Promise<OverridesFile> {
+    const db = new CodialDatabase(this.paths.codialDir);
     try {
-      const raw = await fs.readFile(this.file, 'utf8');
-      const parsed = JSON.parse(raw) as OverridesFile;
-      if (parsed.version !== 1 || !Array.isArray(parsed.decisions)) {
-        return { version: 1, decisions: [] };
-      }
-      return parsed;
-    } catch {
-      return { version: 1, decisions: [] };
+      return db.readOverrides();
+    } finally {
+      db.close();
     }
   }
 
@@ -46,10 +37,12 @@ export class OverrideStore {
       updatedAt: new Date().toISOString(),
       decisions,
     };
-    await fs.mkdir(path.dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.tmp`;
-    await fs.writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
-    await fs.rename(tmp, this.file);
+    const db = new CodialDatabase(this.paths.codialDir);
+    try {
+      db.writeOverrides(payload);
+    } finally {
+      db.close();
+    }
     return payload;
   }
 

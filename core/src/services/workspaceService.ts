@@ -184,10 +184,7 @@ export class WorkspaceService {
       await this.writeWorkspace(defaultWorkspace(this.ctx.root.split(/[\\/]/).pop() ?? 'workspace'));
       created.push('codial/workspace.json');
     }
-    const factsExists = await fs
-      .access(this.ctx.paths.factsFile)
-      .then(() => true)
-      .catch(() => false);
+    const factsExists = await this.ctx.factsStore.exists();
     if (!factsExists) {
       const config = await readWorkspace(this.ctx.paths.workspaceFile);
       await this.ctx.factsStore.write({

@@ -60,7 +60,6 @@ export type * from './kernel/ir/link.js';
 // ══════════════════════════════════════════════════════════
 
 export { LinkStore } from './kernel/store/linkStore.js';
-export { DomainStore } from './kernel/store/domainStore.js';
 export {
   buildLinks,
   buildHttpLinks,

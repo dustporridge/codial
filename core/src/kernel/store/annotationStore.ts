@@ -1,5 +1,4 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
+import { CodialDatabase } from '../db/database.js';
 import type { WorkspacePaths } from './paths.js';
 
 export type TargetKind = 'method' | 'unit' | 'chain' | 'module';
@@ -53,7 +52,7 @@ function targetKey(t: TargetRef): string {
 }
 
 /**
- * 四级单元知识绑定档案 —— `codial/annotations.json`。
+ * 四级单元知识绑定档案 —— 基于 SQLite (`codial/codial.db` 的 `annotations` 表)。
  *
  * 将开发目标、进度 checklist、文档与专属 Skill 挂载到 method / unit / chain / module，
  * 永不被 scan() 覆盖。
@@ -61,20 +60,12 @@ function targetKey(t: TargetRef): string {
 export class AnnotationStore {
   constructor(private readonly paths: WorkspacePaths) {}
 
-  private get file(): string {
-    return this.paths.annotationsFile;
-  }
-
   async readFile(): Promise<AnnotationsFile> {
+    const db = new CodialDatabase(this.paths.codialDir);
     try {
-      const raw = await fs.readFile(this.file, 'utf8');
-      const parsed = JSON.parse(raw) as AnnotationsFile;
-      if (parsed.version !== 1 || !Array.isArray(parsed.annotations)) {
-        return { version: 1, annotations: [] };
-      }
-      return parsed;
-    } catch {
-      return { version: 1, annotations: [] };
+      return db.readAnnotations();
+    } finally {
+      db.close();
     }
   }
 
@@ -93,10 +84,12 @@ export class AnnotationStore {
       updatedAt: new Date().toISOString(),
       annotations,
     };
-    await fs.mkdir(path.dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.tmp`;
-    await fs.writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
-    await fs.rename(tmp, this.file);
+    const db = new CodialDatabase(this.paths.codialDir);
+    try {
+      db.writeAnnotations(payload);
+    } finally {
+      db.close();
+    }
     return payload;
   }
 

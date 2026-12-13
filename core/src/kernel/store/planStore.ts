@@ -1,5 +1,3 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import type { ModuleBinding, ModuleSemanticsPatch } from '../../model/index.js';
 import {
   applySemanticsPatchToPlanModule,
@@ -7,54 +5,43 @@ import {
   type PlanFile,
   type PlanModule,
 } from '../../engine/planning/index.js';
-import type { DomainStore } from './domainStore.js';
+import { CodialDatabase } from '../db/database.js';
 import type { FactsStore } from './factsStore.js';
 import type { WorkspacePaths } from './paths.js';
 
 /**
- * 统一规划真相存储 —— `codial/plan.json`。
+ * 统一规划真相存储 —— 基于 SQLite (`codial/codial.db`)。
  *
- * 合并旧版 `domains.json` 与 `facts.modules` 中的人为/Agent 语义字段与绑定关系，
- * `facts.modules` 降级为只读投影，扫描器刷新不会丢失规划真相。
+ * 扫描器刷新不会丢失模块规划与语义真相。
  */
 export class PlanStore {
   constructor(private readonly paths: WorkspacePaths) {}
 
-  get file(): string {
-    return this.paths.planFile;
-  }
-
   async exists(): Promise<boolean> {
+    const db = new CodialDatabase(this.paths.codialDir);
     try {
-      await fs.access(this.file);
-      return true;
-    } catch {
-      return false;
+      return db.hasPlan();
+    } finally {
+      db.close();
     }
   }
 
   async read(): Promise<PlanFile> {
+    const db = new CodialDatabase(this.paths.codialDir);
     try {
-      const raw = await fs.readFile(this.file, 'utf8');
-      const parsed = JSON.parse(raw) as PlanFile;
-      if (parsed.version !== 1 || !Array.isArray(parsed.modules)) {
-        return { version: 1, modules: [] };
-      }
-      return parsed;
-    } catch {
-      return { version: 1, modules: [] };
+      return db.readPlan() ?? { version: 1, modules: [] };
+    } finally {
+      db.close();
     }
   }
 
-  async readOrMigrate(domainStore?: DomainStore, factsStore?: FactsStore): Promise<PlanFile> {
+  async readOrMigrate(factsStore?: FactsStore): Promise<PlanFile> {
     if (await this.exists()) {
       return this.read();
     }
 
-    const legacyDomains = domainStore ? await domainStore.readIndex() : undefined;
     const legacyFacts = factsStore ? ((await factsStore.readTolerant()) ?? undefined) : undefined;
     const hasLegacy =
-      Boolean(legacyDomains?.domains.length || legacyDomains?.proposals?.length) ||
       Boolean(legacyFacts?.bindings?.length) ||
       Boolean(
         legacyFacts?.modules?.some(
@@ -62,7 +49,7 @@ export class PlanStore {
         ),
       );
 
-    const plan = migrateLegacyToPlan(legacyDomains, legacyFacts);
+    const plan = migrateLegacyToPlan(undefined, legacyFacts);
     if (hasLegacy) {
       await this.write(plan);
     }
@@ -75,19 +62,20 @@ export class PlanStore {
       version: 1,
       updatedAt: new Date().toISOString(),
     };
-    await fs.mkdir(path.dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.tmp`;
-    await fs.writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, 'utf8');
-    await fs.rename(tmp, this.file);
+    const db = new CodialDatabase(this.paths.codialDir);
+    try {
+      db.writePlan(next);
+    } finally {
+      db.close();
+    }
     return next;
   }
 
   async saveProposals(
     proposals: PlanModule[],
-    domainStore?: DomainStore,
     factsStore?: FactsStore,
   ): Promise<PlanFile> {
-    const plan = await this.readOrMigrate(domainStore, factsStore);
+    const plan = await this.readOrMigrate(factsStore);
     const stamped = proposals.map((m) => ({
       ...m,
       status: 'proposed' as const,
@@ -98,10 +86,9 @@ export class PlanStore {
 
   async applyProposals(
     confirmedBy: 'agent' | 'human' = 'agent',
-    domainStore?: DomainStore,
     factsStore?: FactsStore,
   ): Promise<PlanFile> {
-    const plan = await this.readOrMigrate(domainStore, factsStore);
+    const plan = await this.readOrMigrate(factsStore);
     const proposals = plan.proposals ?? [];
     if (!proposals.length) return plan;
 
@@ -127,10 +114,9 @@ export class PlanStore {
   async updateModule(
     moduleId: string,
     patch: Partial<PlanModule>,
-    domainStore?: DomainStore,
     factsStore?: FactsStore,
   ): Promise<PlanModule | undefined> {
-    const plan = await this.readOrMigrate(domainStore, factsStore);
+    const plan = await this.readOrMigrate(factsStore);
     const idx = plan.modules.findIndex((m) => m.id === moduleId);
     if (idx < 0) return undefined;
     const updated: PlanModule = {
@@ -147,10 +133,9 @@ export class PlanStore {
 
   async removeModule(
     moduleId: string,
-    domainStore?: DomainStore,
     factsStore?: FactsStore,
   ): Promise<boolean> {
-    const plan = await this.readOrMigrate(domainStore, factsStore);
+    const plan = await this.readOrMigrate(factsStore);
     const next = plan.modules.filter((m) => m.id !== moduleId);
     if (next.length === plan.modules.length) return false;
     await this.write({ ...plan, modules: next });
@@ -160,10 +145,9 @@ export class PlanStore {
   async updateSemantics(
     moduleId: string,
     patch: ModuleSemanticsPatch,
-    domainStore?: DomainStore,
     factsStore?: FactsStore,
   ): Promise<PlanModule> {
-    const plan = await this.readOrMigrate(domainStore, factsStore);
+    const plan = await this.readOrMigrate(factsStore);
     const idx = plan.modules.findIndex((m) => m.id === moduleId);
     const base: PlanModule =
       idx >= 0 ? plan.modules[idx]! : { id: moduleId, members: [] };
@@ -177,10 +161,9 @@ export class PlanStore {
 
   async addBinding(
     binding: ModuleBinding,
-    domainStore?: DomainStore,
     factsStore?: FactsStore,
   ): Promise<PlanFile> {
-    const plan = await this.readOrMigrate(domainStore, factsStore);
+    const plan = await this.readOrMigrate(factsStore);
     const key = (b: ModuleBinding) =>
       `${b.moduleId}:${b.unitId ?? b.tableKey ?? b.paths?.join(',') ?? ''}`;
     const bindings = (plan.bindings ?? []).filter((b) => key(b) !== key(binding));

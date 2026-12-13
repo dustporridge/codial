@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createCodial } from '../src/kernel/codial.js';
+import { CodialDatabase } from '../src/kernel/db/database.js';
 import { FactsStore, FACTS_VERSION, StaleFactsError } from '../src/kernel/store/factsStore.js';
 import { startServer } from '../src/expose/http/index.js';
 
@@ -75,7 +76,7 @@ await fs.writeFile(
 
 process.env.CODIAL_HOME = path.join(tmpRoot, 'home');
 
-const factsFile = path.join(workspaceDir, 'codial', 'facts.json');
+const codialDir = path.join(workspaceDir, 'codial');
 
 // ── HTTP 服务（模块级启动）──
 const port = 3973;
@@ -83,11 +84,12 @@ const server = await startServer({ root: workspaceDir, port, host: '127.0.0.1' }
 
 /** 写一份「过期」的 v1 事实层（带语义字段，用来验证抢救）。 */
 async function writeStaleFacts(): Promise<void> {
-  await fs.writeFile(
-    factsFile,
-    JSON.stringify(
-      {
-        version: 1, // ★ 过期 —— 当前内核要求 2
+  const db = new CodialDatabase(codialDir);
+  try {
+    db.setMeta(
+      'facts_json',
+      JSON.stringify({
+        version: 1, // ★ 过期 —— 当前内核要求 FACTS_VERSION
         generatedAt: '2026-11-01T00:00:00.000Z',
         project: { name: 'stale-ws' },
         modules: [
@@ -108,12 +110,11 @@ async function writeStaleFacts(): Promise<void> {
         chains: [],
         methodEdges: [],
         tables: [],
-      },
-      null,
-      2,
-    ),
-    'utf8',
-  );
+      }),
+    );
+  } finally {
+    db.close();
+  }
 }
 
 afterAll(async () => {
@@ -184,17 +185,27 @@ describe('② 宽容读取：抢救语义字段', () => {
   });
 });
 
-describe('③ 宽容读取：文件损坏也不卡死', () => {
-  it('facts.json 是坏 JSON 时 readTolerant() 不抛错', async () => {
-    await fs.writeFile(factsFile, '{ this is not json', 'utf8');
+describe('③ 宽容读取：数据损坏也不卡死', () => {
+  it('facts_json 是坏 JSON 时 readTolerant() 不抛错', async () => {
+    const db = new CodialDatabase(codialDir);
+    try {
+      db.setMeta('facts_json', '{ this is not json');
+    } finally {
+      db.close();
+    }
     const store = new FactsStore(workspaceDir);
     const facts = await store.readTolerant();
     // ★ 坏 JSON → 救不了 → 返回 null（而不是抛错卡死扫描）
     expect(facts).toBeNull();
   });
 
-  it('facts.json 不存在时 readTolerant() 返回空事实', async () => {
-    await fs.rm(factsFile, { force: true });
+  it('facts_json 不存在时 readTolerant() 返回空事实', async () => {
+    const db = new CodialDatabase(codialDir);
+    try {
+      db.db.prepare("DELETE FROM meta WHERE key = 'facts_json'").run();
+    } finally {
+      db.close();
+    }
     const store = new FactsStore(workspaceDir);
     const facts = await store.readTolerant();
     expect(facts).not.toBeNull();
@@ -212,21 +223,23 @@ describe('④ 扫描在过期事实层上必须成功', () => {
     await expect(codial.scan()).resolves.toBeDefined();
   });
 
-  it('scan() 后 facts.json 升级到 v2', async () => {
+  it('scan() 后 facts 升级到最新版本', async () => {
     const codial = createCodial(workspaceDir);
     await codial.scan();
-    const raw = JSON.parse(await fs.readFile(factsFile, 'utf8'));
+    const store = new FactsStore(workspaceDir);
+    const raw = await store.read();
     expect(raw.version).toBe(FACTS_VERSION);
   });
 
   it('scan() 后语义字段仍然在（没被丢掉）', async () => {
     const codial = createCodial(workspaceDir);
     await codial.scan();
-    const raw = JSON.parse(await fs.readFile(factsFile, 'utf8'));
+    const store = new FactsStore(workspaceDir);
+    const raw = await store.read();
     const mod = (raw.modules ?? []).find((m: { id: string }) => m.id === 'user');
     expect(mod).toBeDefined();
-    expect(mod.summary).toBe('这是人写的摘要，不能丢');
-    expect(mod.owner).toBe('张三');
+    expect(mod!.summary).toBe('这是人写的摘要，不能丢');
+    expect(mod!.owner).toBe('张三');
   });
 
   it('scan() 后事实层可以被严格读取（不再过期）', async () => {

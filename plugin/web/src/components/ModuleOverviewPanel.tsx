@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import { api } from '../api/client';
-import type { FunctionalChain, ModuleChainLink, ModuleOverview } from '../api/types';
+import type {
+  FchainPreviewRow,
+  FunctionalChain,
+  ModuleChainLink,
+  ModuleFchainsPreview,
+} from '../api/types';
 
 export interface ModuleOverviewPanelProps {
   moduleId: string;
   highlightedChainId: string | null;
-  onHighlightChain: (chainId: string | null, chain?: FunctionalChain) => void;
+  onHighlightChain: (chainId: string | null, chain?: Pick<FunctionalChain, 'id' | 'label'>) => void;
 }
 
 interface PositionedChain {
-  fc: FunctionalChain;
+  fc: FchainPreviewRow;
   x: number;
   y: number;
   w: number;
@@ -24,7 +29,7 @@ const GAP_Y = 34;
 const PAD = 36;
 
 function layoutFunctionalChains(
-  chains: FunctionalChain[],
+  chains: FchainPreviewRow[],
   links: ModuleChainLink[],
 ): { nodes: PositionedChain[]; w: number; h: number } {
   if (!chains.length) return { nodes: [], w: 400, h: 240 };
@@ -73,7 +78,7 @@ function layoutFunctionalChains(
   const positioned: PositionedChain[] = [];
 
   if (hasMultiLevel) {
-    const byCol = new Map<number, FunctionalChain[]>();
+    const byCol = new Map<number, FchainPreviewRow[]>();
     for (const c of chains) {
       const lv = level.get(c.id) ?? 0;
       const arr = byCol.get(lv) ?? [];
@@ -128,7 +133,7 @@ export function ModuleOverviewPanel({
   highlightedChainId,
   onHighlightChain,
 }: ModuleOverviewPanelProps): React.ReactElement {
-  const [overview, setOverview] = useState<ModuleOverview | null>(null);
+  const [overview, setOverview] = useState<ModuleFchainsPreview | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -143,7 +148,7 @@ export function ModuleOverviewPanel({
     setLoading(true);
     setError(null);
     api
-      .moduleOverview(moduleId)
+      .moduleFchains(moduleId)
       .then((res) => {
         if (!cancelled) setOverview(res);
       })
@@ -160,7 +165,7 @@ export function ModuleOverviewPanel({
 
   const layout = useMemo(() => {
     if (!overview) return { nodes: [], w: 400, h: 240 };
-    return layoutFunctionalChains(overview.functionalChains, overview.chainLinks ?? []);
+    return layoutFunctionalChains(overview.chains, overview.links ?? []);
   }, [overview]);
 
   // 切换模块时复原缩放与位置
@@ -174,17 +179,12 @@ export function ModuleOverviewPanel({
   const neighborIds = useMemo(() => {
     if (!highlightedChainId || !overview) return new Set<string>();
     const set = new Set<string>([highlightedChainId]);
-    for (const l of overview.chainLinks ?? []) {
+    for (const l of overview.links ?? []) {
       if (l.fromChainId === highlightedChainId) set.add(l.toChainId);
       if (l.toChainId === highlightedChainId) set.add(l.fromChainId);
     }
     return set;
   }, [highlightedChainId, overview]);
-
-  const highlightedChain = useMemo(
-    () => overview?.functionalChains.find((c) => c.id === highlightedChainId) ?? null,
-    [overview, highlightedChainId],
-  );
 
   const fit = useCallback(() => {
     const el = canvasRef.current;
@@ -255,7 +255,7 @@ export function ModuleOverviewPanel({
         </button>
         <span className="rc-sep" />
         <span style={{ fontSize: 11, color: 'var(--muted)' }}>
-          {overview.functionalChains.length} 条功能链路 · {(overview.chainLinks ?? []).length} 条链路关联
+          {overview.chains.length} 条功能链路 · {(overview.links ?? []).length} 条链路关联
         </span>
       </div>
 
@@ -301,7 +301,7 @@ export function ModuleOverviewPanel({
                 <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor" />
               </marker>
             </defs>
-            {(overview.chainLinks ?? []).map((lk, idx) => {
+            {(overview.links ?? []).map((lk, idx) => {
               const a = posById.get(lk.fromChainId);
               const b = posById.get(lk.toChainId);
               if (!a || !b) return null;
@@ -359,13 +359,13 @@ export function ModuleOverviewPanel({
               >
                 <div className="mc-node-head">
                   <span className="mc-node-title">{fc.label}</span>
-                  <span className="mc-node-badge">{fc.entries.length} 入口</span>
+                  <span className="mc-node-badge">{fc.entryCount} 入口</span>
                 </div>
                 <div className="mc-node-sub">
                   <span>{fc.projectId}</span>
-                  <span>基础 {fc.foundations.length}</span>
-                  <span>表 {fc.tables.length}</span>
-                  {fc.dataUnits.length > 0 && <span>数据 {fc.dataUnits.length}</span>}
+                  <span>基础 {fc.foundationCount}</span>
+                  <span>表 {fc.tableCount}</span>
+                  {fc.dataCount > 0 && <span>数据 {fc.dataCount}</span>}
                 </div>
               </button>
             );

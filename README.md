@@ -29,7 +29,7 @@
 | **多语言扫描** | 一套内核适配 Java、Python、Vue、React，外加 MyBatis XML 映射文件的符号解析 |
 | **调用链还原** | 从 HTTP 入口一路穿透到 Mapper，输出完整 `Entry → Chain → Unit` 链路 |
 | **角色分层** | 自动判定每个单元属于入口 / 功能 / 资源 / 数据体 / 支撑层，并附带判定依据 |
-| **事实即数据** | 扫描结果落成 `facts.json`，任何人（包括 AI）都能用同一份事实做判断 |
+| **事实即数据** | 扫描结果统一持久化至 `codial/codial.db`（SQLite），任何人（包括 AI）都能用同一份事实做判断 |
 | **单一契约** | HTTP 是唯一的跨进程边界，Web、IDE 插件、Electron 共享同一套 `/api/*` |
 | **Agent 友好** | 内置 MCP Server，IDE 里的 Agent 可直接通过 stdio 调用 |
 | **数据库无关** | 通过 [tbls](https://github.com/k1LoW/tbls) 读取实际库结构，设计与实际可做差异比对 |
@@ -45,8 +45,8 @@
             │ ① StackAdapter 扫描
             ▼
     ┌───────────────┐
-    │   IR v2 事实   │  Unit（最小单元） / Entry（入口） / Chain（调用链）
-    │   facts.json  │  Link（关系） / Domain（领域）
+    │   IR v4 事实   │  L0 原始工程 / L1 基础分类 / L2 功能链路 / L3 业务模块
+    │   codial.db    │  SQLite 分层物化（better-sqlite3）
     └───────┬───────┘
             │ ② 角色分类 + 硬规则裁决
             ▼
@@ -356,7 +356,7 @@ npm test                                   # vitest
 | [docs/03-意图规划与链路聚合模块化.md](./docs/03-意图规划与链路聚合模块化.md) | 第 4 层：开发者意图规划与链路聚合模块化方案 |
 | [docs/04-四级单元知识绑定与研发追踪.md](./docs/04-四级单元知识绑定与研发追踪.md) | 方法 / 类 / 链路 / 模块绑定文档、Skill、进度与目标方案 |
 | [docs/dev/工作区开发记录与跨设备迁移设计.md](./docs/dev/工作区开发记录与跨设备迁移设计.md) | 独立操作日志、Git 版本锚点、批次回撤与跨设备迁移方案 |
-| [docs/uml.md](./docs/uml.md) | UML 建模说明 |
+| [uml.md](./uml.md) | UML 建模说明 |
 | [docs/publishing.md](./docs/publishing.md) | `@dustporridge/codial` 发布指南 |
 | `core/src/` 各模块头注释 | 详细的模块级设计说明 |
 

@@ -1,9 +1,10 @@
 import fs from 'node:fs/promises';
 import type { Facts, ModuleFact, ModuleSemanticsPatch } from '../ir/index.js';
+import { CodialDatabase } from '../db/database.js';
 import { resolvePaths, toRelative, type WorkspacePaths } from './paths.js';
 
 /**
- * 事实层存储 —— 读写 `codial/facts.json`。
+ * 事实层存储 —— 基于 SQLite (`codial/codial.db`) 读写事实快照。
  *
  * ★ 写入策略：
  *   - 结构字段由扫描器覆盖写；
@@ -109,6 +110,15 @@ export class FactsStore {
     this.paths = resolvePaths(root);
   }
 
+  async exists(): Promise<boolean> {
+    const db = new CodialDatabase(this.paths.codialDir);
+    try {
+      return db.hasFacts();
+    } finally {
+      db.close();
+    }
+  }
+
   /**
    * ★ 严格读取 —— 事实层过期时抛错。
    *
@@ -116,7 +126,10 @@ export class FactsStore {
    *   与其给前端一堆错数据，不如明确告诉它「重扫一下」。
    */
   async read(): Promise<Facts> {
-    const parsed = await this.readRaw();
+    const parsed = this.readRaw();
+    if (!parsed) {
+      throw new StaleFactsError(undefined, FACTS_VERSION);
+    }
     if (parsed.version !== FACTS_VERSION) {
       throw new StaleFactsError(parsed.version, FACTS_VERSION);
     }
@@ -126,29 +139,18 @@ export class FactsStore {
   /**
    * ★ 宽容读取 —— 事实层过期时**抢救语义字段**返回，不抛错。
    *
-   * ★ 为什么需要它（死锁修复）：
-   *   `codial.scan()` 为了保留语义字段（summary/purpose/owner…）
-   *   要先读上一版事实 —— 而上一版正好是过期的。
-   *   如果这里抛错，扫描自己就被过期的事实层挡住，
-   *   前端「重新扫描」按钮永远修不好（409 死锁）。
-   *
-   * ★ 抢救什么、不抢救什么：
-   *   抢救 —— 模块的语义字段（人/Agent 写的，永不被扫描器覆盖）
-   *   不抢救 —— 结构字段（units/chains/entries/methodEdges…）
-   *            老 schema 的结构跟新 schema 对不上，硬读会错位。
-   *
-   * @returns 文件损坏时返回 null（救不了，别卡死扫描）
+   * @returns 数据损坏时返回 null（救不了，别卡死扫描）
    */
   async readTolerant(): Promise<Facts | null> {
-    let parsed: Facts;
+    let parsed: Facts | null;
     try {
-      parsed = await this.readRaw();
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-        return emptyFacts('workspace');
-      }
-      // ★ 坏 JSON —— 救不了，返回 null 而不是抛错卡死扫描。
+      parsed = this.readRaw();
+    } catch {
       return null;
+    }
+
+    if (!parsed) {
+      return emptyFacts('workspace');
     }
 
     if (parsed.version === FACTS_VERSION) return parsed;
@@ -178,18 +180,24 @@ export class FactsStore {
     return salvaged;
   }
 
-  /** 读原始 JSON（不做版本判断）。文件不存在时抛 ENOENT。 */
-  private async readRaw(): Promise<Facts> {
-    const raw = await fs.readFile(this.paths.factsFile, 'utf8');
-    return JSON.parse(raw) as Facts;
+  /** 从 SQLite 读原始事实（不做版本判断）。不存在时返回 null。 */
+  private readRaw(): Facts | null {
+    const db = new CodialDatabase(this.paths.codialDir);
+    try {
+      return db.readFactsRaw();
+    } finally {
+      db.close();
+    }
   }
 
-  /** 写事实（原子写）。 */
+  /** 写事实到 SQLite。 */
   async write(facts: Facts): Promise<void> {
-    await fs.mkdir(this.paths.codialDir, { recursive: true });
-    const tmp = `${this.paths.factsFile}.tmp`;
-    await fs.writeFile(tmp, `${JSON.stringify(facts, null, 2)}\n`, 'utf8');
-    await fs.rename(tmp, this.paths.factsFile);
+    const db = new CodialDatabase(this.paths.codialDir);
+    try {
+      db.writeFacts(facts);
+    } finally {
+      db.close();
+    }
   }
 
   async getModule(moduleId: string): Promise<ModuleFact | undefined> {

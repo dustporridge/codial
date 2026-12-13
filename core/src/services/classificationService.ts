@@ -166,6 +166,9 @@ export class ClassificationService {
       }
       if (updated > 0) {
         await this.ctx.factsStore.write(facts);
+        const links = await this.ctx.linkStore.read();
+        const plan = await this.ctx.planStore.readOrMigrate(this.ctx.factsStore);
+        this.ctx.withDb((db) => db.materializeAll(facts, links, plan));
       }
     }
 

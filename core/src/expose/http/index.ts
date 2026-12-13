@@ -1099,6 +1099,30 @@ async function dispatchApi(
         if (!view) return json(404, { error: `找不到业务模块 ${moduleId}` });
         return json(200, view);
       }
+      if (pathname.startsWith('/api/modules/') && pathname.endsWith('/fchains')) {
+        const moduleId = decodeURIComponent(
+          pathname.slice('/api/modules/'.length, -'/fchains'.length),
+        );
+        const res = await codial.moduleFchains(moduleId);
+        if (!res) return json(404, { error: `找不到业务模块 ${moduleId}` });
+        return json(200, res);
+      }
+      if (pathname.startsWith('/api/fchains/') && pathname.endsWith('/units')) {
+        const fchainId = decodeURIComponent(
+          pathname.slice('/api/fchains/'.length, -'/units'.length),
+        );
+        return json(200, await codial.fchainUnits(fchainId));
+      }
+      if (pathname.startsWith('/api/projects/') && pathname.endsWith('/units')) {
+        const projectId = decodeURIComponent(
+          pathname.slice('/api/projects/'.length, -'/units'.length),
+        );
+        const layer = params.get('layer') || undefined;
+        const category = params.get('category') || undefined;
+        const page = params.get('page') ? Number(params.get('page')) : undefined;
+        const pageSize = params.get('pageSize') ? Number(params.get('pageSize')) : undefined;
+        return json(200, await codial.projectUnits(projectId, { layer, category, page, pageSize }));
+      }
       return json(404, { error: `未知 API：${pathname}` });
     }
   }

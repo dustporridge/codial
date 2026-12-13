@@ -26,7 +26,6 @@ import { readWorkspace } from './store/config.js';
 import { FactsStore } from './store/factsStore.js';
 import { resolvePaths } from './store/paths.js';
 import { LinkStore } from './store/linkStore.js';
-import { DomainStore } from './store/domainStore.js';
 import { OverrideStore } from './store/overrideStore.js';
 import {
   ChainOverrideStore,
@@ -72,6 +71,13 @@ import type {
 import type { PickAnchor, PickResult } from './util/picker.js';
 import { createNodeHost, type HostCapabilities } from '../host/index.js';
 import {
+  CodialDatabase,
+  type FchainPreviewRow,
+  type FchainUnitPreviewRow,
+  type UnitSummaryRow,
+} from '../kernel/db/database.js';
+import type { ModuleChainLink } from '../engine/graph/functionalChains.js';
+import {
   createServices,
   type CheckOptions,
   type CodialServices,
@@ -105,12 +111,20 @@ export class Codial {
     const requirementStore = new RequirementStore(this.root);
     const connectionStore = new ConnectionStore(this.root);
     const linkStore = new LinkStore(this.paths);
-    const domainStore = new DomainStore(this.paths);
     const overrideStore = new OverrideStore(this.paths);
     const chainOverrideStore = new ChainOverrideStore(this.paths);
     const planStore = new PlanStore(this.paths);
     const activityStore = new ActivityStore(this.paths);
     const annotationStore = new AnnotationStore(this.paths);
+
+    const withDb = <T>(fn: (db: CodialDatabase) => T): T => {
+      const db = new CodialDatabase(this.paths.codialDir);
+      try {
+        return fn(db);
+      } finally {
+        db.close();
+      }
+    };
 
     this.services = createServices({
       root: this.root,
@@ -119,7 +133,6 @@ export class Codial {
       requirementStore,
       connectionStore,
       linkStore,
-      domainStore,
       overrideStore,
       chainOverrideStore,
       planStore,
@@ -135,6 +148,7 @@ export class Codial {
       setWorkspaceCache: (cfg) => {
         this.configCache = cfg;
       },
+      withDb,
     });
   }
 
@@ -405,6 +419,22 @@ export class Codial {
   }
   moduleOverview(moduleId: string): Promise<ModuleOverview | null> {
     return this.services.view.moduleOverview(moduleId);
+  }
+  moduleFchains(moduleId: string): Promise<{
+    chains: FchainPreviewRow[];
+    links: ModuleChainLink[];
+    tables: string[];
+  } | null> {
+    return this.services.view.moduleFchains(moduleId);
+  }
+  fchainUnits(fchainId: string): Promise<FchainUnitPreviewRow[]> {
+    return this.services.view.fchainUnits(fchainId);
+  }
+  projectUnits(
+    projectId: string,
+    opts?: { layer?: string; category?: string; page?: number; pageSize?: number },
+  ): Promise<{ items: UnitSummaryRow[]; total: number }> {
+    return this.services.view.projectUnits(projectId, opts);
   }
   proposeDomains(domains: Domain[]): Promise<DomainIndex> {
     return this.services.planning.proposeDomains(domains);

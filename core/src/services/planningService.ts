@@ -37,6 +37,8 @@ export class PlanningService {
       facts.bindings = plan.bindings;
     }
     await this.ctx.factsStore.write(facts);
+    const links = await this.ctx.linkStore.read();
+    this.ctx.withDb((db) => db.transaction(() => db.materializeModules(plan, facts, links)));
   }
 
   async getIntent(): Promise<{ content: string; exists: boolean }> {
@@ -63,11 +65,20 @@ export class PlanningService {
   }
 
   async getPlan(): Promise<PlanFile> {
-    return this.ctx.planStore.readOrMigrate(this.ctx.domainStore, this.ctx.factsStore);
+    return this.ctx.planStore.readOrMigrate(this.ctx.factsStore);
   }
 
   async proposePlan(modules: PlanModule[]): Promise<PlanFile> {
-    return this.ctx.planStore.saveProposals(modules, this.ctx.domainStore, this.ctx.factsStore);
+    const plan = await this.ctx.planStore.saveProposals(
+      modules,
+      this.ctx.factsStore,
+    );
+    const facts = await this.ctx.factsStore.readTolerant();
+    if (facts) {
+      const links = await this.ctx.linkStore.read();
+      this.ctx.withDb((db) => db.transaction(() => db.materializeModules(plan, facts, links)));
+    }
+    return plan;
   }
 
   async applyPlan(
@@ -77,7 +88,6 @@ export class PlanningService {
     const beforePlan = await this.getPlan();
     const plan = await this.ctx.planStore.applyProposals(
       confirmedBy,
-      this.ctx.domainStore,
       this.ctx.factsStore,
     );
     await this.syncFactsProjection(plan);
@@ -130,7 +140,6 @@ export class PlanningService {
     const updated = await this.ctx.planStore.updateModule(
       domainId,
       patch,
-      this.ctx.domainStore,
       this.ctx.factsStore,
     );
     if (!updated) return undefined;
@@ -139,14 +148,13 @@ export class PlanningService {
   }
 
   async removeDomain(domainId: string): Promise<boolean> {
-    return this.ctx.planStore.removeModule(domainId, this.ctx.domainStore, this.ctx.factsStore);
+    return this.ctx.planStore.removeModule(domainId, this.ctx.factsStore);
   }
 
   async updateSemantics(moduleId: string, patch: ModuleSemanticsPatch): Promise<ModuleFact> {
     const updatedPlanMod = await this.ctx.planStore.updateSemantics(
       moduleId,
       patch,
-      this.ctx.domainStore,
       this.ctx.factsStore,
     );
     await this.syncFactsProjection(await this.getPlan());
@@ -167,7 +175,6 @@ export class PlanningService {
   async confirmModule(binding: ModuleBinding): Promise<void> {
     const plan = await this.ctx.planStore.addBinding(
       binding,
-      this.ctx.domainStore,
       this.ctx.factsStore,
     );
     await this.syncFactsProjection(plan);

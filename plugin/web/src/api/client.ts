@@ -198,6 +198,12 @@ export const api = {
   domainView: (id: string) => client.domainView(id),
   functionalChains: (projectId?: string) => client.functionalChains(projectId),
   moduleOverview: (moduleId: string) => client.moduleOverview(moduleId),
+  moduleFchains: (moduleId: string) => client.moduleFchains(moduleId),
+  fchainUnits: (fchainId: string) => client.fchainUnits(fchainId),
+  projectUnits: (
+    projectId: string,
+    opts?: { layer?: string; category?: string; page?: number; pageSize?: number },
+  ) => client.projectUnits(projectId, opts),
 
   // ── 目录浏览 ──
   listDirectories: (cwd?: string) => client.directories(cwd),

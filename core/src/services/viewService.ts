@@ -1,5 +1,4 @@
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import type { Drift, Graph } from '../model/index.js';
 import {
   buildContext,
@@ -17,10 +16,15 @@ import {
   type RelationView,
   type UnitDetail,
 } from '../engine/views/index.js';
+import type {
+  FchainPreviewRow,
+  FchainUnitPreviewRow,
+  UnitSummaryRow,
+} from '../kernel/db/database.js';
 import {
-  buildFunctionalChains,
   buildModuleOverview,
   type FunctionalChain,
+  type ModuleChainLink,
   type ModuleOverview,
 } from '../engine/graph/functionalChains.js';
 import type { CheckOptions, ContextOptions, ServiceContext } from './types.js';
@@ -28,30 +32,26 @@ import type { WorkspaceService } from './workspaceService.js';
 import type { DatabaseService } from './databaseService.js';
 
 export class ViewService {
-  private fcCache: { stamp: string; list: FunctionalChain[] } | null = null;
-  private moCache = new Map<string, { stamp: string; value: ModuleOverview }>();
-
   constructor(
     private readonly ctx: ServiceContext,
     private readonly workspaces: WorkspaceService,
     private readonly databases: DatabaseService,
   ) {}
 
-  private async fileStamp(filePath: string): Promise<string> {
-    try {
-      const st = await fs.stat(filePath);
-      return `${st.mtimeMs}:${st.size}`;
-    } catch {
-      return '0';
+  private async withMigratedDb<T>(fn: (db: import('../kernel/db/database.js').CodialDatabase) => T): Promise<T> {
+    const needsMigration = this.ctx.withDb((db) => db.getMeta('migrated_json') !== '1');
+    if (needsMigration) {
+      const facts = await this.ctx.factsStore.readTolerant();
+      if (facts) {
+        const links = await this.ctx.linkStore.read();
+        const plan = await this.ctx.planStore.readOrMigrate(this.ctx.factsStore);
+        return this.ctx.withDb((db) => {
+          db.materializeAll(facts, links, plan);
+          return fn(db);
+        });
+      }
     }
-  }
-
-  private async factsStamp(): Promise<string> {
-    const [f, l] = await Promise.all([
-      this.fileStamp(this.ctx.paths.factsFile),
-      this.fileStamp(path.join(this.ctx.paths.codialDir, 'links.json')),
-    ]);
-    return `${this.ctx.paths.root}|${f}|${l}`;
+    return this.ctx.withDb(fn);
   }
 
   async graph(): Promise<Graph> {
@@ -60,48 +60,52 @@ export class ViewService {
   }
 
   async functionalChains(projectId?: string): Promise<FunctionalChain[]> {
-    const stamp = await this.factsStamp();
-    if (!this.fcCache || this.fcCache.stamp !== stamp) {
-      const facts = await this.ctx.factsStore.read();
-      const links = await this.ctx.linkStore.read();
-      const list = buildFunctionalChains({
-        units: facts.units ?? [],
-        entries: facts.entries ?? [],
-        chains: facts.chains ?? [],
-        methodEdges: facts.methodEdges ?? [],
-        links,
-      });
-      this.fcCache = { stamp, list };
-    }
-    const list = this.fcCache.list;
-    return projectId ? list.filter((c) => c.projectId === projectId) : list;
+    return this.withMigratedDb((db) => db.queryFunctionalChains(projectId));
   }
 
   async moduleOverview(moduleId: string): Promise<ModuleOverview | null> {
-    const [fStamp, pStamp] = await Promise.all([
-      this.factsStamp(),
-      this.fileStamp(this.ctx.planStore.file),
-    ]);
-    const stamp = `${fStamp}|${pStamp}`;
-    const hit = this.moCache.get(moduleId);
-    if (hit && hit.stamp === stamp) return hit.value;
-
+    await this.withMigratedDb(() => undefined);
     const facts = await this.ctx.factsStore.read();
     const links = await this.ctx.linkStore.read();
-    const plan = await this.ctx.planStore.readOrMigrate(this.ctx.domainStore, this.ctx.factsStore);
+    const plan = await this.ctx.planStore.readOrMigrate(this.ctx.factsStore);
     const mod =
       plan.modules.find((m) => m.id === moduleId) ??
       plan.proposals?.find((m) => m.id === moduleId);
     if (!mod) return null;
-    const value = buildModuleOverview(mod, {
+    return buildModuleOverview(mod, {
       units: facts.units ?? [],
       entries: facts.entries ?? [],
       chains: facts.chains ?? [],
       methodEdges: facts.methodEdges ?? [],
       links,
     });
-    this.moCache.set(moduleId, { stamp, value });
-    return value;
+  }
+
+  /** L3 -> L2：查询某业务模块下的功能链路预览（不拉取底层类细节）。 */
+  async moduleFchains(moduleId: string): Promise<{
+    chains: FchainPreviewRow[];
+    links: ModuleChainLink[];
+    tables: string[];
+  } | null> {
+    const plan = await this.ctx.planStore.readOrMigrate(this.ctx.factsStore);
+    const exists =
+      plan.modules.some((m) => m.id === moduleId) ||
+      (plan.proposals ?? []).some((m) => m.id === moduleId);
+    if (!exists) return null;
+    return this.withMigratedDb((db) => db.queryModuleFchains(moduleId));
+  }
+
+  /** L2 -> L1：查询某条功能链路内的类预览（仅摘要列，不含 methods/fields 大数组）。 */
+  async fchainUnits(fchainId: string): Promise<FchainUnitPreviewRow[]> {
+    return this.withMigratedDb((db) => db.queryFchainUnitPreviews(fchainId));
+  }
+
+  /** L1 分层分页查询工程内的类摘要（避免一次加载全量 CodeUnit[] 导致卡顿）。 */
+  async projectUnits(
+    projectId: string,
+    opts?: { layer?: string; category?: string; page?: number; pageSize?: number },
+  ): Promise<{ items: UnitSummaryRow[]; total: number }> {
+    return this.withMigratedDb((db) => db.queryProjectUnits(projectId, opts));
   }
 
   async tree(projectId = ''): Promise<ProjectTree> {
@@ -159,7 +163,7 @@ export class ViewService {
   async targetContext(target: { kind: 'method' | 'unit' | 'chain' | 'module'; id: string }) {
     const facts = await this.ctx.factsStore.readTolerant();
     const allAnnotations = await this.ctx.annotationStore.readAll();
-    const plan = await this.ctx.planStore.readOrMigrate(this.ctx.domainStore, this.ctx.factsStore);
+    const plan = await this.ctx.planStore.readOrMigrate(this.ctx.factsStore);
 
     const relatedTargets: { kind: string; id: string }[] = [target];
     if (target.kind === 'method') {
@@ -232,7 +236,7 @@ export class ViewService {
 
     if (centerId.startsWith('module:')) {
       const moduleId = centerId.slice('module:'.length);
-      const plan = await this.ctx.planStore.readOrMigrate(this.ctx.domainStore, this.ctx.factsStore);
+      const plan = await this.ctx.planStore.readOrMigrate(this.ctx.factsStore);
       const mod =
         plan.modules.find((m) => m.id === moduleId) ??
         plan.proposals?.find((m) => m.id === moduleId);
@@ -392,7 +396,7 @@ export class ViewService {
     const annotations = await this.ctx.annotationStore.readAll();
     const unitById = new Map((facts.units ?? []).map((u) => [u.id, u]));
     const entryIds = new Set((facts.entries ?? []).map((e) => e.id));
-    const plan = await this.ctx.planStore.readOrMigrate(this.ctx.domainStore, this.ctx.factsStore);
+    const plan = await this.ctx.planStore.readOrMigrate(this.ctx.factsStore);
     const moduleIds = new Set(plan.modules.map((m) => m.id));
 
     for (const ann of annotations) {

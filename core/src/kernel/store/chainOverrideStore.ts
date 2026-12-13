@@ -1,6 +1,5 @@
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import type { LinkKind } from '../ir/link.js';
+import { CodialDatabase } from '../db/database.js';
 import type { WorkspacePaths } from './paths.js';
 
 export type ChainPatchOpKind =
@@ -56,28 +55,20 @@ function normalizeFile(raw: Partial<ChainOverridesFile> | null | undefined): Cha
 }
 
 /**
- * L3 链路与关系增强补丁存储 —— `codial/chainOverrides.json`。
+ * L3 链路与关系增强补丁存储 —— 基于 SQLite (`codial/codial.db` 的 `chain_overrides` 表)。
  *
- * 与 `facts.json` 严格分离：只记录 Agent / 人工的隐式补边、噪音边屏蔽、
- * 主干/旁挂调整与跨端绑定，支持草稿提案、生效与随时撤销。
+ * 只记录 Agent / 人工的隐式补边、噪音边屏蔽、主干/旁挂调整与跨端绑定，
+ * 支持草稿提案、生效与随时撤销。
  */
 export class ChainOverrideStore {
   constructor(private readonly paths: WorkspacePaths) {}
 
-  private get file(): string {
-    return this.paths.chainOverridesFile;
-  }
-
   async readFile(): Promise<ChainOverridesFile> {
+    const db = new CodialDatabase(this.paths.codialDir);
     try {
-      const raw = await fs.readFile(this.file, 'utf8');
-      const parsed = JSON.parse(raw) as Partial<ChainOverridesFile>;
-      if (parsed.version !== 1) {
-        return { version: 1, proposals: [], patches: [] };
-      }
-      return normalizeFile(parsed);
-    } catch {
-      return { version: 1, proposals: [], patches: [] };
+      return normalizeFile(db.readChainOverrides());
+    } finally {
+      db.close();
     }
   }
 
@@ -96,10 +87,12 @@ export class ChainOverrideStore {
       proposals: [...data.proposals].sort((a, b) => a.id.localeCompare(b.id)),
       patches: [...data.patches].sort((a, b) => a.id.localeCompare(b.id)),
     };
-    await fs.mkdir(path.dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.tmp`;
-    await fs.writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
-    await fs.rename(tmp, this.file);
+    const db = new CodialDatabase(this.paths.codialDir);
+    try {
+      db.writeChainOverrides(payload);
+    } finally {
+      db.close();
+    }
     return payload;
   }
 

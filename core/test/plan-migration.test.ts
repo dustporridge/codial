@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createCodial } from '../src/kernel/codial.js';
+import { CodialDatabase } from '../src/kernel/db/database.js';
 import { FACTS_VERSION } from '../src/kernel/store/factsStore.js';
 
 const tempDirs: string[] = [];
@@ -17,47 +18,38 @@ afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((d) => fs.rm(d, { recursive: true, force: true })));
 });
 
-describe('P5 unified plan.json & FACTS_VERSION = 4', () => {
+describe('P5 unified SQLite plan & FACTS_VERSION = 4', () => {
   it('uses FACTS_VERSION = 4', () => {
     expect(FACTS_VERSION).toBe(4);
   });
 
-  it('auto-migrates legacy domains.json + facts.modules semantics into plan.json', async () => {
+  it('auto-migrates facts.modules semantics in codial.db into unified plan', async () => {
     const ws = await makeTempDir('codial-p5-mig-');
     const codialDir = path.join(ws, 'codial');
     await fs.mkdir(codialDir, { recursive: true });
 
-    await fs.writeFile(
-      path.join(codialDir, 'domains.json'),
-      JSON.stringify({
-        version: 1,
-        domains: [
-          {
-            id: 'auth',
-            name: '认证域',
-            summary: '登录与鉴权',
-            members: [{ unitId: 'app:com.demo.AuthController', file: 'AuthController.java', belong: 'primary' }],
-          },
-        ],
-      }),
-    );
-
-    await fs.writeFile(
-      path.join(codialDir, 'facts.json'),
-      JSON.stringify({
+    const db = new CodialDatabase(codialDir);
+    try {
+      db.writeFacts({
         version: FACTS_VERSION,
         generatedAt: new Date().toISOString(),
         project: { name: 'legacy-ws' },
         modules: [
           {
             id: 'auth',
+            name: '认证域',
+            summary: '登录与鉴权',
             purpose: '提供统一登录能力',
             owner: 'alice',
           },
         ],
         bindings: [{ moduleId: 'auth', unitId: 'app:com.demo.AuthController', confirmedBy: 'human' }],
-      }),
-    );
+        units: [],
+        tables: [],
+      });
+    } finally {
+      db.close();
+    }
 
     const codial = createCodial(ws);
     const plan = await codial.getPlan();
@@ -71,10 +63,15 @@ describe('P5 unified plan.json & FACTS_VERSION = 4', () => {
     });
     expect(plan.bindings).toHaveLength(1);
 
-    // plan.json should now exist on disk
-    const raw = JSON.parse(await fs.readFile(path.join(codialDir, 'plan.json'), 'utf8'));
-    expect(raw.version).toBe(1);
-    expect(raw.modules).toHaveLength(1);
+    // plan should now be persisted in codial.db
+    const dbCheck = new CodialDatabase(codialDir);
+    try {
+      const stored = dbCheck.readPlan();
+      expect(stored?.version).toBe(1);
+      expect(stored?.modules).toHaveLength(1);
+    } finally {
+      dbCheck.close();
+    }
   });
 
   it('proposes, applies, and projects plan modules onto facts.modules across re-scans', async () => {

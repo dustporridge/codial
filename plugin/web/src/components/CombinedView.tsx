@@ -497,9 +497,6 @@ function stripArity(name: string): string {
             <RelationPanel
               centerId={selected}
               centerLabel={selectedLabel}
-              onSelectNode={(id) => {
-                if (id) setSelected(id);
-              }}
               onOpenUnit={openUnit}
               onRevealInTree={revealInTree}
             />
