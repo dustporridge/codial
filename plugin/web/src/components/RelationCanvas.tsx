@@ -13,6 +13,14 @@ import {
   spreadEdgeLabels,
   type RoutedEdgeResult,
 } from './libavoidRouting.js';
+import type { FunctionalChain } from '../api/types.js';
+import {
+  layoutUnifiedModules,
+  resolveVisibleUnifiedEdges,
+  type UnifiedModuleNode,
+  type UnifiedRawEdge,
+} from './unifiedCanvasLayout.js';
+import '../styles/unifiedCanvas.css';
 
 /**
  * ★★★ 关系画布 —— 「可缩放、可平移、可换方向」的关系图。
@@ -2499,6 +2507,14 @@ export interface RelationCanvasProps {
   toolbarExtra?: React.ReactNode;
   /** 节点默认显示模式：精简（仅核心方法）或完整（可滚动方法列表） */
   nodeMode?: 'compact' | 'full';
+  /** 业务模块画布数据（L3 可展开模块容器 + L2 浓缩功能链路） */
+  unifiedModules?: {
+    modules: UnifiedModuleNode[];
+    edges: UnifiedRawEdge[];
+    initialExpandedIds?: string[];
+    onOpenChain: (chain: FunctionalChain) => void;
+    onOpenModule?: (moduleId: string) => void;
+  };
 }
 
 /**
@@ -2517,6 +2533,7 @@ export function RelationCanvas({
   externalHighlightIds,
   toolbarExtra,
   nodeMode = 'compact',
+  unifiedModules,
 }: RelationCanvasProps): React.ReactElement {
   // ── 视口状态 ──
   const [scale, setScale] = useState(memory?.viewport?.scale ?? 1);
@@ -2533,10 +2550,38 @@ export function RelationCanvas({
   /** ★ 画布 DOM 引用 —— 用于挂原生事件监听 */
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [expandedNodeIds, setExpandedNodeIds] = useState<Set<string>>(() => new Set());
+  const [expandedModuleIds, setExpandedModuleIds] = useState<Set<string>>(
+    () => new Set(unifiedModules?.initialExpandedIds ?? []),
+  );
+  const [customPositions, setCustomPositions] = useState<Record<string, { x: number; y: number }>>({});
+  const moduleDragRef = useRef<{
+    id: string;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  } | null>(null);
 
   useEffect(() => {
     setExpandedNodeIds(new Set());
   }, [nodeMode, focusId]);
+
+  useEffect(() => {
+    if (!unifiedModules) return;
+    setExpandedModuleIds(new Set(unifiedModules.initialExpandedIds ?? []));
+    setCustomPositions({});
+  }, [unifiedModules?.initialExpandedIds?.join('|'), unifiedModules?.modules.length]);
+
+  const toggleModuleExpand = useCallback((id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    setExpandedModuleIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
 
   const toggleNodeExpand = useCallback((id: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -2594,7 +2639,61 @@ export function RelationCanvas({
     direction,
     span: 0,
   });
+  const unifiedLayout = useMemo(() => {
+    if (!unifiedModules) return null;
+    const laid = layoutUnifiedModules(
+      unifiedModules.modules,
+      unifiedModules.edges,
+      expandedModuleIds,
+      customPositions,
+    );
+    const visEdges = resolveVisibleUnifiedEdges(
+      unifiedModules.modules,
+      unifiedModules.edges,
+      expandedModuleIds,
+      laid.boxesById,
+    );
+    return { ...laid, visibleEdges: visEdges };
+  }, [unifiedModules, expandedModuleIds, customPositions]);
+
   const data = useMemo(() => {
+    if (unifiedLayout) {
+      const routableNodes: CanvasNode[] = [];
+      for (const m of unifiedLayout.modules) {
+        if (!m.expanded) {
+          routableNodes.push({
+            id: m.id,
+            label: m.module.title,
+            layer: 'function',
+            kind: 'unit',
+            x: m.x,
+            y: m.y,
+            w: m.w,
+            h: m.h,
+          });
+        } else {
+          for (const ch of m.children) {
+            routableNodes.push({
+              id: ch.id,
+              label: ch.item.label,
+              layer: 'entry',
+              kind: 'unit',
+              x: ch.x,
+              y: ch.y,
+              w: ch.w,
+              h: ch.h,
+            });
+          }
+        }
+      }
+      const mappedEdges: CanvasEdge[] = unifiedLayout.visibleEdges.map((e) => ({
+        from: e.fromId,
+        to: e.toId,
+        kind: e.kind === 'shared-table' ? 'data' : 'code',
+        label: e.label,
+      }));
+      return { nodes: routableNodes, edges: mappedEdges, lanes: [] };
+    }
     if (trunkSpanRef.current.focusId !== focusId || trunkSpanRef.current.direction !== direction) {
       trunkSpanRef.current = { focusId, direction, span: 0 };
     }
@@ -2623,7 +2722,7 @@ export function RelationCanvas({
       );
     }
     return laid;
-  }, [nodes, edges, direction, focusId, mounts, nodeMode, expandedNodeIds]);
+  }, [unifiedLayout, nodes, edges, direction, focusId, mounts, nodeMode, expandedNodeIds]);
 
   // ══════════════════════════════════════════════════════════
   // ★★★ 正交避障路由（libavoid + 端口发散 + 同步降级兜底）★★★
@@ -2968,19 +3067,49 @@ export function RelationCanvas({
     wheelRef.current = { zoom: zoomAt };
   }, [zoomAt]);
 
-  // ── 拖拽平移 ──
-  const onPointerMove = useCallback((e: React.PointerEvent) => {
-    const d = dragRef.current;
-    if (!d) return;
-    setOffset({ x: d.ox + (e.clientX - d.x), y: d.oy + (e.clientY - d.y) });
-  }, []);
+  // ── 拖拽平移 / 模块位置拖拽 ──
+  const onPointerMove = useCallback(
+    (e: React.PointerEvent) => {
+      if (moduleDragRef.current) {
+        const m = moduleDragRef.current;
+        const dx = (e.clientX - m.startX) / scale;
+        const dy = (e.clientY - m.startY) / scale;
+        setCustomPositions((prev) => ({
+          ...prev,
+          [m.id]: {
+            x: Math.max(12, Math.round(m.origX + dx)),
+            y: Math.max(12, Math.round(m.origY + dy)),
+          },
+        }));
+        return;
+      }
+      const d = dragRef.current;
+      if (!d) return;
+      setOffset({ x: d.ox + (e.clientX - d.x), y: d.oy + (e.clientY - d.y) });
+    },
+    [scale],
+  );
 
   const onPointerUp = useCallback(
     (e: React.PointerEvent) => {
+      if (moduleDragRef.current) {
+        moduleDragRef.current = null;
+        setDragging(false);
+        try {
+          (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
       const d = dragRef.current;
       dragRef.current = null;
       setDragging(false);
-      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+      try {
+        (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+      } catch {
+        /* ignore */
+      }
       // ★ 仅在原地单击空白（位移 < 4px）时清除高亮，拖动画布松手时不误消
       if (d && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 4) {
         setSelectedNodeId(null);
@@ -3148,7 +3277,7 @@ export function RelationCanvas({
       // ★ 拖拽/点击前先清掉可能存在的选区
       clearSelection();
       // ★ 点节点或连线热区时不触发画布拖拽平移
-      if ((e.target as HTMLElement).closest('.rc-node, .rc-edge-hit')) return;
+      if ((e.target as HTMLElement).closest('.rc-node, .rc-edge-hit, .umc-mod, .umc-chain')) return;
       dragRef.current = { x: e.clientX, y: e.clientY, ox: offset.x, oy: offset.y };
       setDragging(true);
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -3230,25 +3359,57 @@ export function RelationCanvas({
         </button>
         <span className="rc-zoom">{Math.round(scale * 100)}%</span>
 
-        <span className="rc-sep" />
-
-        {/* ★ 方向切换 —— 横向 / 纵向 */}
-        <button
-          type="button"
-          className={`rc-tool rc-dir ${direction === 'horizontal' ? 'active' : ''}`}
-          onClick={() => onDirectionChange('horizontal')}
-          title="横向排列（自左而右）"
-        >
-          ←→
-        </button>
-        <button
-          type="button"
-          className={`rc-tool rc-dir ${direction === 'vertical' ? 'active' : ''}`}
-          onClick={() => onDirectionChange('vertical')}
-          title="纵向排列（自上而下）"
-        >
-          ↕
-        </button>
+        {!unifiedModules ? (
+          <>
+            <span className="rc-sep" />
+            <button
+              type="button"
+              className={`rc-tool rc-dir ${direction === 'horizontal' ? 'active' : ''}`}
+              onClick={() => onDirectionChange('horizontal')}
+              title="横向排列（自左而右）"
+            >
+              ←→
+            </button>
+            <button
+              type="button"
+              className={`rc-tool rc-dir ${direction === 'vertical' ? 'active' : ''}`}
+              onClick={() => onDirectionChange('vertical')}
+              title="纵向排列（自上而下）"
+            >
+              ↕
+            </button>
+          </>
+        ) : (
+          <>
+            <span className="rc-sep" />
+            <div className="rp-mode" title="批量展开或收起画布中的所有业务模块">
+              <button
+                type="button"
+                className={`rp-mode-btn ${
+                  unifiedModules.modules.length > 0 &&
+                  expandedModuleIds.size >= unifiedModules.modules.length
+                    ? 'active'
+                    : ''
+                }`}
+                onClick={() =>
+                  setExpandedModuleIds(new Set(unifiedModules.modules.map((m) => m.id)))
+                }
+              >
+                全部展开
+              </button>
+              <button
+                type="button"
+                className={`rp-mode-btn ${expandedModuleIds.size === 0 ? 'active' : ''}`}
+                onClick={() => {
+                  setExpandedModuleIds(new Set());
+                  setCustomPositions({});
+                }}
+              >
+                全部收起
+              </button>
+            </div>
+          </>
+        )}
 
         {/* ★★★ 深度（1/2/3 跳）—— 和缩放按钮同属「视图控制」，排同一行 */}
         {toolbarExtra && <span className="rc-sep" />}
@@ -3379,8 +3540,144 @@ export function RelationCanvas({
           </svg>
 
           {/* ── 节点 ──
-              ★ 单击节点高亮自身，单击连线高亮两端关联节点；双击让左树展开定位 —— 都不换中心 */}
-          {data.nodes.map((n) => {
+              ★ 单击节点高亮自身，单击连线高亮两端关联节点；双击让左树展开定位或下钻 —— 都不换中心 */}
+          {unifiedLayout
+            ? unifiedLayout.modules.map((m) => {
+                const isSel = highlightedNodeIds.has(m.id);
+                const isDim = Boolean(
+                  (selectedEdge ||
+                    selectedNodeId ||
+                    (!selectedNodeId && externalHighlightIds?.length)) &&
+                    !isSel &&
+                    !m.children.some((ch) => highlightedNodeIds.has(ch.id)),
+                );
+                return (
+                  <div
+                    key={m.id}
+                    className={`umc-mod ${m.expanded ? 'is-expanded' : 'is-collapsed'} ${
+                      isSel ? 'is-selected' : ''
+                    } ${isDim ? 'is-dimmed' : ''}`}
+                    style={{ left: m.x, top: m.y, width: m.w, height: m.h }}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      onNodeClick(m.id);
+                    }}
+                    onDoubleClick={(ev) => {
+                      ev.stopPropagation();
+                      clearSelection();
+                      unifiedModules?.onOpenModule?.(m.id);
+                    }}
+                    title="单击聚焦并查看模块详情 · 双击进入模块功能链路"
+                  >
+                    <div
+                      className="umc-mod-head"
+                      onPointerDown={(ev) => {
+                        if (ev.button !== 0 || (ev.target as HTMLElement).closest('button')) return;
+                        ev.stopPropagation();
+                        clearSelection();
+                        moduleDragRef.current = {
+                          id: m.id,
+                          startX: ev.clientX,
+                          startY: ev.clientY,
+                          origX: m.x,
+                          origY: m.y,
+                        };
+                        setDragging(true);
+                        canvasRef.current?.setPointerCapture(ev.pointerId);
+                      }}
+                    >
+                      <span className="umc-mod-title" title={m.module.title}>
+                        {m.module.title}
+                      </span>
+                      <span className="umc-mod-count">{m.module.chains.length} 项功能</span>
+                      <button
+                        type="button"
+                        className="umc-mod-toggle"
+                        onClick={(ev) => toggleModuleExpand(m.id, ev)}
+                      >
+                        {m.expanded ? '收起 ▴' : '展开 ▾'}
+                      </button>
+                    </div>
+
+                    {!m.expanded ? (
+                      <div className="umc-mod-preview">
+                        {m.module.projectId && <span className="umc-tag">{m.module.projectId}</span>}
+                        {m.module.status === 'automatic' && <span className="umc-tag">自动归纳</span>}
+                      </div>
+                    ) : (
+                      <div className="umc-mod-body">
+                        {m.children.map((ch) => {
+                          const cHi = highlightedNodeIds.has(ch.id);
+                          const cDim = Boolean(
+                            (selectedEdge ||
+                              selectedNodeId ||
+                              (!selectedNodeId && externalHighlightIds?.length)) &&
+                              !cHi &&
+                              !isSel,
+                          );
+                          const fc = ch.item;
+                          return (
+                            <div
+                              key={fc.id}
+                              className={`umc-chain ${cHi ? 'is-selected' : ''} ${
+                                cDim ? 'is-dimmed' : ''
+                              }`}
+                              style={{
+                                left: ch.x - m.x,
+                                top: ch.y - m.y,
+                                width: ch.w,
+                                height: ch.h,
+                              }}
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                onNodeClick(fc.id);
+                              }}
+                              onDoubleClick={(ev) => {
+                                ev.stopPropagation();
+                                clearSelection();
+                                unifiedModules?.onOpenChain(fc.chain);
+                              }}
+                              title="单击高亮关联 · 双击进入完整功能链路视图"
+                            >
+                              <div className="umc-chain-head">
+                                <span className="umc-chain-title">{fc.label}</span>
+                                <span className="umc-chain-stack">{fc.stack}</span>
+                              </div>
+                              <div className="umc-chain-rows">
+                                {fc.entryText && (
+                                  <div className="umc-chain-row">
+                                    <span className="umc-layer-tag entry">入口</span>
+                                    <span className="umc-row-val">{fc.entryText}</span>
+                                    {fc.entryExtra > 0 && (
+                                      <span className="umc-row-extra">+{fc.entryExtra}</span>
+                                    )}
+                                  </div>
+                                )}
+                                {fc.functionText && (
+                                  <div className="umc-chain-row">
+                                    <span className="umc-layer-tag func">功能</span>
+                                    <span className="umc-row-val">{fc.functionText}</span>
+                                  </div>
+                                )}
+                                {fc.foundationText && (
+                                  <div className="umc-chain-row">
+                                    <span className="umc-layer-tag found">基础</span>
+                                    <span className="umc-row-val">{fc.foundationText}</span>
+                                    {fc.foundationExtra > 0 && (
+                                      <span className="umc-row-extra">+{fc.foundationExtra}</span>
+                                    )}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })
+            : data.nodes.map((n) => {
             const isHi = highlightedNodeIds.has(n.id);
             const isDim = Boolean(
               (selectedEdge || (!selectedNodeId && externalHighlightIds?.length)) && !isHi,

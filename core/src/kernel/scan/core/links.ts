@@ -1,6 +1,6 @@
-import { FRONTEND_STACKS, type CodeUnit } from '../ir/index.js';
-import type { Link as LinkType } from '../ir/link.js';
-import { routePathsMatch } from './frontend.js';
+import { FRONTEND_STACKS, type CodeUnit } from '../../ir/index.js';
+import type { Link as LinkType } from '../../ir/link.js';
+import { routePathsMatch } from '../adapters/frontend/shared.js';
 
 /**
  * 关系层 —— 把「代码单元」连成网。

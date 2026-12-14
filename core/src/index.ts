@@ -65,7 +65,7 @@ export {
   buildHttpLinks,
   buildTableLinks,
   buildCodeLinks,
-} from './kernel/scan/links.js';
+} from './kernel/scan/core/links.js';
 export { buildTaxonomy, findGroup, groupsByDimension, DEFAULT_DIMENSIONS } from './kernel/taxonomy/index.js';
 export { buildEntries, entryId, groupEntriesByProject } from './kernel/taxonomy/entries.js';
 export { buildChains, groupChainsByProject, statsOf, LAYER_LABEL } from './kernel/taxonomy/chains.js';
@@ -83,8 +83,8 @@ export {
   type ModuleOverviewCrossLink,
 } from './engine/graph/functionalChains.js';
 export { adapters, ALL_STACKS } from './kernel/scan/index.js';
-export { SymbolTableImpl } from './kernel/scan/symbolTable.js';
-export type { StackAdapter, RawEntry, ScanContext } from './kernel/scan/adapter.js';
+export { SymbolTableImpl } from './kernel/scan/core/symbolTable.js';
+export type { StackAdapter, RawEntry, ScanContext } from './kernel/scan/core/adapter.js';
 
 // ══════════════════════════════════════════════════════════
 // ② HTTP —— 服务端 + 客户端 SDK + 协议契约

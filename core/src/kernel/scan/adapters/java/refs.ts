@@ -1,4 +1,4 @@
-import type { UnitDep } from '../../ir/index.js';
+import type { UnitDep } from '../../../ir/index.js';
 import {
   EXTENDS_RE,
   FIELD_DECL_RE,

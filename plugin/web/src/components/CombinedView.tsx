@@ -1,4 +1,5 @@
 import '../styles/workbench.css';
+import '../styles/moduleExplorer.css';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type React from 'react';
 import { api } from '../api/client';
@@ -34,6 +35,8 @@ export function CombinedView(): React.ReactElement {
   const [rightOpen, setRightOpen] = useState(false);
   /** ★ 展开详情的单元 id —— 点看板方块时设置 */
   const [detailUnitId, setDetailUnitId] = useState<string | null>(null);
+  const [detailModuleKey, setDetailModuleKey] = useState<string | null>(null);
+  const [detailChainId, setDetailChainId] = useState<string | null>(null);
   /** ★ 详情面板的 DOM 引用 —— 展开后要滚到它那里 */
   const detailRef = useRef<HTMLDivElement | null>(null);
   /** ★ 被双击定位到的树节点 id —— 用于高亮 + 滚动 */
@@ -100,15 +103,10 @@ export function CombinedView(): React.ReactElement {
   const activeModuleKey = page.moduleKey ?? null;
   const highlightedChainId = page.kind === 'chain' ? page.center ?? null : null;
   const detail = page.moduleKey ? catalog.byKey.get(page.moduleKey) : undefined;
-  const current = detail?.item;
-  const activeModule = current?.domain;
+  const activeModule = detail?.item.domain;
   const selected = page.center ?? null;
   const selectedFeature = detail?.features.find(f => f.chain.id === selected);
   const decision = selected ? state.domains?.decisions?.[selected] : undefined;
-  const related = selected && page.kind === 'code'
-    ? catalog.related.get(selected.replace(/@\d+$/, '')) ?? catalog.related.get(selected.split('#')[0]) ?? [] : [];
-  const count = (state.domains?.changes?.length ?? 0) + (state.domains?.proposals?.length ?? 0) +
-    items.reduce((n, m) => n + (m.domain ? 0 : m.chains.length), 0);
   const initialized = useRef(false);
   useEffect(() => {
     if (loaded && projectId && !initialized.current) {
@@ -119,6 +117,8 @@ export function CombinedView(): React.ReactElement {
 
   function clearSelection() {
     setDetailUnitId(null);
+    setDetailModuleKey(null);
+    setDetailChainId(null);
     setRevealed(null);
     setPinOnOpen(undefined);
     setRightOpen(false);
@@ -146,10 +146,31 @@ export function CombinedView(): React.ReactElement {
     if (item.domain) actions.selectDomain(item.domain.id);
   }
   function showNode(id: string | null) {
-    if (!id) { setDetailUnitId(null); return; }
+    if (!id) {
+      setDetailUnitId(null);
+      setDetailModuleKey(null);
+      setDetailChainId(null);
+      return;
+    }
+    if (catalog.byKey.has(id)) {
+      setDetailModuleKey(id);
+      setDetailChainId(null);
+      setDetailUnitId(null);
+      setRightOpen(true);
+      return;
+    }
+    if (functionalChains.some((fc) => fc.id === id)) {
+      setDetailChainId(id);
+      setDetailModuleKey(null);
+      setDetailUnitId(null);
+      setRightOpen(true);
+      return;
+    }
     const unit = id.startsWith('entry:') ? entries.get(id.slice(6))?.ownerUnitId : id.split('#')[0];
     if (!unit || !unitIds.has(unit)) return;
     setDetailUnitId(unit);
+    setDetailModuleKey(null);
+    setDetailChainId(null);
     setRightOpen(true);
   }
   function selectNode(id: string, item: TreeItem) {
@@ -167,6 +188,23 @@ export function CombinedView(): React.ReactElement {
         kind: 'unit',
         id: detailUnitId,
         label: detailUnitId.split(':').pop() ?? detailUnitId,
+      };
+    }
+    if (detailChainId) {
+      const fc = functionalChains.find((c) => c.id === detailChainId);
+      return {
+        kind: 'chain',
+        id: detailChainId,
+        label: fc?.label ?? detailChainId,
+      };
+    }
+    if (detailModuleKey) {
+      const modItem = catalog.byKey.get(detailModuleKey);
+      const dom = modItem?.item.domain;
+      return {
+        kind: 'module',
+        id: dom?.id ?? detailModuleKey,
+        label: modItem?.title ?? detailModuleKey,
       };
     }
     if (highlightedChainId) {
@@ -368,73 +406,66 @@ function stripArity(name: string): string {
       )}
 
       <div className="combined-board">
-        <nav className="wb-bar" aria-label="工作台视图">
-          <button aria-pressed={mode === 'project'} onClick={() => {
-            const prior = [...history].reverse().find(p => p.kind !== 'board' && p.kind !== 'review');
-            if (mode !== 'project') navigate(prior ?? overview, true);
-          }}>工程分析</button>
-          <button aria-pressed={mode === 'board'} onClick={() => navigate({ kind: 'board', projectId })}>跨工程画布</button>
-          <button aria-pressed={mode === 'review'} onClick={() => navigate({ kind: 'review', projectId })}>复核 · {count}</button>
-          {mode === 'project' && current && activeModule && <>
-            <button className="wb-push" onClick={() => {
-              navigate({ kind: 'board', projectId });
-              setPinOnOpen(current);
-            }}>＋ 加入画布</button>
-            {activeModule.status === 'automatic' && !state.domains?.proposals?.length &&
-              <button onClick={async () => {
-                await actions.proposeDomains([{ ...activeModule, status: 'proposed' }]);
-                navigate({ kind: 'review', projectId });
-              }}>提议确认</button>}
-          </>}
-        </nav>
-        <nav className="mx-crumbs" aria-label="浏览路径">
-          <button onClick={back} disabled={history.length < 2} title="返回上一视图">← 返回</button>
-          {mode === 'project' ? <>
-            <button onClick={() => projectHome(projectId)}>{project.name}</button>
-            <span>/</span>
-            {page.kind === 'code' ? <b>基础分类</b> :
-              <button onClick={() => projectHome(projectId)}>业务模块</button>}
-            {detail && <><span>/</span><button onClick={() => navigate({
-              kind: 'module', projectId, moduleKey: detail.item.key,
-            }, true)}>{detail.title}</button></>}
-            {page.label && <><span>/</span><b title={page.label}>{selectedFeature?.name ?? page.label}</b></>}
-            {selectedFeature && <button className="mx-locate" onClick={() => {
-              const fc = selectedFeature.chain;
-              const target = fc.anchorMethod ? fc.anchorUnitId + '#' + fc.anchorMethod : fc.anchorUnitId;
-              navigate({ kind: 'code', projectId, center: target, label: fc.label });
-              revealInTree(target);
-            }}>定位基础分类 ↗</button>}
-          </> : <b>{mode === 'board' ? '跨工程画布' : '复核'}</b>}
-        </nav>
-        {chainError ? <div className="error-bar">功能链路加载失败　{chainError}</div>
-          : page.kind === 'board' && state.current ? <ModuleBoard workspace={state.current.root}
-            key={state.current.root} items={items} index={state.domains} open={openModule} start={pinOnOpen} />
-          : page.kind === 'review' ? <ModuleReview key={state.current?.root} items={items} index={state.domains} open={openModule}
-              apply={actions.applyDomains} discard={() => actions.proposeDomains([])} />
-          : !loaded && page.kind !== 'code' ? <div className="empty">正在加载工程功能…</div>
-          : (page.moduleKey && !detail) || (page.kind === 'chain' && !selectedFeature) ?
-            <div className="empty">该归属已变更。<button className="btn" onClick={() => projectHome(projectId)}>返回业务模块</button></div>
-          : page.kind === 'overview' || page.kind === 'module' ?
-            <ModuleExplorer key={identity} project={project.name} catalog={catalog}
-              current={detail} memory={memory} go={openModule} />
-          : <>
-            {page.kind === 'chain' && decision && <div className="wb-evidence">
-              <strong>{activeModule?.status === 'automatic' ? '自动归纳' : activeModule ? '已确认' : '未归类'}</strong>
-              {decision.reason} {decision.evidence.join('　')}
-            </div>}
-            {!!related.length && <div className="mx-related">
-              <span>关联功能 · {related.length}</span>
-              {related.map(({ item, feature }) =>
-                <span key={feature.chain.id}>
-                  <button onClick={() => openModule(item.item)}>{item.title}</button>
-                  / <button onClick={() => openModule(item.item, feature.chain)}>{feature.name}</button>
-                </span>)}
-            </div>}
+        {(() => {
+          const crumbs = (
+            <nav className="mx-crumbs" aria-label="浏览路径">
+              <button onClick={back} disabled={history.length < 2} title="返回上一视图">← 返回</button>
+              {mode === 'project' ? <>
+                <button onClick={() => projectHome(projectId)}>{project.name}</button>
+                <span>/</span>
+                {page.kind === 'code' ? <b>基础分类</b> :
+                  <button onClick={() => projectHome(projectId)}>业务模块</button>}
+                {detail && <><span>/</span><button onClick={() => navigate({
+                  kind: 'module', projectId, moduleKey: detail.item.key,
+                }, true)}>{detail.title}</button></>}
+                {page.label && <><span>/</span><b title={page.label}>{selectedFeature?.name ?? page.label}</b></>}
+                {selectedFeature && <button className="mx-locate" onClick={() => {
+                  const fc = selectedFeature.chain;
+                  const target = fc.anchorMethod ? fc.anchorUnitId + '#' + fc.anchorMethod : fc.anchorUnitId;
+                  navigate({ kind: 'code', projectId, center: target, label: fc.label });
+                  revealInTree(target);
+                }}>定位基础分类 ↗</button>}
+              </> : <b>{mode === 'board' ? '跨工程画布' : '复核'}</b>}
+            </nav>
+          );
+          if (chainError) {
+            return <>{crumbs}<div className="error-bar">功能链路加载失败　{chainError}</div></>;
+          }
+          if (page.kind === 'board' && state.current) {
+            return <>{crumbs}<ModuleBoard workspace={state.current.root}
+              key={state.current.root} items={items} index={state.domains} open={openModule} start={pinOnOpen} /></>;
+          }
+          if (page.kind === 'review') {
+            return <>{crumbs}<ModuleReview key={state.current?.root} items={items} index={state.domains} open={openModule}
+              apply={actions.applyDomains} discard={() => actions.proposeDomains([])} /></>;
+          }
+          if (!loaded && page.kind !== 'code') {
+            return <>{crumbs}<div className="empty">正在加载工程功能…</div></>;
+          }
+          if ((page.moduleKey && !detail) || (page.kind === 'chain' && !selectedFeature)) {
+            return <>{crumbs}<div className="empty">该归属已变更。<button className="btn" onClick={() => projectHome(projectId)}>返回业务模块</button></div></>;
+          }
+          if (page.kind === 'overview' || page.kind === 'module') {
+            return (
+              <div className="cb-main-canvas">
+                {crumbs}
+                <ModuleExplorer key={identity} project={project.name} catalog={catalog}
+                  current={detail} memory={memory} go={openModule} onSelectNode={showNode} />
+              </div>
+            );
+          }
+          return (
             <div className="cb-main-canvas">
+              {crumbs}
+              {page.kind === 'chain' && decision && <div className="wb-evidence">
+                <strong>{activeModule?.status === 'automatic' ? '自动归纳' : activeModule ? '已确认' : '未归类'}</strong>
+                {decision.reason} {decision.evidence.join('　')}
+              </div>}
               <RelationPanel key={identity} centerId={selected} centerLabel={page.label} memory={memory}
                 onSelectNode={showNode} onRevealInTree={revealInTree} />
             </div>
-          </>}
+          );
+        })()}
       </div>
 
       {/* ══════════════════════════════════════════════════════════
@@ -470,6 +501,135 @@ function stripArity(name: string): string {
           <div className="cb-right-body" ref={detailRef}>
             {detailUnitId ? (
               <UnitDetailPanel unitId={detailUnitId} onClose={() => setDetailUnitId(null)} />
+            ) : detailModuleKey && catalog.byKey.get(detailModuleKey) ? (
+              (() => {
+                const modEntry = catalog.byKey.get(detailModuleKey)!;
+                const mod = modEntry.item;
+                const dom = mod.domain;
+                return (
+                  <div className="udp-body umc-side-detail">
+                    <div className="umc-side-head">
+                      <div>
+                        <h4>{modEntry.title}</h4>
+                        <small>{dom?.status === 'automatic' ? '自动归纳' : '已确认'} · {mod.chains.length} 项功能</small>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-sm"
+                        onClick={() => openModule(mod)}
+                      >
+                        进入模块 ↗
+                      </button>
+                    </div>
+                    {dom?.summary && <p className="umc-side-summary">{dom.summary}</p>}
+                    <div className="umc-side-section">
+                      <h5>包含的功能链路（{mod.chains.length}）</h5>
+                      <div className="umc-side-list">
+                        {mod.chains.map((fc) => (
+                          <button
+                            key={fc.id}
+                            type="button"
+                            className="umc-side-item"
+                            onClick={() => openModule(mod, fc)}
+                            title={fc.anchorFile}
+                          >
+                            <span className="umc-side-item-title">{fc.label}</span>
+                            <span className="umc-side-item-sub">
+                              {fc.entries.length} 入口 · {fc.foundations.length} 基础 · {fc.tables.length} 表
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    {activeDocTarget && (
+                      <KnowledgeBindingSection
+                        targetKind={activeDocTarget.kind}
+                        targetId={activeDocTarget.id}
+                      />
+                    )}
+                  </div>
+                );
+              })()
+            ) : detailChainId && functionalChains.find((c) => c.id === detailChainId) ? (
+              (() => {
+                const fc = functionalChains.find((c) => c.id === detailChainId)!;
+                const ownerMod = items.find((m) => m.chains.some((c) => c.id === fc.id));
+                return (
+                  <div className="udp-body umc-side-detail">
+                    <div className="umc-side-head">
+                      <div>
+                        <h4>{fc.label}</h4>
+                        <small>{fc.stack} · {fc.anchorFile}</small>
+                      </div>
+                      {ownerMod && (
+                        <button
+                          type="button"
+                          className="btn-sm"
+                          onClick={() => openModule(ownerMod, fc)}
+                        >
+                          完整链路 ↗
+                        </button>
+                      )}
+                    </div>
+                    {fc.entries.length > 0 && (
+                      <div className="umc-side-section">
+                        <h5>入口层（{fc.entries.length}）</h5>
+                        <ul className="umc-side-bullets">
+                          {fc.entries.map((e) => (
+                            <li key={e.id}>{e.path ? `${e.method ?? ''} ${e.path}`.trim() : e.label}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    <div className="umc-side-section">
+                      <h5>核心功能</h5>
+                      <div className="umc-side-mono">
+                        {fc.anchorUnitId.split(/[:./]/).pop()}
+                        {fc.anchorMethod ? `.${fc.anchorMethod}()` : ''}
+                      </div>
+                    </div>
+                    {fc.foundations.length > 0 && (
+                      <div className="umc-side-section">
+                        <h5>基础层（{fc.foundations.length}）</h5>
+                        <ul className="umc-side-bullets">
+                          {fc.foundations.map((f) => (
+                            <li key={f.unitId}>{f.label}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {(fc.supportUnits.length > 0 || fc.dataUnits.length > 0) && (
+                      <div className="umc-side-section">
+                        <h5>支撑与数据体</h5>
+                        <ul className="umc-side-bullets">
+                          {fc.supportUnits.map((s) => (
+                            <li key={s.unitId}>[支撑] {s.label}</li>
+                          ))}
+                          {fc.dataUnits.map((d) => (
+                            <li key={d.unitId}>[数据] {d.label}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {fc.tables.length > 0 && (
+                      <div className="umc-side-section">
+                        <h5>涉及表（{fc.tables.length}）</h5>
+                        <ul className="umc-side-bullets">
+                          {fc.tables.map((t) => (
+                            <li key={t}>{t}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {activeDocTarget && (
+                      <KnowledgeBindingSection
+                        targetKind={activeDocTarget.kind}
+                        targetId={activeDocTarget.id}
+                      />
+                    )}
+                  </div>
+                );
+              })()
             ) : activeDocTarget ? (
               <div className="udp-body">
                 <KnowledgeBindingSection

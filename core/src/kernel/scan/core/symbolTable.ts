@@ -1,4 +1,4 @@
-import type { CodeUnit } from '../ir/index.js';
+import type { CodeUnit } from '../../ir/index.js';
 import type { SymbolTable } from './adapter.js';
 
 /**

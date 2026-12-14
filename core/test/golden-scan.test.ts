@@ -2,7 +2,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { scanWorkspace } from '../src/kernel/scan/index.js';
-import { buildLinks } from '../src/kernel/scan/links.js';
+import { buildLinks } from '../src/kernel/scan/core/links.js';
 import type { WorkspaceConfig } from '../src/kernel/ir/index.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));

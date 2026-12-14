@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { javaAdapter } from '../src/kernel/scan/java.js';
-import { buildLinks } from '../src/kernel/scan/links.js';
+import { javaAdapter } from '../src/kernel/scan/adapters/java/index.js';
+import { buildLinks } from '../src/kernel/scan/core/links.js';
 import { mergeInterfaceImpls } from '../src/kernel/taxonomy/implMerge.js';
 import { foldImplsIntoInterfaces, redirectEntryOwners } from '../src/kernel/taxonomy/implFold.js';
 import { buildMethodEdges } from '../src/kernel/taxonomy/methodEdges.js';

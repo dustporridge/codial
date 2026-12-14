@@ -1,4 +1,4 @@
-import type { CodeUnit, MethodSig } from '../../ir/index.js';
+import type { CodeUnit, MethodSig } from '../../../ir/index.js';
 
 /**
  * ★★★ **合成方法** —— 源码里没有、但运行时确实存在的方法。

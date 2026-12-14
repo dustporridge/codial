@@ -6,8 +6,8 @@ import type {
   MethodVisibility,
   Route,
   StructuralSignals,
-} from '../../ir/index.js';
-import { indexOfTopLevel, splitTopLevel } from '../split.js';
+} from '../../../ir/index.js';
+import { indexOfTopLevel, splitTopLevel } from '../../core/split.js';
 import { stripPythonCommentsAndStrings } from './utils.js';
 
 /**

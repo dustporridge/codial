@@ -4,9 +4,9 @@ import { describe, expect, it } from 'vitest';
 import type { CodeUnit, Entry } from '../src/kernel/ir/index.js';
 import { role, unknownRole } from '../src/kernel/ir/index.js';
 import type { Link } from '../src/kernel/ir/link.js';
-import { javaAdapter } from '../src/kernel/scan/java.js';
-import { pythonAdapter } from '../src/kernel/scan/python.js';
-import { buildLinks } from '../src/kernel/scan/links.js';
+import { javaAdapter } from '../src/kernel/scan/adapters/java/index.js';
+import { pythonAdapter } from '../src/kernel/scan/adapters/python/index.js';
+import { buildLinks } from '../src/kernel/scan/core/links.js';
 import {
   createProfileContext,
   detectProjectProfiles,
@@ -136,16 +136,20 @@ describe('架构守卫：静态分类引擎与框架/命名彻底解耦', () => 
 
   it('语言适配器中已移除 roleFromName / kindFromName / 目录猜层正则', async () => {
     const adapterSrc = stripComments(
-      await fs.readFile(path.join(scanDir, 'adapter.ts'), 'utf8'),
+      await fs.readFile(path.join(scanDir, 'core', 'adapter.ts'), 'utf8'),
     );
     expect(adapterSrc).not.toMatch(/export\s+function\s+kindFromName/);
     expect(adapterSrc).not.toMatch(/export\s+function\s+roleFromName/);
 
-    const javaSrc = stripComments(await fs.readFile(path.join(scanDir, 'java.ts'), 'utf8'));
+    const javaSrc = stripComments(
+      await fs.readFile(path.join(scanDir, 'adapters', 'java', 'index.ts'), 'utf8'),
+    );
     expect(javaSrc).not.toContain('kindFromName');
     expect(javaSrc).not.toContain('roleFromName');
 
-    const pySrc = stripComments(await fs.readFile(path.join(scanDir, 'python.ts'), 'utf8'));
+    const pySrc = stripComments(
+      await fs.readFile(path.join(scanDir, 'adapters', 'python', 'index.ts'), 'utf8'),
+    );
     expect(pySrc).not.toMatch(/_service\\\.py/);
     expect(pySrc).not.toMatch(/\\\/repository\\\//);
   });

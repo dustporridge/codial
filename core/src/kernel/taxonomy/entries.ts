@@ -7,7 +7,7 @@ import {
   type Stack,
 } from '../ir/index.js';
 import type { Link } from '../ir/link.js';
-import { routePathsMatch } from '../scan/frontend.js';
+import { routePathsMatch } from '../scan/adapters/frontend/shared.js';
 
 /**
  * ★ 入口（Entry）—— 分类的核心抓手。

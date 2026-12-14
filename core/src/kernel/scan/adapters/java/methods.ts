@@ -1,4 +1,4 @@
-import type { MethodCall, MethodSig, MethodSignals, MethodVisibility } from '../../ir/index.js';
+import type { MethodCall, MethodSig, MethodSignals, MethodVisibility } from '../../../ir/index.js';
 import { collectAnnotations } from './annotations.js';
 import { parseParams } from './params.js';
 import {

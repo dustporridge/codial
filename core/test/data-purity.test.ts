@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { javaAdapter } from '../src/kernel/scan/java.js';
-import { pythonAdapter } from '../src/kernel/scan/python.js';
-import { vueAdapter } from '../src/kernel/scan/vue.js';
+import { javaAdapter } from '../src/kernel/scan/adapters/java/index.js';
+import { pythonAdapter } from '../src/kernel/scan/adapters/python/index.js';
+import { vueAdapter } from '../src/kernel/scan/adapters/frontend/vue.js';
 import { applyRoleRefinement } from '../src/kernel/taxonomy/roles.js';
 import type { CodeUnit } from '../src/kernel/ir/index.js';
 import type { Link } from '../src/kernel/ir/link.js';
-import type { ScanContext } from '../src/kernel/scan/adapter.js';
+import type { ScanContext } from '../src/kernel/scan/core/adapter.js';
 
 /**
  * ══════════════════════════════════════════════════════════════

@@ -248,7 +248,6 @@ export interface RelationPanelProps {
 export function RelationPanel({
   memory,
   centerId,
-  centerLabel,
   onSelectNode,
   onRevealInTree,
   externalHighlightIds,
@@ -483,65 +482,7 @@ export function RelationPanel({
 
   return (
     <div className="rp-panel">
-      {/* ══════════════════════════════════════════════════════════
-          头部 —— 中心节点 + 切换
-          ══════════════════════════════════════════════════════════ */}
-      <header className="rp-head">
-        <div className="rp-head-main">
-          <span className={`rp-kind ${view.center.kind}`}>
-            {view.center.kind === 'entry' ? '入口' : view.center.kind === 'table' ? '表' : '单元'}
-          </span>
-          {/* ★★★ v6：入口中心显示**承载它的文件**，不显示路由串。
-              *
-              *   ★ 路由串（`POST /api/roles`）在左边树里已经有了，
-              *     头部再显示一次是冗余的。
-              *   ★ 真正想看的是「这个接口在哪个文件里」→ `RoleController`。
-              *   ★ 路由串降级成副标题 —— 想看时还在，但不抢主位。
-              */}
-          {view.center.kind === 'entry' && view.center.file ? (
-            <>
-              <h3 className="rp-title">{fileNameOf(view.center.file)}</h3>
-              <span className="rp-file" title={view.center.file}>
-                {view.center.label}
-              </span>
-            </>
-          ) : (
-            <>
-              <h3 className="rp-title">{centerLabel ?? view.center.label}</h3>
-              {view.center.file && <span className="rp-file">{view.center.file}</span>}
-            </>
-          )}
-        </div>
-
-        {/* ══════════════════════════════════════════════════════════
-            ★★★ v12：统计 —— **合并进头部**
-            ══════════════════════════════════════════════════════════
-            ★ 原来统计是头部下面单独一行 —— 垂直空间被白白吃掉，
-              画布就矮一截。现在塞进头部，和标题、模式切换排一行。
-            ★ 用 `margin-left: auto` 把它推到中间偏右，
-              右边再留给「画布 / 分组」切换。
-            */}
-        <div className="rp-stats">
-          <span>{view.nodes.length} 个关联节点</span>
-          <span>{view.edges.length} 条关系</span>
-          {view.entries.length > 0 && <span>{view.entries.length} 个入口</span>}
-          {view.tables.length > 0 && <span>{view.tables.length} 张表</span>}
-        </div>
-      </header>
-
-      {/* ══════════════════════════════════════════════════════════
-          ★★★ v12：移除「高亮信息条」和「操作提示」
-          ══════════════════════════════════════════════════════════
-          ★ 高亮条 —— 画布上被单击的节点**已经**明显高亮（橙色描边），
-            再加一条文字条是重复表达，还白占一行高度。
-          ★ 操作提示 —— 常驻一行纯噪声。交互本身不难猜；
-            「高亮方法 = 链路上调用的」这类解释，
-            放进节点的 title 提示里（鼠标悬停就能看到）就够了。
-          ══════════════════════════════════════════════════════════ */}
-
-      {/* ══════════════════════════════════════════════════════════
-          主体（仅保留画布视图）
-          ══════════════════════════════════════════════════════════ */}
+      {/* 主体（仅保留画布视图） */}
       <RelationCanvas
           memory={memory}
           nodes={canvasData.nodes}

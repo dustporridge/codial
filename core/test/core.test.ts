@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { globMatch, inferModuleCandidates } from '../src/kernel/scan/adapter.js';
+import { globMatch, inferModuleCandidates } from '../src/kernel/scan/core/adapter.js';
 import { normalizeRoutePath } from '../src/kernel/scan/index.js';
 import { appendToSection } from '../src/kernel/store/requirementStore.js';
 import { parseFrontmatter, updateFrontmatter } from '../src/kernel/util/frontmatter.js';

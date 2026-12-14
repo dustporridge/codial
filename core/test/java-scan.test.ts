@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { javaAdapter } from '../src/kernel/scan/java.js';
-import { pythonAdapter } from '../src/kernel/scan/python.js';
+import { javaAdapter } from '../src/kernel/scan/adapters/java/index.js';
+import { pythonAdapter } from '../src/kernel/scan/adapters/python/index.js';
 
 /**
  * 回归测试：Spring 路由必须能被扫出来。

@@ -1,8 +1,8 @@
 import ts from 'typescript';
-import type { FieldSig, MethodCall, MethodSig } from '../ir/index.js';
-import type { ProfileSelection } from '../taxonomy/profiles/index.js';
-import { resolveFrontendRef } from './links.js';
-import { hasHttpCall, outboundRoutes, vueTemplateBody } from './frontend.js';
+import type { FieldSig, MethodCall, MethodSig } from '../../../ir/index.js';
+import type { ProfileSelection } from '../../../taxonomy/profiles/index.js';
+import { resolveFrontendRef } from '../../core/links.js';
+import { hasHttpCall, outboundRoutes, vueTemplateBody } from './shared.js';
 
 type Fn = ts.FunctionDeclaration | ts.MethodDeclaration | ts.ArrowFunction | ts.FunctionExpression;
 

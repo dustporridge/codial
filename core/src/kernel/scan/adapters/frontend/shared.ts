@@ -1,5 +1,5 @@
 import ts from 'typescript';
-import type { Route } from '../ir/index.js';
+import type { Route } from '../../../ir/index.js';
 
 /**
  * ★★★ 前端资源使用画像 —— 「这个前端单元往哪发起外部调用」。

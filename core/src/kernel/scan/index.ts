@@ -18,13 +18,13 @@ import { resolveDecisions } from '../../engine/classify/index.js';
 import { FACTS_VERSION } from '../store/factsStore.js';
 import { defaultWorkspace } from '../store/config.js';
 import { projectAbsPath } from '../store/paths.js';
-import { javaAdapter } from './java.js';
-import { pythonAdapter } from './python.js';
-import { reactAdapter } from './react.js';
-import { vueAdapter } from './vue.js';
-import { mybatisAdapter } from './mybatis.js';
-import { SymbolTableImpl } from './symbolTable.js';
-import { buildLinks } from './links.js';
+import { javaAdapter } from './adapters/java/index.js';
+import { pythonAdapter } from './adapters/python/index.js';
+import { reactAdapter } from './adapters/frontend/react.js';
+import { vueAdapter } from './adapters/frontend/vue.js';
+import { mybatisAdapter } from './adapters/java/mybatis.js';
+import { SymbolTableImpl } from './core/symbolTable.js';
+import { buildLinks } from './core/links.js';
 import { buildEntries } from '../taxonomy/entries.js';
 import { buildChains } from '../taxonomy/chains.js';
 import { applyChainPatches, applyLinkPatches } from '../taxonomy/chainOverlay.js';
@@ -43,7 +43,7 @@ import { buildProviderIndex, refineByProviders, resolveDependsChains } from '../
 import { buildTypeIndex, computeTouches } from '../taxonomy/touches.js';
 // ★ v17：方法级分类用的是 `methodEdges.ts` 的类型索引（多了 implByInterface / symbol）
 import { buildTypeIndex as buildMethodTypeIndex } from '../taxonomy/methodEdges.js';
-import type { RawEntry, ScanContext, StackAdapter } from './adapter.js';
+import type { RawEntry, ScanContext, StackAdapter } from './core/adapter.js';
 
 /**
  * 工作区扫描编排器。

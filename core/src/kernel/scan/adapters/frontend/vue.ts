@@ -1,18 +1,18 @@
-import type { CodeUnit, FieldSig, StructuralSignals } from '../ir/index.js';
-import { unknownRole } from '../ir/index.js';
-import { createProfileContext } from '../taxonomy/profiles/index.js';
+import type { CodeUnit, FieldSig, StructuralSignals } from '../../../ir/index.js';
+import { unknownRole } from '../../../ir/index.js';
+import { createProfileContext } from '../../../taxonomy/profiles/index.js';
 import {
   classifyUnitByResourceSignals,
   classifyUnitStructure,
-} from '../taxonomy/structure.js';
-import { detectIoImports } from '../taxonomy/architecture.js';
+} from '../../../taxonomy/structure.js';
+import { detectIoImports } from '../../../taxonomy/architecture.js';
 import {
   inferModuleCandidates,
   unitId,
   type RawEntry,
   type StackAdapter,
-} from './adapter.js';
-import { frontendMethods } from './frontendMethods.js';
+} from '../../core/adapter.js';
+import { frontendMethods } from './methods.js';
 import {
   extractLocalImports,
   extractTemplateComponents,
@@ -23,7 +23,7 @@ import {
   normalizeFrontendPath,
   outboundRoutes,
   parseVueRoutes,
-} from './frontend.js';
+} from './shared.js';
 
 /**
  * Vue 适配器（Phase 0：正则版）。
@@ -284,7 +284,7 @@ function extractRouteComponentRefs(
     refs.push({ target, kind: 'code', note });
   };
 
-  // 1) 动态 import —— `component: () => import('...')`
+  // 1) 动态 import —— `component: () => import('../../...')`
   const lazy =
     /component\s*:\s*(?:\(\s*\)\s*=>\s*)?import\s*\(\s*[`'"]([^`'"]+)[`'"]/g;
   let m: RegExpExecArray | null;

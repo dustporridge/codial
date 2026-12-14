@@ -1,19 +1,19 @@
-﻿import type { CodeUnit, HttpMethod, ResourceUse, UnitDep } from '../ir/index.js';
-import { role, unknownRole } from '../ir/index.js';
-import { createProfileContext } from '../taxonomy/profiles/index.js';
+﻿import type { CodeUnit, HttpMethod, ResourceUse, UnitDep } from '../../../ir/index.js';
+import { role, unknownRole } from '../../../ir/index.js';
+import { createProfileContext } from '../../../taxonomy/profiles/index.js';
 import {
   classifyUnitByResourceSignals,
   classifyUnitStructure,
-} from '../taxonomy/structure.js';
+} from '../../../taxonomy/structure.js';
 import {
   inferModuleCandidates,
   unitId,
   type RawEntry,
   type StackAdapter,
-} from './adapter.js';
-import { extractProviders } from '../taxonomy/providers.js';
-import { detectDirectResourceUsage, detectHeldResource } from '../taxonomy/resources.js';
-import { detectIoImports } from '../taxonomy/architecture.js';
+} from '../../core/adapter.js';
+import { extractProviders } from '../../../taxonomy/providers.js';
+import { detectDirectResourceUsage, detectHeldResource } from '../../../taxonomy/resources.js';
+import { detectIoImports } from '../../../taxonomy/architecture.js';
 import {
   declaresTablename,
   extractFields,
@@ -24,9 +24,9 @@ import {
   findNextDef,
   normalizePath,
   splitParams,
-} from './python/extract.js';
-import { extractPythonSymbol, hasResourceReceiverCommand } from './python/roles.js';
-import { extractPythonRefs } from './python/refs.js';
+} from './extract.js';
+import { extractPythonSymbol, hasResourceReceiverCommand } from './roles.js';
+import { extractPythonRefs } from './refs.js';
 
 /** 将 Python 强依赖引用转为结构化的 UnitDep[]，对齐 Java 的 deps 视图与链路构建。 */
 function buildPythonDeps(
@@ -323,11 +323,11 @@ export {
   findNextDef,
   normalizePath,
   splitParams,
-} from './python/extract.js';
-export { extractPythonSymbol, roleOfPython } from './python/roles.js';
-export { extractPythonRefs } from './python/refs.js';
+} from './extract.js';
+export { extractPythonSymbol, roleOfPython } from './roles.js';
+export { extractPythonRefs } from './refs.js';
 export {
   escapeRegExp,
   isStdlibOrThirdParty,
   stripPythonCommentsAndStrings,
-} from './python/utils.js';
+} from './utils.js';

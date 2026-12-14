@@ -1,8 +1,8 @@
 import { buildMethodEdges } from '../src/kernel/taxonomy/methodEdges.js';
 import { describe, expect, it } from 'vitest';
-import { vueAdapter } from '../src/kernel/scan/vue.js';
-import { reactAdapter } from '../src/kernel/scan/react.js';
-import { frontendMethods } from '../src/kernel/scan/frontendMethods.js';
+import { vueAdapter } from '../src/kernel/scan/adapters/frontend/vue.js';
+import { reactAdapter } from '../src/kernel/scan/adapters/frontend/react.js';
+import { frontendMethods } from '../src/kernel/scan/adapters/frontend/methods.js';
 import { buildEntries } from '../src/kernel/taxonomy/entries.js';
 import { classifyMethods } from '../src/kernel/taxonomy/methodRoles.js';
 import { createProfileContext } from '../src/kernel/taxonomy/profiles/index.js';

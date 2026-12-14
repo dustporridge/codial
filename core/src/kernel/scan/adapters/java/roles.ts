@@ -1,6 +1,6 @@
-import type { CodeUnit, Role, RoleSource } from '../../ir/index.js';
-import { foundationRole, isUnresolved, role, supportRole, unknownRole } from '../../ir/index.js';
-import type { ProfileContext } from '../../taxonomy/profiles/types.js';
+import type { CodeUnit, Role, RoleSource } from '../../../ir/index.js';
+import { foundationRole, isUnresolved, role, supportRole, unknownRole } from '../../../ir/index.js';
+import type { ProfileContext } from '../../../taxonomy/profiles/types.js';
 import { ruleFromAnnotations, type JavaAnnotation } from './annotations.js';
 
 /**

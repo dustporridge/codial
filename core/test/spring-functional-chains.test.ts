@@ -11,7 +11,7 @@ import {
 import { CodialDatabase } from '../src/kernel/db/database.js';
 import type { CodeUnit, MethodEdge } from '../src/kernel/ir/index.js';
 import { scanWorkspace } from '../src/kernel/scan/index.js';
-import { buildLinks } from '../src/kernel/scan/links.js';
+import { buildLinks } from '../src/kernel/scan/core/links.js';
 
 const cancel = 'api:java:OrderService#cancelOrder';
 const find = 'api:java:OrderService#canCancel';

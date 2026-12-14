@@ -7,11 +7,11 @@ import {
 } from '../src/kernel/taxonomy/resources.js';
 import { detectIoImports } from '../src/kernel/taxonomy/architecture.js';
 import { extractProviders, resolveDependsChains } from '../src/kernel/taxonomy/providers.js';
-import { pythonAdapter } from '../src/kernel/scan/python.js';
-import { vueAdapter } from '../src/kernel/scan/vue.js';
-import { reactAdapter } from '../src/kernel/scan/react.js';
+import { pythonAdapter } from '../src/kernel/scan/adapters/python/index.js';
+import { vueAdapter } from '../src/kernel/scan/adapters/frontend/vue.js';
+import { reactAdapter } from '../src/kernel/scan/adapters/frontend/react.js';
 import { isCorrectable, role, foundationRole, type CodeUnit } from '../src/kernel/ir/index.js';
-import type { ScanContext } from '../src/kernel/scan/adapter.js';
+import type { ScanContext } from '../src/kernel/scan/core/adapter.js';
 
 /**
  * ★★★ 分层判据测试 —— 「不靠命名，靠事实」。

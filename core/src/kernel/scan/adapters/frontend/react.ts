@@ -1,18 +1,18 @@
-import { frontendMethods } from './frontendMethods.js';
-import type { CodeUnit, Route, StructuralSignals } from '../ir/index.js';
-import { unknownRole } from '../ir/index.js';
-import { createProfileContext } from '../taxonomy/profiles/index.js';
+import { frontendMethods } from './methods.js';
+import type { CodeUnit, Route, StructuralSignals } from '../../../ir/index.js';
+import { unknownRole } from '../../../ir/index.js';
+import { createProfileContext } from '../../../taxonomy/profiles/index.js';
 import {
   classifyUnitByResourceSignals,
   classifyUnitStructure,
-} from '../taxonomy/structure.js';
-import { detectIoImports } from '../taxonomy/architecture.js';
+} from '../../../taxonomy/structure.js';
+import { detectIoImports } from '../../../taxonomy/architecture.js';
 import {
   inferModuleCandidates,
   unitId,
   type RawEntry,
   type StackAdapter,
-} from './adapter.js';
+} from '../../core/adapter.js';
 import {
   extractLocalImports,
   flattenRoutes,
@@ -24,7 +24,7 @@ import {
   normalizeFrontendPath,
   outboundRoutes,
   parseReactRoutes,
-} from './frontend.js';
+} from './shared.js';
 
 /**
  * React 适配器。
@@ -275,7 +275,7 @@ function extractComponentRefs(
 /**
  * ★ 路由 → 页面组件的引用（React）。
  *
- *   `{ path: '/x', element: <Foo /> }` 或 `lazy: () => import('./Foo')`
+ *   `{ path: '/x', element: <Foo /> }` 或 `lazy: () => import('../../Foo')`
  */
 function extractRouteComponentRefs(
   source: string,

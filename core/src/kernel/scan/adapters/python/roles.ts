@@ -1,7 +1,7 @@
-import type { Role } from '../../ir/index.js';
-import { foundationRole, role, unknownRole } from '../../ir/index.js';
-import { detectDirectResourceUsage } from '../../taxonomy/resources.js';
-import { detectIoImports } from '../../taxonomy/architecture.js';
+import type { Role } from '../../../ir/index.js';
+import { foundationRole, role, unknownRole } from '../../../ir/index.js';
+import { detectDirectResourceUsage } from '../../../taxonomy/resources.js';
+import { detectIoImports } from '../../../taxonomy/architecture.js';
 
 /**
  * ★★★ Python 单元的结构辅助判别（零命名/目录猜测版）。

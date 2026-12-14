@@ -1,31 +1,31 @@
-﻿import type { CodeUnit, Route, StructuralSignals, TableRef } from '../ir/index.js';
-import { unknownRole } from '../ir/index.js';
-import type { RawEntry, StackAdapter } from './adapter.js';
-import { inferModuleCandidates, unitId } from './adapter.js';
-import { createProfileContext } from '../taxonomy/profiles/index.js';
+﻿import type { CodeUnit, Route, StructuralSignals, TableRef } from '../../../ir/index.js';
+import { unknownRole } from '../../../ir/index.js';
+import type { RawEntry, StackAdapter } from '../../core/adapter.js';
+import { inferModuleCandidates, unitId } from '../../core/adapter.js';
+import { createProfileContext } from '../../../taxonomy/profiles/index.js';
 import {
   classifyUnitByResourceSignals,
   classifyUnitStructure,
-} from '../taxonomy/structure.js';
-import { CLASS_RE } from './java/types.js';
+} from '../../../taxonomy/structure.js';
+import { CLASS_RE } from './types.js';
 import {
   parseClassAnnotations,
   parseStringArg,
   parseStringList,
   ruleFromAnnotations,
-} from './java/annotations.js';
-import { buildMethodSigs, extractFieldTypes, extractMethods } from './java/methods.js';
-import { extractFields, splitTopLevel, unwrapType } from './java/params.js';
-import { extractAllImports, extractDeps, extractJavaRefs, extractSuperTypes } from './java/refs.js';
-import { extractRoutes, isOutboundClient, mappingPaths } from './java/routes.js';
-import { detectJavaResourceUse } from './java/resources.js';
+} from './annotations.js';
+import { buildMethodSigs, extractFieldTypes, extractMethods } from './methods.js';
+import { extractFields, splitTopLevel, unwrapType } from './params.js';
+import { extractAllImports, extractDeps, extractJavaRefs, extractSuperTypes } from './refs.js';
+import { extractRoutes, isOutboundClient, mappingPaths } from './routes.js';
+import { detectJavaResourceUse } from './resources.js';
 import {
   LOMBOK_DATA_ANNOTATIONS,
   hasFieldDeclaration,
   hasMethodDeclaration,
   synthesizeLombokAccessors,
   synthesizeMapperMethods,
-} from './java/synthesis.js';
+} from './synthesis.js';
 
 /**
  * ★★★ Java 适配器 —— **编排层**。
@@ -403,7 +403,7 @@ export const javaAdapter: StackAdapter = {
  * ★ v25：`detectJavaResourceByAnnotations` 改成了规则包驱动，
  *   保留这个导出是为了不破坏外部引用。
  */
-export { detectJavaResourceUse } from './java/resources.js';
+export { detectJavaResourceUse } from './resources.js';
 
 function extractJavaModifiers(declHeader: string): string[] {
   const mods: string[] = [];

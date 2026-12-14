@@ -1,8 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import { scanWorkspace } from '../src/kernel/scan/index.js';
 import { describe, expect, it } from 'vitest';
-import { javaAdapter } from '../src/kernel/scan/java.js';
-import { vueAdapter } from '../src/kernel/scan/vue.js';
+import { javaAdapter } from '../src/kernel/scan/adapters/java/index.js';
+import { vueAdapter } from '../src/kernel/scan/adapters/frontend/vue.js';
 import { matchHttpRoutes } from '../src/kernel/scan/index.js';
 import { buildEntries } from '../src/kernel/taxonomy/entries.js';
 import { classifyMethods } from '../src/kernel/taxonomy/methodRoles.js';

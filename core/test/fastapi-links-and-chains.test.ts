@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { scanWorkspace } from '../src/kernel/scan/index.js';
-import { buildLinks } from '../src/kernel/scan/links.js';
+import { buildLinks } from '../src/kernel/scan/core/links.js';
 import type { WorkspaceConfig } from '../src/model/index.js';
 
 const tempDirs: string[] = [];

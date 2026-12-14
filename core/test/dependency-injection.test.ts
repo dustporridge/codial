@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { javaAdapter } from '../src/kernel/scan/java.js';
-import { pythonAdapter } from '../src/kernel/scan/python.js';
+import { javaAdapter } from '../src/kernel/scan/adapters/java/index.js';
+import { pythonAdapter } from '../src/kernel/scan/adapters/python/index.js';
 import { applyRoleRefinement } from '../src/kernel/taxonomy/roles.js';
-import { buildCodeLinks } from '../src/kernel/scan/links.js';
+import { buildCodeLinks } from '../src/kernel/scan/core/links.js';
 import { buildEntries } from '../src/kernel/taxonomy/entries.js';
 import { buildChains } from '../src/kernel/taxonomy/chains.js';
 import { role, supportRole, unknownRole, type CodeUnit } from '../src/kernel/ir/index.js';

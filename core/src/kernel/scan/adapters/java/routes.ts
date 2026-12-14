@@ -1,4 +1,4 @@
-import type { Route } from '../../ir/index.js';
+import type { Route } from '../../../ir/index.js';
 import { parseParams, splitTopLevel, unwrapType } from './params.js';
 import { collectAnnotations, parseStringArg, parseStringList } from './annotations.js';
 import type { RawJavaMethod } from './types.js';

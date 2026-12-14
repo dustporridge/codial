@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { javaAdapter } from '../src/kernel/scan/java.js';
+import { javaAdapter } from '../src/kernel/scan/adapters/java/index.js';
 import { buildMethodEdges } from '../src/kernel/taxonomy/methodEdges.js';
 
 /**

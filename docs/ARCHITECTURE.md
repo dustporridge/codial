@@ -91,7 +91,7 @@ codial/
 │   │   ├── host/                 # ④ Layer 4：宿主能力抽象（types.ts / node.ts）
 │   │   ├── services/             # ⑤ Layer 5：独立领域 Service（workspace/database/scan/classification/planning/view/activity/annotation）
 │   │   ├── protocol/             # ⑥ Layer 6：单一操作契约注册表（operations.ts）
-│   │   ├── kernel/               # 内核实现（codial.ts 薄门面 + scan/ + taxonomy/ + db/ + store/）
+│   │   ├── kernel/               # 内核实现（codial.ts 薄门面 + scan/{core,adapters/{java,python,frontend}} + taxonomy/ + db/ + store/）
 │   │   └── expose/               # ⑦ Layer 7：对外暴露层（HTTP / OperationRouter / MCP / CLI）
 │   ├── scripts/                  # 内核调试与校验脚本
 │   └── test/                     # 57 个 Vitest 单元测试文件（含黄金快照、分层依赖守卫、链路覆写与视图预算测试）
@@ -106,7 +106,7 @@ codial/
         │   ├── App.tsx           # 顶栏选择器（含日/夜主题切换）+ 规则包开关 + MCP 配置弹窗 + 单工作台主视图
         │   ├── api/              # client.ts（纯 CodialClient 封装）& types.ts（re-export contract）
         │   ├── state/            # context.ts / provider.tsx / reducer.ts / types.ts
-        │   ├── components/       # CombinedView、UnifiedModuleCanvas、unifiedCanvasLayout、ModuleExplorer、ModuleBoard、RelationPanel、RelationCanvas、UnitDetailPanel 等
+        │   ├── components/       # CombinedView、RelationCanvas、unifiedCanvasLayout、ModuleExplorer、ModuleBoard、RelationPanel、UnitDetailPanel 等
         │   └── styles/           # index.css / workbench.css / moduleExplorer.css / unifiedCanvas.css
         └── test/                 # 29 个 Vitest 单元测试文件（198 个测试）
 ```
@@ -285,10 +285,9 @@ flowchart TD
 顶栏（`App.tsx`）集成工作区选择器（`WorkspacePicker`，支持新建、切换、移除及 HTML5 拖拽重排）、工程/数据库资源下拉管理（`ResourcePicker` + `ConnectionModal`）、日/夜主题切换（`data-theme` 持久化至 `localStorage('codial-theme')`，默认日间模式）、可关闭错误条（`.error-bar`）、规则包开关弹层（`规则包 ▾`，支持一键切换「仅基础通用」或单独开关 `spring` / `mybatis-plus` / `fastapi` / `vue-react` 并应用重扫）、工作区专属 MCP 配置弹层（`MCP ▾` + `mcpConfig.ts`，支持 `npx` / `npx.cmd` / `codial` 三种启动模式及一键复制 JSON）及全量重扫按钮。其中添加工程 `+` 直接调用系统原生目录选择框（`picker.ts` 支持 Windows 下 UTF-8 编码、按钮屏幕锚点 `PickAnchor` 就近定位、任务栏显示、置顶焦点激活与 `WinSta0\Default` 桌面会话预检）；当后端处于隔离桌面（如 `WinSta0\exebox-*`）或无头环境无法弹窗时快速报错，并在 `+` 下方自动展开单行路径输入兜底。主体收敛为**单主工作台**（`CombinedView`），按「工程分类（代码视角）→ 功能链路（能力视角）→ 业务模块（领域视角）」三层递进组织：
 
 1. **工程分类与业务模块统一工作台（`CombinedView` = 可折叠左树 + 单主画布 + 右侧可折叠文档与详情边栏）**：
-   - **工程目录**（`CombinedView.tsx` 和 [`projectModules.ts`](../plugin/web/src/components/projectModules.ts)）每个工程下「业务模块」收敛为直接列出模块项，点击模块直接在右侧统一画布定位/展开；下方「基础分类」保留五分类树形与方法级定位。提案在「复核」中单独展示，应用后更新目录。
-   - **统一三层画布体系（L3 → L2 → L1，`UnifiedModuleCanvas.tsx` + `unifiedCanvasLayout.ts` + `RelationCanvas.tsx`）**：
-     - **L3 业务模块 Node（可展开分组容器）**：在业务模块总览（`ModuleExplorer`）与跨工程工作台（`ModuleBoard`）中以统一容器呈现；默认收起（标题 + 功能数 + `展开 ▾`，无依赖时自动网格排列），展开后在同一画布坐标系内就地呈现 L2 浓缩功能链路节点，并在「模块↔模块 / 链路↔模块 / 链路↔链路」之间动态转换连线端点；
-     - **L2 功能链路 Node（浓缩态 / 完整态）**：浓缩卡片仅展示 3～4 行（`入口` + `+N`、`功能`、`基础` + `+N`，兼容 Spring 与 Vue 3，隐藏支撑/数据体/辅助方法）；双击 L2 节点下钻进入 L1 完整五类链路视图，返回时恢复上一层视口与位置；
+   - **工程目录**（`CombinedView.tsx` 和 [`projectModules.ts`](../plugin/web/src/components/projectModules.ts)）每个工程下「业务模块」收敛为直接列出模块项，点击模块进入对应模块视图；下方「基础分类」保留五分类树形与方法级定位。
+   - **唯一统一画布（`RelationCanvas.tsx` + `unifiedCanvasLayout.ts`）**：业务模块画布、跨工程画布与基础分类画布全部收敛为同一个 `RelationCanvas` 组件（移除独立的 `UnifiedModuleCanvas`、`ModuleMap`、顶部 `.wb-bar`、`.mx-related` 与 `.rp-head`，将 `.mx-crumbs` 合并至 `.cb-main-canvas` 顶部），共用 `libavoid` 正交避障路由、缩放平移与底部 `.rc-legend` 图例：
+     - **L3 业务模块 Node & L2 功能链路 Node（Master-Detail 交互）**：业务模块总览中模块保持紧凑卡片（避免点击展开造成画布剧烈跳变）；**单击**模块或功能链路节点聚焦高亮其直接关联（其余元素虚化 `is-dimmed`），并在右侧 `.cb-right-sidebar` 展示模块包含的功能链路清单或链路分层明细（入口/核心功能/基础/支撑/数据体/表）与 `KnowledgeBindingSection` 绑定文档；**双击**模块进入该模块功能链路视图，**双击**功能链路下钻进入 L1 完整五类链路画布，`← 返回` 恢复上一层视口与位置；
      - **L1 基础分类 Node（统一五类节点，P18–P20）**：五种分类统一尺寸规格（`276px` 宽、`44px` 标题、`28px` 方法行、`220px` 可滚动方法容器）与角色圆点；默认「精简模式」仅展示核心方法（无核心方法的数据体/支撑类仅展示标题），支持全局切换「精简 / 完整」或单节点独立展开；完整模式按「选中核心方法 → 其调用的辅助方法（`├`/`└` 缩进）→ 其他链上核心及辅助方法 → 普通方法」4 级排序；
      - **滚动冲突与动态连线锚定**：鼠标位于可溢出方法容器内时滚轮滚动列表、位于空白区时缩放画布；`measureRowTops` 结合 `scrollTop` 实时钳位方法端口（可见方法连对应行、滚出可视区收敛至容器边缘），单击连线自动将对应方法滚入视野；
      - **基础分类与联动交互**：入口层与功能层展示对应功能链路，基础层聚焦直接关联的类与方法，支撑层与数据体保持单框中心直连视图；画布内单击节点高亮关联、双击节点/方法行反向定位左侧目录。

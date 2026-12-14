@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractDeps } from '../src/kernel/scan/java/refs.js';
+import { extractDeps } from '../src/kernel/scan/adapters/java/refs.js';
 
 /**
  * ★★★ v32：**类级依赖抽取** —— 测试。

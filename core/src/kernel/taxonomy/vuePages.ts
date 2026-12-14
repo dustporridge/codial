@@ -1,5 +1,5 @@
 import { role, type CodeUnit } from '../ir/index.js';
-import { resolveFrontendRef } from '../scan/links.js';
+import { resolveFrontendRef } from '../scan/core/links.js';
 
 /** 路由按工程和源文件解析，避免同名页面跨目录串联。 */
 export function vuePageIndex(units: CodeUnit[]) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { javaAdapter } from '../src/kernel/scan/java.js';
-import { buildLinks } from '../src/kernel/scan/links.js';
+import { javaAdapter } from '../src/kernel/scan/adapters/java/index.js';
+import { buildLinks } from '../src/kernel/scan/core/links.js';
 import { classifyMethods, applyMethodClassification } from '../src/kernel/taxonomy/methodRoles.js';
 import { settleUnclassified } from '../src/kernel/taxonomy/unclassified.js';
 import { createProfileContext } from '../src/kernel/taxonomy/profiles/index.js';

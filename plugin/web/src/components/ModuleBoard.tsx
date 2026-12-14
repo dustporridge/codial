@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { DomainIndex, FunctionalChain } from '../api/types';
 import type { ProjectModule } from './projectModules';
 import { addPin, boardEdges, moduleId, pinId, readPins, type Pin } from './boardLayout';
-import { UnifiedModuleCanvas } from './UnifiedModuleCanvas';
+import { RelationCanvas } from './RelationCanvas';
 import {
   condenseFunctionalChain,
   type UnifiedModuleNode,
@@ -85,13 +85,19 @@ export function ModuleBoard({ items, index, open, workspace, start }: Props & {
     {!pins.length ? (
       <div className="empty">从上方添加模块，查看工程间的接口关联。</div>
     ) : (
-      <UnifiedModuleCanvas
-        modules={unifiedModules}
-        edges={unifiedEdges}
-        initialExpandedIds={initialExpandedIds}
-        onOpenChain={(fc) => {
-          const owner = pinnedItems.find((it) => it.chains.some((c) => c.id === fc.id));
-          if (owner) open(owner, fc);
+      <RelationCanvas
+        nodes={[]}
+        edges={[]}
+        direction="horizontal"
+        onDirectionChange={() => {}}
+        unifiedModules={{
+          modules: unifiedModules,
+          edges: unifiedEdges,
+          initialExpandedIds,
+          onOpenChain: (fc) => {
+            const owner = pinnedItems.find((it) => it.chains.some((c) => c.id === fc.id));
+            if (owner) open(owner, fc);
+          },
         }}
         toolbarExtra={
           <div className="wb-pinned-pills">

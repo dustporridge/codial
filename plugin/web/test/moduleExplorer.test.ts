@@ -75,19 +75,23 @@ it('Vue 的页面与交互分布在不同列，交互不重叠，也不形成模
   }
 });
 
-it('总览卡片可直接展开，列表按页渲染，导航状态按工程和视图隔离', () => {
+it('业务模块总览与详情统一渲染在同一画布，导航状态按工程和视图隔离', () => {
   const catalog = buildCatalog([moduleOf('订单', [order, ...Array.from({ length: 12 }, (_, i) =>
     chain('Order#task' + i, { entries: order.entries }))])], entries, null);
   const options = newOptions();
-  const render = () => renderToStaticMarkup(createElement(ModuleExplorer, {
+  const overviewHtml = renderToStaticMarkup(createElement(ModuleExplorer, {
     project: 'app', catalog, memory: { options }, go: () => {},
   }));
-  expect(render()).toContain('展开功能 订单');
-  expect(render()).not.toContain('mx-feature');
-  options.expanded.add('订单');
-  expect(render()).toContain('收起功能 订单');
-  expect(render().match(/class="mx-feature"/g)).toHaveLength(6);
-  expect(render()).toContain('下一页');
+  expect(overviewHtml).toContain('rc-wrap');
+  expect(overviewHtml).toContain('13 项功能');
+  expect(overviewHtml).toContain('展开 ▾');
+
+  const detailHtml = renderToStaticMarkup(createElement(ModuleExplorer, {
+    project: 'app', catalog, current: catalog.items[0], memory: { options }, go: () => {},
+  }));
+  expect(detailHtml).toContain('umc-chain');
+  expect(detailHtml).toContain('收起 ▴');
+
   expect(pageKey({ kind: 'overview', projectId: 'a' })).not.toBe(pageKey({ kind: 'overview', projectId: 'b' }));
   expect(pageKey({ kind: 'chain', projectId: 'a', center: 'unit' })).not.toBe(
     pageKey({ kind: 'code', projectId: 'a', center: 'unit' }));

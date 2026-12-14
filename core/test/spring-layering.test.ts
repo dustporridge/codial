@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { javaAdapter } from '../src/kernel/scan/java.js';
+import { javaAdapter } from '../src/kernel/scan/adapters/java/index.js';
 import { applyRoleRefinement } from '../src/kernel/taxonomy/roles.js';
 import { mergeInterfaceImpls } from '../src/kernel/taxonomy/implMerge.js';
 import type { CodeUnit } from '../src/kernel/ir/index.js';

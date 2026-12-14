@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { role, type CodeUnit, type Route, type WorkspaceConfig } from '../src/kernel/ir/index.js';
 import type { Domain } from '../src/kernel/ir/link.js';
-import { buildLinks } from '../src/kernel/scan/links.js';
+import { buildLinks } from '../src/kernel/scan/core/links.js';
 import { buildTaxonomy } from '../src/kernel/taxonomy/index.js';
 import { buildDomainView } from '../src/kernel/domain/view.js';
-import { SymbolTableImpl } from '../src/kernel/scan/symbolTable.js';
+import { SymbolTableImpl } from '../src/kernel/scan/core/symbolTable.js';
 
 // ══════════════════════════════════════════════════════════
 // 测试夹具

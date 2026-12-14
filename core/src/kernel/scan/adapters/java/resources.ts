@@ -1,9 +1,9 @@
-import type { FoundationKind, ResourceUse } from '../../ir/index.js';
+import type { FoundationKind, ResourceUse } from '../../../ir/index.js';
 import {
   detectDirectResourceUsage,
   detectHeldResource,
-} from '../../taxonomy/resources.js';
-import { detectIoImports } from '../../taxonomy/architecture.js';
+} from '../../../taxonomy/resources.js';
+import { detectIoImports } from '../../../taxonomy/architecture.js';
 
 /**
  * ★★★ Java 资源使用画像。

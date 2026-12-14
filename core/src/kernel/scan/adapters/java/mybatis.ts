@@ -1,6 +1,6 @@
-import type { CodeUnit, MethodSig, TableRef } from '../ir/index.js';
-import { role } from '../ir/index.js';
-import type { StackAdapter } from './adapter.js';
+import type { CodeUnit, MethodSig, TableRef } from '../../../ir/index.js';
+import { role } from '../../../ir/index.js';
+import type { StackAdapter } from '../../core/adapter.js';
 
 /**
  * MyBatis XML 适配器。

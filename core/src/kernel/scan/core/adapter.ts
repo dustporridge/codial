@@ -1,5 +1,5 @@
-import type { CodeUnit, EntryKind, Ref, Stack } from '../ir/index.js';
-import type { ProfileSelection } from '../taxonomy/profiles/index.js';
+import type { CodeUnit, EntryKind, Ref, Stack } from '../../ir/index.js';
+import type { ProfileSelection } from '../../taxonomy/profiles/index.js';
 
 /**
  * ★ 技术栈适配器 —— 「加一个技术栈 = 写一个 adapter」。
@@ -11,7 +11,7 @@ import type { ProfileSelection } from '../taxonomy/profiles/index.js';
  * 分类的抓手是**入口**（route / endpoint），但每个技术栈
  * 「入口长什么样」不一样：
  *
- *   Vue     : routes: [{ path: '/agent', component: () => import('...') }]
+ *   Vue     : routes: [{ path: '/agent', component: () => import('../...') }]
  *   React   : createBrowserRouter([{ path: '/agent', element: <Agent/> }])
  *   Angular : { path: 'agent', component: AgentComponent }
  *   Java    : @GetMapping("/models") on a Controller method

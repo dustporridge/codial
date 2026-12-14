@@ -1,5 +1,5 @@
-import type { Role } from '../../ir/index.js';
-import type { ProfileContext } from '../../taxonomy/profiles/types.js';
+import type { Role } from '../../../ir/index.js';
+import type { ProfileContext } from '../../../taxonomy/profiles/types.js';
 import {
   ANNOTATION_RE,
   normalizeAnnotation,
