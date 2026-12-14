@@ -2,7 +2,7 @@ import ts from 'typescript';
 import type { FieldSig, MethodCall, MethodSig } from '../ir/index.js';
 import type { ProfileSelection } from '../taxonomy/profiles/index.js';
 import { resolveFrontendRef } from './links.js';
-import { hasHttpCall } from './frontend.js';
+import { hasHttpCall, outboundRoutes, vueTemplateBody } from './frontend.js';
 
 type Fn = ts.FunctionDeclaration | ts.MethodDeclaration | ts.ArrowFunction | ts.FunctionExpression;
 
@@ -23,7 +23,7 @@ export function frontendMethods(file: string, source: string, profiles?: Profile
     .map(m => ({ text: m[2]!, file: /lang=['"]tsx['"]/.test(m[1]!) ? 's.tsx' : 's.ts' }))
     : [{ text: source, file }];
   if (vue && enhanced) {
-    const template = source.replace(/<!--[\s\S]*?-->/g, '').match(/<template\b[^>]*>([\s\S]*)<\/template>/i)?.[1] ?? '';
+    const template = vueTemplateBody(source);
     for (const m of template.matchAll(/\s(?:@|v-on:)([\w:-]+)(?:\.[\w-]+)*\s*=\s*["']\s*([\w$]+)\s*(?=["'(])/g)) {
       events.set(m[2]!, m[1]!);
     }
@@ -101,7 +101,9 @@ export function frontendMethods(file: string, source: string, profiles?: Profile
         async: !!fn.modifiers?.some(m => m.kind === ts.SyntaxKind.AsyncKeyword),
         calls: calls.size ? [...calls.values()] : undefined,
         signals: uiEvent || remote || storage
-          ? { uiEvent, directResource: remote === storage ? undefined : remote ? 'remote' : 'storage' }
+          ? { uiEvent,
+              ...(remote ? { requests: outboundRoutes(fn.body!.getText()).map(({ method, path }) => ({ method, path })) } : {}),
+              directResource: remote === storage ? undefined : remote ? 'remote' : 'storage' }
           : undefined,
       });
     }

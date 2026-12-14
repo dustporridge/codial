@@ -355,7 +355,7 @@ export function App(): React.ReactElement {
         )}
 
         <div className="content">
-          <CombinedView />
+          <CombinedView key={state.current?.root} />
         </div>
 
         {state.status && (

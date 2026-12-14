@@ -267,6 +267,9 @@ export const javaAdapter: StackAdapter = {
       kind: finalKind,
       belong: 'primary',
       moduleCandidates: inferModuleCandidates(file, ctx),
+      meta: annotations.some(a => a.name === 'Tag' || a.name === 'Api')
+        ? { businessTag: parseStringArg(annotations.find(a => a.name === 'Tag' || a.name === 'Api')?.args ?? '') ?? '' }
+        : undefined,
       domain: parseStringArg(domain ?? '') ?? undefined,
       domains: secondary.length ? secondary : undefined,
       tables: tables.length ? tables : undefined,

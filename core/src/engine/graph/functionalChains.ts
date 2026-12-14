@@ -13,6 +13,7 @@ import { createJavaPathResolver, indexMethodEdges, type JavaFunctionalPath } fro
 
 export interface FunctionalChainEntry {
   id: string;
+  indirect?: boolean;
   label: string;
   path?: string;
   method?: HttpMethod;
@@ -53,6 +54,7 @@ export interface FunctionalChain {
   helperMethodIds?: string[];
   /** 直接调用的独立功能，包含经内部步骤发起的调用。 */
   calledChainIds?: string[];
+  requests?: { method: string; path: string }[];
 }
 
 export interface ModuleOverviewLane {
@@ -82,7 +84,7 @@ export interface ModuleOverviewCrossLink {
 export interface ModuleChainLink {
   fromChainId: string;
   toChainId: string;
-  kind: 'call' | 'shared-table';
+  kind: 'call' | 'shared-table' | 'interaction';
   label?: string;
 }
 
@@ -163,6 +165,7 @@ export function buildFunctionalChains(input: BuildFunctionalChainsInput): Functi
     sourceChainIds: Set<string>;
     helperMethodIds?: Set<string>;
     calledChainIds?: Set<string>;
+    requests?: Map<string, { method: string; path: string }>;
   }
 
   const acc = new Map<string, MutableFC>();
@@ -203,6 +206,7 @@ export function buildFunctionalChains(input: BuildFunctionalChainsInput): Functi
     const entry = entryById.get(c.entryId);
     fc.entries.set(c.entryId, {
       id: c.entryId,
+      ...(path?.indirect && { indirect: true }),
       label: entry?.label ?? c.label,
       path: entry?.path ?? c.path,
       method: entry?.method ?? c.method,
@@ -277,8 +281,75 @@ export function buildFunctionalChains(input: BuildFunctionalChainsInput): Functi
     }
   };
 
+  // 仅沿同一工程中有模板使用证据的组件边展开，普通 import 不代表页面实际组合。
+  const children = new Map<string, Set<string>>();
+  for (const link of links) {
+    if (link.kind !== 'code' || !link.note?.startsWith('模板使用 <')) continue;
+    const child = unitById.get(link.to);
+    const parent = unitById.get(link.from);
+    if (child?.stack !== 'vue' || child.kind !== 'component' || parent?.projectId !== child.projectId) continue;
+    if (!children.has(link.from)) children.set(link.from, new Set());
+    children.get(link.from)!.add(link.to);
+  }
+  const pagesByChild = new Map<string, Set<string>>();
+  const pageOf = (c: Chain) => c.trigger?.ownerUnitId ?? c.layers.find(n =>
+    n.layer === 'function' && unitById.get(n.unitId)?.kind === 'view')?.unitId;
+  for (const c of chains) {
+    if (c.stack !== 'vue' || c.trigger) continue;
+    const page = pageOf(c);
+    if (!page || !children.has(page) || unitById.get(page)?.projectId !== c.projectId) continue;
+    const seen = new Set([page]);
+    for (const id of seen) for (const child of children.get(id) ?? []) {
+      if (seen.has(child)) continue;
+      seen.add(child);
+      if (!pagesByChild.has(child)) pagesByChild.set(child, new Set());
+      pagesByChild.get(child)!.add(page);
+    }
+  }
+  const nestedTriggers: Chain[] = [];
+  function collectAction(fc: MutableFC, c: Chain, start: string) {
+    const reached = new Set<string>();
+    const queue = new Set([start]);
+    for (const current of queue) {
+      const parts = parseMethodNodeId(current);
+      if (!parts) continue;
+      const u = unitById.get(parts.unitId);
+      if (!u || u.projectId !== fc.projectId) continue;
+      reached.add(u.id);
+      const sig = u.methods?.find(m => m.name === parts.method);
+      for (const req of sig?.signals?.requests ?? []) {
+        fc.requests ??= new Map();
+        fc.requests.set(req.method + ' ' + req.path, req);
+      }
+      const edges = methodIndex.outgoing.get(current) ?? c.methodEdges?.filter(e => e.from === current) ?? [];
+      for (const edge of edges) if (edge.via !== 'fallback') queue.add(edge.to);
+    }
+    return reached;
+  }
+
   for (const c of chains) {
     const entry = entryById.get(c.entryId);
+    // Vue 的独立功能以页面和交互处理方法命名，共用 composable 和请求库不单独成链。
+    if (c.stack === 'vue') {
+      const pageId = pageOf(c);
+      if (pageId && c.trigger?.handler && pagesByChild.has(pageId)) {
+        nestedTriggers.push(c);
+        continue;
+      }
+      const page = pageId && unitById.get(pageId);
+      if (page && page.projectId === c.projectId && page.kind === 'view') {
+        const method = c.trigger?.handler;
+        const id = method ? page.id + '#' + method : page.id;
+        const title = entry?.meta?.title ?? page.file.split('/').pop()?.replace(/\.vue$/, '') ?? page.fqn;
+        const fc = ensureFC(id, { id, label: method ? title + ' · ' + method : title,
+          projectId: page.projectId, stack: page.stack, anchorKind: 'function', anchorUnitId: page.id,
+          anchorMethod: method, anchorFile: page.file });
+        const reached = method ? collectAction(fc, c, id) : new Set([page.id]);
+        attachChainData(fc, { ...c, layers: c.layers.filter(n => reached.has(n.unitId)),
+          satellites: [], mounts: c.mounts?.filter(m => [m.from, m.host, m.to].some(uid => uid && reached.has(uid))) });
+        continue;
+      }
+    }
     const paths = c.stack === 'java' ? resolveJava(c, entry) : undefined;
     if (paths) {
       for (const path of paths) {
@@ -386,6 +457,21 @@ export function buildFunctionalChains(input: BuildFunctionalChainsInput): Functi
     }
   }
 
+  // 子组件保留原始触发链和方法。共享组件不能把多个页面并成一个功能，
+  // 也不能把其请求直接推定为每个宿主页面都触发的请求。
+  for (const c of nestedTriggers) {
+    const child = unitById.get(c.trigger!.ownerUnitId!)!;
+    const pages = pagesByChild.get(child.id)!;
+    const method = child.id + '#' + c.trigger!.handler;
+    for (const pageId of pages) {
+      const page = acc.get(pageId)!;
+      page.supportUnits.set(child.id, toUnitRef(child));
+      page.sourceChainIds.add(c.id);
+      (page.helperMethodIds ??= new Set()).add(method);
+      if (pages.size === 1) collectAction(page, c, method);
+    }
+  }
+
   return [...acc.values()]
     .map((fc) => ({
       id: fc.id,
@@ -403,6 +489,7 @@ export function buildFunctionalChains(input: BuildFunctionalChainsInput): Functi
       supportUnits: [...fc.supportUnits.values()],
       sourceChainIds: [...fc.sourceChainIds],
       ...(fc.helperMethodIds && { helperMethodIds: [...fc.helperMethodIds].sort() }),
+      ...(fc.requests && { requests: [...fc.requests.values()] }),
       ...(fc.calledChainIds && { calledChainIds: [...fc.calledChainIds].sort() }),
     }))
     .sort((a, b) => b.entries.length - a.entries.length || a.label.localeCompare(b.label));
@@ -509,7 +596,27 @@ export function buildModuleOverview(
     });
   }
 
-  // 计算模块内功能链路之间的关联边（直接调用 + 共享表）
+  const chainLinks = moduleChainLinks(moduleFCs, methodEdges, links);
+
+  return {
+    id: mod.id,
+    name: mod.name,
+    summary: mod.summary,
+    purpose: mod.purpose,
+    status: mod.status,
+    dependsOn: mod.dependsOn,
+    functionalChains: moduleFCs,
+    chainLinks,
+    lanes: [...lanesMap.values()],
+    tables: [...tableSet].sort(),
+    crossProjectLinks,
+  };
+}
+
+export function moduleChainLinks(
+  moduleFCs: FunctionalChain[], methodEdges: MethodEdge[] = [], links: Link[] = [],
+): ModuleChainLink[] {
+  // 模块内区分功能调用、页面交互和共享表。
   const chainLinks: ModuleChainLink[] = [];
   const chainLinkSeen = new Set<string>();
   const chainsByAnchorUnit = new Map<string, FunctionalChain[]>();
@@ -517,6 +624,17 @@ export function buildModuleOverview(
     const arr = chainsByAnchorUnit.get(fc.anchorUnitId) ?? [];
     arr.push(fc);
     chainsByAnchorUnit.set(fc.anchorUnitId, arr);
+  }
+
+  // 同一 Vue 页面上的交互隶属于页面，不能把它当作函数调用或跨模块依赖。
+  for (const siblings of chainsByAnchorUnit.values()) {
+    const page = siblings.find(fc => fc.stack === 'vue' && !fc.anchorMethod);
+    if (!page) continue;
+    for (const fc of siblings) {
+      if (fc.stack === 'vue' && fc.anchorMethod && fc.projectId === page.projectId) {
+        chainLinks.push({ fromChainId: page.id, toChainId: fc.id, kind: 'interaction', label: '页面交互' });
+      }
+    }
   }
 
   const moduleFCSet = new Set(moduleFCs.map((f) => f.id));
@@ -568,45 +686,30 @@ export function buildModuleOverview(
     }
   }
 
-  // 3. 共享数据库表关联（无直接调用时补充展示数据耦合）
-  for (let i = 0; i < moduleFCs.length; i++) {
-    const a = moduleFCs[i]!;
-    if (!a.tables.length) continue;
-    const aTables = new Set(a.tables);
-    for (let j = i + 1; j < moduleFCs.length; j++) {
-      const b = moduleFCs[j]!;
-      if (!b.tables.length) continue;
-      if (
-        chainLinkSeen.has(`${a.id}->${b.id}:call`) ||
-        chainLinkSeen.has(`${b.id}->${a.id}:call`)
-      ) {
-        continue;
-      }
-      const shared = b.tables.filter((t) => aTables.has(t));
-      if (!shared.length) continue;
-      const key = `${a.id}<->${b.id}:shared-table`;
-      if (chainLinkSeen.has(key)) continue;
-      chainLinkSeen.add(key);
-      chainLinks.push({
-        fromChainId: a.id,
-        toChainId: b.id,
-        kind: 'shared-table',
-        label: shared.slice(0, 2).join(', ') + (shared.length > 2 ? ` 等${shared.length}表` : ''),
-      });
+  // 共享表按倒排索引生成关联。高扇入表保留成员和表清单，避免绘制完全图。
+  const readers = new Map<string, FunctionalChain[]>();
+  for (const fc of moduleFCs) {
+    for (const table of fc.tables) {
+      if (!readers.has(table)) readers.set(table, []);
+      readers.get(table)!.push(fc);
     }
   }
-
-  return {
-    id: mod.id,
-    name: mod.name,
-    summary: mod.summary,
-    purpose: mod.purpose,
-    status: mod.status,
-    dependsOn: mod.dependsOn,
-    functionalChains: moduleFCs,
-    chainLinks,
-    lanes: [...lanesMap.values()],
-    tables: [...tableSet].sort(),
-    crossProjectLinks,
-  };
+  const shared = new Map<string, { a: string; b: string; tables: string[] }>();
+  for (const [table, group] of readers) {
+    if (group.length > 24) continue;
+    for (let i = 0; i < group.length; i++) {
+      for (let j = i + 1; j < group.length; j++) {
+        const a = group[i]!.id, b = group[j]!.id;
+        if (chainLinkSeen.has(a + '->' + b + ':call') || chainLinkSeen.has(b + '->' + a + ':call')) continue;
+        const pair = JSON.stringify([a, b]);
+        if (!shared.has(pair)) shared.set(pair, { a, b, tables: [] });
+        shared.get(pair)!.tables.push(table);
+      }
+    }
+  }
+  for (const { a, b, tables } of shared.values()) {
+    chainLinks.push({ fromChainId: a, toChainId: b, kind: 'shared-table',
+      label: tables.slice(0, 2).join(', ') + (tables.length > 2 ? ' 等' + tables.length + '表' : '') });
+  }
+  return chainLinks;
 }

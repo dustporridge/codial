@@ -197,6 +197,9 @@ export class ClassificationService {
     const existingOverrides = await this.ctx.overrideStore.read();
     const existingMap = new Map(existingOverrides.map((d) => [decisionTargetKey(d.target), d]));
     const saved = await this.ctx.overrideStore.revert(targets);
+    if (targets.length && this.scan && (await this.ctx.factsStore.readTolerant())) {
+      await this.scan.scan(undefined, meta);
+    }
 
     const entry = targets.length
       ? await this.activity?.record({

@@ -12,6 +12,7 @@ import type {
 } from '../model/index.js';
 import {
   buildDomainView,
+  checkPrimaryAssignments,
   domainToPlanModule,
   planModuleToDomain,
   planToDomainIndex,
@@ -66,20 +67,19 @@ export class PlanningService {
   }
 
   async getPlan(): Promise<PlanFile> {
-    return this.ctx.planStore.readOrMigrate(this.ctx.factsStore);
+    const plan = await this.ctx.planStore.readOrMigrate(this.ctx.factsStore);
+    const analysis = this.ctx.withDb(db => db.moduleAnalysis());
+    return analysis ? { ...plan, analysis } : plan;
   }
 
   async proposePlan(modules: PlanModule[]): Promise<PlanFile> {
     const facts = await this.ctx.factsStore.readTolerant();
     const current = await this.getPlan();
     const plan = await this.ctx.planStore.saveProposals(
-      scopeProjectModules(modules, current.modules, facts ?? undefined),
+      scopeProjectModules(modules, current.analysis?.modules ?? current.modules, facts ?? undefined),
       this.ctx.factsStore,
     );
-    if (facts) {
-      const links = await this.ctx.linkStore.read();
-      this.ctx.withDb((db) => db.transaction(() => db.materializeModules(plan, facts, links)));
-    }
+    // 草稿仅供预览，不重新物化生效归属。
     return plan;
   }
 
@@ -88,6 +88,12 @@ export class PlanningService {
     meta: ActivityMeta = {},
   ): Promise<PlanFile> {
     const beforePlan = await this.getPlan();
+    // 两个同时生效的主归属需要在同一批次中显式解决，次归属可以复用。
+    const candidates = new Map(beforePlan.modules.map(m => [m.id, m]));
+    for (const m of beforePlan.proposals ?? []) candidates.set(m.id, m);
+    if (beforePlan.proposals?.length) {
+      checkPrimaryAssignments(candidates.values(), this.ctx.withDb(db => db.queryFunctionalChains()));
+    }
     const plan = await this.ctx.planStore.applyProposals(
       confirmedBy,
       this.ctx.factsStore,
@@ -111,12 +117,14 @@ export class PlanningService {
 
   async listDomains(): Promise<Domain[]> {
     const plan = await this.getPlan();
-    return plan.modules.map(planModuleToDomain);
+    return (plan.analysis?.modules ?? plan.modules).map(planModuleToDomain);
   }
 
   async domainIndex(): Promise<DomainIndex> {
     const plan = await this.getPlan();
-    return planToDomainIndex(plan);
+    const a = plan.analysis;
+    return a ? { ...planToDomainIndex({ ...plan, modules: a.modules }),
+      decisions: a.decisions, changes: a.changes, contracts: a.contracts, quality: a.quality } : planToDomainIndex(plan);
   }
 
   async domainView(domainId: string): Promise<DomainView | undefined> {
@@ -129,8 +137,8 @@ export class PlanningService {
   }
 
   async proposeDomains(domains: Domain[]): Promise<DomainIndex> {
-    const plan = await this.proposePlan(domains.map(domainToPlanModule));
-    return planToDomainIndex(plan);
+    await this.proposePlan(domains.map(domainToPlanModule));
+    return this.domainIndex();
   }
 
   async applyDomains(confirmedBy: 'agent' | 'human' = 'agent'): Promise<Domain[]> {
@@ -139,6 +147,17 @@ export class PlanningService {
   }
 
   async updateDomain(domainId: string, patch: Partial<Domain>): Promise<Domain | undefined> {
+    if (patch.status === 'automatic') throw new Error('自动归纳状态仅由扫描生成');
+    if (patch.chainIds || patch.members || patch.projectId) {
+      const plan = await this.getPlan();
+      const current = plan.modules.find(m => m.id === domainId);
+      if (!current) return undefined;
+      const facts = await this.ctx.factsStore.readTolerant();
+      const [updated] = scopeProjectModules([{ ...current, ...patch, id: domainId }], plan.modules, facts ?? undefined);
+      checkPrimaryAssignments(plan.modules.map(m => m.id === domainId ? updated! : m),
+        this.ctx.withDb(db => db.queryFunctionalChains()));
+      patch = { ...patch, projectId: updated!.projectId };
+    }
     const updated = await this.ctx.planStore.updateModule(
       domainId,
       patch,
@@ -150,7 +169,9 @@ export class PlanningService {
   }
 
   async removeDomain(domainId: string): Promise<boolean> {
-    return this.ctx.planStore.removeModule(domainId, this.ctx.factsStore);
+    const removed = await this.ctx.planStore.removeModule(domainId, this.ctx.factsStore);
+    if (removed) await this.syncFactsProjection(await this.getPlan());
+    return removed;
   }
 
   async updateSemantics(moduleId: string, patch: ModuleSemanticsPatch): Promise<ModuleFact> {

@@ -196,6 +196,7 @@ export interface TaxonomyIndex {
 
 /** 领域划分的状态。 */
 export type DomainStatus =
+  | 'automatic'
   /** Agent 提案，未确认 */
   | 'proposed'
   /** 人工确认 */
@@ -221,9 +222,10 @@ export interface DomainMember {
 
 /** 领域 —— 一个业务域，贯穿前后端与数据库。 */
 export interface Domain {
+  dependsOn?: string[];
   /** 新规划指定所属工程。旧数据按链路和成员所在工程分别展示。 */
   projectId?: string;
-  chainIds?: { chainId: string; belong: 'primary' | 'secondary' }[];
+  chainIds?: { chainId: string; belong: 'primary' | 'secondary'; name?: string; group?: string }[];
   id: string;
   name?: string;
   /** 一句话职责 */
@@ -247,8 +249,23 @@ export interface Domain {
   updatedAt?: string;
 }
 
+/** 按工程统计唯一功能主归属，次归属、草稿不计入。 */
+export interface ProjectModuleQuality {
+  projectId: string;
+  total: number;
+  automatic: number;
+  confirmed: number;
+  unassigned: number;
+  moduleCount: number;
+  reasons: { reason: string; count: number }[];
+}
+
 /** 领域划分文件 —— `codial/domains.json`。 */
 export interface DomainIndex {
+  quality?: ProjectModuleQuality[];
+  contracts?: { fromChainId: string; toChainId: string; method: string; path: string; ambiguous: boolean }[];
+  decisions?: Record<string, { moduleId?: string; evidence: string[]; reason?: string }>;
+  changes?: { projectId: string; chainId: string; detail: string }[];
   version: 1;
   updatedAt?: string;
   domains: Domain[];

@@ -10,9 +10,11 @@ import type { Link } from '../ir/link.js';
 import {
   buildFunctionalChains,
   buildModuleOverview,
+  moduleChainLinks,
   type FunctionalChain,
   type ModuleChainLink,
 } from '../../engine/graph/functionalChains.js';
+import { analyzeModules, type ModuleAnalysis } from '../../engine/planning/projectModules.js';
 import type { PlanFile, PlanModule } from '../../engine/planning/plan.js';
 import type { ClassificationDecision, OverridesFile } from '../../engine/classify/decisions.js';
 import type { ChainOverridesFile } from '../store/chainOverrideStore.js';
@@ -316,13 +318,16 @@ export class CodialDatabase {
       }
 
       // L3: 物化业务模块与功能链路关联
-      if (plan) {
-        this.materializeModules(plan, facts, links, fcs);
-      }
+      this.materializeModules(plan ?? { version: 1, modules: [] }, facts, links, fcs);
 
       this.setMeta('facts_version', String(facts.version ?? 4));
       this.setMeta('migrated_json', '1');
     });
+  }
+
+  moduleAnalysis(): ModuleAnalysis | undefined {
+    const raw = this.getMeta('module_analysis_v1');
+    return raw ? JSON.parse(raw) as ModuleAnalysis : undefined;
   }
 
   materializeModules(plan: PlanFile, facts: Facts, links: Link[], fcs?: FunctionalChain[]): void {
@@ -348,14 +353,23 @@ export class CodialDatabase {
       'INSERT OR IGNORE INTO fchain_links(from_fchain, to_fchain, kind, label) VALUES(?, ?, ?, ?)',
     );
 
-    const allMods: PlanModule[] = [...(plan.modules ?? []), ...(plan.proposals ?? [])];
     const input = {
       units: facts.units ?? [], entries: facts.entries ?? [], chains: facts.chains ?? [],
       methodEdges: facts.methodEdges, links,
     };
     const allChains = fcs ?? buildFunctionalChains(input);
-    for (const mod of allMods) {
-      const ov = buildModuleOverview(mod, input, allChains);
+    const analysis = analyzeModules(allChains, input.units, input.entries, plan, this.moduleAnalysis());
+    this.setMeta('module_analysis_v1', JSON.stringify(analysis));
+    const byId = new Map(allChains.map(fc => [fc.id, fc]));
+    for (const mod of analysis.modules) {
+      const selected = mod.status === 'automatic'
+        ? mod.chainIds!.map(r => byId.get(r.chainId)!)
+        : allChains;
+      const ov = mod.status === 'automatic' ? {
+        functionalChains: selected, lanes: [mod.projectId],
+        tables: [...new Set(selected.flatMap(fc => fc.tables))],
+        chainLinks: moduleChainLinks(selected),
+      } : buildModuleOverview(mod, input, selected);
       insMod.run(
         mod.id,
         mod.name ?? null,
@@ -367,8 +381,9 @@ export class CodialDatabase {
         ov.tables.length,
         JSON.stringify(mod),
       );
+      const refs = new Map(mod.chainIds?.map(r => [r.chainId, r]));
       for (const fc of ov.functionalChains) {
-        const ref = mod.chainIds?.find(r => r.chainId === fc.id || fc.sourceChainIds.includes(r.chainId));
+        const ref = refs.get(fc.id) ?? fc.sourceChainIds.map(id => refs.get(id)).find(Boolean);
         insMF.run(mod.id, fc.id, ref?.belong ?? 'primary');
       }
       for (const lk of ov.chainLinks) {
@@ -381,6 +396,18 @@ export class CodialDatabase {
         insMT.run(mod.id, t);
       }
     }
+  }
+
+  /** 只读模块行，避免每次下钻都解析全工作区的归属依据和接口匹配。 */
+  queryModule(moduleId: string): PlanModule | undefined {
+    const row = this.db.prepare('SELECT raw_json FROM modules WHERE id = ?').get(moduleId) as
+      { raw_json: string } | undefined;
+    return row ? JSON.parse(row.raw_json) as PlanModule : undefined;
+  }
+
+  queryModules(): PlanModule[] {
+    const rows = this.db.prepare('SELECT raw_json FROM modules ORDER BY id').all() as { raw_json: string }[];
+    return rows.map(row => JSON.parse(row.raw_json) as PlanModule);
   }
 
   /** L3 -> L2：查询某业务模块下的功能链路预览（不拉取底层类细节）。 */
@@ -402,15 +429,12 @@ export class CodialDatabase {
       )
       .all(moduleId) as FchainPreviewRow[];
 
-    const chainIds = new Set(chains.map((c) => c.id));
-    const allLinks = this.db
-      .prepare(
-        `SELECT from_fchain as fromChainId, to_fchain as toChainId, kind, label
-         FROM fchain_links`,
-      )
-      .all() as ModuleChainLink[];
-    const links = allLinks.filter((l) => chainIds.has(l.fromChainId) && chainIds.has(l.toChainId));
-
+    const links = this.db.prepare(
+      `SELECT l.from_fchain as fromChainId, l.to_fchain as toChainId, l.kind, l.label
+       FROM module_fchains a JOIN fchain_links l ON l.from_fchain = a.fchain_id
+       JOIN module_fchains b ON b.module_id = a.module_id AND b.fchain_id = l.to_fchain
+       WHERE a.module_id = ?`,
+    ).all(moduleId) as ModuleChainLink[];
     const tables = (
       this.db
         .prepare('SELECT table_key FROM module_tables WHERE module_id = ? ORDER BY table_key')

@@ -27,7 +27,7 @@ import { layoutCanvas, type CanvasMount } from '../src/components/RelationCanvas
 // 测试夹具
 // ══════════════════════════════════════════════════════════
 
-const NODE_W = 190;
+const NODE_W = 276;
 const NODE_H = 52;
 
 /** 主干节点 —— 入口 / 功能 / 基础。 */

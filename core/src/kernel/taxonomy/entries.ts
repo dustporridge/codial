@@ -91,7 +91,7 @@ export function buildEntries(units: CodeUnit[], options: BuildEntriesOptions = {
         // ★ 方法名 —— 方法级链路的锚点
         handler: route.handler,
         permission: route.permission,
-        meta: unit.meta,
+        meta: isFrontend ? route.meta : route.meta ? { ...unit.meta, ...route.meta } : unit.meta,
       });
       if (!entry) continue;
       entries.push(entry);

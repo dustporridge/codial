@@ -33,7 +33,7 @@ export function projectModules(
     function group(id: string) {
       if (!result.has(id) || (domain.projectId && domain.projectId !== id)) return;
       if (!groups.has(id)) {
-        const key = JSON.stringify([id, domain.id, domain.status]);
+        const key = JSON.stringify([id, domain.id]);
         const item = { key, domain, projectId: id, chains: [] };
         groups.set(id, item);
         result.get(id)!.push(item);
@@ -41,23 +41,30 @@ export function projectModules(
       return groups.get(id);
     }
     if (domain.projectId) group(domain.projectId);
+    const primary = new Set<FunctionalChain>();
     const matched = new Set<FunctionalChain>();
     if (domain.chainIds?.length) {
       for (const ref of domain.chainIds) {
-        for (const fc of byChain.get(ref.chainId) ?? []) matched.add(fc);
+        for (const fc of byChain.get(ref.chainId) ?? []) {
+          matched.add(fc);
+          if (ref.belong !== 'secondary') primary.add(fc);
+        }
       }
     } else {
       for (const member of domain.members ?? []) {
         const owner = owners.get(member.unitId) ?? member.projectId;
         if (owner) group(owner);
-        for (const fc of byUnit.get(member.unitId) ?? []) matched.add(fc);
+        for (const fc of byUnit.get(member.unitId) ?? []) {
+          matched.add(fc);
+          if (member.belong !== 'secondary') primary.add(fc);
+        }
       }
     }
     for (const fc of matched) {
       const item = group(fc.projectId);
       if (!item) continue;
       item.chains.push(fc);
-      claimed.add(fc.id);
+      if (domain.status !== 'proposed' && primary.has(fc)) claimed.add(fc.id);
     }
   }
 

@@ -19,6 +19,8 @@
 
 // ★ 显式逐个 re-export —— `export type *` 在 isolatedModules 下不可靠。
 export type {
+  AnnotationStatus,
+  TargetContextResult,
   ActivityAction,
   ActivityActor,
   ActivityChannel,

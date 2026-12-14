@@ -34,6 +34,7 @@ export type Stack = string;
  *     它们是层与层之间流动的载体，不是链路上的实现步骤。
  */
 export interface Role {
+  roleSource?: import('../../kernel/ir/index.js').RoleSource;
   /** 它是什么 */
   category: Category;
   /** 它在链路的哪一格 —— category='data' 时为 undefined */
@@ -170,6 +171,7 @@ export type MethodVisibility = 'public' | 'protected' | 'private';
 
 /** 方法级结构信号（扫描期抽取）。 */
 export interface MethodSignals {
+  requests?: { method: string; path: string }[];
   /** 是否纯读写访问器（getter / setter / equals / hashCode / toString） */
   isTrivialAccessor?: boolean;
   /** 方法体内部是否有显式事务控制 / 连接管理语句 */
@@ -181,7 +183,7 @@ export interface MethodSignals {
 /** 方法签名。 */
 export interface MethodSig {
   name: string;
-  params?: ParamSig[];
+  params: ParamSig[];
   returns?: string;
   async?: boolean;
   annotations?: string[];
@@ -215,7 +217,7 @@ export interface FieldSig {
   type: string;
   required?: boolean;
   comment?: string;
-  normalizedType?: string;
+  normalizedType?: import('../../kernel/ir/index.js').NormalizedType;
 }
 
 /** 引用关系。 */
@@ -234,7 +236,7 @@ export interface TableRef {
   key: string;
   schema?: string;
   belong: Belong;
-  via: string;
+  via: import('../../kernel/ir/index.js').TableRef['via'];
 }
 
 /** 模块归属候选（带证据）。 */
@@ -253,6 +255,7 @@ export interface ModuleCandidate {
 
 /** HTTP 路由。 */
 export interface Route {
+  meta?: Record<string, string>;
   method: HttpMethod;
   path: string;
   rawPath?: string;
@@ -1377,7 +1380,7 @@ export interface TaxonomyIndex {
   groups: TaxonomyGroup[];
 }
 
-export type DomainStatus = 'proposed' | 'confirmed' | 'rejected';
+export type DomainStatus = 'automatic' | 'proposed' | 'confirmed' | 'rejected';
 
 export interface DomainMember {
   unitId: string;
@@ -1389,9 +1392,10 @@ export interface DomainMember {
 }
 
 export interface Domain {
+  dependsOn?: string[];
   /** 新规划指定所属工程。旧数据按链路和成员所在工程分别展示。 */
   projectId?: string;
-  chainIds?: { chainId: string; belong: 'primary' | 'secondary' }[];
+  chainIds?: { chainId: string; belong: 'primary' | 'secondary'; name?: string; group?: string }[];
   id: string;
   name?: string;
   summary?: string;
@@ -1408,6 +1412,10 @@ export interface Domain {
 }
 
 export interface DomainIndex {
+  quality?: import('../../kernel/ir/link.js').ProjectModuleQuality[];
+  contracts?: { fromChainId: string; toChainId: string; method: string; path: string; ambiguous: boolean }[];
+  decisions?: Record<string, { moduleId?: string; evidence: string[]; reason?: string }>;
+  changes?: { projectId: string; chainId: string; detail: string }[];
   version: 1;
   updatedAt?: string;
   domains: Domain[];
@@ -1464,6 +1472,7 @@ export interface DomainView {
 
 export interface FunctionalChainEntry {
   id: string;
+  indirect?: boolean;
   label: string;
   path?: string;
   method?: HttpMethod;
@@ -1495,6 +1504,7 @@ export interface FunctionalChain {
   sourceChainIds: string[];
   helperMethodIds?: string[];
   calledChainIds?: string[];
+  requests?: { method: string; path: string }[];
 }
 
 export interface ModuleOverviewLane {
@@ -1524,7 +1534,7 @@ export interface ModuleOverviewCrossLink {
 export interface ModuleChainLink {
   fromChainId: string;
   toChainId: string;
-  kind: 'call' | 'shared-table';
+  kind: 'call' | 'shared-table' | 'interaction';
   label?: string;
 }
 

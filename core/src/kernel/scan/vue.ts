@@ -145,6 +145,11 @@ export const vueAdapter: StackAdapter = {
     const tsMethods = frontendMethods(file, source, ctx.profiles, fields);
     if (fields.length) unit.fields = fields;
     if (tsMethods.length) unit.methods = tsMethods;
+    for (const method of tsMethods) {
+      for (const req of method.signals?.requests ?? []) {
+        req.path = joinBaseUrl(ctx.symbolTable?.baseUrl ?? resolveBaseUrl(source), req.path);
+      }
+    }
 
     if (kind === 'view' || file.includes('/router/')) {
       const permissions = [...source.matchAll(/permissions\s*:\s*\[([^\]]*)\]/g)].flatMap((m) =>

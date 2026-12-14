@@ -8,6 +8,8 @@ export interface JavaFunctionalPath {
   unit: CodeUnit;
   method: string;
   kind: 'entry' | 'function';
+  /** 只有经过其他独立功能才能从该入口到达。 */
+  indirect: boolean;
   helpers: Set<string>;
   calls: Set<string>;
   units: Set<string>;
@@ -16,7 +18,7 @@ export interface JavaFunctionalPath {
 
 function pathFor(unit: CodeUnit, method: string, kind: JavaFunctionalPath['kind']): JavaFunctionalPath {
   return {
-    id: methodId(unit.id, method), unit, method, kind,
+    id: methodId(unit.id, method), unit, method, kind, indirect: false,
     helpers: new Set(), calls: new Set(), units: new Set([unit.id]), foundations: new Map(),
   };
 }
@@ -96,6 +98,7 @@ export function createJavaPathResolver(
           if (layer === 'function' && !helper && !sig?.signals?.isTrivialAccessor) {
             if (!functions.has(id)) {
               const next = pathFor(unit, target.name, 'function');
+              next.indirect = path !== root;
               functions.set(id, next);
               pending.push(next);
             }

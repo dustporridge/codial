@@ -1,5 +1,6 @@
 import type { ClassificationDecision } from '../engine/classify/index.js';
-import { projectPlanToModules, type PlanModule } from '../engine/planning/index.js';
+import { isDeepStrictEqual } from 'node:util';
+import { checkPrimaryAssignments, projectPlanToModules, type PlanModule } from '../engine/planning/index.js';
 import type {
   ActivityAction,
   ActivityActor,
@@ -122,6 +123,10 @@ export class ActivityService {
       await this.ctx.overrideStore.write([...overrideMap.values()]);
       if (facts && restoredCount > 0) {
         await this.ctx.factsStore.write(facts);
+        if (this.scan) {
+          await this.scan.scan();
+          rescanned = true;
+        }
       }
     } else if (entry.action === 'chain.apply') {
       const patchIds = (entry.items ?? []).map((i) => i.target).filter(Boolean);
@@ -133,22 +138,39 @@ export class ActivityService {
       }
     } else if (entry.action === 'plan.apply') {
       const before = entry.items?.[0]?.before as { modules?: PlanModule[] } | undefined;
-      if (!before?.modules) {
-        throw new Error(`该规划记录缺少变更前快照，无法回撤：${entryId}`);
+      const after = entry.items?.[0]?.after as { modules?: PlanModule[] } | undefined;
+      if (!before?.modules || !after?.modules) {
+        throw new Error(`该规划记录缺少变更快照，无法回撤：${entryId}`);
       }
       const currentPlan = await this.ctx.planStore.readOrMigrate(
         this.ctx.factsStore,
       );
-      const restoredPlan = await this.ctx.planStore.write({
-        ...currentPlan,
-        modules: before.modules,
-      });
+      // 仅恢复该批实际变更过的模块，后续独立确认的模块保留。
+      const old = new Map(before.modules.map(m => [m.id, m]));
+      const current = new Map(currentPlan.modules.map(m => [m.id, m]));
+      const touched = new Set<string>();
+      for (const m of after.modules) {
+        const prior = old.get(m.id);
+        if (isDeepStrictEqual(prior, m)) continue;
+        if (!isDeepStrictEqual(current.get(m.id), m)) {
+          throw new Error(`模块 ${m.id} 在该批次后已修改，请先复核后续操作`);
+        }
+        touched.add(m.id);
+        if (prior) current.set(m.id, prior);
+        else current.delete(m.id);
+      }
+      checkPrimaryAssignments(current.values(), this.ctx.withDb(db => db.queryFunctionalChains()));
+      const restoredPlan = await this.ctx.planStore.write({ ...currentPlan, modules: [...current.values()] });
       const facts = await this.ctx.factsStore.readTolerant();
       if (facts) {
-        facts.modules = projectPlanToModules(restoredPlan, facts.modules, facts.units ?? []);
+        const configured = new Set((await this.ctx.getWorkspace()).modules?.map(m => m.id));
+        const base = facts.modules.filter(m => !touched.has(m.id) || configured.has(m.id));
+        facts.modules = projectPlanToModules(restoredPlan, base, facts.units ?? []);
         await this.ctx.factsStore.write(facts);
+        const links = await this.ctx.linkStore.read();
+        this.ctx.withDb(db => db.transaction(() => db.materializeModules(restoredPlan, facts, links)));
       }
-      restoredCount = before.modules.length;
+      restoredCount = touched.size;
     } else {
       throw new Error(`不支持回撤该类型的操作记录：${entry.action}`);
     }

@@ -1,6 +1,6 @@
 # Codial 当前工程实现总结与架构文档
 
-> **最后核对** 2026-12-13。本文记录当前实现。标有“目标”或“待实现”的部分用于说明后续改动。
+> **最后核对** 2026-12-14。本文记录当前实现。标有“目标”或“待实现”的部分用于说明后续改动。
 > 本文档基于当前仓库源码（`core/`、`plugin/web/` 及根目录配置与脚本）整理，用于快速理解 **Codial** 的整体定位、模块职责、数据模型、扫描与分类流水线、协议暴露方式、Web 客户端实现及工程化现状。
 
 ---
@@ -9,7 +9,7 @@
 
 **Codial** 是一个面向多语言/跨端大型代码库的**工程理解内核与可视化分析工具**。它通过对工程源码和数据库结构的静态/快照分析，生成结构化、可被程序和 AI Agent 消费的工程事实（统一持久化至 `codial/codial.db` SQLite 分层表），再通过统一的协议注册表暴露给不同客户端（Web 画布、CLI、MCP Agent、未来 IDE 插件等）。
 
-**首扫目标**是让用户在未接入 Agent 的情况下直接浏览工程业务模块。L0 提供源码与数据事实。L1 判定基础职责，L2 识别功能链路，L3 在工程内归纳模块。每层先静态计算，再选择是否单独调用 Agent 优化。当前 L3 尚缺少从自动归纳到工作台的完整流程，见 [功能链路与业务模块](./dev/功能链路与业务模块.md)。
+**首扫目标**是让用户在未接入 Agent 的情况下直接浏览工程业务模块。L0 提供源码与数据事实。L1 判定基础职责，L2 识别功能链路，L3 在工程内归纳模块。每层先静态计算，再选择是否单独调用 Agent 优化。Spring 与 Vue 3 已接通 L3 自动归纳、模块查询和工作台，见 [功能链路与业务模块](./dev/功能链路与业务模块.md)。
 
 ### 1.1 核心架构原则：「一个内核七层边界，单一协议契约，共享插件 Kit」
 
@@ -106,9 +106,9 @@ codial/
         │   ├── App.tsx           # 顶栏选择器（含日/夜主题切换）+ 规则包开关 + MCP 配置弹窗 + 单工作台主视图
         │   ├── api/              # client.ts（纯 CodialClient 封装）& types.ts（re-export contract）
         │   ├── state/            # context.ts / provider.tsx / reducer.ts / types.ts
-        │   ├── components/       # CombinedView、DomainPanel、RelationPanel、UnitDetailPanel、mcpConfig 等
-        │   └── styles/index.css  # 全局样式（[data-theme="light"|"dark"] 变量体系与画布交互样式）
-        └── test/                 # 25 个 Vitest 单元测试文件
+        │   ├── components/       # CombinedView、UnifiedModuleCanvas、unifiedCanvasLayout、ModuleExplorer、ModuleBoard、RelationPanel、RelationCanvas、UnitDetailPanel 等
+        │   └── styles/           # index.css / workbench.css / moduleExplorer.css / unifiedCanvas.css
+        └── test/                 # 29 个 Vitest 单元测试文件（198 个测试）
 ```
 
 ---
@@ -237,9 +237,9 @@ flowchart TD
 #### 从入口链到工程业务模块
 
 1. **L2 现状**。[`buildFunctionalChains`](../core/src/engine/graph/functionalChains.ts) 按功能方法汇聚入口，通过 `sourceChainIds` 回到原始路径。[Java 调用路径](../core/src/engine/graph/javaFunctionalPaths.ts) 从入口方法出发，记录辅助方法、直接触达的基础单元和下一项独立功能。扫描时即写入功能间的调用边，不依赖模块规划。模块画布仅展示两端均在当前模块中的边。
-2. **L3 现状**。[`PlanModule`](../core/src/engine/planning/plan.ts) 保存规划。已有 [规划服务](../core/src/services/planningService.ts) 与 [模块存储和查询](../core/src/kernel/db/database.ts)。仅有 `cluster` 不能保证空白工作区出现可浏览的业务模块。
-3. **L3 目标**。以工程内 `FunctionalChain` 为单位，交叉验证业务声明、结构、接口及直接访问证据。自动结果独立保存且可重算。内核优先保留已有确认，自动补齐无主归属的链路，证据冲突时待复核。草稿单独预览。目录、画布、CLI 和 MCP 读取同一份生效归属。
-4. **分层优化目标**。L1 修正可以触发受影响的 L2 和 L3 重算。L2 补丁保留原始边及证据，L3 调整只改变归属和模块关系。各层均可独立发起和撤销优化，失效引用提示复核。详见 [Agent 分类修正](./dev/Agent分类修正.md)。
+2. **L3 归纳**。[analyzeModules](../core/src/engine/planning/projectModules.ts) 从工程内功能链路生成自动模块、逐条归属依据、重扫差异和跨端 HTTP 关联。旧版入口链聚类仍供排查。
+3. **存储与读取**。[模块物化](../core/src/kernel/db/database.ts) 在无规划时也会执行。SQLite 元数据 `module_analysis_v1` 保存可重建的结果，模块表和链路关联表支持下钻。[规划服务](../core/src/services/planningService.ts) 将可编辑规划和分析结果分开返回。已确认主归属优先，提案只在复核区预览。
+4. **分层优化**。L1 修正可以触发受影响的 L2 和 L3 重算。L2 补丁保留原始边及证据，L3 调整只改变归属和模块关系。各层均可独立发起和撤销优化，失效引用提示复核。详见 [Agent 分类修正](./dev/Agent分类修正.md)。
 
 ### 4.4 数据库接入与 `tbls` 集成（`core/src/kernel/connection/`）
 
@@ -284,11 +284,14 @@ flowchart TD
 
 顶栏（`App.tsx`）集成工作区选择器（`WorkspacePicker`，支持新建、切换、移除及 HTML5 拖拽重排）、工程/数据库资源下拉管理（`ResourcePicker` + `ConnectionModal`）、日/夜主题切换（`data-theme` 持久化至 `localStorage('codial-theme')`，默认日间模式）、可关闭错误条（`.error-bar`）、规则包开关弹层（`规则包 ▾`，支持一键切换「仅基础通用」或单独开关 `spring` / `mybatis-plus` / `fastapi` / `vue-react` 并应用重扫）、工作区专属 MCP 配置弹层（`MCP ▾` + `mcpConfig.ts`，支持 `npx` / `npx.cmd` / `codial` 三种启动模式及一键复制 JSON）及全量重扫按钮。其中添加工程 `+` 直接调用系统原生目录选择框（`picker.ts` 支持 Windows 下 UTF-8 编码、按钮屏幕锚点 `PickAnchor` 就近定位、任务栏显示、置顶焦点激活与 `WinSta0\Default` 桌面会话预检）；当后端处于隔离桌面（如 `WinSta0\exebox-*`）或无头环境无法弹窗时快速报错，并在 `+` 下方自动展开单行路径输入兜底。主体收敛为**单主工作台**（`CombinedView`），按「工程分类（代码视角）→ 功能链路（能力视角）→ 业务模块（领域视角）」三层递进组织：
 
-1. **工程分类与业务模块统一工作台（`CombinedView` = 可折叠左树 + 中上主画布 + 中下子画布 + 右侧可折叠文档与详情边栏）**：
-   - **工程目录**（`CombinedView.tsx` 和 [`projectModules.ts`](../plugin/web/src/components/projectModules.ts)）每个工程下展示「业务模块」与「基础分类」。前者按模块展开功能链路，未命中的链路留在「未归类」。旧模块按所属链路与成员分工程展示。目前提案也可能占用目录中的链路，目标是将未应用提案与生效归属分开。
-   - **中间主画布与固定子画布（`ModuleOverviewPanel.tsx` + `RelationPanel.tsx` + `RelationCanvas.tsx` + `libavoidRouting.ts` + `edgeRouting.ts`）**：
-     - 工程视角下以当前选中类/方法/功能链路为中心展示上下游关联（支持「核心主链 / 全部关联」切换），并固定 `入口层 / 功能层 / 基础层` 三层泳道槽位与切换中心时的 `100%` 缩放复原；其中入口层与功能层展示对应功能链路，基础层仅聚焦直接关联的类与方法（不再展开同层兄弟基础类），支撑层与数据体保持单框中心直连视图；画布内点击节点仅选中高亮，不再自动跳转中心；
-     - 选中模块时，`ModuleOverviewPanel` 通过 `GET /api/modules/:id/fchains` 展示功能链路及调用、共享表关联。点击链路时，下方子画布通过 `GET /api/fchains/:id/units` 展开类与方法。后续自动模块也要走相同的查询路径，目录和画布必须只返回当前工程内属于该模块的链路。
+1. **工程分类与业务模块统一工作台（`CombinedView` = 可折叠左树 + 单主画布 + 右侧可折叠文档与详情边栏）**：
+   - **工程目录**（`CombinedView.tsx` 和 [`projectModules.ts`](../plugin/web/src/components/projectModules.ts)）每个工程下「业务模块」收敛为直接列出模块项，点击模块直接在右侧统一画布定位/展开；下方「基础分类」保留五分类树形与方法级定位。提案在「复核」中单独展示，应用后更新目录。
+   - **统一三层画布体系（L3 → L2 → L1，`UnifiedModuleCanvas.tsx` + `unifiedCanvasLayout.ts` + `RelationCanvas.tsx`）**：
+     - **L3 业务模块 Node（可展开分组容器）**：在业务模块总览（`ModuleExplorer`）与跨工程工作台（`ModuleBoard`）中以统一容器呈现；默认收起（标题 + 功能数 + `展开 ▾`，无依赖时自动网格排列），展开后在同一画布坐标系内就地呈现 L2 浓缩功能链路节点，并在「模块↔模块 / 链路↔模块 / 链路↔链路」之间动态转换连线端点；
+     - **L2 功能链路 Node（浓缩态 / 完整态）**：浓缩卡片仅展示 3～4 行（`入口` + `+N`、`功能`、`基础` + `+N`，兼容 Spring 与 Vue 3，隐藏支撑/数据体/辅助方法）；双击 L2 节点下钻进入 L1 完整五类链路视图，返回时恢复上一层视口与位置；
+     - **L1 基础分类 Node（统一五类节点，P18–P20）**：五种分类统一尺寸规格（`276px` 宽、`44px` 标题、`28px` 方法行、`220px` 可滚动方法容器）与角色圆点；默认「精简模式」仅展示核心方法（无核心方法的数据体/支撑类仅展示标题），支持全局切换「精简 / 完整」或单节点独立展开；完整模式按「选中核心方法 → 其调用的辅助方法（`├`/`└` 缩进）→ 其他链上核心及辅助方法 → 普通方法」4 级排序；
+     - **滚动冲突与动态连线锚定**：鼠标位于可溢出方法容器内时滚轮滚动列表、位于空白区时缩放画布；`measureRowTops` 结合 `scrollTop` 实时钳位方法端口（可见方法连对应行、滚出可视区收敛至容器边缘），单击连线自动将对应方法滚入视野；
+     - **基础分类与联动交互**：入口层与功能层展示对应功能链路，基础层聚焦直接关联的类与方法，支撑层与数据体保持单框中心直连视图；画布内单击节点高亮关联、双击节点/方法行反向定位左侧目录。
      - 工具栏保留缩放重置、布局方向（横向 / 纵向）及「**显示**」矩阵弹层（偏好持久化至 `localStorage('codial-canvas-display')`）：针对**入口层 / 功能层 / 基础层 / 支撑层 / 数据体**五种分类，主干三层默认保留节点，支撑层与数据体可直接不显示（单框中心节点豁免）；五类均可独立控制卡片内的**属性字段 / 方法列表 / 辅助方法**显隐，并提供「标准链路 / 仅类结构 / 全部展开」快捷预设。
      - **主题、节点与连线视觉体系**：日间模式采用白卡基调 + 左侧层色边框（夜间采用深色护眼卡），节点单击按自身所属层色整卡高亮；连线与 SVG 箭头颜色（`TONED_UML_MARKERS` + CSS 变量）以**主动依赖方所在层**为主体（`data`/`table` 被动端自动取主动代码端），并与线型（UML 实线、`code` 短虚线、`data` 点划线、`mount` 圆点线）严格正交。
      - **交互与联动高亮**：支持以鼠标光标为锚点的滚轮缩放与画布拖拽平移；支持 12px 透明命中热区的连线悬浮加粗发光置顶，单击连线同时高亮两端关联节点并淡化非关联元素；类框内区分中心方法（实心高亮）、链上涉及方法（次级高亮）、普通邻居（灰显）与辅助方法（淡显斜体），并通过 SVG 在框内绘制结构化类内自引用折返箭头（`selfRefs`）。
@@ -332,7 +335,7 @@ flowchart TD
 ### 8.1 当前实现边界
 1. **扫描能力边界**。Java 和 Python 主要使用正则与词法分析，前端部分方法分析已使用 TypeScript AST。动态派发、反射与复杂泛型仍可能无法解析，应标明推断依据或保留未决项，允许人工或 Agent 复核。
 2. **客户端落地范围**：仓库内目前仅实现 `plugin/web/` 客户端；文档与注释中提到的 Cursor/VSCode 插件（如 `codial-cursor`）及 Electron 宿主属于通过 HTTP 契约对接的独立客户端形态，源码不在本仓库内。
-3. **画布布局与路由依赖现状**：节点布局继续由 `RelationCanvas.tsx` 中的 `layoutCanvas()`（六区主干+挂载网格）承担；连线路由已通过 `libavoidRouting.ts` 正式接入 `@mr_mint/elkjs-libavoid`（`libavoid` WASM）并保留 `edgeRouting.ts` 作为同步降级兜底；`plugin/web/package.json` 中同时声明的 `elkjs` 依赖用于后续自动排版扩展预留，当前尚未启用。
+3. **画布布局与路由依赖现状**：节点布局继续由 `RelationCanvas.tsx` 中的 `layoutCanvas()`（六区主干+挂载网格）承担；连线路由已通过 `libavoidRouting.ts` 正式接入 `@mr_mint/elkjs-libavoid`（`libavoid` WASM）并保留 `edgeRouting.ts` 作为同步降级兜底；`ModuleMap.tsx` 单独按需加载 `elkjs` 对工程内模块关系图做分层布局。
 4. **早期模块编码细节**：`core/src/kernel/views/render.ts` 与 `core/src/kernel/views/check.ts` 内部部分早期字符串/注释存在字符编码占位符（`?`）残留。
 
 ### 8.2 后续性能与开发流工作台演进路线
@@ -344,5 +347,5 @@ flowchart TD
    - **下一步优化**：推进基于文件指纹的增量扫描跳过；若演进为多人线上平台，可直接将存储层平滑切换为 PostgreSQL / MySQL。
 3. **局部原生加速（Rust NAPI-RS）**：
    - 整体保持 Node.js 协议、规则引擎与 TypeScript IR 契约不变；当超大型仓库冷扫描与符号抽取成为 CPU 瓶颈时，仅在 `StackAdapter` / `scanWorkspace` 边界之下将「文件遍历 + 语法解析 + 符号抽取」替换为 Rust（NAPI-RS）原生模块，向上输出标准 `CodeUnit` 与 `SymbolTable`。
-4. **跨工程工作台（后续独立建设）**
-   - 用户把各工程已有的模块添加到画布，以工程 ID 和模块 ID 引用。画布保留布局及跨端契约关系，不改变模块归属。开发者可按需把选中范围和绑定文档提供给 Agent。
+4. **跨工程工作台**
+   - [跨工程画布](../plugin/web/src/components/ModuleBoard.tsx) 按工程 ID 和模块 ID 引用模块，按工作区路径将布局保存到浏览器。接口连线支持双向定位，多目标标为候选。消息契约和跨设备布局同步仍待扩展。

@@ -21,7 +21,6 @@ import type {
   Status,
   TableSnapshot,
   TaxonomyDimension,
-  TaxonomyGroup,
   TaxonomyIndex,
   UnitDetail,
   WorkspaceInfo,

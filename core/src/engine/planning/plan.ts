@@ -13,6 +13,9 @@ import type {
 export interface PlanChainRef {
   chainId: string;
   belong: 'primary' | 'secondary';
+  /** 仅在本模块内生效的业务名称和功能分组。 */
+  name?: string;
+  group?: string;
 }
 
 export interface PlanModule {
@@ -39,6 +42,8 @@ export interface PlanModule {
 }
 
 export interface PlanFile {
+  /** Derived read model, never part of the editable plan. */
+  analysis?: import('./projectModules.js').ModuleAnalysis;
   version: 1;
   updatedAt?: string;
   modules: PlanModule[];
@@ -49,6 +54,7 @@ export interface PlanFile {
 export function domainToPlanModule(d: Domain): PlanModule {
   return {
     id: d.id,
+    dependsOn: d.dependsOn,
     projectId: d.projectId,
     chainIds: d.chainIds,
     name: d.name,
@@ -68,6 +74,7 @@ export function domainToPlanModule(d: Domain): PlanModule {
 export function planModuleToDomain(m: PlanModule): Domain {
   return {
     id: m.id,
+    dependsOn: m.dependsOn,
     projectId: m.projectId,
     chainIds: m.chainIds,
     name: m.name,

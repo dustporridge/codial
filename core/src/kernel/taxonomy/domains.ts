@@ -303,7 +303,8 @@ function clusterChains(
   }
 
   // ── 次强信号：共享表 ──
-  for (const [, indices] of chainsByTable) {
+  for (const [table, indices] of chainsByTable) {
+    if (!table.startsWith(projectId + ':')) continue;
     if (indices.length < 2) continue;
     for (let i = 1; i < indices.length; i++) {
       ds.union(indices[0]!, indices[i]!);

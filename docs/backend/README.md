@@ -8,7 +8,7 @@
 
 | 生态 | 首批框架 | 可复用的代码 | 需要补齐 |
 | --- | --- | --- | --- |
-| Java | Spring Boot | Java、MyBatis 扫描，Spring、MyBatis-Plus 规则包 | 补充复杂映射、实现选择、直接操作证据及自动归纳 |
+| Java | Spring Boot | Java、MyBatis 扫描，Spring、MyBatis-Plus 规则包 | 已接入工程内自动归纳，继续完善复杂映射、实现选择和语句级读写证据 |
 | Python | FastAPI、Django | Python 扫描、FastAPI 规则、依赖提供者解析 | 多次挂载、Django URLconf、视图与 ORM 关联 |
 | Node.js | Express、NestJS | JS/TS 方法与调用抽取 | 服务端应用识别、路由挂载、模块和提供者绑定 |
 | Go | Gin | 通用 IR、分类和链路引擎 | Go 语法、包与类型解析、路由组和方法集 |

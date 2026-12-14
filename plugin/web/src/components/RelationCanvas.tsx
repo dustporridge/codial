@@ -183,6 +183,10 @@ export interface CanvasMethod {
    *     又是被 `list` 直接调的），也可以都不是。
    */
   selfRefTarget?: boolean;
+  /** 所属核心方法名（用于辅助方法树形缩进） */
+  parentCore?: string;
+  /** 是否是该核心方法下最后一个辅助方法 */
+  isLastChild?: boolean;
 }
 
 /**
@@ -497,33 +501,14 @@ export interface CanvasData {
 // 布局
 // ══════════════════════════════════════════════════════════
 
-/** 节点尺寸。 */
-const NODE_W = 190;
-const NODE_H = 52;
+/** 节点尺寸（P18 统一规格：宽度 260~300px、标题 36~40px、方法行高 28px、容器高 200~240px）。 */
+const NODE_W = 276;
+const NODE_H = 44;
 
-/**
- * ★★★ v5：方法行高 —— 文件框里每个方法占的高度。
- *
- * ★ 15px 刚好放一行 12px 的文字 + 上下留白。
- */
-const METHOD_ROW_H = 15;
+const METHOD_ROW_H = 28;
+const METHOD_CONTAINER_MAX_H = 220;
 
-/**
- * ★ 方法最多显示几个 —— 超过就折叠成「还有 N 个」。
- *
- * ★ 为什么要限：有些类有 40 个方法，全列出来框就变成一堵墙。
- * ★ 链路上那个方法**永远显示**，其余的按数量截断。
- */
-const MAX_SIBLING_METHODS = 6;
-
-/**
- * ★★★ v21：**字段行高** —— 数据体框里每个字段占的高度。
- *
- * ★ 与 `METHOD_ROW_H` 一样是 15px ——
- *   字段行和方法行长得一样（都是「名字 + 类型」），
- *   混排时不会跳。
- */
-const FIELD_ROW_H = 15;
+const FIELD_ROW_H = 22;
 
 /**
  * ★★★ v31：**类内关联（框内箭头）最多画几条**。
@@ -573,8 +558,8 @@ const MAX_FIELDS = 8;
 const TRUNK_ORDER = ['entry', 'function', 'foundation', 'table'];
 
 /** 挂载节点（数据体 / 支撑层）的尺寸 —— 比主干节点小。 */
-const MOUNT_W = 156;
-const MOUNT_H = 34;
+const MOUNT_W = 236;
+const MOUNT_H = 40;
 
 /**
  * ★★★★ v35：主干带之间的间距 —— **三层统一**。
@@ -744,7 +729,11 @@ export function layoutCanvas(
   edges: CanvasEdge[],
   direction: CanvasDirection,
   mounts: CanvasMount[] = [],
-  options?: { minTrunkSpan?: number },
+  options?: {
+    minTrunkSpan?: number;
+    nodeMode?: 'compact' | 'full';
+    expandedNodeIds?: ReadonlySet<string>;
+  },
 ): CanvasData {
   const metaById = new Map(nodes.map((n) => [n.id, n]));
 
@@ -787,31 +776,28 @@ export function layoutCanvas(
   //
   //   ★ 规则：最多 MAX_ROWS 行（高亮方法 + 最多 MAX_SIBLING_METHODS 个邻居）；
   //     高亮方法**永远占一行**。
-  const visibleRowsOf = (n: (typeof nodes)[number]): number => {
-    const all = n.methods ?? [];
-    if (!all.length) return 0;
-    return Math.min(all.length, MAX_SIBLING_METHODS + 1);
+  const isNodeFull = (id: string): boolean => {
+    if (options?.expandedNodeIds?.has(id)) return true;
+    return options?.nodeMode === 'full';
   };
 
-  // ★★★ v5：节点高度随方法数量变化 ───
-  //
-  //   一个文件框里有几个方法，框就有多高。
-  //   只有 active 方法时是矮框，带 siblings 时是高框。
-  //
-  // ★★★ v21：**字段也占高度** ★★★
-  //   数据体中心模式下那个框显示的是**字段** ——
-  //   框要撑得开，字段行才挤得出来。
-  //
-  // ★★★ v31：**类内关联不再占高度** ★★★
-  //   以前 `selfRefs` 是「类框底部几行文字」，每行占 15px。
-  //   现在改成**框内箭头** —— 箭头画在方法行之间的空隙里，
-  //   **不新增任何行**，所以高度里要去掉 `SELFREF_ROW_H`。
+  const methodsContainerHeightOf = (n: (typeof nodes)[number]): number => {
+    const all = n.methods ?? [];
+    if (!all.length) return 0;
+    if (!isNodeFull(n.id)) {
+      const compactCount = all.filter((m) => m.active || m.onChain).length;
+      if (!compactCount) return 0;
+      return Math.min(compactCount * METHOD_ROW_H, METHOD_CONTAINER_MAX_H) + 8;
+    }
+    return Math.min(all.length * METHOD_ROW_H, METHOD_CONTAINER_MAX_H) + 8;
+  };
+
   const heightOf = (n: (typeof nodes)[number]): number => {
-    const count = visibleRowsOf(n);
+    const methodsH = methodsContainerHeightOf(n);
     const fieldCount = visibleFieldRowsOf(n);
-    if (!count && !fieldCount) return NODE_H;
-    const bothGap = count > 0 && fieldCount > 0 ? 8 : 0;
-    return NODE_H + count * METHOD_ROW_H + fieldCount * FIELD_ROW_H + bothGap;
+    if (!methodsH && !fieldCount) return NODE_H;
+    const bothGap = methodsH > 0 && fieldCount > 0 ? 8 : 0;
+    return NODE_H + methodsH + fieldCount * FIELD_ROW_H + bothGap;
   };
 
   /**
@@ -855,11 +841,11 @@ export function layoutCanvas(
     //     想看方法/字段切回横向模式。
     if (direction === 'vertical') return MOUNT_H;
 
-    const count = visibleRowsOf(n);
+    const methodsH = methodsContainerHeightOf(n);
     const fieldCount = visibleFieldRowsOf(n);
-    if (!count && !fieldCount) return MOUNT_H;
-    const bothGap = count > 0 && fieldCount > 0 ? 8 : 0;
-    return MOUNT_H + count * METHOD_ROW_H + fieldCount * FIELD_ROW_H + bothGap;
+    if (!methodsH && !fieldCount) return MOUNT_H;
+    const bothGap = methodsH > 0 && fieldCount > 0 ? 8 : 0;
+    return MOUNT_H + methodsH + fieldCount * FIELD_ROW_H + bothGap;
   };
 
   // ══════════════════════════════════════════════════════════
@@ -2452,6 +2438,7 @@ export function layoutCanvas(
 // ══════════════════════════════════════════════════════════
 
 export interface RelationCanvasProps {
+  memory?: import('./ModuleExplorer').BrowseState;
   nodes: {
     id: string;
     label: string;
@@ -2510,12 +2497,15 @@ export interface RelationCanvasProps {
    *     而不用把整个工具栏的结构暴露给父组件。
    */
   toolbarExtra?: React.ReactNode;
+  /** 节点默认显示模式：精简（仅核心方法）或完整（可滚动方法列表） */
+  nodeMode?: 'compact' | 'full';
 }
 
 /**
  * ★★★ 关系画布组件。
  */
 export function RelationCanvas({
+  memory,
   nodes,
   edges,
   mounts,
@@ -2526,10 +2516,11 @@ export function RelationCanvas({
   onDirectionChange,
   externalHighlightIds,
   toolbarExtra,
+  nodeMode = 'compact',
 }: RelationCanvasProps): React.ReactElement {
   // ── 视口状态 ──
-  const [scale, setScale] = useState(1);
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [scale, setScale] = useState(memory?.viewport?.scale ?? 1);
+  const [offset, setOffset] = useState({ x: memory?.viewport?.x ?? 0, y: memory?.viewport?.y ?? 0 });
   /** 拖拽状态 */
   const dragRef = useRef<{ x: number; y: number; ox: number; oy: number } | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -2541,6 +2532,22 @@ export function RelationCanvas({
   const [hoveredEdgeKey, setHoveredEdgeKey] = useState<string | null>(null);
   /** ★ 画布 DOM 引用 —— 用于挂原生事件监听 */
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  const [expandedNodeIds, setExpandedNodeIds] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    setExpandedNodeIds(new Set());
+  }, [nodeMode, focusId]);
+
+  const toggleNodeExpand = useCallback((id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    setExpandedNodeIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
 
   // ══════════════════════════════════════════════════════════
   // ★★★ v31：**框内箭头** —— 量方法行的坐标
@@ -2582,7 +2589,7 @@ export function RelationCanvas({
   }, []);
 
   // ── 布局（同中心同方向下锁定主干跨度基准，避免切换显示范围导致三层主干上下漂移）──
-  const trunkSpanRef = useRef<{ focusId?: string; direction: CanvasDirection; span: number }>({
+  const trunkSpanRef = useRef<{ focusId?: string | null; direction: CanvasDirection; span: number }>({
     focusId,
     direction,
     span: 0,
@@ -2596,7 +2603,7 @@ export function RelationCanvas({
       edges,
       direction,
       mounts,
-      { minTrunkSpan: trunkSpanRef.current.span },
+      { minTrunkSpan: trunkSpanRef.current.span, nodeMode, expandedNodeIds },
     );
     let maxTrunkBottom = 0;
     let minTrunkTop = Infinity;
@@ -2616,7 +2623,7 @@ export function RelationCanvas({
       );
     }
     return laid;
-  }, [nodes, edges, direction, focusId, mounts]);
+  }, [nodes, edges, direction, focusId, mounts, nodeMode, expandedNodeIds]);
 
   // ══════════════════════════════════════════════════════════
   // ★★★ 正交避障路由（libavoid + 端口发散 + 同步降级兜底）★★★
@@ -2813,38 +2820,48 @@ export function RelationCanvas({
     [data.nodes],
   );
 
-  useEffect(() => {
-    if (skipHeavyRouting) return;
-    // ★★★ v31：**不要先清空** ★★★
-    //
-    //   ★ 为什么要先量再替换（而不是先清空再量）：
-    //     清空 → 重渲染一次（箭头全没了）→ 再量 → 再重渲染（箭头回来）。
-    //     用户会看到**箭头闪一下**。
-    //
-    //   ★ 先量后替换 = 一次重渲染搞定，箭头不闪。
-    //
-    //   ★ 而且旧坐标是**按 nodeId 命名空间**存的：
-    //     换了中心节点，旧坐标的 key 里 nodeId 不同，
-    //     自然查不到 → 不会画出错位的箭头。
-    //
-    // ★ 等一帧 —— DOM 刚渲染完，`offsetTop` 才准
-    const raf = requestAnimationFrame(() => {
-      const stage = canvasRef.current?.querySelector('.rc-stage');
-      if (!stage) return;
-      const next: Record<string, number> = {};
-      for (const nodeEl of Array.from(stage.querySelectorAll('.rc-node'))) {
-        const nodeId = nodeEl.getAttribute('data-node-id');
-        if (!nodeId) continue;
-        for (const rowEl of Array.from(nodeEl.querySelectorAll('.rc-method[data-method-name]'))) {
-          const name = rowEl.getAttribute('data-method-name');
-          if (!name) continue;
-          next[`${nodeId}::${name}`] = (rowEl as HTMLElement).offsetTop;
+  const measureRowTops = useCallback(() => {
+    const stage = canvasRef.current?.querySelector('.rc-stage');
+    if (!stage) return;
+    const next: Record<string, number> = {};
+    for (const nodeEl of Array.from(stage.querySelectorAll('.rc-node'))) {
+      const nodeId = nodeEl.getAttribute('data-node-id');
+      if (!nodeId) continue;
+      const methodsEl = nodeEl.querySelector('.rc-node-methods:not(.rc-node-fields)') as HTMLElement | null;
+      const containerTop = methodsEl ? methodsEl.offsetTop : 0;
+      const containerH = methodsEl ? methodsEl.clientHeight : 0;
+      const scrollTop = methodsEl ? methodsEl.scrollTop : 0;
+      for (const rowEl of Array.from(nodeEl.querySelectorAll('.rc-method[data-method-name]'))) {
+        const name = rowEl.getAttribute('data-method-name');
+        if (!name) continue;
+        const el = rowEl as HTMLElement;
+        if (methodsEl && containerH > 0) {
+          const rawTop = containerTop + (el.offsetTop - scrollTop);
+          const minTop = containerTop;
+          const maxTop = Math.max(containerTop, containerTop + containerH - el.offsetHeight);
+          next[`${nodeId}::${name}`] = Math.min(Math.max(rawTop, minTop), maxTop);
+        } else {
+          next[`${nodeId}::${name}`] = el.offsetTop;
         }
       }
-      setRowTops(next);
+    }
+    setRowTops(next);
+  }, []);
+
+  const scrollMeasureRafRef = useRef<number | null>(null);
+  const scheduleMeasureRowTops = useCallback(() => {
+    if (scrollMeasureRafRef.current !== null) return;
+    scrollMeasureRafRef.current = requestAnimationFrame(() => {
+      scrollMeasureRafRef.current = null;
+      measureRowTops();
     });
+  }, [measureRowTops]);
+
+  useEffect(() => {
+    if (skipHeavyRouting) return;
+    const raf = requestAnimationFrame(measureRowTops);
     return () => cancelAnimationFrame(raf);
-  }, [rowSig, data]);
+  }, [rowSig, data, measureRowTops, skipHeavyRouting]);
 
   /** 内容尺寸 —— 用来算缩放范围和空白区 */
   const bounds = useMemo(() => {
@@ -2926,7 +2943,12 @@ export function RelationCanvas({
     if (!el) return;
 
     const onWheelNative = (e: WheelEvent): void => {
-      // ★ 无论按不按 Ctrl，滚轮在画布上都是「缩放」
+      const methodsBox = (e.target as HTMLElement | null)?.closest('.rc-node-methods') as HTMLElement | null;
+      if (methodsBox && methodsBox.scrollHeight > methodsBox.clientHeight + 1) {
+        // 鼠标位于可滚动方法容器内部时，滚轮滚动方法列表而不是缩放画布
+        return;
+      }
+      // ★ 无论按不按 Ctrl，位于画布空白/非滚动区时，滚轮缩放画布
       e.preventDefault();
       const zoom = wheelRef.current;
       if (!zoom) return;
@@ -2969,7 +2991,10 @@ export function RelationCanvas({
     [onHighlight],
   );
 
-  const anchoredFocusRef = useRef<string | undefined>(undefined);
+  const anchoredFocusRef = useRef<string | null | undefined>(memory?.viewport ? focusId : undefined);
+  useEffect(() => {
+    if (memory && data.nodes.length) memory.viewport = { scale, ...offset };
+  }, [memory, scale, offset, data.nodes.length]);
   useEffect(() => {
     if (!data.nodes.length) return;
     if (anchoredFocusRef.current === focusId) return;
@@ -3022,26 +3047,61 @@ export function RelationCanvas({
       clickTimer.current = window.setTimeout(() => {
         clickTimer.current = null;
         setSelectedEdgeKey(null);
-        setSelectedNodeId((prev) => {
-          const next = prev === id ? null : id;
-          onHighlight?.(next);
-          return next;
-        });
+        const next = selectedNodeId === id ? null : id;
+        setSelectedNodeId(next);
+        onHighlight?.(next);
       }, 220);
     },
-    [clearClickTimer, onHighlight],
+    [clearClickTimer, onHighlight, selectedNodeId],
   );
 
-  /** 单击连线 —— 高亮该线及其连接的两个节点 */
+  const scrollNodeMethodIntoView = useCallback(
+    (nodeId: string, methodNames: string[]) => {
+      if (!methodNames.length) return;
+      const stage = canvasRef.current?.querySelector('.rc-stage');
+      if (!stage) return;
+      const nodeEl = Array.from(stage.querySelectorAll('.rc-node')).find(
+        (el) => el.getAttribute('data-node-id') === nodeId,
+      );
+      const methodsEl = nodeEl?.querySelector('.rc-node-methods:not(.rc-node-fields)') as HTMLElement | null;
+      if (!methodsEl || methodsEl.scrollHeight <= methodsEl.clientHeight + 1) return;
+      for (const name of methodNames) {
+        const clean = name.replace(/\(\)$/, '').trim();
+        const rowEl = Array.from(methodsEl.querySelectorAll('.rc-method[data-method-name]')).find(
+          (el) => el.getAttribute('data-method-name') === clean,
+        ) as HTMLElement | undefined;
+        if (!rowEl) continue;
+        const rowTop = rowEl.offsetTop;
+        const rowBottom = rowTop + rowEl.offsetHeight;
+        const viewTop = methodsEl.scrollTop;
+        const viewBottom = viewTop + methodsEl.clientHeight;
+        if (rowTop < viewTop || rowBottom > viewBottom) {
+          methodsEl.scrollTop = Math.max(0, rowTop - methodsEl.clientHeight / 2 + rowEl.offsetHeight / 2);
+          scheduleMeasureRowTops();
+        }
+        break;
+      }
+    },
+    [scheduleMeasureRowTops],
+  );
+
+  /** 单击连线 —— 高亮该线及其连接的两个节点，并自动滚动不可见方法入视野 */
   const onEdgeClick = useCallback(
-    (key: string) => {
+    (key: string, edge?: CanvasEdge) => {
       clearSelection();
       clearClickTimer();
       setSelectedNodeId(null);
       setSelectedEdgeKey((prev) => (prev === key ? null : key));
       onHighlight?.(null);
+      if (edge) {
+        const names = [edge.label, ...(edge.labels ?? [])].filter((v): v is string => Boolean(v));
+        if (names.length) {
+          scrollNodeMethodIntoView(edge.from, names);
+          scrollNodeMethodIntoView(edge.to, names);
+        }
+      }
     },
-    [clearSelection, clearClickTimer, onHighlight],
+    [clearSelection, clearClickTimer, onHighlight, scrollNodeMethodIntoView],
   );
 
   /** 双击 —— 让左边的树展开定位 */
@@ -3296,7 +3356,7 @@ export function RelationCanvas({
                   onMouseLeave={() => setHoveredEdgeKey((prev) => (prev === key ? null : prev))}
                   onClick={(ev) => {
                     ev.stopPropagation();
-                    onEdgeClick(key);
+                    onEdgeClick(key, e);
                   }}
                 />
                 <path
@@ -3325,78 +3385,34 @@ export function RelationCanvas({
             const isDim = Boolean(
               (selectedEdge || (!selectedNodeId && externalHighlightIds?.length)) && !isHi,
             );
-              // ★★★ v8：方法列表 —— 文件框里列方法
-              //
-              //   ★ **按源文件里的位置排序**，高亮方法**留在原位**。
-              //
-              //   ★ 为什么：
-              //     切换同一个 Controller 的不同接口时，
-              //     方法列表是同一批方法，只是「哪个被点亮」变了。
-              //     如果高亮的每次都跳到第一位（老做法），
-              //     用户的眼睛要重新找位置 —— 非常晃。
-              //
-              //   ★ 降级：内核没给 `order` 时（老数据）→ 老做法（高亮排最前）。
-              const all = n.methods ?? [];
-              const hasOrder = all.some((m) => m.order !== undefined);
-              const ordered = hasOrder
-                ? [...all].sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
-                : [...all].sort((a, b) => Number(!!b.active) - Number(!!a.active));
+            const all = n.methods ?? [];
+            const isNodeFull = expandedNodeIds.has(n.id) || nodeMode === 'full';
+            const shown = isNodeFull ? all : all.filter((m) => m.active || m.onChain);
 
-              // ★ 折叠 —— 除高亮方法外，最多再列 N 个
-              const activeIdx = ordered.findIndex((m) => m.active);
-              const MAX_ROWS = MAX_SIBLING_METHODS + 1;
-              let shown = ordered;
-              let hidden = 0;
-              if (ordered.length > MAX_ROWS) {
-                // ★ 保留高亮 + 前 N-1 个
-                const head = ordered.slice(0, MAX_ROWS - 1);
-                if (activeIdx >= MAX_ROWS - 1) {
-                  head[head.length - 1] = ordered[activeIdx]!;
-                }
-                shown = head;
-                hidden = ordered.length - shown.length;
-              }
+            const allFields = n.fields ?? [];
+            const shownFields = allFields.slice(0, MAX_FIELDS);
+            const hiddenFields = allFields.length - shownFields.length;
 
-              // ★★★ v21：**字段** —— 数据体框里的内容 ★★★
-              //
-              //   ★ 字段按**声明顺序**显示（扫描器保序）——
-              //     字段的顺序本身带信息（主键在前、外键在后）。
-              //
-              //   ★ 折叠口径与 `visibleFieldRowsOf` 一致 ——
-              //     布局算高度、这里算行数，必须是同一个数。
-              const allFields = n.fields ?? [];
-              const shownFields = allFields.slice(0, MAX_FIELDS);
-              const hiddenFields = allFields.length - shownFields.length;
+            const allSelfRefs = n.selfRefs ?? [];
+            const shownSelfRefs = allSelfRefs.slice(0, MAX_SELFREFS);
+            const hiddenSelfRefs = allSelfRefs.length - shownSelfRefs.length;
 
-              // ★★★ v31：**类内关联** —— 结构化，前端画框内箭头 ★★★
-              //
-              //   ★ 之前是「类框底部几行文字」（`list() → memberCounts()`），
-              //     现在改成**框内箭头** —— 直接从方法行指到方法行。
-              const allSelfRefs = n.selfRefs ?? [];
-              const shownSelfRefs = allSelfRefs.slice(0, MAX_SELFREFS);
-              const hiddenSelfRefs = allSelfRefs.length - shownSelfRefs.length;
-
-              return (
-                <div
-                  key={n.id}
-                  data-node-id={n.id}
-                  className={`rc-node rc-layer-${n.layer} ${n.kind} ${n.focus ? 'focus' : ''} ${
-                    isHi ? 'highlight' : ''
-                  }${isDim ? ' is-dimmed' : ''}`}
-                  style={{ left: n.x, top: n.y, width: n.w, height: n.h }}
-                  onClick={() => onNodeClick(n.id)}
-                  onDoubleClick={(e) => onNodeDoubleClick(n.id, e)}
+            return (
+              <div
+                key={n.id}
+                data-node-id={n.id}
+                className={`rc-node rc-layer-${n.layer} ${n.kind} ${n.focus ? 'focus' : ''} ${
+                  isNodeFull ? 'is-full' : 'is-compact'
+                } ${isHi ? 'highlight' : ''}${isDim ? ' is-dimmed' : ''}`}
+                style={{ left: n.x, top: n.y, width: n.w, height: n.h }}
+                onClick={() => onNodeClick(n.id)}
+                onDoubleClick={(e) => onNodeDoubleClick(n.id, e)}
                 title={
                   n.sub
                     ? `${n.label}\n${n.sub}\n（单击高亮，双击在左侧树中定位）`
                     : `${n.label}\n（单击高亮，双击在左侧树中定位）`
                 }
               >
-                {/* ★★★ v31：**框内箭头图层** ★★★
-                    ★ 这层 SVG 画在类框**内部**——
-                      坐标是「框内局部坐标」，
-                      所以每张 SVG 都得**跟着自己的类框**走。
-                    ★ `pointer-events: none` —— 不能挡住方法的点击/双击。 */}
                 {shownSelfRefs.length > 0 && (
                   <svg className="rc-selfref-svg" width="100%" height="100%">
                     {shownSelfRefs.map((r, i) => {
@@ -3412,73 +3428,55 @@ export function RelationCanvas({
                   </svg>
                 )}
 
-                <span className="rc-node-label">{n.label}</span>
-                {/* ★ v8：副标题可能有多行（文件路径 + 路由串）——
-                    用 `<span>` 分行渲染，`white-space: nowrap` 仍保留。 */}
-                {n.sub &&
-                  n.sub.split('\n').map((line, i) => (
-                    <span className="rc-node-sub" key={i}>
-                      {line}
-                    </span>
-                  ))}
+                <div className="rc-node-head">
+                  <span className="rc-node-role-dot" aria-hidden="true" />
+                  <span className="rc-node-label">{n.label}</span>
+                  {all.length > 0 && (
+                    <button
+                      type="button"
+                      className="rc-node-expand-btn"
+                      onClick={(e) => toggleNodeExpand(n.id, e)}
+                      onDoubleClick={(e) => e.stopPropagation()}
+                      title={isNodeFull ? '收起为精简模式' : `展开全部 ${all.length} 个方法`}
+                      aria-label={isNodeFull ? '收起节点方法' : '展开节点方法'}
+                    >
+                      <span className="rc-node-method-count">{all.length}</span>
+                      <span>{isNodeFull ? '▴' : '▾'}</span>
+                    </button>
+                  )}
+                </div>
 
-                {/* ★★★ 方法列表 —— UML 类图的「槽位」 */}
                 {shown.length > 0 && (
-                  <div className="rc-node-methods">
+                  <div
+                    className={`rc-node-methods ${isNodeFull ? 'is-scrollable' : ''}`}
+                    style={isNodeFull ? { maxHeight: METHOD_CONTAINER_MAX_H } : undefined}
+                    onScroll={isNodeFull ? scheduleMeasureRowTops : undefined}
+                  >
                     {shown.map((m) => (
                       <div
                         key={m.id}
                         data-method-name={m.name}
                         className={`rc-method ${m.active ? 'rc-method-active' : 'rc-method-sibling'}${
-                          // ★★★ v26：辅助方法 —— 淡显 + 斜体，和核心方法区分开
                           m.helper ? ' rc-method-helper' : ''
-                        }${
-                          // ★★★ v30：**链路上出现过的方法** —— 次级高亮
-                          //
-                          //   ★ 三个层次（UML 类图的「槽位」区分）：
-                          //     active  = 中心方法      → 实心高亮
-                          //     onChain = 链路上出现过的 → 次级高亮
-                          //     无标记  = 同文件其它方法 → 灰显
-                          m.onChain ? ' rc-method-onchain' : ''
-                        }${
-                          // ★★★ v31：**被框内箭头指向的方法** —— 再加一层标记
-                          //
-                          //   ★ 它同时可能是 `onChain`（链路上），
-                          //     但「被箭头指向」是**另一个维度**：
-                          //     「list 直接调了它」。
+                        }${m.onChain ? ' rc-method-onchain' : ''}${
                           m.selfRefTarget ? ' rc-method-selfref-target' : ''
-                        }`}
-                        // ★★★ v11：双击方法行 —— 让左边的树定位到**这个方法**
-                        //
-                        //   ★ 为什么要有这一层：
-                        //     节点双击只能定位到**文件**（树里的类/单元项）。
-                        //     用户要的是「定位到我正在看的那个方法」——
-                        //     功能层的树项是「类 → 方法列表」两层结构，
-                        //     定位到类还得自己找哪个方法。
-                        //
-                        //   ★ `stopPropagation` 很重要 ——
-                        //     否则会同时触发节点的双击（定位到文件），
-                        //     方法定位就被覆盖了。
+                        }${m.parentCore ? ' rc-method-child' : ''}`}
                         onDoubleClick={(e) => onMethodDoubleClick(n.id, m.id, e)}
-                        title={`${m.name}${m.signature ? ` — ${m.signature}` : ''}（双击在左侧树中定位）`}
+                        title={`${m.signature ?? `${m.name}()`}（双击在左侧树中定位）`}
                       >
-                        <span className="rc-method-dot" />
-                        <span className="rc-method-name">{m.name}</span>
-                        {/* ★★★ v12：方法签名内联显示 ——
-                            `create(AgentChatRequest)` ——
-                            让用户**不点开**就知道这个方法要什么、返回什么。
-                            ★ 只显示参数部分（`name` 已经单独渲染了）。 */}
+                        {m.parentCore ? (
+                          <span className="rc-method-branch" aria-hidden="true">
+                            {m.isLastChild ? '└' : '├'}
+                          </span>
+                        ) : (
+                          <span className="rc-method-dot" />
+                        )}
+                        <span className="rc-method-name">{m.name}()</span>
                         {m.params && (
                           <span className="rc-method-params">{m.params}</span>
                         )}
                       </div>
                     ))}
-                    {hidden > 0 && (
-                      <div className="rc-method rc-method-more">还有 {hidden} 个方法…</div>
-                    )}
-                    {/* ★★★ v31：**折叠掉的类内关联** —— 提示还有几条箭头没画 ★★★
-                        ★ 箭头画不出来（目标方法被折叠 / 被 `MAX_SELFREFS` 截断），
-                          这里给个提示 —— 不然用户会以为「就这几个调用」。 */}
                     {hiddenSelfRefs > 0 && (
                       <div className="rc-method rc-method-more rc-selfref-more">
                         还有 {hiddenSelfRefs} 条类内调用…

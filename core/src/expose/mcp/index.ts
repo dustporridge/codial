@@ -931,7 +931,7 @@ function registerTools(server: McpServer, session: McpWorkspaceSession, includeW
     'codial_plan_get',
     {
       title: '读取统一模块规划',
-      description: '读取 codial/plan.json 中的模块规划（含已确认模块、提案与绑定关系，自动迁移旧版 domains.json）。',
+      description: '读取已确认模块及草稿。analysis 包含静态归纳后的生效模块、逐链路证据 decisions 和重扫变化 changes。',
       inputSchema: {},
     },
     async () => {
@@ -983,7 +983,7 @@ function registerTools(server: McpServer, session: McpWorkspaceSession, includeW
       'codial_plan_propose',
       {
         title: '提交模块规划提案',
-        description: '按工程提交业务模块提案，每个模块指定 projectId，使用工作区唯一 id 和工程内的 chainIds。',
+        description: '按工程提交完整模块提案。保留 projectId、模块 id 和全部 chainIds，使用 name、summary 优化模块语义，chainIds 各项可用 name、group 指定功能名称和分组。先读取已有规划和草稿，应用后生效。',
         inputSchema: {
           modules: z
             .array(
@@ -1003,6 +1003,8 @@ function registerTools(server: McpServer, session: McpWorkspaceSession, includeW
                   .array(
                     z.object({
                       chainId: z.string(),
+                      name: z.string().trim().min(1).optional(),
+                      group: z.string().trim().min(1).optional(),
                       belong: z.enum(['primary', 'secondary']).default('primary'),
                     }),
                   )

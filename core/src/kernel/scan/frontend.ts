@@ -452,17 +452,16 @@ export function extractPathAliases(source: string): Record<string, string> {
   return aliases;
 }
 
-/**
- * ★ 抽 Vue 模板里使用的组件标签。
- *
- *   `<AgentModelTable />` → 'AgentModelTable'
- *   `<el-button>` → 跳过（HTML 原生标签）
- */
+export function vueTemplateBody(source: string): string {
+  // 插槽和条件块也会使用 template，第一处结束标签通常属于内层。
+  const markup = source.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<!--[\s\S]*?-->/g, '');
+  return markup.match(/<template\b[^>]*>([\s\S]*)<\/template\s*>/i)?.[1] ?? markup;
+}
+
 export function extractTemplateComponents(source: string): string[] {
   const out = new Set<string>();
-  // 只取 <template> 段
-  const tmpl = /<template[^>]*>([\s\S]*?)<\/template>/.exec(source);
-  const body = (tmpl?.[1] ?? source).replace(/<!--[\s\S]*?-->/g, '');
+  const body = vueTemplateBody(source);
   for (const m of body.matchAll(/<([A-Z][\w]*|[a-z][\w]*(?:-[\w]+)+)(?=[\s/>])/g)) {
     out.add(m[1]!.replace(/(?:^|-)([a-z])/g, (_, c: string) => c.toUpperCase()));
   }

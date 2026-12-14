@@ -311,6 +311,7 @@ export async function scanWorkspace(
               path: c.path,
             })),
             component: raw.component,
+            meta: raw.meta,
           };
           const existing = owner.routes ?? [];
           if (!existing.some((r) => r.method === route.method && r.path === route.path)) {
@@ -594,11 +595,18 @@ export async function scanWorkspace(
     ? applyLinkPatches(links, allUnits, options.chainPatches)
     : links;
 
-  const globalMethodEdges = buildMethodEdges({
+  const staticMethodEdges = buildMethodEdges({
     units: allUnits,
     links: effectiveLinks,
     ifaceByImpl: mergeResult.ifaceByImpl,
   }).edges;
+
+  // 文件级静音也要约束方法图，避免 L2 通过全局方法索引把已屏蔽的边补回来。
+  const muted = new Set((options.chainPatches ?? [])
+    .filter(p => p.op === 'mute_edge' && (!p.kind || p.kind === 'code') && p.from && p.to)
+    .map(p => JSON.stringify([p.from, p.to])));
+  const globalMethodEdges = !muted.size ? staticMethodEdges : staticMethodEdges.filter(e =>
+    !muted.has(JSON.stringify([e.from.split('#')[0], e.to.split('#')[0]])));
 
   const builtChains: Chain[] = buildChains({
     links: effectiveLinks,
@@ -667,6 +675,12 @@ export async function scanWorkspace(
     }
   }
 
+  // 单元的 routes 也包含前端出站请求，工程路由只统计实际注册的页面和 HTTP 入口。
+  const routeCounts = new Map<string, number>();
+  for (const entry of entries) {
+    if (entry.kind !== 'http' && entry.kind !== 'frontend-route') continue;
+    routeCounts.set(entry.projectId, (routeCounts.get(entry.projectId) ?? 0) + 1);
+  }
   const facts: Facts = {
     version: FACTS_VERSION,
     generatedAt: new Date().toISOString(),
@@ -674,7 +688,7 @@ export async function scanWorkspace(
       name: config.name,
       stacks: [...new Set(visibleUnits.map((u) => u.stack))],
     },
-    projects: results.map((r) => r.project),
+    projects: results.map(({ project }) => ({ ...project, routeCount: routeCounts.get(project.id) ?? 0 })),
     modules: modules.map((m) => ({
       id: m.id,
       name: m.name,

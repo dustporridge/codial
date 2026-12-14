@@ -21,6 +21,8 @@
  */
 
 import { existsSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
+import { qualityReport } from '../../engine/planning/moduleQuality.js';
 import path from 'node:path';
 import { createCodial } from '../../kernel/codial.js';
 import { moduleDir } from './moduleDir.js';
@@ -53,7 +55,9 @@ function help(): void {
   codial init                           初始化 codial/ 骨架
   codial add-project <id> <path> [--name <name>]  添加工程到工作区
   codial remove-project <id>             从工作区移除工程
-  codial scan                            扫描工作区 → facts.json
+  codial scan                            扫描工作区并生成工程内业务模块
+  codial quality [--project <id>] [--out <新文件>] [--baseline <报告>] [--labels <标注>]
+                                         检查当前功能归属，按工程报告未归类原因和标注回归
   codial graph                           模块交互边图
   codial context <module>                ★ 生成模块上下文包（Agent 冷启动入口）
   codial project                         派生 docs/Codial/*.md（人读视图）
@@ -175,18 +179,50 @@ export async function main(argv: string[] = process.argv.slice(2)): Promise<numb
       }
       case 'scan': {
         const facts = await codial.scan();
+        const modules = await codial.listModules();
         console.log(
-          `[codial] 扫描完成：${facts.projects?.length ?? 0} 工程，${facts.modules.length} 模块，${facts.units?.length ?? 0} 代码单元`,
+          `[codial] 扫描完成：${facts.projects?.length ?? 0} 工程，${modules.length} 模块，${facts.units?.length ?? 0} 代码单元`,
         );
         for (const p of facts.projects ?? []) {
           console.log(`  · ${p.id}: ${p.unitCount} 单元, ${p.routeCount} 路由${p.errors?.length ? `, ${p.errors.length} 错误` : ''}`);
         }
-        for (const m of facts.modules) {
-          console.log(
-            `  - ${m.id}: ${m.codeUnits?.length ?? 0} 单元, ${m.routes?.length ?? 0} 路由, ${m.tables?.length ?? 0} 表`,
-          );
+        for (const m of modules) {
+          const detail = m.routes || m.tables ? `, ${m.routes?.length ?? 0} 路由, ${m.tables?.length ?? 0} 表` : '';
+          console.log(`  - ${m.id}  ${m.name ?? ''}  ${m.codeUnits?.length ?? 0} 单元${detail}`);
         }
         return 0;
+      }
+      case 'quality': {
+        const option = (key: string) => {
+          const i = args.indexOf(key);
+          if (i < 0) return undefined;
+          const value = args[i + 1];
+          if (!value || value.startsWith('--')) throw new Error(key + ' 缺少参数');
+          return value;
+        };
+        const json = async (key: string): Promise<unknown> => {
+          const file = option(key);
+          return file ? JSON.parse((await readFile(file, 'utf8')).replace(/^\uFEFF/, '')) : undefined;
+        };
+        const report = qualityReport(await codial.functionalChains(), await codial.domainIndex(), {
+          projectId: option('--project'), baseline: await json('--baseline'), labels: await json('--labels'),
+        });
+        const output = option('--out');
+        if (output) await writeFile(output, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
+        for (const p of report.projects) {
+          const coverage = ((p.total - p.unassigned) / p.total * 100).toFixed(1);
+          console.log(`${p.projectId}  ${p.moduleCount} 个模块  ${p.total} 条功能  自动 ${p.automatic}  已确认 ${p.confirmed}  未归类 ${p.unassigned}  归属覆盖率 ${coverage}%`);
+          for (const r of p.reasons) console.log(`  ${r.count}  ${r.reason}`);
+        }
+        const { changes, checks } = report;
+        if (changes) console.log(`新增 ${changes.added.length}  移除 ${changes.removed.length}  归入页面 ${changes.folded.length}  主归属变化 ${changes.moved.length}`);
+        if (checks) {
+          console.log(`标注命中 ${checks.matched}/${checks.total}  改善 ${checks.improvements.length}  回退 ${checks.regressions.length}`);
+          for (const m of checks.mismatches) {
+            console.log(`  ${m.chainId}  期望 ${m.expected ?? '未归类'}  实际 ${m.missing ? '功能缺失' : m.actual ?? '未归类'}`);
+          }
+        }
+        return checks?.mismatches.length ? 2 : 0;
       }
       case 'graph': {
         const graph = await codial.graph();

@@ -94,7 +94,7 @@ describe('v34 纵向模式 —— null 坐标 + 箭头方向', () => {
       ['横向 · 反向', 'horizontal', 'horizontal'],
     ];
 
-    for (const [label, dir, mode] of cases) {
+    for (const [label, , mode] of cases) {
       const a = node('A', 100, 0);
       const b = node('B', 100, 700);
       const r = routeOrthogonal(a, b, 0, mode, obstacles);

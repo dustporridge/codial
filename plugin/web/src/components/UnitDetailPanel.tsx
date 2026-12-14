@@ -93,7 +93,7 @@ export function UnitDetailPanel({
   const handleRoleChange = async (nextKey: string) => {
     const nextRole =
       nextKey === 'entry' || nextKey === 'function' || nextKey === 'foundation'
-        ? { category: 'component' as const, layer: nextKey }
+        ? { category: 'component' as const, layer: nextKey as 'entry' | 'function' | 'foundation' }
         : { category: nextKey as 'data' | 'support' | 'unclassified' };
     setSavingRole(true);
     try {

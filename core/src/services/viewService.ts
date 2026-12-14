@@ -1,3 +1,4 @@
+import { projectPlanToModules } from '../engine/planning/plan.js';
 import fs from 'node:fs/promises';
 import type { Drift, Graph } from '../model/index.js';
 import {
@@ -63,15 +64,17 @@ export class ViewService {
     return this.withMigratedDb((db) => db.queryFunctionalChains(projectId));
   }
 
+  private async effectivePlan() {
+    const plan = await this.ctx.planStore.readOrMigrate(this.ctx.factsStore);
+    const analysis = await this.withMigratedDb(db => db.moduleAnalysis());
+    return { ...plan, modules: analysis?.modules ?? plan.modules };
+  }
+
   async moduleOverview(moduleId: string): Promise<ModuleOverview | null> {
-    await this.withMigratedDb(() => undefined);
+    const mod = await this.withMigratedDb(db => db.queryModule(moduleId));
+    if (!mod) return null;
     const facts = await this.ctx.factsStore.read();
     const links = await this.ctx.linkStore.read();
-    const plan = await this.ctx.planStore.readOrMigrate(this.ctx.factsStore);
-    const mod =
-      plan.modules.find((m) => m.id === moduleId) ??
-      plan.proposals?.find((m) => m.id === moduleId);
-    if (!mod) return null;
     return buildModuleOverview(mod, {
       units: facts.units ?? [],
       entries: facts.entries ?? [],
@@ -87,12 +90,7 @@ export class ViewService {
     links: ModuleChainLink[];
     tables: string[];
   } | null> {
-    const plan = await this.ctx.planStore.readOrMigrate(this.ctx.factsStore);
-    const exists =
-      plan.modules.some((m) => m.id === moduleId) ||
-      (plan.proposals ?? []).some((m) => m.id === moduleId);
-    if (!exists) return null;
-    return this.withMigratedDb((db) => db.queryModuleFchains(moduleId));
+    return this.withMigratedDb(db => db.queryModule(moduleId) ? db.queryModuleFchains(moduleId) : null);
   }
 
   /** L2 -> L1：查询某条功能链路内的类预览（仅摘要列，不含 methods/fields 大数组）。 */
@@ -128,6 +126,8 @@ export class ViewService {
 
   async context(moduleId: string, options: ContextOptions = {}): Promise<unknown> {
     const facts = await this.ctx.factsStore.read();
+    const plan = await this.effectivePlan();
+    facts.modules = projectPlanToModules(plan, facts.modules, facts.units ?? []);
     const pkg = buildContext(facts, moduleId, options);
     if (options.includeRequirements !== false) {
       pkg.requirements = await this.ctx.requirementStore.toRefs({ module: moduleId });
@@ -163,7 +163,7 @@ export class ViewService {
   async targetContext(target: { kind: 'method' | 'unit' | 'chain' | 'module'; id: string }) {
     const facts = await this.ctx.factsStore.readTolerant();
     const allAnnotations = await this.ctx.annotationStore.readAll();
-    const plan = await this.ctx.planStore.readOrMigrate(this.ctx.factsStore);
+    const plan = await this.effectivePlan();
 
     const relatedTargets: { kind: string; id: string }[] = [target];
     if (target.kind === 'method') {
@@ -236,10 +236,9 @@ export class ViewService {
 
     if (centerId.startsWith('module:')) {
       const moduleId = centerId.slice('module:'.length);
-      const plan = await this.ctx.planStore.readOrMigrate(this.ctx.factsStore);
+      const plan = await this.effectivePlan();
       const mod =
-        plan.modules.find((m) => m.id === moduleId) ??
-        plan.proposals?.find((m) => m.id === moduleId);
+        plan.modules.find((m) => m.id === moduleId);
       if (!mod) return null;
 
       const unitById = new Map((facts.units ?? []).map((u) => [u.id, u]));
@@ -396,7 +395,7 @@ export class ViewService {
     const annotations = await this.ctx.annotationStore.readAll();
     const unitById = new Map((facts.units ?? []).map((u) => [u.id, u]));
     const entryIds = new Set((facts.entries ?? []).map((e) => e.id));
-    const plan = await this.ctx.planStore.readOrMigrate(this.ctx.factsStore);
+    const plan = await this.effectivePlan();
     const moduleIds = new Set(plan.modules.map((m) => m.id));
 
     for (const ann of annotations) {

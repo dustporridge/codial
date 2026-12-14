@@ -141,16 +141,20 @@ export function extractRoutes(
     const returnType = unwrapType(raw.returnType);
 
     const permAnn = methodAnnotations.find(
-      (a) => a.name === 'RequirePermission' || a.name === 'RBACRequirePermission',
+      (a) => a.name === 'RequirePermission' || a.name === 'RBACRequirePermission' ||
+        a.name === 'PreAuthorize' || a.name === 'RequiresPermissions' || a.name === 'SaCheckPermission',
     );
     const permission = permAnn ? parseStringArg(permAnn.args ?? '') : undefined;
+    const operation = methodAnnotations.find(a => a.name === 'Operation' || a.name === 'ApiOperation');
+    const summary = operation?.args?.match(/(?:^|,)\s*(?:summary|value)\s*=\s*"([^"]+)"/)?.[1]
+      ?? (operation?.name === 'ApiOperation' ? operation.args?.match(/^\s*"([^"]+)"/)?.[1] : undefined);
 
     for (const method of verbs.length ? verbs : requestMethods(classArgs)) {
       for (const base of bases) {
         for (const sub of paths) {
           const path = joinPath(base, sub);
           routes.push({ method, path, rawPath: path, handler: raw.name, params,
-            returns: returnType, permission, stack: 'java' });
+            returns: returnType, permission, stack: 'java', ...(summary && { meta: { summary } }) });
         }
       }
     }

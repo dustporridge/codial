@@ -783,6 +783,7 @@ export type MethodVisibility = 'public' | 'protected' | 'private';
 
 /** 方法级客观结构信号（扫描期抽取）。 */
 export interface MethodSignals {
+  requests?: { method: string; path: string }[];
   /** Direct UI binding, e.g. click or onSubmit. */
   uiEvent?: string;
   registeredEntry?: 'schedule' | 'mq' | 'hook';
@@ -1168,6 +1169,7 @@ export interface ImplementationRef {
 
 /** HTTP 路由。 */
 export interface Route {
+  meta?: Record<string, string>;
   method: HttpMethod;
   /** 归一化后的完整路径，如 `/api/users/{id}` */
   path: string;

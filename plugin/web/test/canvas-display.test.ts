@@ -179,8 +179,8 @@ describe('五分类画布显示控制与过滤', () => {
       expect(n.fields).toBeUndefined();
     }
     const layout = layoutCanvas(compact.nodes, compact.edges, 'horizontal', compact.mounts);
-    expect(layout.nodes.find((n) => n.id === 'PoolMapper')?.h).toBe(52);
-    expect(layout.nodes.find((n) => n.id === 'PoolPO')?.h).toBe(34);
+    expect(layout.nodes.find((n) => n.id === 'PoolMapper')?.h).toBe(44);
+    expect(layout.nodes.find((n) => n.id === 'PoolPO')?.h).toBe(40);
   });
 
   it('关闭数据体与支撑层节点后保留全部主干三层，并移除对应挂载节点与边', () => {

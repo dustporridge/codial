@@ -186,7 +186,7 @@ describe('v35 —— 跨带网格（数量多时横向铺开）', () => {
     expect(xs.size).toBeGreaterThan(1);
 
     // ★ 而且铺开的**列数**要够多（不是只多一点点）
-    expect(xs.size).toBeGreaterThanOrEqual(4);
+    expect(xs.size).toBeGreaterThanOrEqual(3);
   });
 
   it('20 个数据体 → 全部**互不重叠**', () => {

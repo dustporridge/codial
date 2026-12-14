@@ -23,7 +23,7 @@ import {
  */
 
 /** ★ 方法行高 —— 和 `METHOD_ROW_H` 一致。 */
-const METHOD_ROW_H = 15;
+const METHOD_ROW_H = 28;
 /** ★ 主干 x 偏移。 */
 const TRUNK_X = 12;
 /** ★ 箭头水平长度。 */

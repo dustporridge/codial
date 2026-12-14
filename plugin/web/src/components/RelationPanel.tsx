@@ -117,11 +117,11 @@ export function methodsOf(
   helper?: boolean;
   onChain?: boolean;
   selfRefTarget?: boolean;
+  parentCore?: string;
+  isLastChild?: boolean;
 }[] {
-  // ★★★ v31：**被框内箭头指向的方法名** ——
-  //   `selfRefs` 记的是「谁调了谁」（`{from, to}`），
-  //   这里把**终点**（`to`）收集起来，给对应的方法行打标记。
-  const selfRefTargets = new Set<string>((n.selfRefs ?? []).map((r) => r.to));
+  const selfRefs = n.selfRefs ?? [];
+  const selfRefTargets = new Set<string>(selfRefs.map((r) => r.to));
 
   const active = n.method
     ? [
@@ -130,47 +130,75 @@ export function methodsOf(
           name: n.method.name,
           active: true,
           signature: n.method.signature,
-          // ★★★ v12：参数摘要内联显示
           params: paramsOf(n.method.signature),
-          // ★ v8：源文件里的位置 —— 高亮方法放回原位
           order: n.method.order,
-          // ★★★ v26：辅助方法标记
           helper: n.method.helper,
-          // ★★★ v31：中心方法自己被指向（自调用）时也标记
           selfRefTarget: selfRefTargets.has(n.method.name),
         },
       ]
     : [];
 
   const siblings = (n.siblings ?? [])
-    // ★★★ v31：**同名去重** —— 同一个方法不显示两遍
-    //
-    //   ★ 中心方法已经在 `method` 槽位里了，
-    //     siblings 里再出现同名方法就是重复 ❌
     .filter((s) => s.name !== n.method?.name)
-    // ★★★ v29：辅助方法开关 —— 关掉 = 辅助方法完全不出现
     .filter((s) => showHelper || !s.helper)
     .map((s) => ({
       id: s.id,
       name: s.name,
       active: false,
       signature: s.signature,
-      // ★★★ v12：参数摘要内联显示
       params: paramsOf(s.signature),
-      // ★ v8：源文件里的位置
       order: s.order,
-      // ★★★ v26：辅助方法标记 —— UI 据此淡显
       helper: s.helper,
-      // ★★★ v30：**链路上出现过的方法** —— 次级高亮
-      //
-      //   ★ 内核合并类框时打的标记 ——
-      //     合并前它是「方法节点」，合并后是「类框里的一个槽位」。
       onChain: s.onChain,
-      // ★★★ v31：**被框内箭头指向** —— 「中心方法直接调了它」
       selfRefTarget: selfRefTargets.has(s.name),
     }));
 
-  return [...active, ...siblings];
+  // 4-tier ordering:
+  // 1. 当前选中的核心方法
+  // 2. 当前核心方法调用的辅助方法
+  // 3. 其他链路涉及的核心方法及其辅助方法
+  // 4. 其他普通方法
+  const placed = new Set<string>(active.map((m) => m.name));
+  const result: ReturnType<typeof methodsOf> = [...active];
+
+  const helpersCalledBy = (callerName: string) => {
+    const calledNames = new Set(selfRefs.filter((r) => r.from === callerName).map((r) => r.to));
+    return siblings.filter((s) => !placed.has(s.name) && s.helper && calledNames.has(s.name));
+  };
+
+  if (n.method) {
+    const directHelpers = helpersCalledBy(n.method.name);
+    directHelpers.forEach((h, idx) => {
+      placed.add(h.name);
+      result.push({
+        ...h,
+        parentCore: n.method!.name,
+        isLastChild: idx === directHelpers.length - 1,
+      });
+    });
+  }
+
+  const chainCores = siblings.filter((s) => s.onChain && !s.helper && !placed.has(s.name));
+  for (const core of chainCores) {
+    placed.add(core.name);
+    result.push(core);
+    const subHelpers = helpersCalledBy(core.name);
+    subHelpers.forEach((h, idx) => {
+      placed.add(h.name);
+      result.push({
+        ...h,
+        parentCore: core.name,
+        isLastChild: idx === subHelpers.length - 1,
+      });
+    });
+  }
+
+  const rest = siblings
+    .filter((s) => !placed.has(s.name))
+    .sort((a, b) => Number(!!a.helper) - Number(!!b.helper) || (a.order ?? 0) - (b.order ?? 0));
+  result.push(...rest);
+
+  return result;
 }
 
 /**
@@ -197,6 +225,7 @@ export function methodsOf(
  */
 
 export interface RelationPanelProps {
+  memory?: import('./ModuleExplorer').BrowseState;
   /** ★ 中心节点 id —— 单元 id / `entry:<id>` / `table:<key>` */
   centerId: string | null;
   /** 中心节点的显示名（树里点过来的） */
@@ -217,6 +246,7 @@ export interface RelationPanelProps {
 }
 
 export function RelationPanel({
+  memory,
   centerId,
   centerLabel,
   onSelectNode,
@@ -226,12 +256,16 @@ export function RelationPanel({
   const [view, setView] = useState<RelationView | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [scope, setScope] = useState<'core' | 'impact'>('core');
-  const [direction, setDirection] = useState<CanvasDirection>('horizontal');
+  const [scope, setScope] = useState<'core' | 'impact'>(memory?.scope ?? 'core');
+  const [direction, setDirection] = useState<CanvasDirection>(memory?.direction ?? 'horizontal');
+  const [nodeMode, setNodeMode] = useState<'compact' | 'full'>('compact');
 
   useEffect(() => {
-    setScope('core');
-  }, [centerId]);
+    if (!memory) setScope('core');
+  }, [centerId, memory]);
+  useEffect(() => {
+    if (memory) { memory.direction = direction; memory.scope = scope; }
+  }, [memory, scope, direction]);
   /** 五分类画布显示控制（节点 / 字段 / 方法 / 辅助方法），持久化至 localStorage */
   const [display, setDisplay] = useState<CanvasDisplayConfig>(readInitialCanvasDisplay);
   const [displayOpen, setDisplayOpen] = useState(false);
@@ -509,6 +543,7 @@ export function RelationPanel({
           主体（仅保留画布视图）
           ══════════════════════════════════════════════════════════ */}
       <RelationCanvas
+          memory={memory}
           nodes={canvasData.nodes}
           edges={canvasData.edges}
           mounts={canvasData.mounts}
@@ -521,9 +556,26 @@ export function RelationPanel({
           onRevealInTree={onRevealInTree}
           direction={direction}
           onDirectionChange={setDirection}
+          nodeMode={nodeMode}
           /* ★★★ v12：密度控件 —— 挂进画布工具栏，和缩放 / 方向同一行 */
           toolbarExtra={
             <div className="rp-toolbar-extras">
+              <div className="rp-mode" title="切换所有节点的精简模式（仅核心方法）或完整模式（可滚动方法列表）">
+                <button
+                  type="button"
+                  className={`rp-mode-btn ${nodeMode === 'compact' ? 'active' : ''}`}
+                  onClick={() => setNodeMode('compact')}
+                >
+                  精简
+                </button>
+                <button
+                  type="button"
+                  className={`rp-mode-btn ${nodeMode === 'full' ? 'active' : ''}`}
+                  onClick={() => setNodeMode('full')}
+                >
+                  完整
+                </button>
+              </div>
               <div className="rp-display-menu" ref={displayMenuRef}>
                 <button
                   type="button"

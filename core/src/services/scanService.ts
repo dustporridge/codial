@@ -123,16 +123,28 @@ export class ScanService {
     return this.ctx.linkStore.linksOf(unitId);
   }
 
+  /** 旧版模块、统计和搜索接口也能看到首扫模块，避免将自动结果写回用户规划。 */
+  private visibleModules(facts: Facts): ModuleFact[] {
+    const modules = this.ctx.withDb(db => db.queryModules());
+    return modules.length
+      ? projectPlanToModules({ version: 1, modules }, facts.modules, facts.units ?? [])
+      : facts.modules;
+  }
+
   async listModules(): Promise<ModuleFact[]> {
-    return this.ctx.factsStore.listModules();
+    return this.visibleModules(await this.ctx.factsStore.read());
   }
 
   async listUnits(filter?: { projectId?: string; moduleId?: string }): Promise<CodeUnit[]> {
     const facts = await this.ctx.factsStore.read();
+    const moduleId = filter?.moduleId;
+    const members = moduleId ? this.ctx.withDb(db => db.queryModule(moduleId)?.members) : undefined;
+    const ids = new Set(members?.map(m => m.unitId));
     return (facts.units ?? []).filter(
       (u) =>
         (!filter?.projectId || u.projectId === filter.projectId) &&
         (!filter?.moduleId ||
+          ids.has(u.id) ||
           u.moduleId === filter.moduleId ||
           (u.moduleCandidates ?? []).some((c) => c.module === filter.moduleId)),
     );
@@ -144,6 +156,7 @@ export class ScanService {
 
   async status(): Promise<StatusSummary> {
     const facts = await this.ctx.factsStore.read();
+    const modules = this.visibleModules(facts);
     const projects = await this.workspaces.listWorkspaceProjects();
     const requirements = await this.ctx.requirementStore.list();
     const projectStats = new Map((facts.projects ?? []).map((p) => [p.id, p]));
@@ -163,7 +176,7 @@ export class ScanService {
           errors: stat?.errors,
         };
       }),
-      modules: facts.modules.map((m) => ({
+      modules: modules.map((m) => ({
         id: m.id,
         name: m.name,
         status: m.status,
@@ -176,9 +189,10 @@ export class ScanService {
       })),
       totals: {
         projects: projects.length,
-        modules: facts.modules.length,
+        modules: modules.length,
         tables: facts.tables?.length ?? 0,
-        routes: facts.modules.reduce((n, m) => n + (m.routes?.length ?? 0), 0),
+        routes: facts.projects?.reduce((n, p) => n + p.routeCount, 0)
+          ?? facts.modules.reduce((n, m) => n + (m.routes?.length ?? 0), 0),
         units: facts.units?.length ?? 0,
         requirements: requirements.length,
         openRequirements: requirements.filter((r) => r.status !== 'done' && r.status !== 'dropped').length,
@@ -195,7 +209,7 @@ export class ScanService {
         hits.push({ kind: 'project', id: p.id, title: p.name ?? p.id, path: p.path });
       }
     }
-    for (const m of facts.modules) {
+    for (const m of this.visibleModules(facts)) {
       if (
         m.id.toLowerCase().includes(q) ||
         m.name?.toLowerCase().includes(q) ||
