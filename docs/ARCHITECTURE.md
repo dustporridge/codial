@@ -1,7 +1,7 @@
 # Codial 当前工程实现总结与架构文档
 
 > **最后核对** 2026-12-14。本文记录当前实现。标有“目标”或“待实现”的部分用于说明后续改动。
-> 本文档基于当前仓库源码（`core/`、`plugin/web/` 及根目录配置与脚本）整理，用于快速理解 **Codial** 的整体定位、模块职责、数据模型、扫描与分类流水线、协议暴露方式、Web 客户端实现及工程化现状。
+> 本文档基于当前仓库源码（`server/application/`、`clients/web/` 及根目录配置与脚本）整理，用于快速理解 **Codial** 的整体定位、模块职责、数据模型、扫描与分类流水线、协议暴露方式、Web 客户端实现及工程化现状。
 
 ---
 
@@ -11,111 +11,40 @@
 
 **首扫目标**是让用户在未接入 Agent 的情况下直接浏览工程业务模块。L0 提供源码与数据事实。L1 判定基础职责，L2 识别功能链路，L3 在工程内归纳模块。每层先静态计算，再选择是否单独调用 Agent 优化。Spring 与 Vue 3 已接通 L3 自动归纳、模块查询和工作台，见 [功能链路与业务模块](./dev/功能链路与业务模块.md)。
 
-### 1.1 核心架构原则：「一个内核七层边界，单一协议契约，共享插件 Kit」
-
-```mermaid
-flowchart TB
-  subgraph Clients["客户端层 plugin/*（共享 plugin/_kit 构建与开发热重载）"]
-    Web["plugin/web\nWeb 可视化端（React + Vite）\n→ npm: @dustporridge/codial"]
-    IDE["未来/外部 IDE 插件\n（VSCode / Cursor / Electron 等）"]
-    Agent["AI Agent / IDE 助手"]
-    Term["终端开发者"]
-  end
-
-  subgraph ProtocolAndExpose["协议与暴露层 core/src/protocol/ & expose/"]
-    Registry["protocol/operations.ts & expose/registry.ts\n单一操作契约与 OperationRouter"]
-    HTTP_Client["http/client.ts & contract.ts\n浏览器零依赖 SDK 与唯一协议契约"]
-    HTTP_Server["http/index.ts & daemon.ts\nHTTP Server（/api/*）+ 实例发现"]
-    MCP["mcp/index.ts\nMCP Server（stdio, 32 个工具）"]
-    CLI["cli/index.ts & serve.ts\n命令行入口"]
-  end
-
-  subgraph ServicesAndHost["服务与宿主能力层 core/src/services/ & host/"]
-    Services["Workspace / Database / Scan / Classification / Planning / View Services"]
-    Host["HostCapabilities（host/node.ts 默认实现：picker / tbls / registry）"]
-    Facade["kernel/codial.ts（Codial 薄门面）"]
-  end
-
-  subgraph EngineAndModel["纯引擎与模型层 core/src/engine/ & model/（零 Node 依赖）"]
-    Engine["engine/{classify,graph,planning,views}/\n分类轨迹与队列、关系图、统一规划、projectTree"]
-    KernelLegacy["kernel/{scan,taxonomy,store,views}/\n多语言扫描器、规则包、持久化 Store"]
-    Model["model/\n统一中间模型 IR（零外部依赖）"]
-  end
-
-  Web -->|同源或 Vite 代理 /api/*| HTTP_Client
-  IDE -->|HTTP /api/*| HTTP_Client
-  HTTP_Client -->|HTTP JSON| HTTP_Server
-  Agent -->|stdio JSON-RPC| MCP
-  Term -->|CLI 命令| CLI
-
-  HTTP_Server & MCP & CLI --> Facade
-  Facade --> Services & Host
-  Services --> Engine & KernelLegacy
-  Engine & KernelLegacy --> Model
-```
-
-关键架构约束：
-1. **内核与客户端彻底解耦**：`core/src/kernel/` 不认识任何客户端（Web/IDE）；`core/src/expose/http/client.ts` 与 `contract.ts` 通过 `esbuild` 以 `platform: 'browser'` 编译，禁止引入 `fs`、`path` 等任何 Node 内建模块。
-2. **协议契约编译期防漂移**：`core/src/expose/http/contract.ts` 是客户端与服务端之间唯一的 HTTP 类型真相源；`core/test/ir-types.test.ts` 通过 `SameKeys<A, B>` 校验内核 IR 与协议契约的键集合完全相等。
-3. **单包内联发布策略**：仓库为 npm workspaces monorepo（`workspaces: ["core", "plugin/*"]`）。当前仅发布一个 npm 包 `@dustporridge/codial`（位于 `plugin/web/`）：打包时把 `core/dist/` 内联复制到 `plugin/web/dist/core/` 和 `dist/http/`，与 Vite 构建的 `dist/web/` 一起组成开箱即用的发布产物，保证客户端与内核版本天然一致。
-
----
-
-## 2. 仓库目录结构
+### 1.1 全 Rust 服务端目标与迁移状态
 
 ```text
-codial/
-├── package.json                  # npm workspaces 根配置（build / test / typecheck 脚本）
-├── tsconfig.base.json            # 严格 TypeScript 基线配置（ES2022, strict: true）
-├── README.md                     # 项目简介、CLI 用法与快速上手
-├── docs/
-│   ├── 设计思路.md               # 产品目标与专题索引
-│   ├── ARCHITECTURE.md           # 工程架构与实现
-│   ├── publishing.md             # 发布指南
-│   ├── backend/                  # 后端通用规则与框架增强
-│   ├── front/                    # 前端通用规则与框架增强
-│   └── dev/                      # 分类、链路、模块、工作台与工作区专题
-├── uml.md                        # UML 类图六类关系建模设想
-├── scripts/                      # 辅助验证脚本（check-relation-ui/pruning/tree-scroll 等）
-│
-├── core/                         # ★ 内核包 (@dustporridge/codial-core)
-│   ├── build.mjs                 # esbuild 多入口打包 + tsc 类型声明 + CJS/ESM moduleDir 替换
-│   ├── src/
-│   │   ├── index.ts              # 进程内库导出入口
-│   │   ├── model/                # ① Layer 1：统一 IR 模型（零外部/Node 依赖）
-│   │   ├── engine/               # ② Layer 2：纯计算引擎（零 Node 依赖，由 architecture-layers.test.ts 守护）
-│   │   │   ├── classify/         # 静态分类管道 + 判定轨迹/队列/覆写裁决（decisions.ts）
-│   │   │   ├── graph/            # 链路与全局关系图构建
-│   │   │   ├── planning/         # 粗分类聚类、架构检查、模块规划与投影（plan.ts）
-│   │   │   └── views/            # 关联视图、UML、工程树视图（projectTree.ts）与派生文档
-│   │   ├── host/                 # ④ Layer 4：宿主能力抽象（types.ts / node.ts）
-│   │   ├── services/             # ⑤ Layer 5：独立领域 Service（workspace/database/scan/classification/planning/view/activity/annotation）
-│   │   ├── protocol/             # ⑥ Layer 6：单一操作契约注册表（operations.ts）
-│   │   ├── kernel/               # 内核实现（codial.ts 薄门面 + scan/{core,adapters/{java,python,frontend}} + taxonomy/ + db/ + store/）
-│   │   └── expose/               # ⑦ Layer 7：对外暴露层（HTTP / OperationRouter / MCP / CLI）
-│   ├── scripts/                  # 内核调试与校验脚本
-│   └── test/                     # 57 个 Vitest 单元测试文件（含黄金快照、分层依赖守卫、链路覆写与视图预算测试）
-│
-└── plugin/                       # ★ 客户端插件目录
-    ├── _kit/                     # 共享插件脚手架（codial-kit build/dev，支持 bundled / attached 模式与 tsx watch 热重载）
-    └── web/                      # @dustporridge/codial（Web 客户端 + 完整发布包入口）
-        ├── codial.plugin.mjs     # 插件声明（mode: bundled, staticOut: dist/web）
-        ├── bin/codial.js         # 全局 CLI 入口（转发内核 CLI，serve 时自动注入 --static）
-        ├── vite.config.ts        # Vite 配置（/api 代理至 127.0.0.1:3780，base: './'，含 libavoid.wasm 插件）
-        ├── src/
-        │   ├── App.tsx           # 顶栏选择器（含日/夜主题切换）+ 规则包开关 + MCP 配置弹窗 + 单工作台主视图
-        │   ├── api/              # client.ts（纯 CodialClient 封装）& types.ts（re-export contract）
-        │   ├── state/            # context.ts / provider.tsx / reducer.ts / types.ts
-        │   ├── components/       # CombinedView、RelationCanvas、unifiedCanvasLayout、ModuleExplorer、ModuleBoard、RelationPanel、UnitDetailPanel 等
-        │   └── styles/           # index.css / workbench.css / moduleExplorer.css / unifiedCanvas.css
-        └── test/                 # 29 个 Vitest 单元测试文件（198 个测试）
+clients/web (React + TypeScript)
+        │ HTTP / SSE
+        ▼
+server/application (Rust) ─── SQLite
+        ├── CLI、HTTP、MCP、工作区服务
+        ├── 后续 ACP 与提案复核
+        └── 进程内调用
+                 ▼
+server/engine (Rust library)
+        └── 解析、分类、索引、关系分析
 ```
 
----
+原生版以一个服务进程运行。客户端通过 Application 的公共接口访问数据，引擎通过 Rust 库接口提供计算能力。原生版的能力清单、启动和数据隔离说明见 [Rust 服务端](./dev/Rust服务端.md)。
+
+## 2. 仓库目录与迁移
+
+| 目录 | 职责 |
+| --- | --- |
+| `clients/web` | React 客户端和 npm 发行入口 |
+| `server/application/rust` | 原生应用、CLI、HTTP、MCP、SQLite |
+| `server/application/src/api` | 当前客户端契约与 SDK |
+| `server/application/src` 下的其他目录 | 保留 TS 服务和旧分析实现供对照 |
+| `server/engine/src` | Rust 分析库与兼容模式使用的 stdio 入口 |
+| `tooling/client-kit` | 开发启动、构建及组装发行包 |
+| `tests/native`、`tests/integration` | 分别验证原生版和兼容版 |
+
+原生版仍在迁移中。下面第 3 至 6 节记录现有 TS 兼容版的数据模型和完整业务行为，作为迁移对照。第 7 节中的引擎进程协议仅适用于兼容版。
 
 ## 3. 核心数据模型（IR）与工作区持久化
 
-### 3.1 技术栈无关的正交分类体系（`core/src/kernel/ir/index.ts`）
+### 3.1 技术栈无关的正交分类体系（`server/application/src/kernel/ir/index.ts`）
 
 早期版本将层与载体混在同一个枚举中，当前实现拆分为两个正交维度，并统一前后端层名：
 
@@ -172,9 +101,9 @@ Codial 将**工作区目录**与**代码工程目录**分离（工作区只存�
 
 ---
 
-## 4. `core` 内核实现详解
+## 4. 应用服务与现有 TS 分析实现
 
-### 4.1 统一门面：`Codial`（`core/src/kernel/codial.ts`）
+### 4.1 统一门面：`Codial`（`server/application/src/kernel/codial.ts`）
 
 所有接入层（HTTP、MCP、CLI、进程内调用）均通过 `createCodial(workspaceDir)` 获取 `Codial` 实例，不直接调用内部零散模块。`Codial` 提供：
 - **工作区与工程生命周期**：`listRegisteredWorkspaces`、`createWorkspace`、`registerWorkspace`、`renameWorkspace`、`unregisterWorkspace`、`reorderWorkspaces`、`init`、`addProject`、`removeProject`、`listWorkspaceProjects`。
@@ -183,7 +112,7 @@ Codial 将**工作区目录**与**代码工程目录**分离（工作区只存�
 - **视图与分类**：`taxonomy`、`taxonomyGroups`、`taxonomyGroup`、`listDomains`、`domainIndex`、`domainView`、`proposeDomains`、`applyDomains`、`unitDetail`、`relations`、`graph`、`context`。
 - **协作、派生与原生交互**：`updateSemantics`、`confirmModule`、`mergeModules`、`splitModule`、`assignUnit`、`listRequirements`、`createRequirement`、`updateRequirement`、`appendAnalysis`、`project`、`check`、`listDirectories`、`pickDirectory`、`pickFile`。
 
-### 4.2 多语言扫描与两阶段流水线（`core/src/kernel/scan/`）
+### 4.2 多语言扫描与两阶段流水线（`server/application/src/kernel/scan/`）
 
 `StackAdapter` 接口（`adapter.ts`）定义了统一适配器契约：`scan()`、`findEntries()`、`classifySatellite?()`、`extractRefs?()`、`extractParamTypes?()`。当前内置 5 个适配器（Phase 0 正则/词法版）：
 
@@ -192,7 +121,7 @@ Codial 将**工作区目录**与**代码工程目录**分离（工作区只存�
 | **Java / Spring** | `java.ts` + `java/*`（9 个子模块） | 类/接口/方法签名与可见性、`UnitSignals`（注解/方法注解/超类/修饰符/导入列表）、`@RestController` / `@Service` / `@Mapper` / `@FeignClient` 等注解、`@GetMapping` 等路由、字段/构造/参数注入 `deps`（记录 `final` 修饰符以区分 UML 组合/聚合）、方法体 `calls` 与实参、资源使用画像、Lombok 访问器与 MyBatis-Plus `BaseMapper` 继承方法合成 |
 | **MyBatis XML** | `mybatis.ts` | `needsSymbolTable: true`，读取 `*Mapper.xml` / `.mapper.xml`，结合阶段 1 Java 符号表解析 `resultType` / `resultMap` 到表名与 statement 方法 |
 | **Python / FastAPI** | `python.ts` + `python/*`（4 个子模块） | `@router.get/post/...`、`APIRouter`、`UnitSignals`（方法级装饰器/基类/导入/`__main__`/事务上下文）、Pydantic `BaseModel`、SQLAlchemy `DeclarativeBase`（排除 `*ServiceBase` 等业务基类）与 `__tablename__`、`async def`、`_` 私有方法、`Depends(...)` 与 `__init__` 注入 `deps`、相对导入与导入符号裸函数调用抽取、直接/持有资源检测；`links.ts` 与 `methodEdges.ts` 支持完整 FQN 与相对导入精确匹配；`mounts.ts` 支持嵌套泛型（如 `Result<List<T>>`）与联合类型拆包挂载 |
-| **Vue** | `vue.ts`、`frontend.ts`、`frontendMethods.ts` | 提取 Vue Router 路由、模板组件引用、部分交互处理方法及请求调用。结合 `taxonomy/vuePages.ts` 识别页面职责，未解析的动态关系需要保留证据 |
+| **Vue** | `adapters/frontend/{vue,shared,methods}.ts` | 提取 Vue Router 路由、模板组件引用、部分交互处理方法及请求调用。结合 `taxonomy/vuePages.ts` 识别页面职责，未解析的动态关系需要保留证据 |
 | **React / Next.js** | `react.ts` + `frontend.ts` | `.tsx` / `.jsx` 及 React 相关 `.ts`、`createBrowserRouter` / `<Route>` 路由表、Next.js App Router（`app/**/route.ts` / `page.tsx`）、出站 HTTP 请求与组件引用 |
 
 **`scanWorkspace()`（`scan/index.ts`）完整执行流水线：**
@@ -219,7 +148,7 @@ flowchart TD
   S0 --> S1a --> S1 --> S2 --> S3 --> M1 --> PC --> P2 --> P3 --> P4 --> P5 --> P6 --> HM --> MR --> UN --> ME
 ```
 
-### 4.3 规则包、分层静态分类与聚类引擎（`core/src/kernel/taxonomy/`）
+### 4.3 规则包、分层静态分类与聚类引擎（`server/application/src/kernel/taxonomy/`）
 
 - **通用引擎 + 可开关框架规则包（`profiles/`）**：静态分类引擎（`structure.ts`、`touches.ts`、`roles.ts`、`inheritance.ts`、`topologyShape.ts`、`methodRoles.ts`、`chains.ts`）通过 `ProfileContext` 消费已启用的规则，适配器仍负责解析具体语法与框架声明；`listProfiles()` 暴露全部内置规则包元信息，`detectProjectProfiles()` / `activateProfiles()` 支持按 `ProfileSelection`（`genericOnly` 关闭全部非通用框架增强，`enabled[id]` 单独开关如 `spring: false`）在 `config.profiles` 或单次 `scan({ profiles })` 中动态启用/停用规则包（见 [静态分类模块开发文档.md](./dev/静态分类模块开发文档.md)）：
   - `generic-io`（`generic: true`, `priority: 0`）：跨语言通用标准库/外部资源 IO 规则（Java / Python / Node / TS 的 JDBC、MyBatis、SQLAlchemy、Redis、Kafka/RabbitMQ、HttpClient/OkHttp/httpx/axios 等）。
@@ -229,25 +158,25 @@ flowchart TD
   - `vue-react`（`priority: 10`）：前端 `axios` / `ofetch` / `ky` 等远端调用库与前端生态信号。
 - **七步静态分类流水线**：依次执行结构与注解（`structure.ts`）、外部 IO 触达（`touches.ts`）、强依赖图不动点传播（`roles.ts`）、同工程继承传播（`inheritance.ts`）、全局拓扑形状复核（`topologyShape.ts`）、方法级分类与核心方法加权投票（`methodRoles.ts` + `helper.ts`），最终由 `unclassified.ts` 将仍无充分证据的单元结算为 `unclassified`，严格避免基于类名/文件名的猜测。
 - **辅助方法识别（`helper.ts`）**：双信号判定 `core` vs `helper`——语法事实（`private` / Python `_` 前缀 + 无行为性注解，排除 `@SuppressWarnings`/`@Override` 等非行为注解）结合拓扑事实（仅被同类调用），同时强制保留入口 handler、有外部调用者的非私有方法以及接口契约方法为核心方法。
-- **架构铁律检测（`architecture.ts`）**：维护跨语言 `IO_LIBRARIES` 清单与 `CORE_ZERO_IO_RULES`，检查纯计算层（如 `core/`）是否违规引入 IO 依赖。
-- **现有候选域**（[`taxonomy/index.ts`](../core/src/kernel/taxonomy/index.ts) 与 [`domains.ts`](../core/src/kernel/taxonomy/domains.ts)）
+- **架构铁律检测（`architecture.ts`）**：维护跨语言 `IO_LIBRARIES` 清单与 `CORE_ZERO_IO_RULES`，检查纯计算层（如 `server/application/`）是否违规引入 IO 依赖。
+- **现有候选域**（[`taxonomy/index.ts`](../server/application/src/kernel/taxonomy/index.ts) 与 [`domains.ts`](../server/application/src/kernel/taxonomy/domains.ts)）
   - `cluster` 按工程组织入口链 `Chain`，按共享功能或基础单元、共享表、表名前缀计算连通分量。公共依赖容易导致传递合并。共享表的合并循环还需按工程过滤索引，避免将其他工程的局部下标用于当前工程。该结果仅用作排查线索。
   - 其余 5 个正交证据维度：`stack`、`module`、`layer`（直接读取 `CodeUnit.role` 保证与事实层同源）、`package`、`unclassified`。
 
 #### 从入口链到工程业务模块
 
-1. **L2 现状**。[`buildFunctionalChains`](../core/src/engine/graph/functionalChains.ts) 按功能方法汇聚入口，通过 `sourceChainIds` 回到原始路径。[Java 调用路径](../core/src/engine/graph/javaFunctionalPaths.ts) 从入口方法出发，记录辅助方法、直接触达的基础单元和下一项独立功能。扫描时即写入功能间的调用边，不依赖模块规划。模块画布仅展示两端均在当前模块中的边。
-2. **L3 归纳**。[analyzeModules](../core/src/engine/planning/projectModules.ts) 从工程内功能链路生成自动模块、逐条归属依据、重扫差异和跨端 HTTP 关联。旧版入口链聚类仍供排查。
-3. **存储与读取**。[模块物化](../core/src/kernel/db/database.ts) 在无规划时也会执行。SQLite 元数据 `module_analysis_v1` 保存可重建的结果，模块表和链路关联表支持下钻。[规划服务](../core/src/services/planningService.ts) 将可编辑规划和分析结果分开返回。已确认主归属优先，提案只在复核区预览。
+1. **L2 现状**。[`buildFunctionalChains`](../server/application/src/analysis/graph/functionalChains.ts) 按功能方法汇聚入口，通过 `sourceChainIds` 回到原始路径。[Java 调用路径](../server/application/src/analysis/graph/javaFunctionalPaths.ts) 从入口方法出发，记录辅助方法、直接触达的基础单元和下一项独立功能。扫描时即写入功能间的调用边，不依赖模块规划。模块画布仅展示两端均在当前模块中的边。
+2. **L3 归纳**。[analyzeModules](../server/application/src/analysis/planning/projectModules.ts) 从工程内功能链路生成自动模块、逐条归属依据、重扫差异和跨端 HTTP 关联。旧版入口链聚类仍供排查。
+3. **存储与读取**。[模块物化](../server/application/src/kernel/db/database.ts) 在无规划时也会执行。SQLite 元数据 `module_analysis_v1` 保存可重建的结果，模块表和链路关联表支持下钻。[规划服务](../server/application/src/services/planningService.ts) 将可编辑规划和分析结果分开返回。已确认主归属优先，提案只在复核区预览。
 4. **分层优化**。L1 修正可以触发受影响的 L2 和 L3 重算。L2 补丁保留原始边及证据，L3 调整只改变归属和模块关系。各层均可独立发起和撤销优化，失效引用提示复核。详见 [Agent 分类修正](./dev/Agent分类修正.md)。
 
-### 4.4 数据库接入与 `tbls` 集成（`core/src/kernel/connection/`）
+### 4.4 数据库接入与 `tbls` 集成（`server/application/src/kernel/connection/`）
 
 - 支持 8 种连接驱动（`profile.ts`）：`postgres`、`mysql`、`mariadb`、`sqlserver`、`sqlite`、`clickhouse`、`redshift`、`custom`。
 - 通过外部二进制 `tbls`（按 连接配置 `tblsPath` → `CODIAL_TBLS_PATH` → `<workspace>/tbls/tbls.exe` → `PATH` 顺序定位）执行 `tbls out -t json --sort`，通过环境变量 `TBLS_DSN` 传入连接串避免命令行泄漏。
 - 导出快照写入 `codial/db/<id>.json` 并通过 `normalizeTables()` 剥离默认 schema 前缀以对齐代码表名；数据库快照刷新与代码扫描是**两条独立链路**，互不阻塞。
 
-### 4.5 视图计算引擎（`core/src/kernel/views/` & `domain/`）
+### 4.5 视图计算引擎（`server/application/src/kernel/views/` & `domain/`）
 
 - **关联视图 `buildRelations`（`views/relations.ts` + `views/relations/*`）**：
   - 支持以**任意实体**为中心：`entry:<id>`（入口）、`table:<key>` / `db:<key>`（表）、`<unitId>`（代码单元）、`<unitId>#<method>`（方法中心）。
@@ -261,22 +190,22 @@ flowchart TD
 
 ---
 
-## 5. `expose` 多方式接入层（`core/src/expose/`）
+## 5. `expose` 多方式接入层（`server/application/src/expose/`）
 
 | 暴露方式 | 入口文件 | 核心机制与能力 |
 | :--- | :--- | :--- |
-| **① 进程内库** | `core/src/index.ts` | 导出 `createCodial`、`Codial`、全部 IR 类型及底层算法函数；构建为 `dist/index.js` (ESM) 与 `dist/index.cjs` (CJS)，通过构建期 `moduleDirPlugin` 分别注入 `import.meta.url` 与 `__dirname` 实现无警告双格式兼容。 |
-| **② HTTP Server & Client SDK** | `core/src/expose/http/index.ts`<br>`client.ts`、`contract.ts`、`daemon.ts` | 提供 `/api/*` 完整 REST 接口与 `GET /api/events` SSE 实时推送（`fs.watch` 监听工作区 `codial/` 产物变更，防抖通知前端静默刷新）；静态文件托管支持 `.wasm` 等 MIME 类型；无活跃工作区时返回安全空壳，facts 过期返回 `409 STALE_FACTS`。`CodialClient` 纯 `fetch` 零 Node 依赖，内置 `firstHealthy` / `discover` 实例探活。 |
-| **③ MCP Server** | `core/src/expose/mcp/index.ts` | 基于 `@modelcontextprotocol/sdk` + `zod` 的 stdio 服务，支持会话内动态切换工作区，共注册 **37 个工具**：覆盖工作区/工程管理（`codial_workspaces`、`codial_workspace_use`、`codial_workspace_create`、`codial_project_add`、`codial_project_remove`）、上下文与事实读取（`codial_context`、`codial_status`、`codial_modules`、`codial_units`、`codial_unit_source`、`codial_search`、`codial_facts`、`codial_graph`、`codial_drift`、`codial_tables`、`codial_requirements`）、分类队列与单元/链路 Overlay（`codial_taxonomy`、`codial_group`、`codial_entries`、`codial_chains`、`codial_links`、`codial_classify_queue`、`codial_classify_explain`、`codial_classify_units`、`codial_classify_revert`、`codial_overlay_diff`、`codial_chain_propose`、`codial_chain_apply`、`codial_chain_revert`）、领域与模块规划（`codial_domains`、`codial_domain_view`、`codial_propose_domains`、`codial_apply_domains`、`codial_plan_get`、`codial_plan_propose`、`codial_plan_apply`）及重扫（`codial_scan`）。 |
-| **④ CLI** | `core/src/expose/cli/index.ts`<br>`serve.ts` | 提供 `codial` 命令：工作区管理（`workspace list/add/create/remove/use`）、工程管理（`init`/`add-project`/`remove-project`）、分析（`scan`/`graph`/`context`/`project`/`check`/`status`/`search`）与服务启动（`serve`/`dev`/`mcp`），支持 `--port`、`--static`、`--no-static`、`--allow-root`。 |
+| **① 进程内库** | `server/application/src/index.ts` | 导出 `createCodial`、`Codial`、全部 IR 类型及底层算法函数；构建为 `dist/index.js` (ESM) 与 `dist/index.cjs` (CJS)，通过构建期 `moduleDirPlugin` 分别注入 `import.meta.url` 与 `__dirname` 实现无警告双格式兼容。 |
+| **② HTTP Server & Client SDK** | `server/application/src/expose/http/index.ts`<br>`server/application/src/api/{sdk,contracts}/index.ts` | 提供 `/api/*` 完整 REST 接口与 `GET /api/events` SSE 实时推送（`fs.watch` 监听工作区 `codial/` 产物变更，防抖通知前端静默刷新）；静态文件托管支持 `.wasm` 等 MIME 类型；无活跃工作区时返回安全空壳，facts 过期返回 `409 STALE_FACTS`。`CodialClient` 纯 `fetch` 零 Node 依赖，内置 `firstHealthy` / `discover` 实例探活。 |
+| **③ MCP Server** | `server/application/src/expose/mcp/index.ts` | 基于 `@modelcontextprotocol/sdk` + `zod` 的 stdio 服务，支持会话内动态切换工作区，共注册 **37 个工具**：覆盖工作区/工程管理（`codial_workspaces`、`codial_workspace_use`、`codial_workspace_create`、`codial_project_add`、`codial_project_remove`）、上下文与事实读取（`codial_context`、`codial_status`、`codial_modules`、`codial_units`、`codial_unit_source`、`codial_search`、`codial_facts`、`codial_graph`、`codial_drift`、`codial_tables`、`codial_requirements`）、分类队列与单元/链路 Overlay（`codial_taxonomy`、`codial_group`、`codial_entries`、`codial_chains`、`codial_links`、`codial_classify_queue`、`codial_classify_explain`、`codial_classify_units`、`codial_classify_revert`、`codial_overlay_diff`、`codial_chain_propose`、`codial_chain_apply`、`codial_chain_revert`）、领域与模块规划（`codial_domains`、`codial_domain_view`、`codial_propose_domains`、`codial_apply_domains`、`codial_plan_get`、`codial_plan_propose`、`codial_plan_apply`）及重扫（`codial_scan`）。 |
+| **④ CLI** | `server/application/src/expose/cli/index.ts`<br>`serve.ts` | 提供 `codial` 命令：工作区管理（`workspace list/add/create/remove/use`）、工程管理（`init`/`add-project`/`remove-project`）、分析（`scan`/`graph`/`context`/`project`/`check`/`status`/`search`）与服务启动（`serve`/`dev`/`mcp`），支持 `--port`、`--static`、`--no-static`、`--allow-root`。 |
 
 ---
 
-## 6. `plugin` 客户端实现与扩展机制（当前实现：`plugin/web/`）
+## 6. 客户端实现与扩展机制（当前实现：`clients/web/`）
 
-### 6.1 `plugin/web` 架构与状态管理
+### 6.1 `clients/web` 架构与状态管理
 
-`plugin/web` 是目前仓库中完整实现的客户端与唯一 npm 发布包入口（`@dustporridge/codial`）：
+`clients/web` 是目前仓库中完整实现的客户端与唯一 npm 发布包入口（`@dustporridge/codial`）：
 - **通信与类型绑定**：`src/api/client.ts` 实例化 `new CodialClient({ url: '' })`（开发环境通过 Vite proxy 将 `/api` 转发到 `127.0.0.1:3780`；生产环境由内核静态托管同源访问），`src/api/types.ts` 直接从 `@dustporridge/codial-core/http/contract` re-export 类型。
 - **全局状态流**：`src/state/provider.tsx` + `reducer.ts` 统一维护工作区列表、当前工作区、工程、数据库、快照、单元、入口、链路、关系边、表结构、粗分类、领域与 UI 折叠/视图状态，通过 `refresh()` 并发拉齐全部事实数据，并订阅 `EventSource('/api/events')` 在 MCP 或外部进程写入工作区产物后自动静默刷新。
 
@@ -285,7 +214,7 @@ flowchart TD
 顶栏（`App.tsx`）集成工作区选择器（`WorkspacePicker`，支持新建、切换、移除及 HTML5 拖拽重排）、工程/数据库资源下拉管理（`ResourcePicker` + `ConnectionModal`）、日/夜主题切换（`data-theme` 持久化至 `localStorage('codial-theme')`，默认日间模式）、可关闭错误条（`.error-bar`）、规则包开关弹层（`规则包 ▾`，支持一键切换「仅基础通用」或单独开关 `spring` / `mybatis-plus` / `fastapi` / `vue-react` 并应用重扫）、工作区专属 MCP 配置弹层（`MCP ▾` + `mcpConfig.ts`，支持 `npx` / `npx.cmd` / `codial` 三种启动模式及一键复制 JSON）及全量重扫按钮。其中添加工程 `+` 直接调用系统原生目录选择框（`picker.ts` 支持 Windows 下 UTF-8 编码、按钮屏幕锚点 `PickAnchor` 就近定位、任务栏显示、置顶焦点激活与 `WinSta0\Default` 桌面会话预检）；当后端处于隔离桌面（如 `WinSta0\exebox-*`）或无头环境无法弹窗时快速报错，并在 `+` 下方自动展开单行路径输入兜底。主体收敛为**单主工作台**（`CombinedView`），按「工程分类（代码视角）→ 功能链路（能力视角）→ 业务模块（领域视角）」三层递进组织：
 
 1. **工程分类与业务模块统一工作台（`CombinedView` = 可折叠左树 + 单主画布 + 右侧可折叠文档与详情边栏）**：
-   - **工程目录**（`CombinedView.tsx` 和 [`projectModules.ts`](../plugin/web/src/components/projectModules.ts)）每个工程下「业务模块」收敛为直接列出模块项，点击模块进入对应模块视图；下方「基础分类」保留五分类树形与方法级定位。
+   - **工程目录**（`CombinedView.tsx` 和 [`projectModules.ts`](../clients/web/src/components/projectModules.ts)）每个工程下「业务模块」收敛为直接列出模块项，点击模块进入对应模块视图；下方「基础分类」保留五分类树形与方法级定位。
    - **唯一统一画布（`RelationCanvas.tsx` + `unifiedCanvasLayout.ts`）**：业务模块画布、跨工程画布与基础分类画布全部收敛为同一个 `RelationCanvas` 组件（移除独立的 `UnifiedModuleCanvas`、`ModuleMap`、顶部 `.wb-bar`、`.mx-related` 与 `.rp-head`，将 `.mx-crumbs` 合并至 `.cb-main-canvas` 顶部），共用 `libavoid` 正交避障路由、缩放平移与底部 `.rc-legend` 图例：
      - **L3 业务模块 Node & L2 功能链路 Node（Master-Detail 交互）**：业务模块总览中模块保持紧凑卡片（避免点击展开造成画布剧烈跳变）；**单击**模块或功能链路节点聚焦高亮其直接关联（其余元素虚化 `is-dimmed`），并在右侧 `.cb-right-sidebar` 展示模块包含的功能链路清单或链路分层明细（入口/核心功能/基础/支撑/数据体/表）与 `KnowledgeBindingSection` 绑定文档；**双击**模块进入该模块功能链路视图，**双击**功能链路下钻进入 L1 完整五类链路画布，`← 返回` 恢复上一层视口与位置；
      - **L1 基础分类 Node（统一五类节点，P18–P20）**：五种分类统一尺寸规格（`276px` 宽、`44px` 标题、`28px` 方法行、`220px` 可滚动方法容器）与角色圆点；默认「精简模式」仅展示核心方法（无核心方法的数据体/支撑类仅展示标题），支持全局切换「精简 / 完整」或单节点独立展开；完整模式按「选中核心方法 → 其调用的辅助方法（`├`/`└` 缩进）→ 其他链上核心及辅助方法 → 普通方法」4 级排序；
@@ -297,54 +226,47 @@ flowchart TD
      - **节点合并与正交避障布线（`libavoidRouting.ts` + `edgeRouting.ts`）**：`layoutCanvas` 将同节点↔同数据体/同支撑节点的冗余或往返挂载收敛为单边并合并方法标签；连线路由异步调用 `@mr_mint/elkjs-libavoid`（`libavoid` WASM）实现避障与中间平行线段分离，配合端口按对端坐标发散与 `rowTops` 方法行对齐、`spreadEdgeLabels` 标签防碰撞，并保留 `edgeRouting.ts` 作为首帧/异常同步降级兜底；`vite.config.ts` 内置 `libavoidWasmPlugin` 在 dev/prod 下暴露 `libavoid.wasm`。
    - **右侧可折叠文档与详情边栏（`.cb-right-sidebar` + `KnowledgeBindingSection.tsx` + `UnitDetailPanel.tsx`）**：支持独立展开/折叠与“文档 / 详情”切换，支持对 `unit` / `module` / `chain` / `method` 四类对象绑定、预览和编辑功能文档，并在详情页展示方法签名、字段表、上下游引用及 PO↔数据库列对照结果。
 
-### 6.3 面向多客户端插件的适配方式
+### 6.3 多客户端接入
 
-尽管当前仓库 `plugin/` 下仅落地了 `plugin/web/`，但整个工程的边界已为多客户端预留了明确接入路径：
-- **IDE / 桌面端插件（VSCode / Cursor / Electron）**：直接依赖 `@dustporridge/codial-core/http/client` 与 `@dustporridge/codial-core/http/contract`，连接 `codial serve --no-static` 暴露的 `127.0.0.1:3780`（或通过 `daemon.json` 发现端口）；打包时可参照 `plugin/web/build.mjs` 将 `core/dist` 内联进插件发布物。
-- **AI Agent 客户端（Cursor / Claude Code / Antigravity 等）**：通过 `codial mcp`（不锁死工作区，支持会话内用 `codial_workspaces` / `codial_workspace_use` 动态切换）或 `codial mcp --root <workspace>` 以 stdio 方式接入 37 个自描述 MCP 工具，完成工作区/工程管理、静态分类纠偏、链路补全与模块规划闭环。
+客户端通过 `api/sdk` 调用 HTTP API，也可以按照 `api/contracts` 自行适配。客户端不直接读取 SQLite 或启动分析进程。独立接入时可运行 `codial serve --no-static`，需要打包应用服务时参考 `clients/web/codial.client.mjs` 和 `tooling/client-kit`。
 
----
+## 7. 开发、打包与验证
 
-## 7. 构建、开发与测试验证体系
+在仓库根目录安装依赖后，进入 `clients/web` 执行 `npm run dev`。需要连接现有服务时可用 `npm run dev:ui`，通过 `CODIAL_PORT` 指定端口。只启动服务时用 `npm run dev:server`。生产打包和平台差异见 [发布指南](./publishing.md)。
 
-### 7.1 构建与开发工作流
+### 7.1 TS 兼容版的引擎进程
 
-- **开发环境启动（`plugin/web/dev.mjs`）**：`npm run dev` 在 `plugin/web` 下同时启动 3 个子进程：
-  1. 先构建 `core/dist/`；
-  2. 用 `tsx` 直接运行 `core/src/expose/cli/index.ts serve --no-static`（端口 `3780`，改内核源码即时生效）；
-  3. 启动 `core/build.mjs --watch`（监听契约与 SDK 变化重建 `core/dist` 触发前端 HMR）及 `vite`（端口 `5199`，代理 `/api` 到 `3780`）。
-- **生产打包（`plugin/web/build.mjs` & `core/build.mjs`）**：`npm run build:prod` 清理旧 sourcemap，打包压缩 `core/dist/`、`plugin/web/dist/web/` 并组合成单包产物，通过 `bin/codial.js` 自动注入 `--static dist/web`。
+一次应用扫描复用一个引擎实例，结束或失败后释放。`server/application/src/engine/protocol` 定义按行传输的 JSON-RPC 消息，启动时检查版本。引擎标准输出只承载协议消息。
 
-### 7.2 测试与质量守卫资产
+| 操作 | Rust 当前职责 | 应用侧保留 |
+| --- | --- | --- |
+| `engine.initialize` | 返回协议版本 | 版本检查、超时、进程回收 |
+| `routes.match` | 根据规范化键匹配跨工程 HTTP 请求，保留重复命中与顺序 | 路由规范化、构建关系 |
+| `files.fingerprints` | 读取修改时间和文件大小 | 按文件去重、分批调用和持久化 |
 
-仓库包含 **82 个 Vitest 单元测试文件**与多个独立校验脚本：
+源码解析、分类、功能链路和模块归纳仍由 TS 执行。下一步按 Java/Spring、Vue 3 固定样例逐项迁移，比较符号、边、分类证据与扫描耗时。SQLite 暂由应用侧统一写入。
 
-- **`core/test/`（57 个测试文件）**：
-  - 协议与架构守卫：`ir-types.test.ts`（`SameKeys` 类型契约检查）、`contract.test.ts`、`expose.test.ts`、`client.test.ts`、`daemon.test.ts`、`stale-facts-deadlock.test.ts`、`picker.test.ts`。
-  - 扫描与分类引擎：`scan.test.ts`、`java-scan.test.ts`、`java-deps-v32.test.ts`、`link.test.ts`、`taxonomy.test.ts`、`taxonomy-hard-rules-v27.test.ts`、`classification-v2-architecture.test.ts`、`framework-rule-wiring.test.ts`、`profile-toggle.test.ts`、`spring-layering.test.ts`、`spring-impl-chain.test.ts`、`core-helper-methods.test.ts`、`data-purity.test.ts`、`direction-purity.test.ts`、`dependency-injection.test.ts`。
-  - 链路、关系视图与数据库：`method-chain.test.ts`、`method-center.test.ts`、`method-scope.test.ts`、`method-scope-e2e.test.ts`、`intra-class-calls.test.ts`、`nested-calls.test.ts`、`relations.test.ts`、`granularity.test.ts`、`detail-flags.test.ts`、`merge-classes-v30.test.ts`、`duplicate-method-name-v31.test.ts`、`entry-merge.test.ts`、`entry-node-dedup.test.ts`、`entry-node-unify-v27.test.ts`、`semantic-barrier.test.ts`、`service-foundation-regression.test.ts`、`uml-relations-v32.test.ts`、`unitDetail.test.ts`、`tbls-tables.test.ts`、`connection.test.ts`、`cluster.test.ts`、`core.test.ts`、`add-project.test.ts`、`workspace-create.test.ts`、`workspace-delete.test.ts`、`chain-overlay.test.ts`。
-- **`plugin/web/test/`（25 个测试文件）**：
-  - 工程树分组与交互：`tree-shape.test.ts`、`entry-grouping.test.ts`、`function-layer-grouping.test.ts`、`support-layer-grouping.test.ts`、`data-body-grouping.test.ts`、`data-body-accessors.test.ts`、`unclassified-grouping.test.ts`、`helper-methods-tree.test.ts`、`method-selection.test.ts`、`reducer.test.ts`、`resource-picker.test.ts`、`mcp-config.test.ts`。
-  - 画布布局、边路由与交互：`canvas-v29-layout.test.ts`、`canvas-v35-grid-layout.test.ts`、`canvas-trunk-mounts.test.ts`、`canvas-display.test.ts`、`canvas-selfref-arrows-v31.test.ts`、`methods-selfref-target-v31.test.ts`、`duplicate-method-name-v31.test.ts`、`edge-routing-v32.test.ts`、`edge-arrow-approach-v33.test.ts`、`edge-routing-v34.test.ts`、`edge-routing-v35-entry-lane.test.ts`、`libavoid-routing.test.ts`、`debug2.test.ts`。
+### 7.2 根目录验证命令
 
----
+- `npm run typecheck` 和 `npm test` 检查应用及 Web。
+- `npm run build:prod -w @dustporridge/codial` 后运行 `npm run test:integration`，验证发行包扫描、HTTP、SDK 和 Web 静态文件。
+- 有 Rust 工具链时运行 `npm run engine:verify`。它强制启用 Rust，运行 Cargo 测试、生产构建、发行包联调与双实现对照。缺少二进制或握手失败会导致验证失败。
 
 ## 8. 当前实现边界与后续演进路线
 
 ### 8.1 当前实现边界
 1. **扫描能力边界**。Java 和 Python 主要使用正则与词法分析，前端部分方法分析已使用 TypeScript AST。动态派发、反射与复杂泛型仍可能无法解析，应标明推断依据或保留未决项，允许人工或 Agent 复核。
-2. **客户端落地范围**：仓库内目前仅实现 `plugin/web/` 客户端；文档与注释中提到的 Cursor/VSCode 插件（如 `codial-cursor`）及 Electron 宿主属于通过 HTTP 契约对接的独立客户端形态，源码不在本仓库内。
+2. **客户端落地范围**：仓库内目前仅实现 `clients/web/` 客户端；文档与注释中提到的 Cursor/VSCode 插件（如 `codial-cursor`）及 Electron 宿主属于通过 HTTP 契约对接的独立客户端形态，源码不在本仓库内。
 3. **画布布局与路由依赖现状**：节点布局继续由 `RelationCanvas.tsx` 中的 `layoutCanvas()`（六区主干+挂载网格）承担；连线路由已通过 `libavoidRouting.ts` 正式接入 `@mr_mint/elkjs-libavoid`（`libavoid` WASM）并保留 `edgeRouting.ts` 作为同步降级兜底；`ModuleMap.tsx` 单独按需加载 `elkjs` 对工程内模块关系图做分层布局。
-4. **早期模块编码细节**：`core/src/kernel/views/render.ts` 与 `core/src/kernel/views/check.ts` 内部部分早期字符串/注释存在字符编码占位符（`?`）残留。
+4. **早期模块编码细节**：`server/application/src/kernel/views/render.ts` 与 `server/application/src/kernel/views/check.ts` 内部部分早期字符串/注释存在字符编码占位符（`?`）残留。
 
 ### 8.2 后续性能与开发流工作台演进路线
 1. **前端渲染策略（坚持 Web 架构，不盲目重写原生 App）**：
    - 工程内按「基础分类 → 功能链路 → 业务模块」组织结果。首屏从模块摘要进入，选择模块才展示内部功能链路，选择链路后加载局部实现图。
    - 后续面对超大图场景时，优先通过 **Web Worker 异步布线**、**视口裁剪（Viewport Culling）** 及必要时的 **Canvas 2D / WebGL 连线层**提速。
-2. **后端内核与存储优化（保持 Node.js + TypeScript 整体架构）**：
-   - **已落地（统一 SQLite 四层存储 + 分层按需接口）**：已全面切换至 `better-sqlite3`（`codial/codial.db` WAL 模式）作为唯一持久化真相源，完成 L0～L3 四层表建模、单事务物化、历史 JSON 存储清除，以及 `GET /api/modules/:id/fchains`、`GET /api/fchains/:id/units`、`GET /api/projects/:id/units` 按需查询接口与文件指纹采集；
-   - **下一步优化**：推进基于文件指纹的增量扫描跳过；若演进为多人线上平台，可直接将存储层平滑切换为 PostgreSQL / MySQL。
-3. **局部原生加速（Rust NAPI-RS）**：
-   - 整体保持 Node.js 协议、规则引擎与 TypeScript IR 契约不变；当超大型仓库冷扫描与符号抽取成为 CPU 瓶颈时，仅在 `StackAdapter` / `scanWorkspace` 边界之下将「文件遍历 + 语法解析 + 符号抽取」替换为 Rust（NAPI-RS）原生模块，向上输出标准 `CodeUnit` 与 `SymbolTable`。
+2. **应用服务与存储**
+   TS 应用管理 SQLite 事务、复核与 Agent 提案。后续增量扫描需要验证文件新增、删除、引用变更时的失效范围。
+3. **Rust 分析引擎**
+   在原生引擎库内逐项迁移文件遍历、符号提取和分类，通过进程内接口交付结果。按冷启动、重复扫描、局部修改分别记录耗时、峰值内存和传输量，确认结果一致后再移除对应 TS 实现。
 4. **跨工程工作台**
-   - [跨工程画布](../plugin/web/src/components/ModuleBoard.tsx) 按工程 ID 和模块 ID 引用模块，按工作区路径将布局保存到浏览器。接口连线支持双向定位，多目标标为候选。消息契约和跨设备布局同步仍待扩展。
+   - [跨工程画布](../clients/web/src/components/ModuleBoard.tsx) 按工程 ID 和模块 ID 引用模块，按工作区路径将布局保存到浏览器。接口连线支持双向定位，多目标标为候选。消息契约和跨设备布局同步仍待扩展。

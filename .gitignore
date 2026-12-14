@@ -79,17 +79,17 @@ _tmp_*
 *.orig
 
 # ===== 调试 / 一次性排错脚本（core 下 _d*.mjs、_diag*.ts、_i*.mjs 等） ===== #
-core/_d*.mjs
-core/_i*.mjs
-core/_diag*.ts
+server/application/_d*.mjs
+server/application/_i*.mjs
+server/application/_diag*.ts
 
 # ===== 本地服务日志与一次性输出 ===== #
-# 后台启动时的 stdout / stderr 重定向文件（core/_srv.out、core/_srv.err 等）
-core/_srv.*
-core/serve-*.log
-core/serve-*.err.log
-# 调试过程落盘的中间结果（core/dp.txt 等）
-core/dp.txt
+# 后台启动时的 stdout / stderr 重定向文件（server/application/_srv.out、server/application/_srv.err 等）
+server/application/_srv.*
+server/application/serve-*.log
+server/application/serve-*.err.log
+# 调试过程落盘的中间结果（server/application/dp.txt 等）
+server/application/dp.txt
 *.out
 *.err
 
@@ -97,3 +97,7 @@ core/dp.txt
 *.dump
 *.snapshot
 *.tmp.json
+
+/server/engine/target/
+/server/target/
+/clients/web/dist-rust/

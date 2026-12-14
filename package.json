@@ -5,10 +5,19 @@
   "type": "module",
   "description": "Codial —— 让开发者和 AI Agent 共用同一份工程事实的驱动工具",
   "workspaces": [
-    "core",
-    "plugin/*"
+    "server/application",
+    "clients/*",
+    "tooling/client-kit"
   ],
   "scripts": {
+    "server:build": "cargo build --manifest-path server/Cargo.toml -p codial-server",
+    "server:test": "cargo test --manifest-path server/Cargo.toml --workspace",
+    "server:verify": "npm run server:test && npm run build:rust -w @dustporridge/codial && node --test tests/native/server.test.mjs",
+    "server:start": "cargo run --manifest-path server/Cargo.toml -p codial-server -- serve",
+    "engine:verify": "node tooling/client-kit/verify-engine.mjs",
+    "engine:build": "cargo build --manifest-path server/engine/Cargo.toml",
+    "engine:test": "cargo test --manifest-path server/engine/Cargo.toml",
+    "test:integration": "node --test tests/integration/*.test.mjs",
     "build": "npm run build -w @dustporridge/codial-core && npm run build -w @dustporridge/codial",
     "build:core": "npm run build -w @dustporridge/codial-core",
     "build:web": "npm run build -w @dustporridge/codial",
@@ -17,7 +26,7 @@
     "test": "npm run test -w @dustporridge/codial-core && npm run test -w @dustporridge/codial",
     "typecheck": "npm run typecheck -w @dustporridge/codial-core && npm run typecheck -w @dustporridge/codial",
     "typecheck:test": "npm run typecheck:test -w @dustporridge/codial-core",
-    "clean": "node -e \"for (const p of ['core','plugin/web']) require('fs').rmSync(p+'/dist',{recursive:true,force:true})\""
+    "clean": "node -e \"for (const p of ['server/application','clients/web']) require('fs').rmSync(p+'/dist',{recursive:true,force:true})\""
   },
   "engines": {
     "node": ">=18"

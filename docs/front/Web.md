@@ -15,7 +15,7 @@
 
 ## 1. Vue 3
 
-在 [Vue 适配器](../../core/src/kernel/scan/vue.ts) 与 [前端公共解析](../../core/src/kernel/scan/frontend.ts) 基础上增强。依据 [Vue Router 嵌套路由](https://router.vuejs.org/guide/essentials/nested-routes.html) 处理父子出口。
+在 [Vue 适配器](../../server/application/src/kernel/scan/adapters/frontend/vue.ts) 与 [前端公共解析](../../server/application/src/kernel/scan/adapters/frontend/shared.ts) 基础上增强。依据 [Vue Router 嵌套路由](https://router.vuejs.org/guide/essentials/nested-routes.html) 处理父子出口。
 
 1. 解析 SFC 的 script、script setup 和 template，保存块偏移，统一转换回原文件行列。关联 setup 暴露的名称、Options API 的 methods、components 及模板局部作用域。
 2. 从 `app.use(router)` 追踪 `createRouter({ routes })`。展开可解析的常量、导入和 children。相对子路径与父路径合并，绝对子路径保留原值，空子路径保留默认子页。静态解析 `component`、命名视图 `components` 和懒加载 import。重定向记录目标，不生成新页面定义。
@@ -35,7 +35,7 @@ OrderTable → emit("cancel", id) → onCancel → store.cancel(id) → api.canc
 
 ## 2. React
 
-扩展 [React 适配器](../../core/src/kernel/scan/react.ts)。依据 [React Router 路由规则](https://reactrouter.com/start/declarative/routing) 将声明式与对象式写法归一。
+扩展 [React 适配器](../../server/application/src/kernel/scan/adapters/frontend/react.ts)。依据 [React Router 路由规则](https://reactrouter.com/start/declarative/routing) 将声明式与对象式写法归一。
 
 1. 解析 `createRoot(...).render(...)`、`hydrateRoot` 和 RouterProvider。将 `<Routes>/<Route>` 与 `createBrowserRouter` 等路由对象转为父子记录，处理 index、无路径布局、Outlet、element、Component 和可解析的 lazy 导入。
 2. 从路由目标解析函数、类、默认导出、memo 和 forwardRef 包装。仅对 JSX 中出现的组件或显式创建的元素生成渲染关系。保留条件分支和列表位置，避免按运行时列表长度复制组件。

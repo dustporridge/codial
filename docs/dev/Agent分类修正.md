@@ -16,13 +16,13 @@ Agent 可以分别优化 L1、L2、L3。首次扫描、重扫和浏览均不要�
 
 ## 2. 当前可用的接口
 
-以 [MCP 工具注册](../../core/src/expose/mcp/index.ts) 为准。各层写入的对象不同，调用前检查工程和目标 ID。
+以 [MCP 工具注册](../../server/application/src/expose/mcp/index.ts) 为准。各层写入的对象不同，调用前检查工程和目标 ID。
 
 | 环节 | 读取 | 写入与回退 |
 | --- | --- | --- |
-| L1 基础分类 | `codial_classify_queue`、`codial_classify_explain`、`codial_unit_source` | `codial_classify_units`、`codial_classify_revert`，见 [分类覆写](../../core/src/kernel/store/overrideStore.ts) |
-| L2 功能链路 | `codial_chains`、`codial_links`、`codial_overlay_diff` | `codial_chain_propose`、`codial_chain_apply`、`codial_chain_revert`，见 [链路补丁](../../core/src/kernel/store/chainOverrideStore.ts) |
-| L3 工程业务模块 | `codial_plan_get`、`codial_taxonomy`、`codial_intent_get` | `codial_plan_propose`、`codial_plan_apply`，见 [规划服务](../../core/src/services/planningService.ts) |
+| L1 基础分类 | `codial_classify_queue`、`codial_classify_explain`、`codial_unit_source` | `codial_classify_units`、`codial_classify_revert`，见 [分类覆写](../../server/application/src/kernel/store/overrideStore.ts) |
+| L2 功能链路 | `codial_chains`、`codial_links`、`codial_overlay_diff` | `codial_chain_propose`、`codial_chain_apply`、`codial_chain_revert`，见 [链路补丁](../../server/application/src/kernel/store/chainOverrideStore.ts) |
+| L3 工程业务模块 | `codial_plan_get`、`codial_taxonomy`、`codial_intent_get` | `codial_plan_propose`、`codial_plan_apply`，见 [规划服务](../../server/application/src/services/planningService.ts) |
 
 现有 L2 补丁支持增边、屏蔽边、调整主干或旁挂以及绑定跨端关系。独立功能的任意拆分、合并与重命名还需扩展。现有 L3 提案按批保存和应用，提交前应核对已有草稿，不能假设单模块增量写入或独立撤销已经可用。
 

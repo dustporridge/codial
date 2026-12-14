@@ -14,7 +14,7 @@
 | Go | Gin | 通用 IR、分类和链路引擎 | Go 语法、包与类型解析、路由组和方法集 |
 | C# | ASP.NET Core | 通用 IR、分类和链路引擎 | C# 语法与符号、Controller、Minimal API 和依赖注册 |
 
-以上是实施范围。当前 [扫描编排器](../../core/src/kernel/scan/index.ts) 已接入 Java、Python、Vue、React 和 MyBatis。JS/TS 能提取方法不代表已经支持 Node.js 后端框架。新增生态必须以端到端样例验收。
+以上是实施范围。当前 [扫描编排器](../../server/application/src/kernel/scan/index.ts) 已接入 Java、Python、Vue、React 和 MyBatis。JS/TS 能提取方法不代表已经支持 Node.js 后端框架。新增生态必须以端到端样例验收。
 
 ## 2. L0 通用事实怎么提取
 
@@ -28,7 +28,7 @@
 | 识别资源 | 依据已解析的库、接收者类型、资源契约、SQL 和调用点提取直接访问 | 记录方向、资源类型、操作、目标及原始位置。仅导入库不算访问 |
 | 叠加框架事实 | 解析路由挂载、依赖注入、隐式 CRUD、任务和消息订阅 | 注册点关联处理方法，框架绑定补足普通调用无法表达的关系 |
 
-每条推断应能回到源文件范围、规则标识和相关符号。优先复用 [IR](../../core/src/kernel/ir/index.ts) 中的 CodeUnit、MethodSig、Route、Entry 和 Link。下文所述候选集合、跨端证据和操作明细属于目标语义，现有字段不足时先扩展类型及序列化测试。
+每条推断应能回到源文件范围、规则标识和相关符号。优先复用 [IR](../../server/application/src/kernel/ir/index.ts) 中的 CodeUnit、MethodSig、Route、Entry 和 Link。下文所述候选集合、跨端证据和操作明细属于目标语义，现有字段不足时先扩展类型及序列化测试。
 
 ## 3. L1 五类职责判定
 

@@ -18,7 +18,7 @@
 
 ## 1. 五类职责
 
-沿用 [IR](../../core/src/kernel/ir/index.ts) 的三层和两类横切对象。产品称为五大分类。代码中的功能层写作 `function`，支撑和数据体只有 `category`。UI 组件的技术类型与 IR 中的 `category: component` 分开判断。
+沿用 [IR](../../server/application/src/kernel/ir/index.ts) 的三层和两类横切对象。产品称为五大分类。代码中的功能层写作 `function`，支撑和数据体只有 `category`。UI 组件的技术类型与 IR 中的 `category: component` 分开判断。
 
 | 职责 | IR 表达 | 判定证据 | 常见边界 |
 | --- | --- | --- | --- |
@@ -105,11 +105,11 @@ L2  OrderTable 的取消按钮 → emit(cancel) → handleCancel
 
 | 步骤 | 现有落点 | 需要完成的工作 |
 | --- | --- | --- |
-| 解析 | [scan](../../core/src/kernel/scan/index.ts)、[前端方法](../../core/src/kernel/scan/frontendMethods.ts) | 复用 JS/TS 方法提取，补模板、Kotlin、Swift 解析器及应用边界 |
-| 增强 | [规则接口](../../core/src/kernel/taxonomy/profiles/types.ts)、[Vue/React 规则](../../core/src/kernel/taxonomy/profiles/builtin/vue-react.ts) | 现有包含库映射。扩展导航、渲染、状态等事实提取能力，按应用注册及禁用 |
-| 分类 | [角色](../../core/src/kernel/taxonomy/roles.ts)、[方法职责](../../core/src/kernel/taxonomy/methodRoles.ts) | 更新前端栈识别，按粒度消费事实。Electron 主进程、Next 服务端需单独标运行环境 |
-| 链路 | [入口](../../core/src/kernel/taxonomy/entries.ts)、[方法边](../../core/src/kernel/taxonomy/methodEdges.ts)、[链路](../../core/src/kernel/taxonomy/chains.ts) | 扩展动态路由、跨组件回调和封装请求的可达性分析 |
+| 解析 | [scan](../../server/application/src/kernel/scan/index.ts)、[前端方法](../../server/application/src/kernel/scan/adapters/frontend/methods.ts) | 复用 JS/TS 方法提取，补模板、Kotlin、Swift 解析器及应用边界 |
+| 增强 | [规则接口](../../server/application/src/kernel/taxonomy/profiles/types.ts)、[Vue/React 规则](../../server/application/src/kernel/taxonomy/profiles/builtin/vue-react.ts) | 现有包含库映射。扩展导航、渲染、状态等事实提取能力，按应用注册及禁用 |
+| 分类 | [角色](../../server/application/src/kernel/taxonomy/roles.ts)、[方法职责](../../server/application/src/kernel/taxonomy/methodRoles.ts) | 更新前端栈识别，按粒度消费事实。Electron 主进程、Next 服务端需单独标运行环境 |
+| 链路 | [入口](../../server/application/src/kernel/taxonomy/entries.ts)、[方法边](../../server/application/src/kernel/taxonomy/methodEdges.ts)、[链路](../../server/application/src/kernel/taxonomy/chains.ts) | 扩展动态路由、跨组件回调和封装请求的可达性分析 |
 
-**当前进度**　Vue 3 的[页面判定](../../core/src/kernel/taxonomy/vuePages.ts)识别静态路由目标。[功能链路](../../core/src/engine/graph/functionalChains.ts)分别保留页面与触发方法，沿可达方法追踪请求。链路按页面名、目录、路径和可解析的路由元数据归纳。示例见[工作台测试](../../core/test/project-workbench.test.ts)。React 等框架仍需分别实现和验证。
+**当前进度**　Vue 3 的[页面判定](../../server/application/src/kernel/taxonomy/vuePages.ts)识别静态路由目标。[功能链路](../../server/application/src/analysis/graph/functionalChains.ts)分别保留页面与触发方法，沿可达方法追踪请求。链路按页面名、目录、路径和可解析的路由元数据归纳。示例见[工作台测试](../../server/application/test/project-workbench.test.ts)。React 等框架仍需分别实现和验证。
 
 **共同验收**：每个框架至少提供一个可导航页面、一个共享组件、一次操作、一次状态写入和一次资源访问。断言入口数、页面归属、关系方向、源码位置与链路终点。另测无增强、同名符号、动态未解析、共享组件跨页复用、循环依赖和重复扫描。不连接 Agent 时，应可从 L3 自动模块进入 L2 行为，再下钻到 L1 页面和依赖。单独验证未归类、共享组件、已确认归属在重扫后的表现。

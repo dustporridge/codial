@@ -1,6 +1,6 @@
 # 发布指南
 
-> **状态**：`已落地（与当前打包配置同步）` | **最后核对**：2026-12-13
+> **状态**：`已落地（与当前打包配置同步）` | **最后核对**：2026-12-14
 
 本仓库**只发布一个 npm 包**：`@dustporridge/codial`。
 
@@ -10,11 +10,11 @@
 
 ## 为什么只有一个包
 
-每个客户端产物**自带一份内核副本**（打包时把 `core/dist` 内联进去）：
+每个客户端产物**自带一份内核副本**（打包时把 `server/application/dist` 内联进去）：
 
 ```
-core/dist/       →  dist/core/     内核（进程内库 / HTTP 服务端 / CLI / MCP）
-core/dist/http/  →  dist/http/     browser 产物（客户端 SDK + 协议契约）
+server/application/dist/       →  dist/core/     内核（进程内库 / HTTP 服务端 / CLI / MCP）
+server/application/dist/http/  →  dist/http/     browser 产物（客户端 SDK + 协议契约）
 vite 产物         →  dist/web/      Web 界面
 ```
 
@@ -25,6 +25,22 @@ vite 产物         →  dist/web/      Web 界面
 - 内核**不需要**单独发 npm —— 也就不存在「先发 core 还是先发 web」的顺序问题
 - 别的客户端（Codex 插件等）可以按同样的方式各发一个包，彼此独立
 
+## Rust 服务端预览
+
+在 `clients/web` 运行 `npm run build:rust` 可组装独立的 `dist-rust`，其中包含本平台的服务端可执行文件、Web 和浏览器 SDK。该目录不进入默认 npm 发布清单。使用前请先按 [原生验证步骤](./dev/Rust服务端.md) 核对支持范围。
+
+## TS 兼容版的分析引擎与平台
+
+`clients/web` 下的 `npm run build:prod` 与 `npm publish` 的 prepack 步骤都调用同一套构建工具。`CODIAL_ENGINE` 控制构建和运行时的选择。
+
+| 模式 | 构建 | 运行 |
+| --- | --- | --- |
+| `auto`（默认） | 检测到 Cargo 就编译本机版本，缺少 Cargo 时只打包 TS | 优先使用匹配平台和架构的二进制，缺失时用 TS |
+| `rust` | 必须提供 Rust 工具链或预编译程序 | 缺少程序时明确失败 |
+| `ts` | 不打包原生程序 | 使用 TS 兼容实现 |
+
+可通过 `CODIAL_ENGINE_BIN` 指定可信的本机可执行文件绝对路径。编译、进程启动或协议握手失败都会报错。原生程序随包放入 `dist/core/native/`，单机构建只覆盖当前操作系统和 CPU 架构，同平台还需满足系统库要求。跨平台发布可显式选用 `ts`。发布含原生程序的包前，在根目录执行 `npm run engine:verify`，并用 `npm pack --dry-run` 核对清单。
+
 ## 前置条件
 
 1. npm 账号已登录：`npm whoami` 应输出 `dustporridge`。
@@ -33,10 +49,10 @@ vite 产物         →  dist/web/      Web 界面
 
 ## 发布
 
-**在 `plugin/web/` 下执行**（它是打包入口）：
+**在 `clients/web/` 下执行**（它是打包入口）：
 
 ```bash
-cd plugin/web
+cd clients/web
 npm run build:prod     # core 构建 → vite 构建 → 组合产物
 npm publish
 ```
@@ -58,7 +74,7 @@ token 需在 npm 设置页创建时勾选 "Bypass 2FA"。
 ## 发布前检查
 
 ```bash
-cd plugin/web
+cd clients/web
 
 # 确认打包内容正确（不真正发布）
 npm pack --dry-run
@@ -99,6 +115,6 @@ curl -I http://127.0.0.1:3780/              # Web 界面
 
 ## 迭代发布
 
-版本号在 `plugin/web/package.json` 里，需手动改成新的 semver（如 `0.1.1`）。
+版本号在 `clients/web/package.json` 里，需手动改成新的 semver（如 `0.1.1`）。
 
-由于内核是内联的，改了 `core/` 里的代码也要**重新发布这个包**才会生效 —— 这就是「内核改动要重新发所有客户端产物」的代价。
+由于内核是内联的，改了 `server/application/` 里的代码也要**重新发布这个包**才会生效 —— 这就是「内核改动要重新发所有客户端产物」的代价。
