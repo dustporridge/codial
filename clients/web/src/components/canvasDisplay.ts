@@ -24,7 +24,7 @@ export interface CategoryDisplayRule {
 /** 画布五分类显示偏好全集。 */
 export type CanvasDisplayConfig = Record<CanvasDisplayCategory, CategoryDisplayRule>;
 
-export const CANVAS_DISPLAY_STORAGE_KEY = 'codial-canvas-display';
+export const CANVAS_DISPLAY_STORAGE_KEY = 'codial-canvas-display-v2';
 
 export const TRUNK_DISPLAY_CATEGORIES: readonly CanvasDisplayCategory[] = [
   'entry',
@@ -201,11 +201,11 @@ export function applyCanvasDisplayPreset(
     return clampCanvasDisplayConfig(next);
   }
   return {
-    entry: { nodes: true, fields: true, methods: true, helper: true },
-    function: { nodes: true, fields: true, methods: true, helper: true },
-    foundation: { nodes: true, fields: true, methods: true, helper: true },
-    support: { nodes: true, fields: true, methods: true, helper: true },
-    data: { nodes: true, fields: true, methods: true, helper: true },
+    entry: { nodes: true, fields: false, methods: true, helper: true },
+    function: { nodes: true, fields: false, methods: true, helper: true },
+    foundation: { nodes: true, fields: false, methods: true, helper: true },
+    support: { nodes: true, fields: false, methods: true, helper: true },
+    data: { nodes: true, fields: true, methods: false, helper: false },
   };
 }
 
@@ -229,6 +229,8 @@ export interface FilteredCanvasNode {
   kind: 'entry' | 'unit' | 'table' | 'method';
   sub?: string;
   methods?: CanvasMethod[];
+  /** 折叠待按需展开的辅助方法（点击节点右上角展开按钮后在独立辅助容器内展示） */
+  helperMethods?: CanvasMethod[];
   fields?: CanvasField[];
   selfRefs?: CanvasSelfRef[];
 }
@@ -309,6 +311,10 @@ export function filterCanvasByDisplay(args: {
         : display[cat];
 
     const methods = rule.methods ? buildMethods(n.rawNode, rule.helper) : [];
+    const helperMethods =
+      rule.methods && !rule.helper
+        ? buildMethods(n.rawNode, true).filter((m) => m.helper)
+        : undefined;
     finalNodes.push({
       id: n.id,
       label: n.label,
@@ -316,6 +322,7 @@ export function filterCanvasByDisplay(args: {
       kind: n.kind,
       sub: n.sub,
       methods,
+      ...(helperMethods && helperMethods.length > 0 ? { helperMethods } : {}),
       fields: rule.fields ? n.fields : undefined,
       selfRefs: rule.methods ? n.selfRefs : undefined,
     });

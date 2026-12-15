@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type React from 'react';
 import type { RelationNode, RelationView } from '../api/types';
 import { api } from '../api/client';
-import { RelationCanvas, type CanvasDirection, type CanvasMount } from './RelationCanvas';
 import {
-  applyCanvasDisplayPreset,
-  CANVAS_DISPLAY_CATEGORIES,
-  CANVAS_DISPLAY_PRESETS,
-  canDisableCategoryNodes,
+  RelationCanvas,
+  type CanvasDirection,
+  type CanvasMount,
+  type CanvasNodeMode,
+} from './RelationCanvas';
+import {
+  DEFAULT_CANVAS_DISPLAY_CONFIG,
   filterCanvasByDisplay,
   readInitialCanvasDisplay,
   saveCanvasDisplay,
@@ -257,7 +259,7 @@ export function RelationPanel({
   const [error, setError] = useState<string | null>(null);
   const [scope, setScope] = useState<'core' | 'impact'>(memory?.scope ?? 'core');
   const [direction, setDirection] = useState<CanvasDirection>(memory?.direction ?? 'horizontal');
-  const [nodeMode, setNodeMode] = useState<'compact' | 'full'>('compact');
+  const [nodeMode, setNodeMode] = useState<'minimal' | 'standard' | 'full'>('standard');
 
   useEffect(() => {
     if (!memory) setScope('core');
@@ -265,32 +267,19 @@ export function RelationPanel({
   useEffect(() => {
     if (memory) { memory.direction = direction; memory.scope = scope; }
   }, [memory, scope, direction]);
-  /** 五分类画布显示控制（节点 / 字段 / 方法 / 辅助方法），持久化至 localStorage */
-  const [display, setDisplay] = useState<CanvasDisplayConfig>(readInitialCanvasDisplay);
-  const [displayOpen, setDisplayOpen] = useState(false);
-  const displayMenuRef = useRef<HTMLDivElement | null>(null);
+  /** 画布挂载层显隐（数据体 / 支撑层），持久化至 localStorage */
+  const [display, setDisplay] = useState<CanvasDisplayConfig>(() => {
+    const saved = readInitialCanvasDisplay();
+    return {
+      ...DEFAULT_CANVAS_DISPLAY_CONFIG,
+      data: { ...DEFAULT_CANVAS_DISPLAY_CONFIG.data, nodes: saved.data.nodes },
+      support: { ...DEFAULT_CANVAS_DISPLAY_CONFIG.support, nodes: saved.support.nodes },
+    };
+  });
 
   useEffect(() => {
     saveCanvasDisplay(display);
   }, [display]);
-
-  useEffect(() => {
-    if (!displayOpen) return;
-    const onPointerDown = (e: PointerEvent) => {
-      if (displayMenuRef.current && !displayMenuRef.current.contains(e.target as Node)) {
-        setDisplayOpen(false);
-      }
-    };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setDisplayOpen(false);
-    };
-    document.addEventListener('pointerdown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [displayOpen]);
 
   // ── 拉数据（仅挂载域节点开关变化或切换中心时重拉；细节裁剪在前端零延迟完成）──
   useEffect(() => {
@@ -497,214 +486,90 @@ export function RelationPanel({
           onRevealInTree={onRevealInTree}
           direction={direction}
           onDirectionChange={setDirection}
-          nodeMode={nodeMode}
-          /* ★★★ v12：密度控件 —— 挂进画布工具栏，和缩放 / 方向同一行 */
+          nodeMode={nodeMode as CanvasNodeMode}
           toolbarExtra={
             <div className="rp-toolbar-extras">
-              <div className="rp-mode" title="切换所有节点的精简模式（仅核心方法）或完整模式（可滚动方法列表）">
+              <div className="rp-mode" title="统一控制画布内所有节点的展示深度">
                 <button
                   type="button"
-                  className={`rp-mode-btn ${nodeMode === 'compact' ? 'active' : ''}`}
-                  onClick={() => setNodeMode('compact')}
+                  className={`rp-mode-btn ${nodeMode === 'minimal' ? 'active' : ''}`}
+                  title="仅显示类名，可点击任意节点右上角按需展开"
+                  onClick={() => setNodeMode('minimal')}
                 >
-                  精简
+                  精简链路
+                </button>
+                <button
+                  type="button"
+                  className={`rp-mode-btn ${nodeMode === 'standard' ? 'active' : ''}`}
+                  title="显示类名与链路关联方法，数据体完整显示字段，可按需展开节点"
+                  onClick={() => setNodeMode('standard')}
+                >
+                  标准链路
                 </button>
                 <button
                   type="button"
                   className={`rp-mode-btn ${nodeMode === 'full' ? 'active' : ''}`}
-                  onClick={() => setNodeMode('full')}
+                  title="展开所有节点的功能方法与辅助方法，数据体完整显示字段"
+                  onClick={() => {
+                    setNodeMode('full');
+                    setDisplay((prev) => updateCategoryDisplayRule(prev, 'support', { nodes: true }));
+                  }}
                 >
-                  完整
+                  完整链路
                 </button>
               </div>
-              <div className="rp-display-menu" ref={displayMenuRef}>
+
+              <div className="rp-layer-toggles">
                 <button
                   type="button"
-                  className={`rp-display-trigger ${displayOpen ? 'open' : ''}`}
-                  aria-expanded={displayOpen}
-                  aria-haspopup="dialog"
-                  onClick={() => setDisplayOpen((prev) => !prev)}
-                  title="配置五种分类的节点、属性字段、方法与辅助方法显示"
+                  className={`rp-layer-toggle ${display.data.nodes ? 'active' : ''}`}
+                  title="显示或隐藏数据体节点（DTO / VO / PO）"
+                  onClick={() =>
+                    setDisplay((prev) =>
+                      updateCategoryDisplayRule(prev, 'data', { nodes: !prev.data.nodes }),
+                    )
+                  }
                 >
-                  <span className="rp-display-dots" aria-hidden="true">
-                    {CANVAS_DISPLAY_CATEGORIES.map(({ key }) => (
-                      <i
-                        key={key}
-                        className={`rp-cat-dot rc-cat-${key} ${display[key].nodes ? 'on' : ''}`}
-                      />
-                    ))}
-                  </span>
-                  <span>显示</span>
-                  <span className="rp-display-count">
-                    {CANVAS_DISPLAY_CATEGORIES.filter(({ key }) => display[key].nodes).length}/
-                    {CANVAS_DISPLAY_CATEGORIES.length}
-                  </span>
-                  <span className="rp-display-caret" aria-hidden="true">
-                    {displayOpen ? '▴' : '▾'}
-                  </span>
+                  <i className={`rp-cat-dot rc-cat-data ${display.data.nodes ? 'on' : ''}`} />
+                  <span>数据体</span>
                 </button>
-
-                {displayOpen && (
-                  <div
-                    className="rp-display-popover"
-                    role="dialog"
-                    aria-label="画布显示配置"
-                  >
-                    <div className="rp-dp-head">
-                      <span className="rp-dp-title">显示设置</span>
-                      {(view.relatedChains?.some((c) => !c.core) || scope === 'impact') ? (
-                        <div className="rp-mode" title="切换只看当前核心主链或展开全部跨模块关联链路">
-                          <button
-                            type="button"
-                            className={`rp-mode-btn ${scope === 'core' ? 'active' : ''}`}
-                            onClick={() => setScope('core')}
-                          >
-                            核心主链
-                          </button>
-                          <button
-                            type="button"
-                            className={`rp-mode-btn ${scope === 'impact' ? 'active' : ''}`}
-                            onClick={() => setScope('impact')}
-                          >
-                            全部关联
-                            {(() => {
-                              const extra =
-                                view.relatedChains?.filter((c) => !c.core).length ?? 0;
-                              return extra > 0 ? ` (+${extra})` : '';
-                            })()}
-                          </button>
-                        </div>
-                      ) : (
-                        <span className="rp-dp-note">主干三层默认保留</span>
-                      )}
-                    </div>
-
-                    <div className="rp-dp-grid">
-                      <div className="rp-dp-row rp-dp-cols">
-                        <span>分类</span>
-                        <span title="是否在画布中展示该分类节点">节点</span>
-                        <span title="是否展示类内属性字段 / 注入依赖成员">字段</span>
-                        <span title="是否展示类内方法列表">方法</span>
-                        <span title="是否展示辅助方法（需开启方法）">辅助</span>
-                      </div>
-
-                      {CANVAS_DISPLAY_CATEGORIES.map(({ key, label, hint }) => {
-                        const rule = display[key];
-                        const canHideNodes = canDisableCategoryNodes(display, key);
-                        return (
-                          <div
-                            key={key}
-                            className={`rp-dp-row ${rule.nodes ? '' : 'is-off'}`}
-                          >
-                            <span className="rp-dp-cat" title={hint}>
-                              <i className={`rp-cat-dot rc-cat-${key} on`} />
-                              <span>{label}</span>
-                            </span>
-
-                            <label
-                              className="rp-dp-cell"
-                              title={
-                                !canHideNodes
-                                  ? '入口层、功能层、基础层默认保留显示'
-                                  : `显示或隐藏${label}节点`
-                              }
-                            >
-                              <input
-                                type="checkbox"
-                                checked={rule.nodes}
-                                disabled={!canHideNodes}
-                                onChange={(e) =>
-                                  setDisplay((prev) =>
-                                    updateCategoryDisplayRule(prev, key, {
-                                      nodes: e.target.checked,
-                                    }),
-                                  )
-                                }
-                              />
-                            </label>
-
-                            <label
-                              className="rp-dp-cell"
-                              title={`显示或隐藏${label}的属性字段`}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={rule.fields}
-                                disabled={!rule.nodes}
-                                onChange={(e) =>
-                                  setDisplay((prev) =>
-                                    updateCategoryDisplayRule(prev, key, {
-                                      fields: e.target.checked,
-                                    }),
-                                  )
-                                }
-                              />
-                            </label>
-
-                            <label
-                              className="rp-dp-cell"
-                              title={`显示或隐藏${label}的方法列表`}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={rule.methods}
-                                disabled={!rule.nodes}
-                                onChange={(e) =>
-                                  setDisplay((prev) =>
-                                    updateCategoryDisplayRule(prev, key, {
-                                      methods: e.target.checked,
-                                    }),
-                                  )
-                                }
-                              />
-                            </label>
-
-                            <label
-                              className="rp-dp-cell"
-                              title={
-                                !rule.methods
-                                  ? '需先开启方法列表'
-                                  : `显示或隐藏${label}的辅助方法`
-                              }
-                            >
-                              <input
-                                type="checkbox"
-                                checked={rule.methods && rule.helper}
-                                disabled={!rule.nodes || !rule.methods}
-                                onChange={(e) =>
-                                  setDisplay((prev) =>
-                                    updateCategoryDisplayRule(prev, key, {
-                                      helper: e.target.checked,
-                                    }),
-                                  )
-                                }
-                              />
-                            </label>
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    <div className="rp-dp-foot">
-                      <div className="rp-dp-presets">
-                        {CANVAS_DISPLAY_PRESETS.map((p) => (
-                          <button
-                            key={p.id}
-                            type="button"
-                            className="rp-dp-preset"
-                            title={p.hint}
-                            onClick={() =>
-                              setDisplay((prev) => applyCanvasDisplayPreset(prev, p.id))
-                            }
-                          >
-                            {p.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                )}
+                <button
+                  type="button"
+                  className={`rp-layer-toggle ${display.support.nodes ? 'active' : ''}`}
+                  title="显示或隐藏支撑层节点（工具类 / 转换器 / 配置等）"
+                  onClick={() =>
+                    setDisplay((prev) =>
+                      updateCategoryDisplayRule(prev, 'support', { nodes: !prev.support.nodes }),
+                    )
+                  }
+                >
+                  <i className={`rp-cat-dot rc-cat-support ${display.support.nodes ? 'on' : ''}`} />
+                  <span>支撑层</span>
+                </button>
               </div>
+
+              {(view.relatedChains?.some((c) => !c.core) || scope === 'impact') && (
+                <div className="rp-mode" title="切换只看当前核心主链或展开全部跨模块关联链路">
+                  <button
+                    type="button"
+                    className={`rp-mode-btn ${scope === 'core' ? 'active' : ''}`}
+                    onClick={() => setScope('core')}
+                  >
+                    核心主链
+                  </button>
+                  <button
+                    type="button"
+                    className={`rp-mode-btn ${scope === 'impact' ? 'active' : ''}`}
+                    onClick={() => setScope('impact')}
+                  >
+                    全部关联
+                    {(() => {
+                      const extra = view.relatedChains?.filter((c) => !c.core).length ?? 0;
+                      return extra > 0 ? ` (+${extra})` : '';
+                    })()}
+                  </button>
+                </div>
+              )}
             </div>
           }
         />

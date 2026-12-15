@@ -3351,6 +3351,31 @@ button.cb-group-head.selected {
   align-items: center;
   gap: 8px;
 }
+.rp-layer-toggles {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.rp-layer-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  background: var(--panel2);
+  color: var(--muted);
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 10px;
+  cursor: pointer;
+}
+.rp-layer-toggle:hover {
+  color: var(--text);
+}
+.rp-layer-toggle.active {
+  background: var(--accent-dim);
+  border-color: var(--accent);
+  color: var(--text);
+}
 .rp-display-menu {
   position: relative;
   display: inline-flex;
@@ -3813,6 +3838,8 @@ button.cb-group-head.selected {
 .rc-node-head {
   display: flex;
   align-items: center;
+  width: 100%;
+  min-width: 0;
   gap: 6px;
   min-height: 28px;
 }
@@ -3886,6 +3913,28 @@ button.cb-group-head.selected {
   overflow-y: auto;
   overflow-x: hidden;
   padding-right: 2px;
+  scrollbar-width: thin;
+}
+.rc-node-helper-section {
+  display: flex;
+  flex-direction: column;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--divider-dashed);
+}
+.rc-node-section-title {
+  font-size: 10px;
+  line-height: 18px;
+  height: 18px;
+  padding: 0 4px 0 12px;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+.rc-node-helpers {
+  margin-top: 0;
+  padding-top: 2px;
+  border-top: none;
 }
 .rc-method {
   display: flex;
@@ -4106,38 +4155,21 @@ button.cb-group-head.selected {
 .rc-node.rc-layer-ui           { --node-accent: var(--layer-ui);           --node-accent-rgb: var(--layer-ui-rgb); }
 .rc-node.rc-layer-request      { --node-accent: var(--layer-request);      --node-accent-rgb: var(--layer-request-rgb); }
 .rc-node.rc-layer-data         { --node-accent: var(--layer-data);         --node-accent-rgb: var(--layer-data-rgb); }
-.rc-node.rc-layer-support      { --node-accent: var(--layer-support);      --node-accent-rgb: var(--layer-support-rgb); border-left-style: dashed; }
+.rc-node.rc-layer-support      { --node-accent: var(--layer-support);      --node-accent-rgb: var(--layer-support-rgb); }
 .rc-node.rc-layer-table        { --node-accent: var(--layer-table);        --node-accent-rgb: var(--layer-table-rgb); }
 .rc-node.rc-layer-unclassified { --node-accent: var(--layer-unclassified); --node-accent-rgb: var(--layer-unclassified-rgb); border-left-style: dotted; }
 
-/* 挂载节点与主干卡片共享白色（日间）/深卡（夜间）基调 + 左侧层色边条，靠边线风格与圆角作形态区分 */
+/* 挂载节点与主干卡片统一走 .rc-node 的标准卡片骨架（display: grid），靠左侧层色边条区分角色 */
 .rc-node.rc-layer-data,
 .rc-node.rc-layer-support,
 .rc-node.rc-layer-unclassified {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 9px;
-  border-radius: 10px;
-  font-size: 10.5px;
-}
-.rc-node.rc-layer-data {
-  border-style: solid;
-  border-left-style: solid;
-  border-left-width: 3.5px;
-  border-left-color: var(--node-accent);
-}
-.rc-node.rc-layer-support {
-  border-style: dashed;
-  border-left-style: dashed;
+  border-radius: 7px;
   border-left-width: 3.5px;
   border-left-color: var(--node-accent);
 }
 .rc-node.rc-layer-unclassified {
   border-style: dotted;
   border-left-style: dotted;
-  border-left-width: 3.5px;
-  border-left-color: var(--node-accent);
 }
 
 /* ★ 点击 / 连线关联高亮（放在层样式之后保证覆盖）：整张卡片按自身层色高亮 */
@@ -4164,46 +4196,10 @@ button.cb-group-head.selected {
 .rc-node.is-dimmed {
   opacity: .36;
 }
-.rc-node.rc-layer-data .rc-node-label,
-.rc-node.rc-layer-support .rc-node-label,
-.rc-node.rc-layer-unclassified .rc-node-label {
-  font-size: 10.5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
 .rc-node.rc-layer-data .rc-node-sub,
 .rc-node.rc-layer-support .rc-node-sub,
 .rc-node.rc-layer-unclassified .rc-node-sub {
   display: none;
-}
-
-/* ??????????????????????????????????????????????????????????
-   ??? v12?????**???**? ?? ??????????
-   ??????????????????????????????????????????????????????????
-   ? ??? / ??????????????
-     ???????????????????
-
-   ? ??????`AgentModelRuntime` ? 18 ? getter/setter??
-     ????? ?? ?????????? + ??????
-     ????????
-
-   ? ?????? `.rc-node-methods` ????
-     CSS ????????????? `:has()`???????????
-*/
-.rc-node.rc-layer-data:has(.rc-node-methods),
-.rc-node.rc-layer-support:has(.rc-node-methods) {
-  display: grid;
-  align-content: start;
-  align-items: stretch;
-  gap: 2px;
-  padding: 5px 9px;
-  border-radius: 9px;
-}
-.rc-node.rc-layer-data:has(.rc-node-methods) .rc-node-methods,
-.rc-node.rc-layer-support:has(.rc-node-methods) .rc-node-methods {
-  margin-top: 3px;
-  padding-top: 3px;
 }
 
 .rc-legend {

@@ -48,6 +48,21 @@ import '../styles/unifiedCanvas.css';
 /** 布局方向。 */
 export type CanvasDirection = 'horizontal' | 'vertical';
 
+/** 画布链路显示模式：精简链路 / 标准链路 / 完整链路（compact 为 standard 的兼容别名）。 */
+export type CanvasNodeMode = 'minimal' | 'standard' | 'full' | 'compact';
+
+export function resolveEffectiveNodeMode(
+  nodeMode: CanvasNodeMode | undefined,
+  nodeId: string,
+  toggledNodeIds?: ReadonlySet<string>,
+): 'minimal' | 'standard' | 'full' {
+  const base = nodeMode === 'compact' ? 'standard' : (nodeMode ?? 'standard');
+  const toggled = toggledNodeIds?.has(nodeId) ?? false;
+  if (base === 'minimal') return toggled ? 'full' : 'minimal';
+  if (base === 'full') return toggled ? 'standard' : 'full';
+  return toggled ? 'full' : 'standard';
+}
+
 /** 画布上的一个节点。 */
 export interface CanvasNode {
   id: string;
@@ -70,6 +85,8 @@ export interface CanvasNode {
    *     文件 = 类框，方法 = 类框里的槽位。
    */
   methods?: CanvasMethod[];
+  /** 折叠待按需展开的辅助方法（点击右上角展开后在独立辅助容器内展示） */
+  helperMethods?: CanvasMethod[];
   /**
    * ★★★ v21：**字段列表** —— 数据体框里显示的字段。
    *
@@ -368,6 +385,79 @@ function umlKindsOf(edges: CanvasEdge[]): CanvasEdgeKind[] {
   return ORDER.filter((k) => present.has(k));
 }
 
+const SOURCE_FILE_EXT_RE = /\.(vue|ts|tsx|js|jsx|mjs|cjs|py|java|kt|rs|go|css|scss|less|html|json|yaml|yml|xml|sql)$/i;
+
+/** 将可能包含包路径/文件路径的节点名称精简为短类名（保留前端/脚本文件后缀）。 */
+export function shortUnitDisplayName(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return trimmed;
+  const withoutArity = trimmed.replace(/@\d+$/, '');
+  const hashIdx = withoutArity.indexOf('#');
+  if (hashIdx >= 0) {
+    const unitPart = shortUnitDisplayName(withoutArity.slice(0, hashIdx));
+    const methodPart = withoutArity.slice(hashIdx + 1);
+    return methodPart ? `${unitPart}#${methodPart}` : unitPart;
+  }
+  const seg = withoutArity.split(/[/\\:]/).pop() || withoutArity;
+  if (SOURCE_FILE_EXT_RE.test(seg)) return seg;
+  return seg.split('.').pop() || seg;
+}
+
+/** 提取节点的上一级包名/目录名，仅在同画布出现重名类时用于消歧。 */
+function extractParentPackage(node: Pick<CanvasNode, 'id' | 'label' | 'sub'>): string | undefined {
+  const fromQualified = (value: string | undefined): string | undefined => {
+    if (!value) return undefined;
+    const withoutMethod = value.split('#')[0] ?? value;
+    const seg = withoutMethod.split(/[/\\:]/).pop() ?? withoutMethod;
+    if (!SOURCE_FILE_EXT_RE.test(seg) && seg.includes('.')) {
+      const parts = seg.split('.').filter(Boolean);
+      if (parts.length >= 2) return parts[parts.length - 2];
+    }
+    const pathParts = withoutMethod.split(/[/\\]/).filter(Boolean);
+    if (pathParts.length >= 2) return pathParts[pathParts.length - 2];
+    return undefined;
+  };
+
+  return (
+    fromQualified(node.label) ??
+    fromQualified(node.id.split(':').slice(2).join(':')) ??
+    fromQualified(node.sub)
+  );
+}
+
+/**
+ * 为画布节点生成展示名称：
+ * - `entry` / `table` 保持原样；
+ * - `unit` / `method` 默认只显示短类名；
+ * - 若当前画布内存在同名类，则仅对冲突节点附带上一级包名（如 `api.OrderService` / `impl.OrderService`）。
+ */
+export function resolveCanvasNodeLabels(
+  nodes: ReadonlyArray<Pick<CanvasNode, 'id' | 'label' | 'kind' | 'sub'>>,
+): Map<string, string> {
+  const baseLabels = new Map<string, string>();
+  const counts = new Map<string, number>();
+
+  for (const n of nodes) {
+    const base = n.kind === 'unit' || n.kind === 'method' ? shortUnitDisplayName(n.label) : n.label;
+    baseLabels.set(n.id, base);
+    if (n.kind === 'unit' || n.kind === 'method') {
+      counts.set(base, (counts.get(base) ?? 0) + 1);
+    }
+  }
+
+  const resolved = new Map<string, string>();
+  for (const n of nodes) {
+    const base = baseLabels.get(n.id) ?? n.label;
+    if ((n.kind === 'unit' || n.kind === 'method') && (counts.get(base) ?? 0) > 1) {
+      const parent = extractParentPackage(n);
+      resolved.set(n.id, parent ? `${parent}.${base}` : base);
+    } else {
+      resolved.set(n.id, base);
+    }
+  }
+  return resolved;
+}
+
 /** 画布上的一条边。 */
 function methodLabelOf(value: string): string {
   const withoutParams = value.replace(/\([^)]*\)$/, '');
@@ -514,9 +604,12 @@ const NODE_W = 276;
 const NODE_H = 44;
 
 const METHOD_ROW_H = 28;
-const METHOD_CONTAINER_MAX_H = 220;
+const METHOD_CONTAINER_MAX_H = 168;
+const HELPER_CONTAINER_MAX_H = 140;
+const HELPER_SECTION_HEAD_H = 22;
 
 const FIELD_ROW_H = 22;
+const FIELD_CONTAINER_MAX_H = 180;
 
 /**
  * ★★★ v31：**类内关联（框内箭头）最多画几条**。
@@ -544,13 +637,59 @@ const SELFREF_TRUNK_X = 12;
  */
 const SELFREF_ARROW_LEN = 7;
 
+export interface PartitionedNodeMethods {
+  allFunctional: CanvasMethod[];
+  allHelpers: CanvasMethod[];
+  shownFunctional: CanvasMethod[];
+  shownHelpers: CanvasMethod[];
+  hiddenCount: number;
+  canExpand: boolean;
+}
+
 /**
- * ★ 字段最多显示几个 —— 超过就折叠成「还有 N 个字段…」。
- *
- * ★ 与方法的 `MAX_SIBLING_METHODS` 同一个量级 ——
- *   PO 一般十几个字段，全列出来框就变成一堵墙。
+ * 将节点的方法统一拆分为「功能方法容器」与「辅助方法容器」：
+ * - 收起态（标准链路）：功能容器仅展示当前链路用到的方法（active/onChain），辅助容器收起；
+ * - 展开态（单节点展开或全局全部展开）：功能容器展示全部功能方法，辅助容器展示全部辅助方法。
  */
-const MAX_FIELDS = 8;
+export function partitionNodeMethods(
+  node: Pick<CanvasNode, 'methods' | 'helperMethods'>,
+  isExpanded: boolean,
+): PartitionedNodeMethods {
+  const seen = new Set<string>();
+  const allFunctional: CanvasMethod[] = [];
+  const allHelpers: CanvasMethod[] = [];
+
+  for (const m of [...(node.methods ?? []), ...(node.helperMethods ?? [])]) {
+    if (seen.has(m.id)) continue;
+    seen.add(m.id);
+    if (m.helper) {
+      allHelpers.push(m);
+    } else {
+      allFunctional.push(m);
+    }
+  }
+
+  const compactFunctional = allFunctional.filter((m) => m.active || m.onChain);
+  const compactActiveHelpers = allHelpers.filter((m) => m.active || m.onChain);
+  const shownFunctional = isExpanded
+    ? allFunctional
+    : [...compactFunctional, ...compactActiveHelpers];
+  const shownHelpers = isExpanded ? allHelpers : [];
+  const hiddenCount = Math.max(
+    0,
+    allFunctional.length + allHelpers.length - (compactFunctional.length + compactActiveHelpers.length),
+  );
+  const canExpand = hiddenCount > 0 || allHelpers.length > 0;
+
+  return {
+    allFunctional,
+    allHelpers,
+    shownFunctional,
+    shownHelpers,
+    hiddenCount,
+    canExpand,
+  };
+}
 
 /**
  * ★ 主干（trunk）的推进顺序 —— 入口层 → 功能层 → 基础层 → 表。
@@ -729,6 +868,8 @@ export function layoutCanvas(
     sub?: string;
     focus?: boolean;
     methods?: CanvasMethod[];
+  /** 折叠待按需展开的辅助方法（点击右上角展开后在独立辅助容器内展示） */
+  helperMethods?: CanvasMethod[];
     /** ★★★ v21：字段 —— 数据体框里的字段（占高度） */
     fields?: CanvasField[];
     /** ★★★ v31：类内关联 —— 结构化，前端画框内箭头 */
@@ -739,7 +880,7 @@ export function layoutCanvas(
   mounts: CanvasMount[] = [],
   options?: {
     minTrunkSpan?: number;
-    nodeMode?: 'compact' | 'full';
+    nodeMode?: CanvasNodeMode;
     expandedNodeIds?: ReadonlySet<string>;
   },
 ): CanvasData {
@@ -784,40 +925,44 @@ export function layoutCanvas(
   //
   //   ★ 规则：最多 MAX_ROWS 行（高亮方法 + 最多 MAX_SIBLING_METHODS 个邻居）；
   //     高亮方法**永远占一行**。
-  const isNodeFull = (id: string): boolean => {
-    if (options?.expandedNodeIds?.has(id)) return true;
-    return options?.nodeMode === 'full';
-  };
+  const effectiveModeOf = (id: string): 'minimal' | 'standard' | 'full' =>
+    resolveEffectiveNodeMode(options?.nodeMode, id, options?.expandedNodeIds);
 
   const methodsContainerHeightOf = (n: (typeof nodes)[number]): number => {
-    const all = n.methods ?? [];
+    const mode = effectiveModeOf(n.id);
+    if (mode === 'minimal' || n.layer === 'data') return 0;
+    const part = partitionNodeMethods(n, mode === 'full');
+    const functionalH =
+      part.shownFunctional.length > 0
+        ? Math.min(part.shownFunctional.length * METHOD_ROW_H, METHOD_CONTAINER_MAX_H) + 10
+        : 0;
+    const helperH =
+      part.shownHelpers.length > 0
+        ? HELPER_SECTION_HEAD_H +
+          Math.min(part.shownHelpers.length * METHOD_ROW_H, HELPER_CONTAINER_MAX_H) +
+          12
+        : 0;
+    return functionalH + helperH;
+  };
+
+  /** 五类节点中仅数据体（data）展示类内字段，其余四类（入口/功能/基础/支撑）统一只展示方法。 */
+  const allowsNodeFields = (layer: string): boolean => layer === 'data';
+
+  /** 字段滚动容器高度 —— 未达上限按实际条数自适应，超出 FIELD_CONTAINER_MAX_H 内部滚轮滚动。 */
+  const fieldsContainerHeightOf = (n: (typeof nodes)[number]): number => {
+    if (!allowsNodeFields(n.layer)) return 0;
+    if (effectiveModeOf(n.id) === 'minimal') return 0;
+    const all = n.fields ?? [];
     if (!all.length) return 0;
-    if (!isNodeFull(n.id)) {
-      const compactCount = all.filter((m) => m.active || m.onChain).length;
-      if (!compactCount) return 0;
-      return Math.min(compactCount * METHOD_ROW_H, METHOD_CONTAINER_MAX_H) + 8;
-    }
-    return Math.min(all.length * METHOD_ROW_H, METHOD_CONTAINER_MAX_H) + 8;
+    return Math.min(all.length * FIELD_ROW_H, FIELD_CONTAINER_MAX_H) + 10;
   };
 
   const heightOf = (n: (typeof nodes)[number]): number => {
     const methodsH = methodsContainerHeightOf(n);
-    const fieldCount = visibleFieldRowsOf(n);
-    if (!methodsH && !fieldCount) return NODE_H;
-    const bothGap = methodsH > 0 && fieldCount > 0 ? 8 : 0;
-    return NODE_H + methodsH + fieldCount * FIELD_ROW_H + bothGap;
-  };
-
-  /**
-   * ★★★ v21：字段的**可见行数**。
-   *
-   * ★ 与方法的 `visibleRowsOf` 同一个口径 ——
-   *   布局算的高度和渲染出来的行数必须一致，否则会溢出/留白。
-   */
-  const visibleFieldRowsOf = (n: (typeof nodes)[number]): number => {
-    const all = n.fields ?? [];
-    if (!all.length) return 0;
-    return Math.min(all.length, MAX_FIELDS);
+    const fieldsH = fieldsContainerHeightOf(n);
+    if (!methodsH && !fieldsH) return NODE_H;
+    const bothGap = methodsH > 0 && fieldsH > 0 ? 6 : 0;
+    return NODE_H + methodsH + fieldsH + bothGap;
   };
 
   /**
@@ -850,10 +995,10 @@ export function layoutCanvas(
     if (direction === 'vertical') return MOUNT_H;
 
     const methodsH = methodsContainerHeightOf(n);
-    const fieldCount = visibleFieldRowsOf(n);
-    if (!methodsH && !fieldCount) return MOUNT_H;
-    const bothGap = methodsH > 0 && fieldCount > 0 ? 8 : 0;
-    return MOUNT_H + methodsH + fieldCount * FIELD_ROW_H + bothGap;
+    const fieldsH = fieldsContainerHeightOf(n);
+    if (!methodsH && !fieldsH) return MOUNT_H;
+    const bothGap = methodsH > 0 && fieldsH > 0 ? 6 : 0;
+    return MOUNT_H + methodsH + fieldsH + bothGap;
   };
 
   // ══════════════════════════════════════════════════════════
@@ -2251,6 +2396,7 @@ export function layoutCanvas(
       focus: n.focus,
       sub: n.sub,
       methods: n.methods,
+      helperMethods: n.helperMethods,
       // ★★★ v21：字段 —— 数据体框里显示的字段
       fields: n.fields,
       // ★★★ v30：类内关联 —— 类框底部那几行
@@ -2456,6 +2602,8 @@ export interface RelationCanvasProps {
     focus?: boolean;
     /** ★ 类框里的方法槽位 */
     methods?: CanvasMethod[];
+  /** 折叠待按需展开的辅助方法（点击右上角展开后在独立辅助容器内展示） */
+  helperMethods?: CanvasMethod[];
     /** ★ 数据体框里的字段 */
     fields?: CanvasField[];
     /** ★★★ v31：类内关联 —— 结构化，前端画框内箭头 */
@@ -2505,8 +2653,8 @@ export interface RelationCanvasProps {
    *     而不用把整个工具栏的结构暴露给父组件。
    */
   toolbarExtra?: React.ReactNode;
-  /** 节点默认显示模式：精简（仅核心方法）或完整（可滚动方法列表） */
-  nodeMode?: 'compact' | 'full';
+  /** 节点全局显示模式：精简链路（minimal）/ 标准链路（standard）/ 完整链路（full） */
+  nodeMode?: CanvasNodeMode;
   /** 业务模块画布数据（L3 可展开模块容器 + L2 浓缩功能链路） */
   unifiedModules?: {
     modules: UnifiedModuleNode[];
@@ -2532,7 +2680,7 @@ export function RelationCanvas({
   onDirectionChange,
   externalHighlightIds,
   toolbarExtra,
-  nodeMode = 'compact',
+  nodeMode = 'standard',
   unifiedModules,
 }: RelationCanvasProps): React.ReactElement {
   // ── 视口状态 ──
@@ -2723,6 +2871,8 @@ export function RelationCanvas({
     }
     return laid;
   }, [unifiedLayout, nodes, edges, direction, focusId, mounts, nodeMode, expandedNodeIds]);
+
+  const nodeDisplayLabels = useMemo(() => resolveCanvasNodeLabels(data.nodes), [data.nodes]);
 
   // ══════════════════════════════════════════════════════════
   // ★★★ 正交避障路由（libavoid + 端口发散 + 同步降级兜底）★★★
@@ -2926,15 +3076,15 @@ export function RelationCanvas({
     for (const nodeEl of Array.from(stage.querySelectorAll('.rc-node'))) {
       const nodeId = nodeEl.getAttribute('data-node-id');
       if (!nodeId) continue;
-      const methodsEl = nodeEl.querySelector('.rc-node-methods:not(.rc-node-fields)') as HTMLElement | null;
-      const containerTop = methodsEl ? methodsEl.offsetTop : 0;
-      const containerH = methodsEl ? methodsEl.clientHeight : 0;
-      const scrollTop = methodsEl ? methodsEl.scrollTop : 0;
       for (const rowEl of Array.from(nodeEl.querySelectorAll('.rc-method[data-method-name]'))) {
         const name = rowEl.getAttribute('data-method-name');
         if (!name) continue;
         const el = rowEl as HTMLElement;
-        if (methodsEl && containerH > 0) {
+        const containerEl = el.closest('.rc-node-methods') as HTMLElement | null;
+        if (containerEl && containerEl.clientHeight > 0) {
+          const containerTop = containerEl.offsetTop;
+          const containerH = containerEl.clientHeight;
+          const scrollTop = containerEl.scrollTop;
           const rawTop = containerTop + (el.offsetTop - scrollTop);
           const minTop = containerTop;
           const maxTop = Math.max(containerTop, containerTop + containerH - el.offsetHeight);
@@ -3192,20 +3342,21 @@ export function RelationCanvas({
       const nodeEl = Array.from(stage.querySelectorAll('.rc-node')).find(
         (el) => el.getAttribute('data-node-id') === nodeId,
       );
-      const methodsEl = nodeEl?.querySelector('.rc-node-methods:not(.rc-node-fields)') as HTMLElement | null;
-      if (!methodsEl || methodsEl.scrollHeight <= methodsEl.clientHeight + 1) return;
+      if (!nodeEl) return;
       for (const name of methodNames) {
         const clean = name.replace(/\(\)$/, '').trim();
-        const rowEl = Array.from(methodsEl.querySelectorAll('.rc-method[data-method-name]')).find(
+        const rowEl = Array.from(nodeEl.querySelectorAll('.rc-method[data-method-name]')).find(
           (el) => el.getAttribute('data-method-name') === clean,
         ) as HTMLElement | undefined;
         if (!rowEl) continue;
+        const containerEl = rowEl.closest('.rc-node-methods') as HTMLElement | null;
+        if (!containerEl || containerEl.scrollHeight <= containerEl.clientHeight + 1) break;
         const rowTop = rowEl.offsetTop;
         const rowBottom = rowTop + rowEl.offsetHeight;
-        const viewTop = methodsEl.scrollTop;
-        const viewBottom = viewTop + methodsEl.clientHeight;
+        const viewTop = containerEl.scrollTop;
+        const viewBottom = viewTop + containerEl.clientHeight;
         if (rowTop < viewTop || rowBottom > viewBottom) {
-          methodsEl.scrollTop = Math.max(0, rowTop - methodsEl.clientHeight / 2 + rowEl.offsetHeight / 2);
+          containerEl.scrollTop = Math.max(0, rowTop - containerEl.clientHeight / 2 + rowEl.offsetHeight / 2);
           scheduleMeasureRowTops();
         }
         break;
@@ -3682,17 +3833,57 @@ export function RelationCanvas({
             const isDim = Boolean(
               (selectedEdge || (!selectedNodeId && externalHighlightIds?.length)) && !isHi,
             );
-            const all = n.methods ?? [];
-            const isNodeFull = expandedNodeIds.has(n.id) || nodeMode === 'full';
-            const shown = isNodeFull ? all : all.filter((m) => m.active || m.onChain);
+            const baseMode = nodeMode === 'compact' ? 'standard' : nodeMode;
+            const effectiveMode = resolveEffectiveNodeMode(nodeMode, n.id, expandedNodeIds);
+            const isNodeFull = effectiveMode === 'full';
+            const isDataNode = n.layer === 'data';
+            const methodPart = partitionNodeMethods(n, isNodeFull);
+            const shownFunctional =
+              effectiveMode === 'minimal' || isDataNode ? [] : methodPart.shownFunctional;
+            const shownHelpers =
+              effectiveMode === 'minimal' || isDataNode ? [] : methodPart.shownHelpers;
+            const { allHelpers, hiddenCount, canExpand } = methodPart;
+            const totalMethodCount = methodPart.allFunctional.length + allHelpers.length;
 
-            const allFields = n.fields ?? [];
-            const shownFields = allFields.slice(0, MAX_FIELDS);
-            const hiddenFields = allFields.length - shownFields.length;
+            const rawFields = isDataNode ? (n.fields ?? []) : [];
+            const allFields = effectiveMode === 'minimal' ? [] : rawFields;
 
-            const allSelfRefs = n.selfRefs ?? [];
+            const showExpandBtn = isDataNode
+              ? baseMode === 'minimal' && rawFields.length > 0
+              : baseMode === 'minimal'
+                ? totalMethodCount > 0
+                : canExpand;
+            const expandBtnCount = isDataNode
+              ? isNodeFull
+                ? `${rawFields.length}`
+                : `+${rawFields.length}`
+              : isNodeFull
+                ? `${totalMethodCount}`
+                : baseMode === 'minimal'
+                  ? `+${totalMethodCount}`
+                  : `+${hiddenCount || allHelpers.length}`;
+            const expandBtnTitle = isDataNode
+              ? isNodeFull
+                ? '收起字段列表'
+                : `展开全部 ${rawFields.length} 个字段`
+              : isNodeFull
+                ? baseMode === 'minimal'
+                  ? '收起为仅类名'
+                  : '收起辅助方法与非链路方法'
+                : allHelpers.length > 0
+                  ? `展开全部方法（含 ${allHelpers.length} 个辅助方法）`
+                  : `展开全部 ${totalMethodCount} 个方法`;
+
+            const allSelfRefs = effectiveMode === 'minimal' ? [] : (n.selfRefs ?? []);
             const shownSelfRefs = allSelfRefs.slice(0, MAX_SELFREFS);
             const hiddenSelfRefs = allSelfRefs.length - shownSelfRefs.length;
+
+            const displayLabel = nodeDisplayLabels.get(n.id) ?? n.label;
+            const tooltipLines = [
+              n.label !== displayLabel ? n.label : displayLabel,
+              ...(n.sub ? [n.sub] : []),
+              '（单击高亮，双击在左侧树中定位）',
+            ];
 
             return (
               <div
@@ -3704,11 +3895,7 @@ export function RelationCanvas({
                 style={{ left: n.x, top: n.y, width: n.w, height: n.h }}
                 onClick={() => onNodeClick(n.id)}
                 onDoubleClick={(e) => onNodeDoubleClick(n.id, e)}
-                title={
-                  n.sub
-                    ? `${n.label}\n${n.sub}\n（单击高亮，双击在左侧树中定位）`
-                    : `${n.label}\n（单击高亮，双击在左侧树中定位）`
-                }
+                title={tooltipLines.join('\n')}
               >
                 {shownSelfRefs.length > 0 && (
                   <svg className="rc-selfref-svg" width="100%" height="100%">
@@ -3727,29 +3914,29 @@ export function RelationCanvas({
 
                 <div className="rc-node-head">
                   <span className="rc-node-role-dot" aria-hidden="true" />
-                  <span className="rc-node-label">{n.label}</span>
-                  {all.length > 0 && (
+                  <span className="rc-node-label">{displayLabel}</span>
+                  {showExpandBtn && (
                     <button
                       type="button"
                       className="rc-node-expand-btn"
                       onClick={(e) => toggleNodeExpand(n.id, e)}
                       onDoubleClick={(e) => e.stopPropagation()}
-                      title={isNodeFull ? '收起为精简模式' : `展开全部 ${all.length} 个方法`}
-                      aria-label={isNodeFull ? '收起节点方法' : '展开节点方法'}
+                      title={expandBtnTitle}
+                      aria-label={isNodeFull ? '收起节点内容' : '展开节点内容'}
                     >
-                      <span className="rc-node-method-count">{all.length}</span>
+                      <span className="rc-node-method-count">{expandBtnCount}</span>
                       <span>{isNodeFull ? '▴' : '▾'}</span>
                     </button>
                   )}
                 </div>
 
-                {shown.length > 0 && (
+                {shownFunctional.length > 0 && (
                   <div
-                    className={`rc-node-methods ${isNodeFull ? 'is-scrollable' : ''}`}
-                    style={isNodeFull ? { maxHeight: METHOD_CONTAINER_MAX_H } : undefined}
-                    onScroll={isNodeFull ? scheduleMeasureRowTops : undefined}
+                    className="rc-node-methods is-scrollable"
+                    style={{ maxHeight: METHOD_CONTAINER_MAX_H }}
+                    onScroll={scheduleMeasureRowTops}
                   >
-                    {shown.map((m) => (
+                    {shownFunctional.map((m) => (
                       <div
                         key={m.id}
                         data-method-name={m.name}
@@ -3782,16 +3969,44 @@ export function RelationCanvas({
                   </div>
                 )}
 
-                {/* ★★★ v21：**字段列表** —— 数据体框里的「槽位」 ★★★
-                    ★ 数据体是纯被动的 —— 它没有行为，只有形状。
-                      所以选它的时候，框里显示的是**字段**：
-                        conversationId: String
-                        message: String ✓
-                    ★ 字段比 getter/setter 有用 ——
-                      类型和「是否必填」都在，getter/setter 一点信息都没有。 */}
-                {shownFields.length > 0 && (
-                  <div className="rc-node-methods rc-node-fields">
-                    {shownFields.map((f) => (
+                {shownHelpers.length > 0 && (
+                  <div className="rc-node-helper-section">
+                    <div className="rc-node-section-title">辅助方法 ({shownHelpers.length})</div>
+                    <div
+                      className="rc-node-methods rc-node-helpers is-scrollable"
+                      style={{ maxHeight: HELPER_CONTAINER_MAX_H }}
+                      onScroll={scheduleMeasureRowTops}
+                    >
+                      {shownHelpers.map((m) => (
+                        <div
+                          key={m.id}
+                          data-method-name={m.name}
+                          className={`rc-method rc-method-sibling rc-method-helper${
+                            m.active ? ' rc-method-active' : ''
+                          }${m.onChain ? ' rc-method-onchain' : ''}${
+                            m.selfRefTarget ? ' rc-method-selfref-target' : ''
+                          }`}
+                          onDoubleClick={(e) => onMethodDoubleClick(n.id, m.id, e)}
+                          title={`${m.signature ?? `${m.name}()`}（辅助方法，双击在左侧树中定位）`}
+                        >
+                          <span className="rc-method-dot" />
+                          <span className="rc-method-name">{m.name}()</span>
+                          {m.params && (
+                            <span className="rc-method-params">{m.params}</span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* 数据体字段容器：未达上限按实际条数自适应，超出滚轮滚动查看 */}
+                {allFields.length > 0 && (
+                  <div
+                    className="rc-node-methods rc-node-fields is-scrollable"
+                    style={{ maxHeight: FIELD_CONTAINER_MAX_H }}
+                  >
+                    {allFields.map((f) => (
                       <div
                         key={f.name}
                         className="rc-method rc-field"
@@ -3800,13 +4015,9 @@ export function RelationCanvas({
                         <span className="rc-field-dot" />
                         <span className="rc-field-name">{f.name}</span>
                         <span className="rc-field-type">{f.type}</span>
-                        {/* ★ 必填 —— 用 ✓ 标出来，一眼看出哪些是必传字段 */}
                         {f.required && <span className="rc-field-req">✓</span>}
                       </div>
                     ))}
-                    {hiddenFields > 0 && (
-                      <div className="rc-method rc-method-more">还有 {hiddenFields} 个字段…</div>
-                    )}
                   </div>
                 )}
               </div>

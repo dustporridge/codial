@@ -176,7 +176,11 @@ pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>) {
                         unit_id: u.id.clone(),
                         layer: current,
                         file: u.file.clone(),
-                        label: u.fqn.clone(),
+                        label: if u.symbol.is_empty() {
+                            u.fqn.clone()
+                        } else {
+                            u.symbol.clone()
+                        },
                         next: Vec::new(),
                         method: m.map(|n| reference(u, n)),
                     });

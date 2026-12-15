@@ -92,7 +92,12 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
             json!({"id":format!("{unit}#{name}@{arity}"),"unitId":unit,"name":name,"order":order,
                 "active":resolved.get(unit).copied()==Some(name),"helper":m["helper"]})
         }).collect();
-        let mut n = json!({"id":unit,"kind":"unit","label":u["fqn"],"file":u["file"],
+        let label = u["symbol"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or_else(|| u["fqn"].as_str())
+            .unwrap_or_default();
+        let mut n = json!({"id":unit,"kind":"unit","label":label,"fqn":u["fqn"],"file":u["file"],
             "role":u["role"],"layer":u["role"]["layer"],"depth":if unit==uid {0} else {1},
             "fields":list(u,"fields"),"siblings":methods});
         if let Some(active) = list(&n, "siblings")
