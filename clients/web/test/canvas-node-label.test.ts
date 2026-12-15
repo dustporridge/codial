@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyCanvasDisplayPreset,
   DEFAULT_CANVAS_DISPLAY_CONFIG,
-} from '../src/components/canvasDisplay';
+} from '@/domain/canvasDisplay';
 import {
   classifyMountSlots,
   groupCorridorColumns,
@@ -16,8 +16,8 @@ import {
   shortUnitDisplayName,
   sliceTrunkSwimlanes,
   TRUNK_LANE_WINDOW_SIZE,
-} from '../src/components/RelationCanvas';
-import { choosePortSides } from '../src/components/libavoidRouting';
+} from '@/features/canvas/RelationCanvas';
+import { choosePortSides } from '@/features/canvas/routing/libavoidRouting';
 
 describe('shortUnitDisplayName & resolveCanvasNodeLabels', () => {
   it('strips Java package paths to short class names', () => {

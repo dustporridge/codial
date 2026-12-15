@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { methodsOf } from '../src/components/RelationPanel';
+import { methodsOf } from '@/features/canvas/RelationPanel';
 import type { RelationNode } from '../src/api/types';
 
 /**

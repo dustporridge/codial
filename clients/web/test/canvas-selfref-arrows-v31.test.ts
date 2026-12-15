@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   selfRefGeometry,
   type CanvasSelfRef,
-} from '../src/components/RelationCanvas';
+} from '@/features/canvas/RelationCanvas';
 
 /**
  * ★★★ v31：**框内箭头**的几何计算。

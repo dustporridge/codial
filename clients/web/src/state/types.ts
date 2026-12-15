@@ -17,7 +17,7 @@ import type {
   WorkspaceInfo,
   WorkspaceProject,
   WorkspaceRecord,
-} from '../api/types';
+} from '@/api/types';
 
 /** 右侧视图模式。 */
 export type ViewMode = 'combined' | 'plan';

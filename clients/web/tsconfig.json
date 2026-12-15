@@ -16,7 +16,11 @@
     "allowImportingTsExtensions": true,
     "useDefineForClassFields": true,
     "types": ["vite/client"],
-    "jsxImportSource": "react"
+    "jsxImportSource": "react",
+    "baseUrl": ".",
+    "paths": {
+      "@/*": ["src/*"]
+    }
   },
   "include": ["src", "test"]
 }

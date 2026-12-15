@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Domain, FunctionalChain } from '../src/api/types';
-import { projectModules } from '../src/components/projectModules';
+import { projectModules } from '@/domain/projectModules';
 
 function chain(projectId: string, id: string): FunctionalChain {
   return {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { computeButtonAnchor } from '../src/components/ResourcePicker';
+import { computeButtonAnchor } from '@/features/workbench/ResourcePicker';
 
 describe('computeButtonAnchor —— 按钮屏幕锚点计算', () => {
   const originalWindow = (globalThis as { window?: unknown }).window;

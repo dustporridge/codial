@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
@@ -40,6 +41,11 @@ export default defineConfig({
   root: '.',
   // ★ 必须相对路径 —— 内核可能把 Web 托管在任意子路径下（反代 / 子目录部署）。
   base: './',
+  resolve: {
+    alias: {
+      '@': path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'src'),
+    },
+  },
   plugins: [react(), libavoidWasmPlugin()],
   build: {
     // ★ 输出到 dist/web/ —— 与 core 的产物并列，互不覆盖。

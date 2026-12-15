@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildProjectTree } from '../src/components/projectTree';
-import { roleClass, roleLabel } from '../src/components/chainModel';
+import { buildProjectTree } from '@/domain/projectTree';
+import { roleClass, roleLabel } from '@/domain/chainModel';
 import type { CodeUnit } from '../src/api/types';
 
 /**

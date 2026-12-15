@@ -18,7 +18,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { routeOrthogonal, type Obstacle } from '../src/components/edgeRouting';
+import { routeOrthogonal, type Obstacle } from '@/features/canvas/routing/edgeRouting';
 
 const node = (id: string, x: number, y: number, w = 190, h = 52) => ({
   id,

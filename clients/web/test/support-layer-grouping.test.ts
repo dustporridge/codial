@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildProjectTree, CATEGORY_META } from '../src/components/projectTree';
+import { buildProjectTree, CATEGORY_META } from '@/domain/projectTree';
 import type { CodeUnit } from '../src/api/types';
 
 /**

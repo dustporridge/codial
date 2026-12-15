@@ -1,10 +1,10 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
-import { ModuleExplorer } from '../src/components/ModuleExplorer';
-import { buildCatalog, matchGroups, newOptions, pageKey } from '../src/components/moduleCatalog';
-import type { ProjectModule } from '../src/components/projectModules';
-import { layoutFunctionalChains } from '../src/components/ModuleOverviewPanel';
+import { ModuleExplorer } from '@/features/explorer/ModuleExplorer';
+import { buildCatalog, matchGroups, newOptions, pageKey } from '@/domain/moduleCatalog';
+import type { ProjectModule } from '@/domain/projectModules';
+import { layoutFunctionalChains } from '@/features/explorer/ModuleOverviewPanel';
 import type { Entry, FunctionalChain, FchainPreviewRow } from '../src/api/types';
 
 function chain(id: string, fields: Partial<FunctionalChain> = {}): FunctionalChain {

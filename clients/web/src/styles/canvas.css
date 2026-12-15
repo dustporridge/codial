@@ -1,0 +1,1490 @@
+/* ==================================================================
+   v26: helper methods (auxiliary methods) -- visual separation
+   ------------------------------------------------------------------
+   User requirement: "the display effect of methods in the corresponding
+   classes differs between the project tree and the canvas".
+
+   Core methods  -> normal brightness (contract / public API)
+   Helper methods -> dimmed + tagged "internal" (implementation detail)
+   ================================================================== */
+.cb-item-helper {
+  opacity: .58;
+  border-left-color: rgba(var(--layer-entry-rgb), .12);
+}
+.cb-item-helper .cb-item-label {
+  color: var(--tree-helper-text);
+  font-style: italic;
+}
+.cb-item-helper:hover {
+  opacity: 1;
+}
+.cb-item-helper .cb-item-signature,
+.cb-item-helper .cb-item-returns {
+  opacity: .7;
+}
+
+/* ?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T
+   ???????
+   ?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T */
+/* ??????????????????????????????????????????????????????????
+   ??? v12????? ?? ??????????????
+   ??????????????????????????????????????????????????????????
+   ? ????? + ??????????? / ??????????
+   */
+.rp-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  /* ? v12?????????? */
+  flex: 1;
+}
+
+.rp-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  /* ? v12???????? */
+  flex: none;
+}
+.rp-head-main { display: flex; align-items: baseline; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.rp-kind {
+  flex: none;
+  font-size: 9.5px;
+  border-radius: 8px;
+  padding: 1px 6px;
+  background: var(--chip-bg);
+  color: var(--muted);
+}
+.rp-kind.entry { background: rgba(var(--layer-entry-rgb), .14); color: var(--layer-entry); }
+.rp-kind.unit { background: rgba(var(--layer-function-rgb), .14); color: var(--layer-function); }
+.rp-kind.table { background: rgba(var(--layer-table-rgb), .14); color: var(--layer-table); }
+.rp-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 650;
+  font-family: var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rp-file {
+  font-size: 10px;
+  color: var(--muted);
+  font-family: var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rp-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; flex: none; }
+
+/* ? ?? / ?? ???? */
+.rp-mode { display: flex; gap: 2px; }
+.rp-mode-btn {
+  border: 1px solid var(--border);
+  background: var(--panel2);
+  color: var(--muted);
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 10px;
+}
+.rp-mode-btn:hover { color: var(--text); }
+.rp-mode-btn.active {
+  background: var(--accent-dim);
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+/* ??????????????????????????????????????????????????????????
+   ??? v12??? ?? **?????**
+   ??????????????????????????????????????????????????????????
+   ? ????????????? ?? ??????????
+     ???????????????????? / ?????????
+
+   ? `margin-left: auto` + `rp-actions` ?? `margin-left: auto` ??
+     ?????????????????????????
+   */
+.rp-stats {
+  display: flex;
+  gap: 12px;
+  font-size: 10.5px;
+  color: var(--muted);
+  flex: none;
+  white-space: nowrap;
+}
+
+/* ??????????????????????????????????????????????????????????
+   ??? v12?**??** `rp-highlight` ? `rp-hint`
+   ??????????????????????????????????????????????????????????
+   ? ????????????? ?? ????????**??**
+     ?????????????????????????
+   ? ???????????????? ?? ????????
+     ??????????????? title ??????
+   ? ???????????
+   */
+
+/* ???? ?? ????? ????
+     ??????????? ???? ??????????????????????? */
+/* ── 工具栏右侧：五分类显示控制按钮与 5×4 矩阵弹层 ── */
+.rp-toolbar-extras {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rp-layer-toggles {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.rp-layer-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  background: var(--panel2);
+  color: var(--muted);
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 10px;
+  cursor: pointer;
+}
+.rp-layer-toggle:hover {
+  color: var(--text);
+}
+.rp-layer-toggle.active {
+  background: var(--accent-dim);
+  border-color: var(--accent);
+  color: var(--text);
+}
+.rp-display-menu {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.rp-display-trigger {
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color .15s ease, background .15s ease;
+}
+.rp-display-trigger:hover,
+.rp-display-trigger.open {
+  border-color: var(--accent);
+  background: var(--hover-bg);
+}
+.rp-display-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.rp-cat-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: .24;
+  flex: 0 0 auto;
+  transition: opacity .15s ease;
+}
+.rp-cat-dot.on {
+  opacity: 1;
+}
+.rc-cat-entry { color: var(--layer-entry); }
+.rc-cat-function { color: var(--layer-function); }
+.rc-cat-foundation { color: var(--layer-foundation); }
+.rc-cat-support { color: var(--layer-support); }
+.rc-cat-data { color: var(--layer-data); }
+.rp-display-count {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+.rp-display-caret {
+  font-size: 9px;
+  color: var(--muted);
+  line-height: 1;
+}
+.rp-display-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  width: 312px;
+  max-width: calc(100vw - 48px);
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rp-dp-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+.rp-dp-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+.rp-dp-note {
+  font-size: 10px;
+  color: var(--muted);
+}
+.rp-dp-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.rp-dp-row {
+  display: grid;
+  grid-template-columns: minmax(86px, 1fr) repeat(4, 44px);
+  align-items: center;
+  gap: 4px;
+  padding: 4px 4px;
+  border-radius: 6px;
+  transition: background .12s ease, opacity .12s ease;
+}
+.rp-dp-row:not(.rp-dp-cols):hover {
+  background: var(--hover-bg);
+}
+.rp-dp-row.is-off {
+  opacity: .56;
+}
+.rp-dp-cols {
+  font-size: 10px;
+  color: var(--muted);
+  padding-top: 0;
+  padding-bottom: 2px;
+}
+.rp-dp-cols > span:not(:first-child) {
+  text-align: center;
+}
+.rp-dp-cat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text);
+  min-width: 0;
+  white-space: nowrap;
+}
+.rp-dp-cell {
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 2px 0;
+}
+.rp-dp-cell input {
+  margin: 0;
+  width: 13px;
+  height: 13px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.rp-dp-cell input:disabled {
+  opacity: .42;
+  cursor: not-allowed;
+}
+.rp-dp-foot {
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.rp-dp-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rp-dp-preset {
+  flex: 1 1 0;
+  padding: 4px 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel2);
+  color: var(--text-dim);
+  font-size: 10.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color .12s ease, color .12s ease, background .12s ease;
+}
+.rp-dp-preset:hover {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--hover-bg);
+}
+
+/* ??????????????????????????????????????????????????????????
+   ??? v12????? ?? ????????????????
+   ?????????????????????????????????????????????????????????? */
+.rp-groups {
+  display: grid;
+  gap: 10px;
+  align-content: start;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.rp-group {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel);
+  overflow: hidden;
+}
+.rp-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--panel2);
+  border-bottom: 1px solid var(--border);
+}
+.rp-group-label { font-size: 11px; font-weight: 650; }
+.rp-group-label.rp-layer-entry { color: var(--layer-entry); }
+.rp-group-label.rp-layer-function { color: var(--layer-function); }
+.rp-group-label.rp-layer-foundation { color: var(--layer-foundation); }
+.rp-group-label.rp-layer-ui { color: var(--layer-ui); }
+.rp-group-label.rp-layer-request { color: var(--layer-request); }
+.rp-group-label.rp-layer-data { color: var(--layer-data); }
+.rp-group-label.rp-layer-table { color: var(--layer-table); }
+.rp-group-count {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--muted);
+  background: var(--chip-bg);
+  border-radius: 9px;
+  padding: 0 6px;
+}
+.rp-group-body { padding: 6px; display: grid; gap: 4px; }
+.rp-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  background: var(--panel2);
+  border: 1px solid var(--border);
+  cursor: pointer;
+}
+.rp-item:hover { border-color: var(--accent); }
+.rp-item-label {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rp-item-meta {
+  margin-left: auto;
+  flex: none;
+  font-size: 9.5px;
+  color: var(--muted);
+}
+
+/* ?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T
+   ???????
+   ?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T?T */
+/* ??????????????????????????????????????????????????????????
+   ??? v12????? ?? ?????????
+   ??????????????????????????????????????????????????????????
+   ? ???? `height: 560px` ?? ?????????????
+     ???? `flex: 1` + `min-height: 0`?
+     ???????? ? ?? ? ??? ? ???????
+
+   ? `min-height: 0` ??? ??
+     grid ??? `min-height: auto`????????????
+     ??? `overflow: hidden` ?????????
+   */
+.rc-wrap {
+  position: relative;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  overflow: hidden;
+  flex: 1;
+  min-height: 0;
+}
+.rc-toolbar {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 8px;
+  background: var(--panel2);
+  border-bottom: 1px solid var(--border);
+  /* ? v12??????????? */
+  flex: none;
+}
+.rc-tool {
+  width: 24px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--muted);
+  border-radius: 5px;
+  font-size: 11px;
+  line-height: 1;
+}
+.rc-tool:hover { color: var(--text); border-color: var(--accent); }
+.rc-tool.active { background: var(--accent-dim); color: var(--text); }
+.rc-dir { width: 28px; }
+.rc-zoom {
+  font-size: 10px;
+  color: var(--muted);
+  font-family: var(--mono);
+  min-width: 34px;
+  text-align: center;
+}
+.rc-sep { width: 1px; height: 14px; background: var(--border); margin: 0 4px; }
+
+.rc-canvas {
+  position: relative;
+  overflow: hidden;
+  cursor: grab;
+  background-color: var(--canvas-bg);
+  background-image: radial-gradient(circle at 1px 1px, var(--canvas-dot) 1px, transparent 0);
+  background-size: 22px 22px;
+}
+/* ???? ?????????????? ????
+   ????????????????????????????????????????????
+   ???????????**??????????** ???? ?????????/?????????????????
+   ??Chrome ?? Ctrl+F ???????????????????????????????
+
+   ??????????????????????
+     user-select: none  ?? ???????????????
+     -webkit-user-select ?? Safari / ?? WebKit ?????
+   ?? ???`.rc-node` ?? title ???????? tooltip????????? */
+.rc-canvas,
+.rc-canvas * {
+  user-select: none;
+  -webkit-user-select: none;
+}
+.rc-canvas.dragging { cursor: grabbing; }
+.rc-stage { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+.rc-edges { position: absolute; top: 0; left: 0; overflow: visible; pointer-events: none; }
+.rc-edge-group { transition: opacity .15s ease; }
+.rc-edge-group.is-dimmed { opacity: .25; }
+.rc-edge-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 12px;
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.rc-edge {
+  fill: none;
+  stroke: var(--layer-plain);
+  stroke-opacity: var(--edge-alpha, .72);
+  stroke-width: 1.25;
+  pointer-events: none;
+  transition: stroke-width .12s ease, stroke-opacity .12s ease, filter .12s ease;
+}
+.rc-edge.table { stroke-dasharray: 4 3; stroke-width: 1.25; }
+.rc-edge.http { stroke-width: 1.3; }
+.rc-edge-dot { fill: var(--layer-plain); opacity: .7; }
+.rc-edge-dot.table { fill: var(--layer-table); opacity: .8; }
+.rc-edge-dot.http { fill: var(--layer-entry); opacity: .8; }
+.rc-edge-dot.data { fill: var(--layer-data); opacity: .7; }
+.rc-edge-dot.mount { fill: var(--layer-support); opacity: .7; }
+
+/* ══════════════════════════════════════════════════════════════
+   ★ 边颜色（按主动依赖方层决定）与线型（按 UML / 流向语义决定）严格正交：
+     · 颜色 = .rc-edge.rc-edge-<layer>（跟随主题变量，日/夜同步）
+     · 线型 = .rc-edge.<kind>（主干 UML 实线 / 调用短虚线 / 数据流点划线 / 支撑点线）
+   ══════════════════════════════════════════════════════════════ */
+.rc-edge-group.rc-tone-entry      { --edge-accent: var(--layer-entry);      --edge-accent-rgb: var(--layer-entry-rgb); }
+.rc-edge-group.rc-tone-function   { --edge-accent: var(--layer-function);   --edge-accent-rgb: var(--layer-function-rgb); }
+.rc-edge-group.rc-tone-foundation { --edge-accent: var(--layer-foundation); --edge-accent-rgb: var(--layer-foundation-rgb); }
+.rc-edge-group.rc-tone-support    { --edge-accent: var(--layer-support);    --edge-accent-rgb: var(--layer-support-rgb); }
+.rc-edge-group.rc-tone-data       { --edge-accent: var(--layer-data);       --edge-accent-rgb: var(--layer-data-rgb); }
+.rc-edge-group.rc-tone-table      { --edge-accent: var(--layer-table);      --edge-accent-rgb: var(--layer-table-rgb); }
+.rc-edge-group.rc-tone-ui         { --edge-accent: var(--layer-ui);         --edge-accent-rgb: var(--layer-ui-rgb); }
+.rc-edge-group.rc-tone-request    { --edge-accent: var(--layer-request);    --edge-accent-rgb: var(--layer-request-rgb); }
+.rc-edge-group.rc-tone-uml        { --edge-accent: var(--layer-support);    --edge-accent-rgb: var(--layer-support-rgb); }
+.rc-edge-group.rc-tone-plain      { --edge-accent: var(--layer-plain);      --edge-accent-rgb: var(--layer-plain-rgb); }
+
+.rc-edge.rc-edge-entry      { stroke: var(--layer-entry); }
+.rc-edge.rc-edge-function   { stroke: var(--layer-function); }
+.rc-edge.rc-edge-foundation { stroke: var(--layer-foundation); }
+.rc-edge.rc-edge-support    { stroke: var(--layer-support); }
+.rc-edge.rc-edge-data       { stroke: var(--layer-data); }
+.rc-edge.rc-edge-table      { stroke: var(--layer-table); }
+.rc-edge.rc-edge-ui         { stroke: var(--layer-ui); }
+.rc-edge.rc-edge-request    { stroke: var(--layer-request); }
+.rc-edge.rc-edge-uml        { stroke: var(--layer-support); }
+.rc-edge.rc-edge-plain      { stroke: var(--layer-plain); }
+
+/* ── ② 线型（不碰 stroke 颜色，仅控制虚实与线宽）── */
+.rc-edge.extends { stroke-width: 1.5; }
+.rc-edge.implements { stroke-dasharray: 6 3; stroke-width: 1.3; }
+.rc-edge.composition { stroke-width: 1.4; }
+.rc-edge.aggregation { stroke-width: 1.3; }
+.rc-edge.association { stroke-width: 1.3; }
+/* ★ 依赖 / 调用链 —— 短虚线 */
+.rc-edge.code { stroke-dasharray: 5 3; stroke-width: 1.25; }
+/* ★ 数据体流动 —— 点划线（与普通调用虚线明显区分，哪怕共享同色也不混） */
+.rc-edge.data { stroke-dasharray: 8 4 2 4; stroke-width: 1.15; }
+/* ★ 支撑层挂载 —— 圆形短点线 */
+.rc-edge.mount { stroke-dasharray: 1.5 3.5; stroke-width: 1.15; }
+
+/* ★ 悬浮 / 选中边交互高亮 */
+.rc-edge-group.is-hovered .rc-edge,
+.rc-edge-group.is-selected .rc-edge {
+  stroke-width: 2.5;
+  stroke-opacity: 1;
+  filter: drop-shadow(0 0 4px rgba(var(--edge-accent-rgb, 37, 99, 235), .45));
+}
+.rc-edge-group.is-hovered .rc-edge-label,
+.rc-edge-group.is-selected .rc-edge-label {
+  fill: var(--edge-accent, var(--text));
+  font-weight: 700;
+}
+
+/* ★ 正交折线的拐角 —— 用圆角连接，看起来不那么硬 */
+.rc-edge {
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+/* ??? v9???????? ?? ????????
+   ? ??? ? ????????? `selectPage()` ?????? */
+.rc-edge-label {
+  fill: var(--muted);
+  font-size: 9.5px;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  paint-order: stroke;
+  stroke: var(--label-halo);
+  stroke-width: 3.5px;
+  stroke-linejoin: round;
+  pointer-events: none;
+  user-select: none;
+}
+
+.rc-node {
+  position: absolute;
+  display: grid;
+  /* ? v5?????? ?? ?????????????
+     ????????????????????????? */
+  align-content: start;
+  gap: 2px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--rc-node-border);
+  border-left: 3.5px solid var(--node-accent, var(--border));
+  background: var(--rc-node-bg);
+  box-shadow: var(--shadow-card);
+  cursor: pointer;
+  overflow: hidden;
+  transition:
+    border-color .15s ease,
+    background .15s ease,
+    box-shadow .15s ease,
+    opacity .15s ease;
+}
+.rc-node:hover {
+  border-color: rgba(var(--node-accent-rgb, 37, 99, 235), .75);
+  border-left-color: var(--node-accent, var(--accent));
+}
+.rc-node.focus {
+  border-color: rgba(var(--node-accent-rgb, 37, 99, 235), .55);
+  border-left-color: var(--node-accent, var(--accent));
+  box-shadow:
+    var(--shadow-card),
+    0 0 0 1.5px rgba(var(--node-accent-rgb, 37, 99, 235), .28);
+}
+
+.rc-node-head {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  gap: 6px;
+  min-height: 28px;
+}
+.rc-node-role-dot {
+  flex: 0 0 auto;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--node-accent, var(--accent));
+}
+.rc-node-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rc-node-expand-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: transparent;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.rc-node-expand-btn:hover {
+  color: var(--text);
+  border-color: var(--node-accent, var(--accent));
+}
+.rc-node-method-count {
+  font-family: var(--mono);
+}
+.rc-node-sub {
+  font-size: 9px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ??????????????????????????????????????????????????????????
+   ??? v5????? ?? UML ???????
+   ??????????????????????????????????????????????????????????
+
+   ????????
+     ? rc-method-active   ?? ?????????? + ?????
+     ? rc-method-sibling  ?? ?????????????????
+
+   ? ?????**?????????** ??
+     ?????????????? 7 ????????
+     ????????????????????? */
+.rc-node-methods {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin-top: 3px;
+  padding-top: 3px;
+  border-top: 1px dashed var(--divider-dashed);
+}
+.rc-node-methods.is-scrollable {
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 2px;
+  scrollbar-width: thin;
+}
+.rc-node-helper-section {
+  display: flex;
+  flex-direction: column;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--divider-dashed);
+}
+.rc-node-section-title {
+  font-size: 10px;
+  line-height: 18px;
+  height: 18px;
+  padding: 0 4px 0 12px;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+  user-select: none;
+}
+.rc-node-helpers {
+  margin-top: 0;
+  padding-top: 2px;
+  border-top: none;
+}
+.rc-method {
+  display: flex;
+  align-items: center;
+  flex: 0 0 28px;
+  height: 28px;
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  line-height: 1.3;
+  overflow: hidden;
+  padding-left: 21px;
+}
+.rc-method-child {
+  padding-left: 28px;
+}
+.rc-method-branch {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 10px;
+  opacity: .75;
+}
+.rc-method-dot {
+  flex: 0 0 auto;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+}
+/* ??? v12????????? ?? `chat(AgentChatRequest)`?
+     ? ? `align-items: baseline` ??????????????
+     ? ???????? ?? ????????????? */
+.rc-method-params {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: currentColor;
+  opacity: .72;
+  font-style: italic;
+}
+/* ? ??????? ?? ?? */
+.rc-method-active {
+  color: var(--method-active-text);
+  font-weight: 600;
+}
+.rc-method-active .rc-method-dot {
+  background: var(--method-active-dot);
+  box-shadow: 0 0 0 2px rgba(var(--layer-foundation-rgb), .22);
+}
+/* ? ???????? ?? ???? */
+.rc-method-sibling {
+  color: var(--muted);
+  opacity: .68;
+}
+.rc-method-sibling .rc-method-dot {
+  background: currentColor;
+  opacity: .5;
+}
+/* ==================================================================
+   v30: on-chain methods (methods that appear on the traced chain)
+   ------------------------------------------------------------------
+   Three levels inside a class box (UML "slot" distinction):
+     .rc-method-active   -> center method   (solid highlight)
+     .rc-method-onchain  -> on the chain    (secondary highlight)
+     .rc-method-sibling  -> same file only  (dimmed)
+
+   The on-chain level is the key one: after merging a class's
+   methods into a single box, the user must still be able to tell
+   "this method is part of the chain I am tracing" from
+   "this method is just another method in the same file".
+   ================================================================== */
+.rc-method-onchain {
+  color: var(--method-onchain-text);
+  opacity: .95;
+}
+.rc-method-onchain .rc-method-dot {
+  background: var(--method-onchain-dot);
+  box-shadow: 0 0 0 2px rgba(var(--layer-entry-rgb), .2);
+}
+.rc-method-onchain .rc-method-name {
+  font-weight: 600;
+}
+/* ==================================================================
+   v26: helper methods (auxiliary methods) -- visual separation
+   ------------------------------------------------------------------
+   User requirement: "the display effect of methods in the corresponding
+   classes differs between the project tree and the canvas".
+
+   Helper methods are implementation details (private / internal).
+   They get dimmed + italic so the user can tell at a glance
+   which entries are the real contract.
+   ================================================================== */
+.rc-method-helper {
+  font-style: italic;
+  opacity: .5;
+}
+.rc-method-helper .rc-method-name {
+  color: var(--method-helper-text);
+}
+.rc-method-helper:hover {
+  opacity: .8;
+}
+/* ? ???? */
+.rc-method-more {
+  color: var(--muted);
+  opacity: .45;
+  font-style: italic;
+  font-size: 9px;
+}
+/* ══════════════════════════════════════════════════════════
+   ★★★ v21：**字段行** —— 数据体框里的「槽位」
+   ══════════════════════════════════════════════════════════
+   ★ 字段和方法长得像（名字 + 类型），但语义不同：
+     · 方法 —— 行为（可调用）
+     · 字段 —— 形状（被动数据）
+   ★ 所以用**方形**的点（方法是圆点），
+     一眼能分出「这个框列的是字段，不是方法」。
+   ══════════════════════════════════════════════════════════ */
+.rc-node-fields {
+  border-top-color: var(--divider-dashed);
+}
+.rc-field {
+  color: var(--fg);
+}
+.rc-field-dot {
+  flex: 0 0 auto;
+  width: 4px;
+  height: 4px;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: .55;
+  align-self: center;
+}
+.rc-field-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+.rc-field-type {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  opacity: .75;
+  font-style: italic;
+}
+/* ★ 必填标记 —— 一眼看出哪些字段是必传的 */
+.rc-field-req {
+  flex: 0 0 auto;
+  color: var(--layer-entry);
+  font-weight: 700;
+}
+/* ==================================================================
+   v31: class-internal relations — IN-BOX ARROWS
+   ------------------------------------------------------------------
+   After merging a class's methods into one box, a call like
+   `PoolService#list -> PoolService#memberCounts` would aggregate into
+   "PoolService -> PoolService" (a node pointing at itself), which
+   reads as "no relation" and silently drops the information.
+
+   v30 rendered these as a text line at the bottom of the class box:
+     internal call: list() -> memberCounts()
+
+   v31 replaces that with REAL ARROWS drawn *inside* the class box:
+   one trunk leaves the `list` row, runs down the left gutter, and
+   folds back into each target method row:
+
+     | . list() -+
+     |           |
+     |   loadRatioMap() <-+
+     |   applyQfq()     <-+
+     |   queryStockName() <-+
+
+   Why the LEFT gutter: the right side of a method row holds the
+   signature (`loadRatioMap(String, AdjMode): Map`) — an arrow coming
+   from the right would cover it. The left gutter is empty.
+
+   Semantics: collaboration *inside* one class, not a cross-class link.
+   ================================================================== */
+/* The arrow layer — absolutely positioned over the class box.
+   `pointer-events: none` so it never swallows clicks on methods. */
+.rc-selfref-svg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+.rc-selfref-path {
+  fill: none;
+  stroke: var(--method-selfref);
+  stroke-width: 1;
+  opacity: .55;
+}
+.rc-selfref-tip {
+  fill: var(--method-selfref);
+  opacity: .8;
+}
+/* The method an arrow points *into* — a subtle left-edge marker so the
+   eye can find which row the arrow is aiming at. */
+.rc-method-selfref-target {
+  position: relative;
+}
+.rc-method-selfref-target .rc-method-name {
+  color: var(--method-active-text);
+}
+
+/* ★ 各层主色绑定 —— 统一驱动左侧彩条与点击/连线整卡高亮 */
+.rc-node.rc-layer-entry        { --node-accent: var(--layer-entry);        --node-accent-rgb: var(--layer-entry-rgb); }
+.rc-node.rc-layer-function     { --node-accent: var(--layer-function);     --node-accent-rgb: var(--layer-function-rgb); }
+.rc-node.rc-layer-foundation   { --node-accent: var(--layer-foundation);   --node-accent-rgb: var(--layer-foundation-rgb); }
+.rc-node.rc-layer-ui           { --node-accent: var(--layer-ui);           --node-accent-rgb: var(--layer-ui-rgb); }
+.rc-node.rc-layer-request      { --node-accent: var(--layer-request);      --node-accent-rgb: var(--layer-request-rgb); }
+.rc-node.rc-layer-data         { --node-accent: var(--layer-data);         --node-accent-rgb: var(--layer-data-rgb); }
+.rc-node.rc-layer-support      { --node-accent: var(--layer-support);      --node-accent-rgb: var(--layer-support-rgb); }
+.rc-node.rc-layer-table        { --node-accent: var(--layer-table);        --node-accent-rgb: var(--layer-table-rgb); }
+.rc-node.rc-layer-unclassified { --node-accent: var(--layer-unclassified); --node-accent-rgb: var(--layer-unclassified-rgb); border-left-style: dotted; }
+
+/* 挂载节点与主干卡片统一走 .rc-node 的标准卡片骨架（display: grid），靠左侧层色边条区分角色 */
+.rc-node.rc-layer-data,
+.rc-node.rc-layer-support,
+.rc-node.rc-layer-unclassified {
+  border-radius: 7px;
+  border-left-width: 3.5px;
+  border-left-color: var(--node-accent);
+}
+.rc-node.rc-layer-unclassified {
+  border-style: dotted;
+  border-left-style: dotted;
+}
+
+/* ★ 点击 / 连线关联高亮（放在层样式之后保证覆盖）：整张卡片按自身层色高亮 */
+.rc-node.highlight {
+  border-color: var(--node-accent, var(--accent));
+  border-left-color: var(--node-accent, var(--accent));
+  background:
+    linear-gradient(
+      0deg,
+      rgba(var(--node-accent-rgb, 37, 99, 235), var(--rc-highlight-alpha)),
+      rgba(var(--node-accent-rgb, 37, 99, 235), var(--rc-highlight-alpha))
+    ),
+    var(--rc-node-bg);
+  box-shadow:
+    0 0 0 2px rgba(var(--node-accent-rgb, 37, 99, 235), .32),
+    0 6px 18px rgba(var(--node-accent-rgb, 37, 99, 235), .18);
+  opacity: 1;
+  z-index: 2;
+}
+.rc-node.highlight .rc-node-label {
+  color: var(--node-accent, var(--text));
+  font-weight: 700;
+}
+.rc-node.is-dimmed {
+  opacity: .36;
+}
+.rc-node.rc-layer-data .rc-node-sub,
+.rc-node.rc-layer-support .rc-node-sub,
+.rc-node.rc-layer-unclassified .rc-node-sub {
+  display: none;
+}
+
+.rc-legend {
+  display: flex;
+  gap: 12px;
+  padding: 5px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--panel2);
+  font-size: 9.5px;
+  color: var(--muted);
+}
+.rc-legend-item::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+.rc-legend-item.rc-layer-entry::before { background: var(--layer-entry); }
+.rc-legend-item.rc-layer-function::before { background: var(--layer-function); }
+.rc-legend-item.rc-layer-foundation::before { background: var(--layer-foundation); }
+
+/* ??????????????????????????????????????????????????????????
+   ? v5?????
+   ?????????????????????????????????????????????????????????? */
+.rc-legend-sep {
+  width: 1px;
+  height: 10px;
+  background: var(--border);
+  align-self: center;
+}
+.rc-legend-item.rc-legend-method {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+/* ? ???????? ?? ???????????????? */
+.rc-legend-item.rc-legend-method::before { display: none; }
+
+/* ★★★ v32：UML 关系图例 ★★★
+   ───────────────────────────────────────────────
+   图例项显示「一小段线 + 箭头符号」+ 关系名。
+   ★ 线型 / 箭头复用 `.rc-edge` 的样式 —— 保证图例和实际画出来的一致。 */
+.rc-legend-item.rc-legend-relation {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.rc-legend-item.rc-legend-relation::before { display: none; }
+.rc-legend-svg {
+  display: inline-block;
+  overflow: visible;
+  vertical-align: middle;
+}
+.rc-legend-svg .rc-edge {
+  fill: none;
+  stroke-width: 1.2;
+}
+
+/* ★★★ v32：共享 marker 定义 ★★★
+   ★ 这棵 SVG 只用来**定义** marker ——
+     它自己什么都不画，所以尺寸设成 0 且不可见。
+   ★ 但不能 `display: none` ——
+     那样 marker 也会失效。 */
+.rc-marker-defs {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.rc-legend-dot {
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+}
+.rc-legend-dot-active {
+  background: var(--method-active-dot);
+  box-shadow: 0 0 0 2px rgba(var(--layer-foundation-rgb), .22);
+}
+.rc-legend-dot-sibling {
+  background: var(--muted);
+  opacity: .6;
+}
+.rc-legend-item.rc-layer-data::before { background: var(--layer-data); }
+.rc-legend-item.rc-layer-support::before { background: var(--layer-support); }
+.rc-legend-item.rc-layer-table::before { background: var(--layer-table); }
+
+
+
+
+/* ══════════════════════════════════════════════════════════
+   业务模块聚合概览（横向分端 + 纵向功能链路）
+   ══════════════════════════════════════════════════════════ */
+.mo-root {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mo-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.mo-purpose {
+  margin-left: auto;
+  opacity: 0.85;
+}
+.mo-lanes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.mo-lane {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  overflow: hidden;
+}
+.mo-lane-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 11px;
+  background: var(--panel2);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.mo-lane-body {
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.mo-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mo-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.mo-chains {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mo-chain-card {
+  width: 100%;
+  text-align: left;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel2);
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mo-chain-card:hover {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+.mo-chain-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mo-chain-name {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.mo-chain-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.mo-roles {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.mo-role-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mo-role-label {
+  font-size: 10.5px;
+  color: var(--muted);
+}
+.mo-role-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.mo-unit-chip {
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  cursor: pointer;
+}
+.mo-unit-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+.mo-cross {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mo-cross-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  font-family: var(--mono);
+}
+.mo-cross-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.mo-cross-arrow { color: var(--accent); }
+.mo-cross-via { color: var(--muted); font-size: 10.5px; }
+
+/* ── 固定三层泳道槽位 ── */
+.rc-lane-slot {
+  position: absolute;
+  border-radius: 10px;
+  border: 1px solid rgba(127, 127, 127, 0.14);
+  background: rgba(127, 127, 127, 0.025);
+  pointer-events: none;
+}
+.rc-lane-slot.is-empty {
+  border-style: dashed;
+  border-color: rgba(127, 127, 127, 0.22);
+  background: transparent;
+}
+.rc-lane-slot.is-dragging {
+  border-color: var(--accent, #2563eb);
+  background: rgba(37, 99, 235, 0.045);
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.18);
+}
+.rc-lane-head {
+  position: absolute;
+  top: 4px;
+  left: 8px;
+  right: 8px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+  border-radius: 5px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+  opacity: 0.78;
+  user-select: none;
+}
+.rc-lane-head.is-draggable {
+  pointer-events: auto;
+  cursor: grab;
+  transition: background 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+.rc-lane-head.is-draggable:hover {
+  background: rgba(127, 127, 127, 0.12);
+  color: var(--text);
+  opacity: 1;
+}
+.rc-lane-slot.is-dragging .rc-lane-head.is-draggable {
+  cursor: grabbing;
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--accent, #2563eb);
+  opacity: 1;
+}
+.rc-lane-grip {
+  font-size: 9px;
+  letter-spacing: -1px;
+  opacity: 0.55;
+}
+.rc-lane-reset {
+  width: auto !important;
+  padding: 0 8px !important;
+  font-size: 11px !important;
+}
+.rc-lane-slot.is-virtualized {
+  border-color: rgba(127, 127, 127, 0.24);
+  background: rgba(127, 127, 127, 0.035);
+}
+.rc-lane-range {
+  font-style: normal;
+  font-family: var(--mono);
+  font-weight: 500;
+  color: var(--muted);
+}
+.rc-lane-scrollbar {
+  position: absolute;
+  top: 26px;
+  right: 4px;
+  bottom: 8px;
+  width: 8px;
+  border-radius: 999px;
+  background: rgba(127, 127, 127, 0.14);
+  pointer-events: auto;
+  cursor: pointer;
+  z-index: 4;
+  transition: background 120ms ease;
+}
+.rc-lane-scrollbar:hover,
+.rc-lane-scrollbar.is-dragging {
+  background: rgba(127, 127, 127, 0.24);
+}
+.rc-lane-scrollbar-thumb {
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  min-height: 24px;
+  border-radius: 999px;
+  background: rgba(127, 127, 127, 0.52);
+  cursor: grab;
+  transition: background 120ms ease;
+}
+.rc-lane-scrollbar:hover .rc-lane-scrollbar-thumb,
+.rc-lane-scrollbar.is-dragging .rc-lane-scrollbar-thumb {
+  background: var(--accent, #2563eb);
+}
+.rc-lane-scrollbar.is-dragging .rc-lane-scrollbar-thumb {
+  cursor: grabbing;
+}
+
+/* ── 业务模块功能链路画布节点与边 ── */
+.mc-node {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 9px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  background: var(--panel);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease;
+}
+.mc-node:hover {
+  border-color: var(--accent);
+  background: var(--panel2);
+}
+.mc-node.is-highlighted {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-dim), 0 4px 14px rgba(0, 0, 0, 0.14);
+  background: var(--accent-dim);
+}
+.mc-node.is-neighbor {
+  border-color: var(--accent);
+}
+.mc-node.is-dimmed {
+  opacity: 0.28;
+}
+.mc-node-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.mc-node-title {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mc-node-badge {
+  flex: none;
+  font-size: 10px;
+  color: var(--muted);
+  background: rgba(127, 127, 127, 0.12);
+  border-radius: 9px;
+  padding: 0 6px;
+}
+.mc-node-sub {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 10px;
+  color: var(--muted);
+}
+.mc-edge {
+  color: rgba(127, 127, 127, 0.55);
+}
+.mc-edge.call {
+  color: var(--accent);
+}
+.mc-edge.is-highlighted {
+  color: var(--accent);
+}
+.mc-edge.is-dimmed {
+  opacity: 0.18;
+}
+.mc-edge-label {
+  font-size: 10px;
+  fill: var(--muted);
+  font-family: var(--mono);
+}
+
+/* ── 左侧目录折叠与主画布── */
+.combined.is-tree-collapsed {
+  grid-template-columns: 30px 1fr;
+}
+.combined-tree-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.cb-tree-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 4px 0;
+}
+.cb-tree-bar-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.cb-main-canvas {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* ── 类 VS Code 左中右三栏（含右侧可折叠文档与详情边栏）── */
+.combined {
+  grid-template-columns: minmax(226px, 306px) 1fr 30px;
+}
+.combined.is-right-open {
+  grid-template-columns: minmax(226px, 306px) 1fr minmax(300px, 360px);
+}
+.combined.is-tree-collapsed {
+  grid-template-columns: 30px 1fr 30px;
+}
+.combined.is-tree-collapsed.is-right-open {
+  grid-template-columns: 30px 1fr minmax(300px, 360px);
+}
+.combined-right-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 6px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+}
+.cb-right-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  overflow: hidden;
+}
+.cb-right-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+

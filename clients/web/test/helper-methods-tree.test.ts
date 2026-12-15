@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildProjectTree } from '../src/components/projectTree';
+import { buildProjectTree } from '@/domain/projectTree';
 import type { CodeUnit, Entry } from '../src/api/types';
 
 /**

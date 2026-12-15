@@ -7,7 +7,7 @@ import {
   CHANNEL_SLOT,
   type Obstacle,
   type RouteNode,
-} from '../src/components/edgeRouting';
+} from '@/features/canvas/routing/edgeRouting';
 
 /**
  * ★★★ v32：**正交边路由** —— 测试。

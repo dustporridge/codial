@@ -3,12 +3,12 @@ import type React from 'react';
 import { api } from './api/client';
 import type { ProfileMeta } from '@dustporridge/codial-sdk/http/contract';
 import { useAppActions, useAppState } from './state/context';
-import { WorkspacePicker } from './components/WorkspacePicker';
-import { ResourcePicker } from './components/ResourcePicker';
-import { CombinedView } from './components/CombinedView';
-import { ModalHost } from './components/modals/ModalHost';
-import { buildMcpConfigJson, type McpLaunchMode, type McpScopeMode } from './components/mcpConfig';
-import { ActivityMenu } from './components/ActivityMenu';
+import { WorkspacePicker } from '@/features/workbench/WorkspacePicker';
+import { ResourcePicker } from '@/features/workbench/ResourcePicker';
+import { CombinedView } from '@/features/workbench/CombinedView';
+import { ModalHost } from '@/features/modals/ModalHost';
+import { buildMcpConfigJson, type McpLaunchMode, type McpScopeMode } from '@/domain/mcpConfig';
+import { ActivityMenu } from '@/features/workbench/ActivityMenu';
 
 /**
  * 主界面 —— 顶栏（工作区 / 工程 / 数据库 + 视图切换）+ 主内容区。

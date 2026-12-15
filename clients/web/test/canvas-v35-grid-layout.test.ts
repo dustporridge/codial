@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { layoutCanvas, type CanvasMount } from '../src/components/RelationCanvas';
+import { layoutCanvas, type CanvasMount } from '@/features/canvas/RelationCanvas';
 
 /**
  * ★★★★ v35：**主干等高居中 + 跨带网格**。

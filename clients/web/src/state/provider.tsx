@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
 import type { ReactNode } from 'react';
 import type React from 'react';
-import { api } from '../api/client';
-import type { TaxonomyIndex } from '../api/types';
+import { api } from '@/api/client';
+import type { TaxonomyIndex } from '@/api/types';
 import { ActionsContext, StateContext } from './context';
 import { initialState, reducer } from './reducer';
 import type { Action } from './reducer';

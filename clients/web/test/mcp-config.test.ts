@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildMcpConfigJson, normalizeMcpServerKey } from '../src/components/mcpConfig';
+import { buildMcpConfigJson, normalizeMcpServerKey } from '@/domain/mcpConfig';
 
 describe('MCP 配置生成', () => {
   it('规范化工作区名作为 server key', () => {

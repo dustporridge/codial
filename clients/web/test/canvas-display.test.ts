@@ -8,9 +8,9 @@ import {
   filterCanvasByDisplay,
   updateCategoryDisplayRule,
   type RawCanvasNodeItem,
-} from '../src/components/canvasDisplay';
-import { methodsOf } from '../src/components/RelationPanel';
-import { layoutCanvas, type CanvasEdge, type CanvasMount } from '../src/components/RelationCanvas';
+} from '@/domain/canvasDisplay';
+import { methodsOf } from '@/features/canvas/RelationPanel';
+import { layoutCanvas, type CanvasEdge, type CanvasMount } from '@/features/canvas/RelationCanvas';
 
 function makeRawNode(
   id: string,

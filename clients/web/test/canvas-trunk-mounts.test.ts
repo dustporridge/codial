@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { layoutCanvas, type CanvasMount } from '../src/components/RelationCanvas';
+import { layoutCanvas, type CanvasMount } from '@/features/canvas/RelationCanvas';
 
 /**
  * ★★★ v10：画布布局 —— 「主干 + 挂载」。

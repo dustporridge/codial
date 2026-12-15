@@ -6,7 +6,7 @@ import {
   resolveVisibleUnifiedEdges,
   type UnifiedModuleNode,
   type UnifiedRawEdge,
-} from '../src/components/unifiedCanvasLayout';
+} from '@/features/canvas/layout/unifiedCanvasLayout';
 
 function makeChain(id: string, overrides: Partial<FunctionalChain> = {}): FunctionalChain {
   return {

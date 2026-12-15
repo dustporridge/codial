@@ -1,9 +1,9 @@
 import { expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { createElement } from 'react';
-import { ModuleBoard, ModuleReview } from '../src/components/ModuleBoard';
-import { addPin, boardEdges, readPins } from '../src/components/boardLayout';
-import type { ProjectModule } from '../src/components/projectModules';
+import { ModuleBoard, ModuleReview } from '@/features/explorer/ModuleBoard';
+import { addPin, boardEdges, readPins } from '@/features/canvas/layout/boardLayout';
+import type { ProjectModule } from '@/domain/projectModules';
 import type { DomainIndex } from '../src/api/types';
 
 function item(id: string): ProjectModule {

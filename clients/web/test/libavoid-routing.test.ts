@@ -8,7 +8,7 @@ import {
   resolveHighlightedNodeIds,
   type CanvasEdge,
   type CanvasMount,
-} from '../src/components/RelationCanvas';
+} from '@/features/canvas/RelationCanvas';
 import {
   choosePortSides,
   edgeKey,
@@ -16,8 +16,8 @@ import {
   spreadEdgeLabels,
   type LibavoidEdgeInput,
   type LibavoidNodeInput,
-} from '../src/components/libavoidRouting';
-import { buildLaneObstacles } from '../src/components/routingPipeline';
+} from '@/features/canvas/routing/libavoidRouting';
+import { buildLaneObstacles } from '@/features/canvas/routing/routingPipeline';
 
 interface Pt {
   x: number;

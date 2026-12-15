@@ -19,7 +19,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { routeOrthogonal } from '../src/components/edgeRouting';
+import { routeOrthogonal } from '@/features/canvas/routing/edgeRouting';
 
 const node = (id: string, x: number, y: number, w = 190, h = 52) => ({
   id,

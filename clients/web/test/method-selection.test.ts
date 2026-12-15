@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildProjectTree, type TreeItem } from '../src/components/projectTree';
-import { pickTreeTarget } from '../src/components/CombinedView';
+import { buildProjectTree, type TreeItem } from '@/domain/projectTree';
+import { pickTreeTarget } from '@/features/workbench/CombinedView';
 import type { CodeUnit } from '../src/api/types';
 
 /**
