@@ -63,7 +63,7 @@ const ARROW_GAP = 2;
 const METHOD_ROW_H = 15;
 const COORD_SHIFT_PAD = 64;
 const PORT_EDGE_PAD = 8;
-const PORT_MIN_SEP = 10;
+const PORT_MIN_SEP = 14;
 const LABEL_OFFSET_Y = -6;
 const LABEL_CHAR_W = 6.5;
 const LABEL_PAD_X = 10;
@@ -83,7 +83,7 @@ const LIBAVOID_ROUTER_OPTIONS: LibavoidRoutingOptions = {
   reverseDirectionPenalty: 25,
   portDirectionPenalty: 100,
   shapeBufferDistance: 3,
-  idealNudgingDistance: 6,
+  idealNudgingDistance: 12,
   // ★ 端口已由 allocateSpreadPorts 按 10px 错开并贴合方法行，禁止 nudging 移动贴箱首尾段以免偏移方法行对位
   nudgeOrthogonalSegmentsConnectedToShapes: false,
   nudgeOrthogonalTouchingColinearSegments: true,
@@ -91,6 +91,70 @@ const LIBAVOID_ROUTER_OPTIONS: LibavoidRoutingOptions = {
   nudgeSharedPathsWithCommonEndPoint: true,
   selfLoopHandling: 'skip',
 };
+
+const PORT_STUB_MAX = 24;
+
+interface NodeStubPads {
+  top: number;
+  bottom: number;
+  left: number;
+  right: number;
+}
+
+/**
+ * 为每个节点四个方向计算安全的外扩禁飞区与强制出入延伸段（Stub）长度：
+ * - 在面向宽敞走廊（>= 44px，如 BusinessException 四周或泳道左右两侧）时，每侧物理外扩 18px，
+ *   确保所有线条离开节点至少垂直伸出 18px、进入节点箭头前至少有 18px 笔直引入段，
+ *   且任何汇聚/路过线条都绝不可能进入距离节点边框 18px 以内与边框重合；
+ * - 在紧邻兄弟节点间自动按净空收敛（8px 紧凑走廊收缩为 0px），绝不封死通行走廊。
+ */
+function computeNodeStubPads(
+  nodes: ReadonlyArray<LibavoidNodeInput>,
+  extraObstacles: ReadonlyArray<Obstacle> = [],
+): Map<string, NodeStubPads> {
+  const allRects: Array<{ id?: string; x: number; y: number; w: number; h: number }> = [
+    ...nodes.map((n) => ({ id: n.id, x: n.x, y: n.y, w: n.w, h: n.h })),
+    ...extraObstacles.map((o) => ({ x: o.x, y: o.y, w: o.w, h: o.h })),
+  ];
+  const toPad = (clear: number): number =>
+    Number.isFinite(clear) ? Math.max(0, Math.min(PORT_STUB_MAX, Math.floor((clear - 8) / 2))) : PORT_STUB_MAX;
+
+  const out = new Map<string, NodeStubPads>();
+  for (const a of nodes) {
+    let topClear = Infinity;
+    let bottomClear = Infinity;
+    let leftClear = Infinity;
+    let rightClear = Infinity;
+
+    for (const b of allRects) {
+      if (b.id && b.id === a.id) continue;
+      const xOverlap = a.x - PORT_STUB_MAX < b.x + b.w && b.x < a.x + a.w + PORT_STUB_MAX;
+      const yOverlap = a.y - PORT_STUB_MAX < b.y + b.h && b.y < a.y + a.h + PORT_STUB_MAX;
+      if (xOverlap) {
+        if (b.y + b.h <= a.y + 0.5) {
+          topClear = Math.min(topClear, Math.max(0, a.y - (b.y + b.h)));
+        } else if (b.y >= a.y + a.h - 0.5) {
+          bottomClear = Math.min(bottomClear, Math.max(0, b.y - (a.y + a.h)));
+        }
+      }
+      if (yOverlap) {
+        if (b.x + b.w <= a.x + 0.5) {
+          leftClear = Math.min(leftClear, Math.max(0, a.x - (b.x + b.w)));
+        } else if (b.x >= a.x + a.w - 0.5) {
+          rightClear = Math.min(rightClear, Math.max(0, b.x - (a.x + a.w)));
+        }
+      }
+    }
+
+    out.set(a.id, {
+      top: toPad(topClear),
+      bottom: toPad(bottomClear),
+      left: toPad(leftClear),
+      right: toPad(rightClear),
+    });
+  }
+  return out;
+}
 
 let readyPromise: Promise<void> | null = null;
 
@@ -135,6 +199,75 @@ function round1(v: number): number {
 
 function isMountLayer(layer?: string): boolean {
   return layer === 'data' || layer === 'support';
+}
+
+const COLUMN_NEIGHBOR_MAX_GAP = 60;
+
+/**
+ * 判断节点 `n` 在同一列的正上方是否存在阻挡/同列邻居：
+ * - 任何紧邻同列节点（gap <= 60px，含本次连线对端，保证最下方节点绝不从上方连向同列上方节点）；
+ * - 或除本次连线对端 `other` 之外的任意同列上方节点（防止不同高度多排错位漏判）。
+ */
+function hasColumnNeighborAbove(
+  n: LibavoidNodeInput,
+  other: LibavoidNodeInput,
+  allNodes: ReadonlyArray<LibavoidNodeInput>,
+): boolean {
+  for (const cand of allNodes) {
+    if (cand.id === n.id) continue;
+    const xOverlap = cand.x < n.x + n.w - 4 && cand.x + cand.w > n.x + 4;
+    if (!xOverlap) continue;
+    const gap = n.y - (cand.y + cand.h);
+    if (gap < -4) continue;
+    if (gap <= COLUMN_NEIGHBOR_MAX_GAP) return true;
+    if (cand.id !== other.id && cand.layer === n.layer) return true;
+  }
+  return false;
+}
+
+/**
+ * 判断节点 `n` 在同一列的正下方是否存在阻挡/同列邻居：
+ * - 任何紧邻同列节点（gap <= 60px，含本次连线对端，保证最上方节点绝不从下方连向同列下方节点）；
+ * - 或除本次连线对端 `other` 之外的任意同列下方节点。
+ */
+function hasColumnNeighborBelow(
+  n: LibavoidNodeInput,
+  other: LibavoidNodeInput,
+  allNodes: ReadonlyArray<LibavoidNodeInput>,
+): boolean {
+  for (const cand of allNodes) {
+    if (cand.id === n.id) continue;
+    const xOverlap = cand.x < n.x + n.w - 4 && cand.x + cand.w > n.x + 4;
+    if (!xOverlap) continue;
+    const gap = cand.y - (n.y + n.h);
+    if (gap < -4) continue;
+    if (gap <= COLUMN_NEIGHBOR_MAX_GAP) return true;
+    if (cand.id !== other.id && cand.layer === n.layer) return true;
+  }
+  return false;
+}
+
+/**
+ * 横向模式下强制约束一列节点的端口合法性：
+ * - 正上方有同列节点时禁止从 NORTH 伸出/接收（最下方与中间节点绝不走 NORTH）；
+ * - 正下方有同列节点时禁止从 SOUTH 伸出/接收（最上方与中间节点绝不走 SOUTH）；
+ * 从而保证一列中只有最上方节点可用 NORTH、最下方节点可用 SOUTH，中间节点严格只从两边伸出或接收。
+ */
+function enforceColumnSideRule(
+  node: LibavoidNodeInput,
+  other: LibavoidNodeInput,
+  side: PortSide,
+  allNodes: ReadonlyArray<LibavoidNodeInput>,
+): PortSide {
+  if (side !== 'NORTH' && side !== 'SOUTH') return side;
+  const blocked =
+    side === 'NORTH'
+      ? hasColumnNeighborAbove(node, other, allNodes)
+      : hasColumnNeighborBelow(node, other, allNodes);
+  if (!blocked) return side;
+  const nCx = node.x + node.w / 2;
+  const oCx = other.x + other.w / 2;
+  return oCx < nCx - 4 ? 'WEST' : 'EAST';
 }
 
 function hasVerticalObstacleBetween(
@@ -202,19 +335,40 @@ export function choosePortSides(
   const sameMountLayer = isMountLayer(a.layer) && a.layer === b.layer;
 
   if (direction === 'horizontal') {
-    if (involvesMount && !sameMountLayer) {
-      if (vertGapBA >= -2) return { aSide: 'NORTH', bSide: 'SOUTH' };
-      if (vertGapAB >= -2) return { aSide: 'SOUTH', bSide: 'NORTH' };
-    }
-    if (horizGapAB >= -4) return { aSide: 'EAST', bSide: 'WEST' };
-    if (horizGapBA >= -4) return { aSide: 'WEST', bSide: 'EAST' };
+    const finish = (aSide: PortSide, bSide: PortSide) => ({
+      aSide: enforceColumnSideRule(a, b, aSide, allNodes),
+      bSide: enforceColumnSideRule(b, a, bSide, allNodes),
+    });
 
-    if (hasVerticalObstacleBetween(a, b, allNodes)) {
-      return { aSide: 'EAST', bSide: 'EAST' };
+    // 1. 水平明显分离（如两侧附属、层间走廊 DTO-Converter-BO、跨主干层）-> 直接水平短连，绝不因微小垂直错位强拐上下边
+    if (horizGapAB >= 16) return finish('EAST', 'WEST');
+    if (horizGapBA >= 16) return finish('WEST', 'EAST');
+
+    // 2. 水平投影重叠（正上方 / 正下方 / 同列）-> 先检测中间是否被兄弟节点堵住，严禁自上而下竖穿节点
+    const blockedVertically = hasVerticalObstacleBetween(a, b, allNodes);
+    if (blockedVertically) {
+      const flankSide: PortSide = bCenterX < aCenterX - 4 ? 'WEST' : 'EAST';
+      if (involvesMount && !sameMountLayer) {
+        const aIsMount = isMountLayer(a.layer);
+        if (!aIsMount) {
+          return finish(flankSide, bCenterY >= aCenterY ? 'NORTH' : 'SOUTH');
+        }
+        return finish(bCenterY >= aCenterY ? 'SOUTH' : 'NORTH', flankSide);
+      }
+      return finish(flankSide, flankSide);
     }
-    return bCenterY >= aCenterY
-      ? { aSide: 'SOUTH', bSide: 'NORTH' }
-      : { aSide: 'NORTH', bSide: 'SOUTH' };
+
+    if (involvesMount && !sameMountLayer) {
+      if (vertGapBA >= -2) return finish('NORTH', 'SOUTH');
+      if (vertGapAB >= -2) return finish('SOUTH', 'NORTH');
+    }
+    if (horizGapAB >= -4) return finish('EAST', 'WEST');
+    if (horizGapBA >= -4) return finish('WEST', 'EAST');
+
+    return finish(
+      bCenterY >= aCenterY ? 'SOUTH' : 'NORTH',
+      bCenterY >= aCenterY ? 'NORTH' : 'SOUTH',
+    );
   }
 
   if (involvesMount && !sameMountLayer) {
@@ -341,6 +495,7 @@ interface EndpointSpec {
   targetPortId: string;
   sourceSide: PortSide;
   targetSide: PortSide;
+  targetMergeKey?: string;
 }
 
 function buildPortsAndEndpoints(
@@ -348,13 +503,20 @@ function buildPortsAndEndpoints(
   edges: ReadonlyArray<LibavoidEdgeInput>,
   nodeMap: ReadonlyMap<string, LibavoidNodeInput>,
   direction: RoutingDirection,
+  stubPads: ReadonlyMap<string, NodeStubPads>,
   rowTops?: Readonly<Record<string, number>>,
 ): {
   nodePorts: Map<string, ElkPort[]>;
   edgeEndpoints: Map<number, EndpointSpec>;
+  portBorderPoints: Map<string, ElkPoint>;
 } {
   const groups = new Map<string, PortRequest[]>();
   const edgeEndpoints = new Map<number, EndpointSpec>();
+  /** 目标端无方法行绑定时，按「目标节点 + 侧边 + 来源层 + 关系类型」合并共享端口，使同类型入边汇合到同一个箭头。 */
+  const mergedTargetReqs = new Map<
+    string,
+    { req: PortRequest; sumOppAnchor: number; count: number }
+  >();
 
   const sideMetric = (
     node: LibavoidNodeInput,
@@ -373,17 +535,23 @@ function buildPortsAndEndpoints(
     if (!a || !b || a.id === b.id) return;
 
     const { aSide, bSide } = choosePortSides(a, b, nodes, direction);
+    const aPref = resolveMethodRowOffset(a, aSide, edge.method?.from ?? edge.label, rowTops);
+    const bPref = resolveMethodRowOffset(b, bSide, edge.method?.to, rowTops);
+
     const sourcePortId = `p:${i}:src`;
-    const targetPortId = `p:${i}:dst`;
+    const mergeKey =
+      bPref === undefined
+        ? `${b.id}::${bSide}::${a.layer ?? 'plain'}::${edge.kind}`
+        : undefined;
+    const targetPortId = mergeKey ? `p:merge:${mergeKey}` : `p:${i}:dst`;
+
     edgeEndpoints.set(i, {
       sourcePortId,
       targetPortId,
       sourceSide: aSide,
       targetSide: bSide,
+      targetMergeKey: mergeKey,
     });
-
-    const aPref = resolveMethodRowOffset(a, aSide, edge.method?.from ?? edge.label, rowTops);
-    const bPref = resolveMethodRowOffset(b, bSide, edge.method?.to, rowTops);
 
     const aMetric = sideMetric(a, aSide);
     const bMetric = sideMetric(b, bSide);
@@ -408,20 +576,44 @@ function buildPortsAndEndpoints(
     groups.set(aGroupKey, aList);
 
     const bGroupKey = `${b.id}::${bSide}`;
-    const bList = groups.get(bGroupKey) ?? [];
-    bList.push({
-      portId: targetPortId,
-      edgeIndex: i,
-      side: bSide,
-      sideLength: bMetric.length,
-      sideOrigin: bMetric.origin,
-      preferredOffset: bPref,
-      oppositeAnchor: bOppAnchor,
-    });
-    groups.set(bGroupKey, bList);
+    if (mergeKey) {
+      const existing = mergedTargetReqs.get(mergeKey);
+      if (existing) {
+        existing.sumOppAnchor += bOppAnchor;
+        existing.count += 1;
+        existing.req.oppositeAnchor = existing.sumOppAnchor / existing.count;
+      } else {
+        const req: PortRequest = {
+          portId: targetPortId,
+          edgeIndex: i,
+          side: bSide,
+          sideLength: bMetric.length,
+          sideOrigin: bMetric.origin,
+          preferredOffset: undefined,
+          oppositeAnchor: bOppAnchor,
+        };
+        mergedTargetReqs.set(mergeKey, { req, sumOppAnchor: bOppAnchor, count: 1 });
+        const bList = groups.get(bGroupKey) ?? [];
+        bList.push(req);
+        groups.set(bGroupKey, bList);
+      }
+    } else {
+      const bList = groups.get(bGroupKey) ?? [];
+      bList.push({
+        portId: targetPortId,
+        edgeIndex: i,
+        side: bSide,
+        sideLength: bMetric.length,
+        sideOrigin: bMetric.origin,
+        preferredOffset: bPref,
+        oppositeAnchor: bOppAnchor,
+      });
+      groups.set(bGroupKey, bList);
+    }
   });
 
   const nodePorts = new Map<string, ElkPort[]>();
+  const portBorderPoints = new Map<string, ElkPoint>();
   for (const [groupKey, list] of groups.entries()) {
     const splitIdx = groupKey.lastIndexOf('::');
     const nodeId = groupKey.slice(0, splitIdx);
@@ -449,29 +641,41 @@ function buildPortsAndEndpoints(
     const portsForNode = nodePorts.get(nodeId) ?? [];
     const nw = Math.max(1, node.w);
     const nh = Math.max(1, node.h);
+    const pad = stubPads.get(nodeId) ?? { top: 0, bottom: 0, left: 0, right: 0 };
 
     list.forEach((req, idx) => {
-      const offset = offsets[idx];
+      const offset = offsets[idx]!;
       let px = 0;
       let py = 0;
+      let borderX = node.x;
+      let borderY = node.y;
       switch (req.side) {
         case 'NORTH':
-          px = offset;
+          px = pad.left + offset;
           py = 0;
+          borderX = node.x + offset;
+          borderY = node.y;
           break;
         case 'SOUTH':
-          px = offset;
-          py = nh;
+          px = pad.left + offset;
+          py = nh + pad.top + pad.bottom;
+          borderX = node.x + offset;
+          borderY = node.y + nh;
           break;
         case 'WEST':
           px = 0;
-          py = offset;
+          py = pad.top + offset;
+          borderX = node.x;
+          borderY = node.y + offset;
           break;
         case 'EAST':
-          px = nw;
-          py = offset;
+          px = nw + pad.left + pad.right;
+          py = pad.top + offset;
+          borderX = node.x + nw;
+          borderY = node.y + offset;
           break;
       }
+      portBorderPoints.set(req.portId, { x: borderX, y: borderY });
       portsForNode.push({
         id: req.portId,
         x: px,
@@ -485,7 +689,7 @@ function buildPortsAndEndpoints(
     nodePorts.set(nodeId, portsForNode);
   }
 
-  return { nodePorts, edgeEndpoints };
+  return { nodePorts, edgeEndpoints, portBorderPoints };
 }
 
 function simplifyOrthogonalPolyline(raw: ReadonlyArray<ElkPoint>): ElkPoint[] {
@@ -521,16 +725,8 @@ function simplifyOrthogonalPolyline(raw: ReadonlyArray<ElkPoint>): ElkPoint[] {
   return pts;
 }
 
-function routeResultToEdgeRoute(
-  res: RouteResult,
-  offsetX: number,
-  offsetY: number,
-): RoutedEdgeResult {
-  const shifted: ElkPoint[] = [res.sourcePoint, ...res.bendPoints, res.targetPoint].map((p) => ({
-    x: p.x - offsetX,
-    y: p.y - offsetY,
-  }));
-  const pts = simplifyOrthogonalPolyline(shifted);
+function buildEdgeRouteFromPoints(rawPts: ReadonlyArray<ElkPoint>): RoutedEdgeResult {
+  const pts = simplifyOrthogonalPolyline(rawPts);
 
   if (pts.length < 2) {
     const p = pts[0] ?? { x: 0, y: 0 };
@@ -602,6 +798,100 @@ function routeResultToEdgeRoute(
   return { d, mid, tip, angle, midSeg };
 }
 
+function segmentCutsAnyNode(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  nodes: ReadonlyArray<LibavoidNodeInput>,
+  ignoreA: string,
+  ignoreB: string,
+): boolean {
+  const minX = Math.min(x1, x2);
+  const maxX = Math.max(x1, x2);
+  const minY = Math.min(y1, y2);
+  const maxY = Math.max(y1, y2);
+  for (const n of nodes) {
+    if (n.id === ignoreA || n.id === ignoreB) continue;
+    if (maxX > n.x - 1 && minX < n.x + n.w + 1 && maxY > n.y - 1 && minY < n.y + n.h + 1) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const STAGGER_TRACK_STEP = 14;
+
+/**
+ * 对汇聚到同一节点同一侧的不同类型分组（如功能层红线 vs 支撑层紫线）执行阶梯轨道错开：
+ * 避免不同颜色的汇聚折线在拐角后的垂直/水平段重合在同一条线上。
+ */
+function staggerConvergingTurnTracks(
+  polylines: Map<string, { edge: LibavoidEdgeInput; ep: EndpointSpec; pts: ElkPoint[] }>,
+  nodes: ReadonlyArray<LibavoidNodeInput>,
+): void {
+  // 按「目标节点 + 目标侧边」收集不同的 targetMergeKey 分组
+  const sideGroups = new Map<string, string[]>();
+  for (const item of polylines.values()) {
+    const mk = item.ep.targetMergeKey;
+    if (!mk) continue;
+    const sideKey = `${item.edge.to}::${item.ep.targetSide}`;
+    const list = sideGroups.get(sideKey) ?? [];
+    if (!list.includes(mk)) list.push(mk);
+    sideGroups.set(sideKey, list);
+  }
+
+  for (const [sideKey, groupKeys] of sideGroups.entries()) {
+    if (groupKeys.length < 2) continue;
+    const side = sideKey.split('::').pop() as PortSide;
+    const isHorizApproach = side === 'WEST' || side === 'EAST';
+    const outwardSign = side === 'WEST' || side === 'NORTH' ? -1 : 1;
+
+    groupKeys.forEach((mk, rank) => {
+      if (rank === 0) return;
+      const shift = rank * STAGGER_TRACK_STEP * outwardSign;
+      for (const item of polylines.values()) {
+        if (item.ep.targetMergeKey !== mk) continue;
+        const pts = item.pts;
+        const len = pts.length;
+        if (len < 4) continue;
+        const pPrev2 = pts[len - 3]!;
+        const pPrev1 = pts[len - 2]!;
+        const pTip = pts[len - 1]!;
+
+        if (isHorizApproach) {
+          // 末段水平进边框，倒数第二段应为垂直段（pPrev2.x === pPrev1.x）
+          if (Math.abs(pPrev2.x - pPrev1.x) > 0.5 || Math.abs(pPrev1.y - pTip.y) > 0.5) continue;
+          const nextX = pPrev1.x + shift;
+          // 确保偏移方向确实远离目标边框且不撞其他节点
+          if (side === 'WEST' && nextX >= pTip.x - 10) continue;
+          if (side === 'EAST' && nextX <= pTip.x + 10) continue;
+          if (
+            segmentCutsAnyNode(nextX, pPrev2.y, nextX, pPrev1.y, nodes, item.edge.from, item.edge.to)
+          ) {
+            continue;
+          }
+          pPrev2.x = nextX;
+          pPrev1.x = nextX;
+        } else {
+          // 末段垂直进边框，倒数第二段应为水平段（pPrev2.y === pPrev1.y）
+          if (Math.abs(pPrev2.y - pPrev1.y) > 0.5 || Math.abs(pPrev1.x - pTip.x) > 0.5) continue;
+          const nextY = pPrev1.y + shift;
+          if (side === 'NORTH' && nextY >= pTip.y - 10) continue;
+          if (side === 'SOUTH' && nextY <= pTip.y + 10) continue;
+          if (
+            segmentCutsAnyNode(pPrev2.x, nextY, pPrev1.x, nextY, nodes, item.edge.from, item.edge.to)
+          ) {
+            continue;
+          }
+          pPrev2.y = nextY;
+          pPrev1.y = nextY;
+        }
+      }
+    });
+  }
+}
+
 function fallbackRoute(
   edge: LibavoidEdgeInput,
   nodeMap: ReadonlyMap<string, LibavoidNodeInput>,
@@ -644,6 +934,12 @@ export async function routeWithLibavoid(
   }
 
   const extraObstacles = options.extraObstacles ?? [];
+  const stubPads = computeNodeStubPads(nodes, extraObstacles);
+  for (const n of nodes) {
+    const pad = stubPads.get(n.id)!;
+    minX = Math.min(minX, n.x - pad.left);
+    minY = Math.min(minY, n.y - pad.top);
+  }
   for (const ob of extraObstacles) {
     minX = Math.min(minX, ob.x);
     minY = Math.min(minY, ob.y);
@@ -652,23 +948,27 @@ export async function routeWithLibavoid(
   const offsetX = COORD_SHIFT_PAD - minX;
   const offsetY = COORD_SHIFT_PAD - minY;
 
-  const { nodePorts, edgeEndpoints } = buildPortsAndEndpoints(
+  const { nodePorts, edgeEndpoints, portBorderPoints } = buildPortsAndEndpoints(
     nodes,
     edges,
     nodeMap,
     direction,
+    stubPads,
     options.rowTops,
   );
 
   const elkChildren: ElkNode[] = [
-    ...nodes.map((n) => ({
-      id: n.id,
-      x: n.x + offsetX,
-      y: n.y + offsetY,
-      width: Math.max(1, n.w),
-      height: Math.max(1, n.h),
-      ports: nodePorts.get(n.id),
-    })),
+    ...nodes.map((n) => {
+      const pad = stubPads.get(n.id) ?? { top: 0, bottom: 0, left: 0, right: 0 };
+      return {
+        id: n.id,
+        x: n.x - pad.left + offsetX,
+        y: n.y - pad.top + offsetY,
+        width: Math.max(1, n.w) + pad.left + pad.right,
+        height: Math.max(1, n.h) + pad.top + pad.bottom,
+        ports: nodePorts.get(n.id),
+      };
+    }),
     ...extraObstacles.map((ob, idx) => ({
       id: `__lane_obs_${idx}`,
       x: ob.x + offsetX,
@@ -717,16 +1017,36 @@ export async function routeWithLibavoid(
     return result;
   }
 
+  const polylines = new Map<string, { edge: LibavoidEdgeInput; ep: EndpointSpec; pts: ElkPoint[] }>();
   edges.forEach((edge, i) => {
     const key = edgeKey(edge, i);
     const rr = routed.get(key);
-    if (rr) {
-      result.set(key, routeResultToEdgeRoute(rr, offsetX, offsetY));
+    const ep = edgeEndpoints.get(i);
+    if (rr && ep) {
+      const srcBorder = portBorderPoints.get(ep.sourcePortId);
+      const dstBorder = portBorderPoints.get(ep.targetPortId);
+      const routedPts: ElkPoint[] = [rr.sourcePoint, ...rr.bendPoints, rr.targetPoint].map((p) => ({
+        x: p.x - offsetX,
+        y: p.y - offsetY,
+      }));
+      const shifted: ElkPoint[] = [
+        ...(srcBorder ? [srcBorder] : []),
+        ...routedPts,
+        ...(dstBorder ? [dstBorder] : []),
+      ];
+      polylines.set(key, { edge, ep, pts: simplifyOrthogonalPolyline(shifted) });
       return;
     }
     const fb = fallbackRoute(edge, nodeMap, nodes, direction);
     if (fb) result.set(key, fb);
   });
+
+  // ★ 不同类型/不同来源层的汇聚折线按阶梯轨道错开，避免拐角后的垂直/水平段混在一起
+  staggerConvergingTurnTracks(polylines, nodes);
+
+  for (const [key, item] of polylines.entries()) {
+    result.set(key, buildEdgeRouteFromPoints(item.pts));
+  }
 
   return result;
 }

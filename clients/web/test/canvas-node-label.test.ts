@@ -4,15 +4,20 @@ import {
   DEFAULT_CANVAS_DISPLAY_CONFIG,
 } from '../src/components/canvasDisplay';
 import {
+  classifyMountSlots,
+  groupCorridorColumns,
   layoutCanvas,
   partitionNodeMethods,
   resolveCanvasNodeLabels,
   resolveEffectiveNodeMode,
+  routeIntraLaneEdges,
+  routeMountGroupBus,
   routeTrunkToMountBus,
   shortUnitDisplayName,
   sliceTrunkSwimlanes,
   TRUNK_LANE_WINDOW_SIZE,
 } from '../src/components/RelationCanvas';
+import { choosePortSides } from '../src/components/libavoidRouting';
 
 describe('shortUnitDisplayName & resolveCanvasNodeLabels', () => {
   it('strips Java package paths to short class names', () => {
@@ -326,17 +331,246 @@ describe('sliceTrunkSwimlanes virtual windowing', () => {
     expect(firstNode.y - fnLane!.y).toBeLessThanOrEqual(32);
     expect(lastNode.y + lastNode.h).toBeLessThanOrEqual(fnLane!.y + fnLane!.h);
 
-    // 2. 多个功能层节点连向 BusinessException 时走功能层右侧汇合总线，且不触碰基础层泳道
+    // 2. 多个功能层节点连向 BusinessException 时走功能层右侧汇合总线，且不触碰基础层泳道、出入均保留最小延伸段
     const bus = routeTrunkToMountBus(laid.nodes, laid.edges, laid.lanes ?? [], 'horizontal');
     expect(bus.size).toBe(8);
+    const excLaid = laid.nodes.find((n) => n.id === excNode.id)!;
     for (const route of bus.values()) {
-      const xs = [...route.d.matchAll(/[ML]\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g)].map((m) =>
-        Number(m[1]),
-      );
-      // 干道 x 坐标（第二个点）必须位于功能层右侧与基础层左侧之间
-      const busX = xs[1]!;
+      const pts = [...route.d.matchAll(/[ML]\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g)].map((m) => ({
+        x: Number(m[1]),
+        y: Number(m[2]),
+      }));
+      // 干道 x 坐标（第二个点）必须位于功能层右侧与基础层左侧之间，且出线延伸段 >= 18px
+      const busX = pts[1]!.x;
       expect(busX).toBeGreaterThan(fnLane!.x + fnLane!.w);
       expect(busX).toBeLessThan(foundLane!.x);
+      expect(Math.abs(pts[1]!.x - pts[0]!.x)).toBeGreaterThanOrEqual(18);
+      // 汇合水平线距离 BusinessException 边框至少保留 24px 垂直引入延伸段，不贴边重合
+      const turnY = pts[pts.length - 2]!.y;
+      expect(Math.abs(excLaid.y - turnY)).toBeGreaterThanOrEqual(24);
     }
+  });
+
+  it('routes mount nodes into 6 semantic positions without extra aux lane frames and reflows when trunk lanes are dragged', () => {
+    const nodes = [
+      { id: 'e1', label: 'OrderController', layer: 'entry', kind: 'unit' as const },
+      { id: 'f1', label: 'OrderService', layer: 'function', kind: 'unit' as const },
+      { id: 'b1', label: 'OrderMapper', layer: 'foundation', kind: 'unit' as const },
+      { id: 'mLeft', label: 'AuthHeaderDTO', layer: 'data', kind: 'unit' as const },
+      { id: 'mMidEf', label: 'CreateOrderReq', layer: 'data', kind: 'unit' as const },
+      { id: 'mMidFb', label: 'OrderPO', layer: 'data', kind: 'unit' as const },
+      { id: 'mRight', label: 'RedisConfig', layer: 'support', kind: 'unit' as const },
+      { id: 'mBelow', label: 'OrderValidator', layer: 'support', kind: 'unit' as const },
+      { id: 'mTop', label: 'BusinessException', layer: 'support', kind: 'unit' as const },
+    ];
+    const edges = [
+      { from: 'e1', to: 'mLeft', kind: 'code' as const },
+      { from: 'e1', to: 'mMidEf', kind: 'code' as const },
+      { from: 'f1', to: 'mMidEf', kind: 'code' as const },
+      { from: 'f1', to: 'mMidFb', kind: 'code' as const },
+      { from: 'b1', to: 'mMidFb', kind: 'code' as const },
+      { from: 'b1', to: 'mRight', kind: 'code' as const },
+      { from: 'f1', to: 'mBelow', kind: 'code' as const },
+      { from: 'e1', to: 'mTop', kind: 'code' as const },
+      { from: 'f1', to: 'mTop', kind: 'code' as const },
+      { from: 'b1', to: 'mTop', kind: 'code' as const },
+    ];
+
+    const slotMap = classifyMountSlots(nodes, edges, []);
+    expect(slotMap.get('mLeft')).toBe('left-entry');
+    expect(slotMap.get('mMidEf')).toBe('mid-ef');
+    expect(slotMap.get('mMidFb')).toBe('mid-fb');
+    expect(slotMap.get('mRight')).toBe('right-foundation');
+    expect(slotMap.get('mBelow')).toBe('below-function');
+    expect(slotMap.get('mTop')).toBe('top-global');
+
+    const laid = layoutCanvas(nodes, edges, 'horizontal', []);
+    // 只保留入口 / 功能 / 基础三条主干泳道，不额外生成附属泳道框
+    expect(laid.lanes?.map((l) => l.layer)).toEqual(['entry', 'function', 'foundation']);
+    const byId = new Map(laid.nodes.map((n) => [n.id, n]));
+    const e1 = byId.get('e1')!;
+    const f1 = byId.get('f1')!;
+    const b1 = byId.get('b1')!;
+    expect(byId.get('mLeft')!.x + byId.get('mLeft')!.w).toBeLessThan(e1.x);
+    expect(byId.get('mMidEf')!.x).toBeGreaterThan(e1.x + e1.w);
+    expect(byId.get('mMidEf')!.x + byId.get('mMidEf')!.w).toBeLessThan(f1.x);
+    expect(byId.get('mMidFb')!.x).toBeGreaterThan(f1.x + f1.w);
+    expect(byId.get('mMidFb')!.x + byId.get('mMidFb')!.w).toBeLessThan(b1.x);
+    expect(byId.get('mRight')!.x).toBeGreaterThan(b1.x + b1.w);
+    expect(byId.get('mBelow')!.y).toBeGreaterThan(f1.y + f1.h);
+    expect(byId.get('mTop')!.y + byId.get('mTop')!.h).toBeLessThan(f1.y);
+
+    // 拖动功能层泳道向右下方移动：功能附属节点、入口↔功能与功能↔基础中间节点同步重排
+    const dragged = layoutCanvas(nodes, edges, 'horizontal', [], {
+      laneDrags: { function: { dx: 120, dy: 80 } },
+    });
+    const dById = new Map(dragged.nodes.map((n) => [n.id, n]));
+    expect(dById.get('f1')!.x).toBe(f1.x + 120);
+    expect(dById.get('f1')!.y).toBe(f1.y + 80);
+    expect(dById.get('mBelow')!.x).toBeGreaterThan(byId.get('mBelow')!.x);
+    expect(dById.get('mBelow')!.y).toBeGreaterThan(byId.get('mBelow')!.y);
+    expect(dById.get('mMidEf')!.x).toBeGreaterThan(byId.get('mMidEf')!.x);
+
+    // 若把功能层往入口层方向猛拉，受最小宽度硬约束顶住，mMidEf 稳稳留在两泳道之间不被挤飞
+    const squeezed = layoutCanvas(nodes, edges, 'horizontal', [], {
+      laneDrags: { function: { dx: -500, dy: 0 } },
+      activeDragLayer: 'function',
+    });
+    const sById = new Map(squeezed.nodes.map((n) => [n.id, n]));
+    const sEntryLane = squeezed.lanes!.find((l) => l.layer === 'entry')!;
+    const sFnLane = squeezed.lanes!.find((l) => l.layer === 'function')!;
+    expect(sFnLane.x - (sEntryLane.x + sEntryLane.w)).toBeGreaterThanOrEqual(236 + 96);
+    expect(sById.get('mMidEf')!.x).toBeGreaterThan(sEntryLane.x + sEntryLane.w);
+    expect(sById.get('mMidEf')!.x + sById.get('mMidEf')!.w).toBeLessThan(sFnLane.x);
+  });
+
+  it('expands multi-hop corridor chains (3-col DTO-Converter-BO and 4-col DTO-Converter-BO-Convert2) with no column cap and enforces min gap', () => {
+    const nodes = [
+      { id: 'e1', label: 'OrderController', layer: 'entry', kind: 'unit' as const },
+      { id: 'f1', label: 'OrderService', layer: 'function', kind: 'unit' as const },
+      { id: 'b1', label: 'OrderMapper', layer: 'foundation', kind: 'unit' as const },
+      { id: 'dto', label: 'OrderDTO', layer: 'data', kind: 'unit' as const },
+      { id: 'conv1', label: 'OrderConverter', layer: 'support', kind: 'unit' as const },
+      { id: 'bo', label: 'OrderBO', layer: 'data', kind: 'unit' as const },
+      { id: 'conv2', label: 'OrderBoConverter', layer: 'support', kind: 'unit' as const },
+    ];
+    // 模拟真实 Java 静态分析方向：Converter 主动引用 DTO 与 BO
+    const edges = [
+      { from: 'e1', to: 'dto', kind: 'code' as const },
+      { from: 'conv1', to: 'dto', kind: 'code' as const },
+      { from: 'conv1', to: 'bo', kind: 'code' as const },
+      { from: 'conv2', to: 'bo', kind: 'code' as const },
+      { from: 'f1', to: 'conv2', kind: 'code' as const },
+    ];
+
+    const cols = groupCorridorColumns(['dto', 'conv1', 'bo', 'conv2'], 'entry', 'function', nodes, edges, []);
+    expect(cols).toEqual([['dto'], ['conv1'], ['bo'], ['conv2']]);
+
+    const laid = layoutCanvas(nodes, edges, 'horizontal', []);
+    const byId = new Map(laid.nodes.map((n) => [n.id, n]));
+    const e1 = byId.get('e1')!;
+    const dto = byId.get('dto')!;
+    const conv1 = byId.get('conv1')!;
+    const bo = byId.get('bo')!;
+    const conv2 = byId.get('conv2')!;
+    const f1 = byId.get('f1')!;
+
+    // 4 层转换链从左到右完整展开，不截断
+    expect(e1.x + e1.w).toBeLessThan(dto.x);
+    expect(dto.x + dto.w).toBeLessThan(conv1.x);
+    expect(conv1.x + conv1.w).toBeLessThan(bo.x);
+    expect(bo.x + bo.w).toBeLessThan(conv2.x);
+    expect(conv2.x + conv2.w).toBeLessThan(f1.x);
+
+    // 拖动功能层向左极限靠近入口层时，受 4 列最小宽度硬约束保护，4 个节点全部不重叠且留在中间
+    const clamped = layoutCanvas(nodes, edges, 'horizontal', [], {
+      laneDrags: { function: { dx: -2000, dy: 0 } },
+      activeDragLayer: 'function',
+    });
+    const cById = new Map(clamped.nodes.map((n) => [n.id, n]));
+    const cEntryLane = clamped.lanes!.find((l) => l.layer === 'entry')!;
+    const cFnLane = clamped.lanes!.find((l) => l.layer === 'function')!;
+    expect(cFnLane.x - (cEntryLane.x + cEntryLane.w)).toBeGreaterThanOrEqual(4 * 236 + 3 * 36 + 2 * 48);
+    expect(cById.get('dto')!.x).toBeGreaterThan(cEntryLane.x + cEntryLane.w);
+    expect(cById.get('conv2')!.x + cById.get('conv2')!.w).toBeLessThan(cFnLane.x);
+  });
+
+  it('enforces 3-tier scoped routing: intra-lane edges stay inside lane inner channel, horizontal neighbors direct-link, and blocked vertical exits flank', () => {
+    const nodes = [
+      { id: 'f1', label: 'OrderService', layer: 'function', kind: 'unit' as const },
+      { id: 'f2', label: 'MiddleService', layer: 'function', kind: 'unit' as const },
+      { id: 'f3', label: 'AuditService', layer: 'function', kind: 'unit' as const },
+    ];
+    const edges = [{ from: 'f1', to: 'f3', kind: 'code' as const }];
+    const laid = layoutCanvas(nodes, edges, 'horizontal', []);
+    const fnLane = laid.lanes!.find((l) => l.layer === 'function')!;
+    const f1 = laid.nodes.find((n) => n.id === 'f1')!;
+
+    // L1: 同泳道内部边严格落在泳道左内侧通道（lane.x < channelX < node.x），既不出泳道也不穿过 f2
+    const intra = routeIntraLaneEdges(laid.nodes, laid.edges, laid.lanes ?? [], 'horizontal');
+    expect(intra.size).toBe(1);
+    const route = [...intra.values()][0]!;
+    const xs = [...route.d.matchAll(/[ML]\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g)].map((m) =>
+      Number(m[1]),
+    );
+    const channelX = xs[1]!;
+    expect(channelX).toBeGreaterThan(fnLane.x);
+    expect(channelX).toBeLessThan(f1.x);
+    // 泳道内部连线的伸出与接收箭头延伸段均 >= 22px
+    expect(f1.x - channelX).toBeGreaterThanOrEqual(22);
+
+    // 水平分离 + 垂直错位 20px 的跨列节点应直接走 EAST -> WEST，不再被拐去 SOUTH -> NORTH
+    const ctrl = { id: 'c', x: 40, y: 100, w: 276, h: 44, layer: 'entry' };
+    const dto = { id: 'd', x: 388, y: 164, w: 236, h: 40, layer: 'data' };
+    expect(choosePortSides(ctrl, dto, [ctrl, dto], 'horizontal')).toEqual({
+      aSide: 'EAST',
+      bSide: 'WEST',
+    });
+
+    // 同列上方节点连向正下方挂载节点，中间有兄弟节点阻挡时自动从侧翼出线（不竖穿兄弟节点）
+    const topFn = { id: 'tf1', x: 400, y: 40, w: 276, h: 44, layer: 'function' };
+    const midFn = { id: 'tf2', x: 400, y: 120, w: 276, h: 44, layer: 'function' };
+    const supBelow = { id: 'sup', x: 420, y: 260, w: 236, h: 40, layer: 'support' };
+    const sides = choosePortSides(topFn, supBelow, [topFn, midFn, supBelow], 'horizontal');
+    expect(['EAST', 'WEST']).toContain(sides.aSide);
+    expect(sides.bSide).toBe('NORTH');
+
+    // 右侧挂载目标（如 BusinessException 位于功能层右侧走廊）：多个功能层节点在功能层旁聚合为 1 根单线直达目标
+    const rightBusNodes = [
+      { id: 'fnA', label: 'OrderService', layer: 'function', kind: 'unit' as const },
+      { id: 'fnB', label: 'PayService', layer: 'function', kind: 'unit' as const },
+      { id: 'fnC', label: 'StockService', layer: 'function', kind: 'unit' as const },
+      { id: 'b1', label: 'OrderMapper', layer: 'foundation', kind: 'unit' as const },
+      { id: 'exc', label: 'BusinessException', layer: 'support', kind: 'unit' as const },
+    ];
+    const rightBusEdges = [
+      { from: 'fnA', to: 'exc', kind: 'code' as const },
+      { from: 'fnB', to: 'exc', kind: 'code' as const },
+      { from: 'fnC', to: 'exc', kind: 'code' as const },
+      { from: 'b1', to: 'exc', kind: 'code' as const },
+    ];
+    const rightLaid = layoutCanvas(rightBusNodes, rightBusEdges, 'horizontal', []);
+    const rBus = routeTrunkToMountBus(rightLaid.nodes, rightLaid.edges, rightLaid.lanes ?? [], 'horizontal');
+    expect(rBus.size).toBe(3);
+    const busXs = new Set<number>();
+    const tipYs = new Set<number>();
+    for (const r of rBus.values()) {
+      const pts = [...r.d.matchAll(/[ML]\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g)].map((m) => ({
+        x: Number(m[1]),
+        y: Number(m[2]),
+      }));
+      busXs.add(pts[1]!.x);
+      tipYs.add(Math.round(r.tip.y));
+    }
+    // 三条线共享同一条功能层旁垂直聚合线 busX，并以同一根单线汇入同一个箭头
+    expect(busXs.size).toBe(1);
+    expect(tipYs.size).toBe(1);
+
+    // 多个未分类（unclassified）节点横排在上方连向 BusinessException：在紧贴未分类行处先聚合为 1 根单线再进入单一箭头
+    const uncNodes = [
+      { id: 'u1', label: 'UncA', layer: 'unclassified', kind: 'unit' as const, x: 40, y: 40, w: 236, h: 40 },
+      { id: 'u2', label: 'UncB', layer: 'unclassified', kind: 'unit' as const, x: 324, y: 40, w: 236, h: 40 },
+      { id: 'u3', label: 'UncC', layer: 'unclassified', kind: 'unit' as const, x: 608, y: 40, w: 236, h: 40 },
+      { id: 'exc', label: 'BusinessException', layer: 'support', kind: 'unit' as const, x: 324, y: 200, w: 236, h: 40 },
+    ];
+    const uncEdges = [
+      { from: 'u1', to: 'exc', kind: 'code' as const },
+      { from: 'u2', to: 'exc', kind: 'code' as const },
+      { from: 'u3', to: 'exc', kind: 'code' as const },
+    ];
+    const mBus = routeMountGroupBus(uncNodes, uncEdges, 'horizontal', new Set());
+    expect(mBus.size).toBe(3);
+    const trunkYs = new Set<number>();
+    const tipXs = new Set<number>();
+    for (const r of mBus.values()) {
+      const pts = [...r.d.matchAll(/[ML]\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g)].map((m) => ({
+        x: Number(m[1]),
+        y: Number(m[2]),
+      }));
+      trunkYs.add(pts[1]!.y);
+      tipXs.add(Math.round(r.tip.x));
+    }
+    expect(trunkYs.size).toBe(1);
+    expect(tipXs.size).toBe(1);
   });
 });

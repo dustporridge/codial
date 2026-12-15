@@ -4466,14 +4466,53 @@ button.cb-group-head.selected {
   border-color: rgba(127, 127, 127, 0.22);
   background: transparent;
 }
+.rc-lane-slot.is-dragging {
+  border-color: var(--accent, #2563eb);
+  background: rgba(37, 99, 235, 0.045);
+  box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.18);
+}
 .rc-lane-head {
   position: absolute;
-  top: 5px;
-  left: 10px;
+  top: 4px;
+  left: 8px;
+  right: 8px;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+  border-radius: 5px;
   font-size: 10px;
   font-weight: 600;
   color: var(--muted);
-  opacity: 0.72;
+  opacity: 0.78;
+  user-select: none;
+}
+.rc-lane-head.is-draggable {
+  pointer-events: auto;
+  cursor: grab;
+  transition: background 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+.rc-lane-head.is-draggable:hover {
+  background: rgba(127, 127, 127, 0.12);
+  color: var(--text);
+  opacity: 1;
+}
+.rc-lane-slot.is-dragging .rc-lane-head.is-draggable {
+  cursor: grabbing;
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--accent, #2563eb);
+  opacity: 1;
+}
+.rc-lane-grip {
+  font-size: 9px;
+  letter-spacing: -1px;
+  opacity: 0.55;
+}
+.rc-lane-reset {
+  width: auto !important;
+  padding: 0 8px !important;
+  font-size: 11px !important;
 }
 .rc-lane-slot.is-virtualized {
   border-color: rgba(127, 127, 127, 0.24);

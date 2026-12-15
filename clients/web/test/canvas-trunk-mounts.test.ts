@@ -310,7 +310,7 @@ describe('★ v28 —— 三层等距', () => {
 });
 
 describe('★ v28 —— 挂载横切摆开', () => {
-  it('★ 数据体在主干**上方**（横向模式）', () => {
+  it('★ 跨功能与基础的数据体落在功能层与基础层中间走廊（横向模式）', () => {
     const mounts: CanvasMount[] = [
       { unitId: 'po', domain: 'data', from: 'f', to: 'b', via: '返回' },
     ];
@@ -327,14 +327,12 @@ describe('★ v28 —— 挂载横切摆开', () => {
     );
     const byId = new Map(data.nodes.map((n) => [n.id, n]));
     const po = byId.get('po')!;
-    const trunkTop = Math.min(
-      ...data.nodes
-        .filter((n) => n.layer !== 'data' && n.layer !== 'support')
-        .map((n) => n.y),
-    );
+    const f = byId.get('f')!;
+    const b = byId.get('b')!;
 
-    // ★ 数据体的下边界在主干上边界**之上**
-    expect(po.y + po.h).toBeLessThanOrEqual(trunkTop);
+    // ★ 跨功能与基础的数据体落在「功能 → 基础」层间走廊中
+    expect(po.x).toBeGreaterThan(f.x + f.w);
+    expect(po.x + po.w).toBeLessThan(b.x);
   });
 
   it('★ 支撑层在主干**下方**（横向模式）', () => {
@@ -458,13 +456,9 @@ describe('★ v28 —— 挂载横切摆开', () => {
     const resp = byId.get('resp')!;
     const entry = byId.get('e')!;
 
-    // ★ 单边挂载也要定位到对应那一段
+    // ★ 单边挂载也要定位到对应那一段（仅入口层关联 -> 入口层左侧附属槽）
     expect(resp).toBeDefined();
-    // ★ v35：挂载框落在**自己那一段的列**上 ——
-    //   列心与宿主中心可能差半个框宽（MOUNT_W/2 vs NODE_W/2），
-    //   但**必须落在同一段内**（不跑到别的段去）✅
-    expect(resp.x + resp.w / 2).toBeGreaterThanOrEqual(entry.x - 1);
-    expect(resp.x + resp.w / 2).toBeLessThanOrEqual(entry.x + entry.w + 1);
+    expect(resp.x + resp.w).toBeLessThan(entry.x);
   });
 
   it('★ 单边挂载也要画出连线', () => {

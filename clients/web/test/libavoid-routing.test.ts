@@ -518,4 +518,101 @@ describe('libavoid orthogonal routing', () => {
       ...resolveHighlightedNodeIds(null, { from: 'ctrl', to: 'svc' }),
     ]).toEqual(['ctrl', 'svc']);
   });
+
+  it('enforces minimum outgoing and incoming stubs around hub target so converging edges never hug node borders', async () => {
+    const nodes: LibavoidNodeInput[] = [
+      { id: 'fn0', x: 40, y: 40, w: 276, h: 44, layer: 'function' },
+      { id: 'fn1', x: 40, y: 120, w: 276, h: 44, layer: 'function' },
+      { id: 'fn2', x: 40, y: 200, w: 276, h: 44, layer: 'function' },
+      { id: 'fn3', x: 40, y: 280, w: 276, h: 44, layer: 'function' },
+      { id: 'exc', x: 480, y: 160, w: 236, h: 40, layer: 'support' },
+    ];
+    const edges: LibavoidEdgeInput[] = [
+      { from: 'fn0', to: 'exc', kind: 'code' },
+      { from: 'fn1', to: 'exc', kind: 'code' },
+      { from: 'fn2', to: 'exc', kind: 'code' },
+      { from: 'fn3', to: 'exc', kind: 'code' },
+    ];
+
+    const routes = await routeWithLibavoid(nodes, edges, 'horizontal');
+    expect(routes.size).toBe(4);
+    for (const r of routes.values()) {
+      const segs = segmentsOf(r.d);
+      expect(segs.length).toBeGreaterThanOrEqual(1);
+      const first = segs[0]!;
+      const last = segs[segs.length - 1]!;
+      const firstLen = Math.hypot(first[2] - first[0], first[3] - first[1]);
+      const lastLen = Math.hypot(last[2] - last[0], last[3] - last[1]);
+      // 离开源节点至少伸出 24px，进入目标节点箭头前（扣 2px 间隙）至少 22px
+      expect(firstLen).toBeGreaterThanOrEqual(23.5);
+      expect(lastLen).toBeGreaterThanOrEqual(21.5);
+    }
+  });
+
+  it('allows NORTH/SOUTH only on column top/bottom nodes and forces EAST/WEST on middle column nodes', () => {
+    const above = { id: 'above', x: 400, y: 0, w: 236, h: 40, layer: 'data' };
+    const top = { id: 'top', x: 380, y: 140, w: 276, h: 44, layer: 'function' };
+    const mid = { id: 'mid', x: 380, y: 212, w: 276, h: 44, layer: 'function' };
+    const bottom = { id: 'bottom', x: 380, y: 284, w: 276, h: 44, layer: 'function' };
+    const below = { id: 'below', x: 400, y: 420, w: 236, h: 40, layer: 'support' };
+    const all = [above, top, mid, bottom, below];
+
+    // 最上方节点可从 NORTH 伸出连向正上方节点，但绝不能从 SOUTH 伸出/接收
+    expect(choosePortSides(top, above, all, 'horizontal').aSide).toBe('NORTH');
+    expect(['EAST', 'WEST']).toContain(choosePortSides(top, mid, all, 'horizontal').aSide);
+    expect(['EAST', 'WEST']).toContain(choosePortSides(top, below, all, 'horizontal').aSide);
+    expect(['EAST', 'WEST']).toContain(choosePortSides(mid, top, all, 'horizontal').bSide);
+
+    // 最下方节点可从 SOUTH 伸出连向正下方节点，但绝不能从 NORTH 伸出/接收
+    expect(choosePortSides(bottom, below, all, 'horizontal').aSide).toBe('SOUTH');
+    expect(['EAST', 'WEST']).toContain(choosePortSides(bottom, mid, all, 'horizontal').aSide);
+    expect(['EAST', 'WEST']).toContain(choosePortSides(bottom, above, all, 'horizontal').aSide);
+    expect(['EAST', 'WEST']).toContain(choosePortSides(above, bottom, all, 'horizontal').bSide);
+
+    // 中间节点无论连向同列上下兄弟还是外部上下节点，均只能从 EAST/WEST 两边伸出或接收
+    expect(['EAST', 'WEST']).toContain(choosePortSides(mid, bottom, all, 'horizontal').aSide);
+    expect(['EAST', 'WEST']).toContain(choosePortSides(mid, top, all, 'horizontal').aSide);
+    expect(['EAST', 'WEST']).toContain(choosePortSides(mid, below, all, 'horizontal').aSide);
+    expect(['EAST', 'WEST']).toContain(choosePortSides(above, mid, all, 'horizontal').bSide);
+  });
+
+  it('merges same-layer same-kind incoming edges onto one shared target arrowhead while separating distinct types', async () => {
+    const nodes: LibavoidNodeInput[] = [
+      { id: 'fn0', x: 40, y: 40, w: 276, h: 44, layer: 'function' },
+      { id: 'fn1', x: 40, y: 112, w: 276, h: 44, layer: 'function' },
+      { id: 'fn2', x: 40, y: 184, w: 276, h: 44, layer: 'function' },
+      { id: 'sup0', x: 40, y: 260, w: 236, h: 40, layer: 'support' },
+      { id: 'sup1', x: 40, y: 324, w: 236, h: 40, layer: 'support' },
+      { id: 'exc', x: 520, y: 160, w: 236, h: 44, layer: 'support' },
+    ];
+    const edges: LibavoidEdgeInput[] = [
+      { from: 'fn0', to: 'exc', kind: 'code' },
+      { from: 'fn1', to: 'exc', kind: 'code' },
+      { from: 'fn2', to: 'exc', kind: 'code' },
+      { from: 'sup0', to: 'exc', kind: 'code' },
+      { from: 'sup1', to: 'exc', kind: 'code' },
+    ];
+
+    const routes = await routeWithLibavoid(nodes, edges, 'horizontal');
+    expect(routes.size).toBe(5);
+    const fnTips = [0, 1, 2].map((i) => routes.get(edgeKey(edges[i]!, i))!.tip);
+    const supTips = [3, 4].map((i) => routes.get(edgeKey(edges[i]!, i))!.tip);
+
+    // 3 条功能层边汇合到同一个目标箭头坐标
+    expect(Math.hypot(fnTips[0]!.x - fnTips[1]!.x, fnTips[0]!.y - fnTips[1]!.y)).toBeLessThan(0.5);
+    expect(Math.hypot(fnTips[0]!.x - fnTips[2]!.x, fnTips[0]!.y - fnTips[2]!.y)).toBeLessThan(0.5);
+
+    // 2 条支撑层边汇合到另一个同一个目标箭头坐标
+    expect(Math.hypot(supTips[0]!.x - supTips[1]!.x, supTips[0]!.y - supTips[1]!.y)).toBeLessThan(0.5);
+
+    // 功能层箭头与支撑层箭头明显错开，能清晰区分不同来源层类型
+    expect(Math.hypot(fnTips[0]!.x - supTips[0]!.x, fnTips[0]!.y - supTips[0]!.y)).toBeGreaterThanOrEqual(10);
+
+    // 功能层拐角后的垂直汇聚线与支撑层拐角后的垂直汇聚线必须错开，绝不重合在同一垂直线上
+    const fnPts = parsePath(routes.get(edgeKey(edges[0]!, 0))!.d);
+    const supPts = parsePath(routes.get(edgeKey(edges[3]!, 3))!.d);
+    const fnTurnX = fnPts[fnPts.length - 2]!.x;
+    const supTurnX = supPts[supPts.length - 2]!.x;
+    expect(Math.abs(fnTurnX - supTurnX)).toBeGreaterThanOrEqual(12);
+  });
 });

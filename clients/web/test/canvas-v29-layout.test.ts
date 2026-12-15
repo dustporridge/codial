@@ -257,7 +257,7 @@ describe('v29 —— 数据体/支撑层靠近对应的层', () => {
     );
   });
 
-  it('支撑层和数据体分居主干两侧', () => {
+  it('跨入口与功能的数据体落在层间走廊，仅功能层的支撑层落在功能层下方', () => {
     const mounts: CanvasMount[] = [
       { unitId: 'd1', domain: 'data', from: 'e', to: 'f', via: 'x' },
       { unitId: 's1', domain: 'support', host: 'f', via: 'x' },
@@ -276,11 +276,13 @@ describe('v29 —— 数据体/支撑层靠近对应的层', () => {
     const byId = new Map(data.nodes.map((n) => [n.id, n]));
     const d1 = byId.get('d1')!;
     const s1 = byId.get('s1')!;
+    const e = byId.get('e')!;
     const f = byId.get('f')!;
 
-    // ★ 数据体在主干**上方**（y 更小）
-    expect(d1.y + d1.h).toBeLessThanOrEqual(f.y + 1);
-    // ★ 支撑层在主干**下方**（y 更大）
+    // ★ 跨入口与功能的数据体落在入口与功能之间
+    expect(d1.x).toBeGreaterThan(e.x + e.w);
+    expect(d1.x + d1.w).toBeLessThan(f.x);
+    // ★ 仅功能层的支撑层落在功能层下方
     expect(s1.y).toBeGreaterThanOrEqual(f.y + f.h - 1);
   });
 });
@@ -384,16 +386,15 @@ describe('v35 —— 网格模型（同宿主的挂载排成一片，而不是�
     const xs = ['sEntry', 'sFunc', 'sFound'].map((id) => byId.get(id)!.x);
     // ★ 三列**互不相同**（不串成一长排）
     expect(new Set(xs).size).toBe(3);
-    // ★ v35：各自**靠近自己的宿主**（顺序保持：入口 < 功能 < 基础）
+    // ★ 顺序保持：入口左侧 < 功能下方 < 基础右侧
     const e = byId.get('e')!;
     const f = byId.get('f')!;
     const b = byId.get('b')!;
     expect(xs[0]!).toBeLessThan(xs[1]!);
     expect(xs[1]!).toBeLessThan(xs[2]!);
-    // ★ 距离各自宿主足够近
-    expect(Math.abs(xs[0]! - (e.x + e.w / 2))).toBeLessThan(400);
-    expect(Math.abs(xs[1]! - (f.x + f.w / 2))).toBeLessThan(400);
-    expect(Math.abs(xs[2]! - (b.x + b.w / 2))).toBeLessThan(400);
+    expect(byId.get('sEntry')!.x + byId.get('sEntry')!.w).toBeLessThan(e.x);
+    expect(Math.abs(xs[1]! + byId.get('sFunc')!.w / 2 - (f.x + f.w / 2))).toBeLessThan(200);
+    expect(byId.get('sFound')!.x).toBeGreaterThan(b.x + b.w);
   });
 });
 
@@ -422,7 +423,7 @@ describe('v29 —— 重复挂载记录去重', () => {
     expect(data.nodes.filter((n) => n.id === 'req')).toHaveLength(1);
   });
 
-  it('取最上游的那条（入口优先）', () => {
+  it('三层都关联的数据体自动归入主干上方全局横切区', () => {
     const mounts: CanvasMount[] = [
       { unitId: 'req', domain: 'data', from: 'e', to: 'f', via: 'a' },
       { unitId: 'req', domain: 'data', from: 'f', to: 'b', via: 'b' },
@@ -440,19 +441,7 @@ describe('v29 —— 重复挂载记录去重', () => {
     );
     const byId = new Map(data.nodes.map((n) => [n.id, n]));
     const req = byId.get('req')!;
-    const e = byId.get('e')!;
     const f = byId.get('f')!;
-    const b = byId.get('b')!;
-    // ★ 用**中心**比较（框宽不同，左边缘不可比）
-    const mid = req.x + req.w / 2;
-    const eMid = e.x + e.w / 2;
-    const fMid = f.x + f.w / 2;
-    const bMid = b.x + b.w / 2;
-    // ★ 取的是**最上游**那条（entry → function）⇒
-    //   锚点 = 入口与功能的**中点**，落在**功能之前** ✅
-    expect(mid).toBeGreaterThan(eMid);
-    expect(mid).toBeLessThan(fMid);
-    // ★ 若错取了「function → foundation」那条，中点就会 > fMid ❌
-    expect(mid).toBeLessThan(bMid);
+    expect(req.y + req.h).toBeLessThan(f.y);
   });
 });

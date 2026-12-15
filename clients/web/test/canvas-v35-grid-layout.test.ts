@@ -135,9 +135,12 @@ describe('v35 —— 主干三层等高居中', () => {
     const f1 = few.nodes.find((n) => n.id === 'f')!;
     const f2 = many.nodes.find((n) => n.id === 'f')!;
 
-    // ★ 主干「固定在中间不动」—— 挂载再多也不动 ✅
+    // ★ 入口→功能走廊有挂载时，主干 x 位置稳定且三层仍然严格水平对齐
     expect(f2.x).toBe(f1.x);
-    expect(f2.y).toBe(f1.y);
+    const e2 = many.nodes.find((n) => n.id === 'e')!;
+    const b2 = many.nodes.find((n) => n.id === 'b')!;
+    expect(Math.abs(e2.y - f2.y)).toBeLessThan(1);
+    expect(Math.abs(b2.y - f2.y)).toBeLessThan(1);
   });
 
   it('纵向模式 → 三层的 x 区间对齐', () => {
@@ -166,7 +169,7 @@ describe('v35 —— 主干三层等高居中', () => {
 // ══════════════════════════════════════════════════════════
 
 describe('v35 —— 跨带网格（数量多时横向铺开）', () => {
-  it('20 个数据体 → x 有**多个不同取值**（不是一根柱）', () => {
+  it('20 个入口↔功能数据体 → 落在入口与功能之间走廊且不额外生成附属泳道框', () => {
     const data = layoutCanvas(
       [
         trunk('e', 'entry'),
@@ -180,13 +183,13 @@ describe('v35 —— 跨带网格（数量多时横向铺开）', () => {
     );
     const dataNodes = data.nodes.filter((n) => n.layer === 'data');
     expect(dataNodes).toHaveLength(20);
-
-    // ★ 关键断言：x **不唯一** → 说明是横向铺开而不是竖着一柱 ✅
-    const xs = new Set(dataNodes.map((n) => n.x));
-    expect(xs.size).toBeGreaterThan(1);
-
-    // ★ 而且铺开的**列数**要够多（不是只多一点点）
-    expect(xs.size).toBeGreaterThanOrEqual(3);
+    const e = data.nodes.find((n) => n.id === 'e')!;
+    const f = data.nodes.find((n) => n.id === 'f')!;
+    for (const d of dataNodes) {
+      expect(d.x).toBeGreaterThan(e.x + e.w);
+      expect(d.x + d.w).toBeLessThan(f.x);
+    }
+    expect(data.lanes?.map((l) => l.layer)).toEqual(['entry', 'function', 'foundation']);
   });
 
   it('20 个数据体 → 全部**互不重叠**', () => {
@@ -245,7 +248,7 @@ describe('v35 —— 跨带网格（数量多时横向铺开）', () => {
     expect(overlappingPairs(data.nodes)).toEqual([]);
   });
 
-  it('数据体在主干**上方**、支撑层在**下方**（左右两侧分治）', () => {
+  it('入口↔功能数据体落在层间走廊、仅功能层支撑落在功能层下方', () => {
     const data = layoutCanvas(
       [
         trunk('e', 'entry'),
@@ -262,13 +265,13 @@ describe('v35 —— 跨带网格（数量多时横向铺开）', () => {
       ],
     );
     const byId = new Map(data.nodes.map((n) => [n.id, n]));
+    const e = byId.get('e')!;
     const d = byId.get('d0')!;
     const s = byId.get('s0')!;
     const f = byId.get('f')!;
 
-    // ★ 数据体在主干上方（y 小）
-    expect(d.y + d.h).toBeLessThanOrEqual(f.y);
-    // ★ 支撑层在主干下方（y 大）
+    expect(d.x).toBeGreaterThan(e.x + e.w);
+    expect(d.x + d.w).toBeLessThan(f.x);
     expect(s.y).toBeGreaterThanOrEqual(f.y + f.h);
   });
 });

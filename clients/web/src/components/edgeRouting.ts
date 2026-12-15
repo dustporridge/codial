@@ -259,8 +259,9 @@ export function routeOrthogonal(
     //   ★ 解法：
     //     垂直段改成**先水平挪开**再垂直走
     //     （和纵向模式的 `buildVerticalPath` 完全对称）。
-    const startX = nudgeClearX(x1, y1, safeY, obstacles);
-    const endX = nudgeClearX(x2, safeY, y2, obstacles);
+    const minStub = Math.min(24, Math.max(6, Math.floor(gap / 4)));
+    const startX = nudgeClearX(x1 + minStub, y1, safeY, obstacles);
+    const endX = nudgeClearX(x2 - minStub, safeY, y2, obstacles);
 
     if (startX === null || endX === null) {
       // ★ 找不到干净的竖线 → 退回「原路 + 通道」的最简形态
@@ -306,7 +307,7 @@ export function routeOrthogonal(
     //
     //   ★ 解法：竖线**必须留在 x2 左边** ——
     //     保证最后一段是一段**真正朝右**的水平线 ✅
-    const finalX = endX < x2 ? endX : x2 - 2;
+    const finalX = endX <= x2 - 2 ? endX : x2 - minStub;
 
     // ★★★ v33：**接入口那一段也要干净** ★★★
     //
