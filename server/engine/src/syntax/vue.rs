@@ -23,14 +23,31 @@ pub(super) fn state_only(call: Node<'_>, source: &str) -> bool {
     let Some(args) = call.child_by_field_name("arguments") else {
         return false;
     };
-    let Some(options) = children(args).into_iter().find(|v| v.kind() == "object") else {
-        return false;
-    };
-    let keys: Vec<_> = children(options)
+    let children = children(args);
+    if let Some(options) = children.iter().copied().find(|v| v.kind() == "object") {
+        let keys: Vec<_> = super::children(options)
+            .into_iter()
+            .map(|p| literal(field(p, "key", source)))
+            .collect();
+        return keys.contains(&"state") && !keys.contains(&"actions");
+    }
+    if let Some(setup_fn) = children
         .into_iter()
-        .map(|p| literal(field(p, "key", source)))
-        .collect();
-    keys.contains(&"state") && !keys.contains(&"actions")
+        .find(|v| matches!(v.kind(), "arrow_function" | "function_expression"))
+    {
+        if let Some(body) = setup_fn.child_by_field_name("body") {
+            return !nodes(body).any(|n| {
+                matches!(
+                    n.kind(),
+                    "function_declaration"
+                        | "method_definition"
+                        | "arrow_function"
+                        | "function_expression"
+                )
+            });
+        }
+    }
+    false
 }
 
 // Named functions are analysed separately. Anonymous lifecycle callbacks such
@@ -50,12 +67,11 @@ fn in_method(mut node: Node<'_>) -> bool {
 }
 
 pub(super) fn setup(root: Node<'_>, source: &str, unit: &mut CodeUnit) {
-    // Track a local receiver created from a statically imported Pinia factory.
-    for decl in nodes(root).filter(|n| n.kind() == "variable_declarator" && !in_method(*n)) {
-        let Some(id) = decl
-            .child_by_field_name("name")
-            .filter(|v| v.kind() == "identifier")
-        else {
+    // Track receivers (`const store = useStore()`) and destructured bindings
+    // (`const { load: loadCatalog, getItem } = useCatalog()`) created from
+    // statically imported Pinia / composable factories.
+    for decl in nodes(root).filter(|n| n.kind() == "variable_declarator") {
+        let Some(lhs) = decl.child_by_field_name("name") else {
             continue;
         };
         let Some(call) = decl
@@ -65,16 +81,67 @@ pub(super) fn setup(root: Node<'_>, source: &str, unit: &mut CodeUnit) {
             continue;
         };
         let factory = field(call, "function", source);
-        let Some(binding) = unit.signals.imports.iter().find(|b| {
-            b.local == factory && (b.imported.starts_with("use") || b.local.starts_with("use"))
-        }) else {
+        let Some(binding_source) = unit
+            .signals
+            .imports
+            .iter()
+            .find(|b| {
+                b.local == factory && (b.imported.starts_with("use") || b.local.starts_with("use"))
+            })
+            .map(|b| b.source.clone())
+        else {
             continue;
         };
-        unit.signals.imports.push(codial_domain::analysis::Import {
-            source: binding.source.clone(),
-            local: super::text(id, source).into(),
-            imported: "*".into(),
-        });
+        match lhs.kind() {
+            "identifier" => {
+                let local = super::text(lhs, source);
+                if !local.is_empty() && !unit.signals.imports.iter().any(|b| b.local == local) {
+                    unit.signals.imports.push(codial_domain::analysis::Import {
+                        source: binding_source,
+                        local: local.into(),
+                        imported: "*".into(),
+                    });
+                }
+            }
+            "object_pattern" => {
+                for prop in children(lhs) {
+                    let (imported, local) = match prop.kind() {
+                        "shorthand_property_identifier_pattern" => {
+                            let s = super::text(prop, source);
+                            (s, s)
+                        }
+                        "pair_pattern" => {
+                            let key = literal(field(prop, "key", source));
+                            let val = prop.child_by_field_name("value").map(|v| {
+                                if v.kind() == "assignment_pattern" {
+                                    field(v, "left", source)
+                                } else {
+                                    super::text(v, source)
+                                }
+                            });
+                            (key, val.unwrap_or(""))
+                        }
+                        "object_assignment_pattern" => {
+                            let s = field(prop, "left", source);
+                            (s, s)
+                        }
+                        _ => continue,
+                    };
+                    if !imported.is_empty()
+                        && !local.is_empty()
+                        && !unit.methods.iter().any(|m| m.name == local)
+                        && !unit.signals.imports.iter().any(|b| b.local == local)
+                    {
+                        unit.signals.imports.push(codial_domain::analysis::Import {
+                            source: binding_source.clone(),
+                            local: local.into(),
+                            imported: imported.into(),
+                        });
+                    }
+                }
+            }
+            _ => (),
+        }
     }
     let mut calls = HashSet::new();
     for n in nodes(root).filter(|n| n.kind() == "call_expression" && !in_method(*n)) {

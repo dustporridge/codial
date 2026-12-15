@@ -103,6 +103,9 @@ pub struct Signals {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub imports: Vec<Import>,
+    /// `export * from` (local = "*") and `export { imported as local } from`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reexports: Vec<Import>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rendered: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -155,7 +158,7 @@ impl CodeUnit {
         if self.role == Role::Unclassified {
             return "guess";
         }
-        if matches!(self.kind.as_str(), "route-view" | "bootstrap")
+        if matches!(self.kind.as_str(), "route-view" | "bootstrap" | "guard")
             || !self.routes.is_empty()
             || !self.tables.is_empty()
             || !self.requests.is_empty()

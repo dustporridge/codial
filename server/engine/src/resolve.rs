@@ -98,11 +98,15 @@ impl<'a> Resolver<'a> {
 
     pub fn module(&self, u: &CodeUnit, source: &str) -> Option<usize> {
         let source = source.split(['?', '#']).next()?;
+        if let Some(name) = source.strip_prefix("@/").or_else(|| source.strip_prefix("~/")) {
+            // `@/` points at the package's `src`. A monorepo keeps it below a
+            // sub-directory (frontend/src), and a scan rooted at src has none.
+            return alias_roots(&u.file)
+                .into_iter()
+                .find_map(|root| self.lookup(u, root, name));
+        }
         let mut parts = Vec::new();
-        let path = if let Some(name) = source.strip_prefix("@/") {
-            parts.push("src");
-            name
-        } else if let Some(name) = source.strip_prefix('/') {
+        let path = if let Some(name) = source.strip_prefix('/') {
             name
         } else if source.starts_with('.') {
             if let Some((dir, _)) = u.file.rsplit_once('/') {
@@ -121,9 +125,26 @@ impl<'a> Resolver<'a> {
                 _ => parts.push(part),
             }
         }
-        let base = parts.join("/");
+        self.find_file(u, &parts.join("/"))
+    }
+
+    fn lookup(&self, u: &CodeUnit, root: &str, name: &str) -> Option<usize> {
+        let mut parts: Vec<&str> = root.split('/').filter(|p| !p.is_empty()).collect();
+        for part in name.split('/') {
+            match part {
+                "" | "." => (),
+                ".." => {
+                    parts.pop()?;
+                }
+                _ => parts.push(part),
+            }
+        }
+        self.find_file(u, &parts.join("/"))
+    }
+
+    fn find_file(&self, u: &CodeUnit, base: &str) -> Option<usize> {
         let find = |name: &str| unique(self.files.get(&(&u.stack, name)));
-        if let Some(exact) = find(&base) {
+        if let Some(exact) = find(base) {
             return Some(exact);
         }
         for prefix in ["", "/index"] {
@@ -135,6 +156,37 @@ impl<'a> Resolver<'a> {
             }
         }
         None
+    }
+
+    /// Follow `export * from` / `export { x } from` barrels to the module that
+    /// actually defines `name`. Only a unique definition counts.
+    pub fn reexported(&self, start: usize, name: &str) -> Option<usize> {
+        let mut todo = vec![(start, 0)];
+        let mut seen = vec![start];
+        let mut found = None;
+        while let Some((i, depth)) = todo.pop() {
+            let u = &self.units[i];
+            for r in &u.signals.reexports {
+                if r.local != "*" && r.local != name {
+                    continue;
+                }
+                let Some(j) = self.module(u, &r.source) else { continue };
+                if seen.contains(&j) {
+                    continue;
+                }
+                seen.push(j);
+                let wanted = if r.local == "*" { name } else { r.imported.as_str() };
+                if self.units[j].methods.iter().any(|m| m.name == wanted) {
+                    if found.is_some_and(|f| f != j) {
+                        return None;
+                    }
+                    found = Some(j);
+                } else if depth < 4 {
+                    todo.push((j, depth + 1));
+                }
+            }
+        }
+        found
     }
 
     pub fn page(&self, u: &CodeUnit, route: &codial_domain::analysis::Route) -> Option<usize> {
@@ -174,6 +226,12 @@ impl<'a> Resolver<'a> {
             }
             first
         };
+        let mut to = to;
+        if u.stack != "java" && !self.units[to].methods.iter().any(|m| m.name == name) {
+            if let Some(real) = self.reexported(to, name) {
+                to = real;
+            }
+        }
         let target = &self.units[to];
         match method(target, name, call) {
             Some(m) => Some((to, Some(m))),
@@ -181,6 +239,28 @@ impl<'a> Resolver<'a> {
             None => None,
         }
     }
+}
+
+/// Candidate directories that `@/` may stand for, nearest first.
+fn alias_roots(file: &str) -> Vec<&str> {
+    let mut roots = Vec::new();
+    let mut offset = 0;
+    let mut last = None;
+    for segment in file.split('/') {
+        if segment == "src" {
+            last = Some(offset + segment.len());
+        }
+        offset += segment.len() + 1;
+    }
+    if let Some(end) = last {
+        roots.push(&file[..end]);
+    }
+    for fallback in ["src", ""] {
+        if !roots.contains(&fallback) {
+            roots.push(fallback);
+        }
+    }
+    roots
 }
 
 fn method(u: &CodeUnit, name: &str, call: &Call) -> Option<usize> {

@@ -78,9 +78,12 @@ fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<Metho
                 if let Some(j) = resolver.page(u, route) {
                     pages.insert((i, r), j);
                     link(j, "route");
+                    if let Some(m) = u.methods.iter().position(|m| m.name == route.path) {
+                        edges.entry((i, Some(m))).or_default().push((j, None));
+                    }
                 }
             }
-            for import in &u.signals.imports {
+            for import in u.signals.imports.iter().chain(&u.signals.reexports) {
                 if let Some(j) = resolver.module(u, &import.source) {
                     if u.signals.rendered.contains(&import.local) {
                         link(j, "render");
@@ -244,7 +247,7 @@ pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>, infer:
         let frontend = matches!(unit.stack.as_str(), "vue" | "react");
         for (r, route) in unit.routes.iter().enumerate() {
             let handler = if frontend {
-                None
+                unit.methods.iter().position(|m| m.name == route.path)
             } else {
                 unit.methods.iter().position(|m| m.key() == route.handler)
             };

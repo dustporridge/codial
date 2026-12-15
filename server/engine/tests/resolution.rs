@@ -49,7 +49,11 @@ fn pinia_actions_keep_requests_separate_with_two_stores() -> Result<()> {
         .collect();
     assert_eq!(
         reached,
-        [("src/orders.ts", "save"), ("src/users.ts", "load")]
+        [
+            ("src/router.ts", "/orders"),
+            ("src/orders.ts", "save"),
+            ("src/users.ts", "load")
+        ]
     );
     Ok(())
 }
@@ -448,5 +452,117 @@ fn vue_uses_nested_route_paths_and_exact_imports_for_repeated_page_names() -> Re
         .iter()
         .filter(|u| u.file.ends_with(".vue"))
         .all(|u| u.role == Role::Support));
+    Ok(())
+}
+
+#[test]
+fn vue_layers_follow_entry_function_foundation_in_a_monorepo() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    write(
+        dir.path(),
+        &[
+            (
+                "frontend/src/main.ts",
+                "import router from '@/app/router'\ncreateApp(App).use(router).mount('#app')",
+            ),
+            (
+                "frontend/src/app/router/routes.ts",
+                r#"import Shell from '@/app/layouts/Shell.vue'
+        export const routes = [{ path:'/home', component:Shell, redirect:'/home/pool', children:[
+            {path:'pool',component:()=>import('@/features/pool/PoolList.vue')}
+        ]}]"#,
+            ),
+            (
+                "frontend/src/app/router/guards.ts",
+                r#"import {useAuthStore} from '@/app/stores/auth'
+            export function setupGuard(router){ router.beforeEach(()=>{ const auth = useAuthStore(); auth.bootstrap() }) }"#,
+            ),
+            (
+                "frontend/src/app/stores/auth.ts",
+                "export const useAuthStore = defineStore('auth', () => { function bootstrap(){ return http.get('/me') } return {bootstrap} })",
+            ),
+            (
+                "frontend/src/app/stores/ui.ts",
+                "export const useUiStore = defineStore('ui', () => { const collapsed = ref(false); return {collapsed} })",
+            ),
+            ("frontend/src/app/layouts/Shell.vue", "<template><router-view/></template>"),
+            (
+                "frontend/src/features/pool/PoolList.vue",
+                r#"<script setup>import {usePools} from './usePools'
+            const { load: loadPools } = usePools()
+            function reload(){ loadPools() }</script>"#,
+            ),
+            (
+                "frontend/src/features/pool/usePools.ts",
+                r#"import {listPools} from './api'
+            export function usePools(){ function load(){ return listPools() } return {load} }"#,
+            ),
+            ("frontend/src/features/pool/api.ts", "export * from '@/shared/api/pool'"),
+            (
+                "frontend/src/shared/api/pool.ts",
+                "const PREFIX = '/pools'\nexport const listPools = () => http.get(`${PREFIX}/all`)",
+            ),
+            ("frontend/src/features/pool/types.ts", "export interface Pool { id: string }"),
+            ("frontend/src/features/pool/constants.ts", "export const SIZE = 20"),
+            (
+                "frontend/src/shared/composables/useDensity.ts",
+                "export function useDensity(){ return 1 }",
+            ),
+        ],
+    )?;
+    let a = scan::project("web", dir.path(), &[])?;
+    let unit = |file: &str| {
+        a.units
+            .iter()
+            .find(|u| u.file.ends_with(file))
+            .unwrap_or_else(|| panic!("{file}"))
+    };
+    let layer = |file: &str| unit(file).role.layer();
+    assert_eq!(layer("main.ts"), Some(Layer::Entry));
+    assert_eq!(layer("routes.ts"), Some(Layer::Entry));
+    assert_eq!(unit("guards.ts").kind, "guard");
+    assert_eq!(layer("guards.ts"), Some(Layer::Entry));
+    assert_eq!(layer("stores/auth.ts"), Some(Layer::Function));
+    assert_eq!(unit("stores/ui.ts").role, Role::Data);
+    assert!(a
+        .method_edges
+        .iter()
+        .any(|e| e.from.ends_with("guards#setupGuard") && e.to.ends_with("stores/auth#bootstrap")));
+    assert_eq!(unit("Shell.vue").kind, "layout");
+    assert_eq!(unit("Shell.vue").role, Role::Support);
+    assert_eq!(layer("PoolList.vue"), Some(Layer::Function));
+    assert_eq!(unit("usePools.ts").kind, "composable");
+    assert_eq!(unit("usePools.ts").role, Role::Support);
+    assert_eq!(layer("shared/api/pool.ts"), Some(Layer::Foundation));
+    assert_eq!(unit("shared/api/pool.ts").requests[0].path, "/pools/all");
+    assert_eq!(unit("types.ts").role, Role::Data);
+    assert_eq!(unit("types.ts").fields[0].name, "id");
+    assert_eq!(unit("types.ts").fields[0].ty, "string");
+    assert_eq!(unit("constants.ts").role, Role::Support);
+    assert_eq!(unit("useDensity.ts").role, Role::Support);
+    // Route records are the router's methods; the layout wrapper is not an entry.
+    let routes = unit("routes.ts");
+    let names: Vec<_> = routes.methods.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["/home/pool"]);
+    assert_eq!(a.entries.len(), 1);
+    let chain = &a.chains[0];
+    assert_eq!(
+        chain.entry_method.as_ref().map(|m| m.name.as_str()),
+        Some("/home/pool")
+    );
+    assert!(chain
+        .support_unit_ids
+        .iter()
+        .any(|id| id.ends_with("features/pool/usePools")));
+    let files: Vec<_> = chain.layers.iter().map(|l| l.file.as_str()).collect();
+    // Composable is traversed as support and the barrel is skipped: the call lands on shared/api/pool.ts.
+    assert_eq!(
+        files,
+        [
+            "frontend/src/app/router/routes.ts",
+            "frontend/src/features/pool/PoolList.vue",
+            "frontend/src/shared/api/pool.ts"
+        ]
+    );
     Ok(())
 }

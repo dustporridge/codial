@@ -21,9 +21,11 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
     } else if let Some(e) = entry {
         (
             e["ownerUnitId"].as_str()?,
-            (e["kind"] != "frontend-route")
-                .then(|| e["handler"].as_str())
-                .flatten(),
+            if e["kind"] == "frontend-route" {
+                e["path"].as_str()
+            } else {
+                e["handler"].as_str()
+            },
         )
     } else {
         let (uid, m) = id.rsplit_once('#')?;
@@ -54,7 +56,8 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
             let expected = format!("{uid}#{m}");
             let matches = layer["method"]["name"] == m
                 || list(layer, "additionalMethods").iter().any(|key| key == m)
-                || (chain["trigger"]["ownerUnitId"] == uid && chain["trigger"]["handler"] == m)
+                || (chain["trigger"]["ownerUnitId"] == uid
+                    && (chain["trigger"]["handler"] == m || chain["trigger"]["path"] == m))
                 || list(chain, "methodEdges")
                     .iter()
                     .any(|e| e["from"] == expected || e["to"] == expected);
@@ -85,7 +88,7 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
             || units.get(other).is_some_and(|u| {
                 u["role"]["category"] != "component"
                     && !(u["stack"] == "vue"
-                        && matches!(u["kind"].as_str(), Some("component" | "composable")))
+                        && matches!(u["kind"].as_str(), Some("component" | "composable" | "layout")))
             })
             || selected_chain.contains(other)
     };

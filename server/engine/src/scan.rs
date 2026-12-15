@@ -203,7 +203,7 @@ pub fn scan_selected(
         let source = fs::read_to_string(path).with_context(|| file.clone())?;
         // 解析规则升级时同步增加版本，避免复用旧结构。
         let enhanced = profiles.enhanced(stack);
-        let hash = format!("v6:{enhanced}:{}", blake3::hash(source.as_bytes()).to_hex());
+        let hash = format!("v7:{enhanced}:{}", blake3::hash(source.as_bytes()).to_hex());
         let mut unit = if let Some(hit) = cached
             .remove(&file)
             .filter(|u| u.source_hash == hash && u.stack == stack && u.project_id.0 == id)

@@ -99,7 +99,7 @@ fn functional(data: &Value, units: &HashMap<&str, &Value>) -> Vec<Value> {
                     "data" => add(row, "dataUnits", tag(target)),
                     "support"
                         if chain["stack"] == "vue"
-                            && matches!(text(target, "kind"), "component" | "composable") => {}
+                            && matches!(text(target, "kind"), "component" | "composable" | "layout") => {}
                     "support" => add(row, "supportUnits", tag(target)),
                     _ => (),
                 }

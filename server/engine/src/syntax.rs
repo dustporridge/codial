@@ -512,27 +512,38 @@ fn file_symbol(path: &str) -> &str {
 }
 fn http_request(n: Node<'_>, callee: &str, source: &str) -> Option<HttpRequest> {
     let mut verb = match callee.split_once('.') {
-        Some(("axios" | "http" | "request" | "api" | "client", action)) => action.to_uppercase(),
+        Some(("axios" | "http" | "request" | "api" | "client" | "service" | "instance", action)) => {
+            action.to_uppercase()
+        }
         None if matches!(callee, "fetch" | "axios" | "request" | "useFetch") => "GET".to_string(),
         _ => return None,
     };
-    let mut path = None;
+    let mut path: Option<String> = None;
+    let url = |value: Node<'_>| {
+        let raw = literal(text(value, source));
+        // `${PREFIX}/orders` with a file-level `const PREFIX = '/api'`.
+        if let Some(rest) = raw.strip_prefix("${") {
+            if let Some((name, tail)) = rest.split_once('}') {
+                if let Some(prefix) = constant(n, name.trim(), source) {
+                    return format!("{prefix}{tail}");
+                }
+            }
+        }
+        raw.to_string()
+    };
     let args = n.child_by_field_name("arguments")?;
     for arg in children(args) {
         match arg.kind() {
-            "string" | "template_string" if path.is_none() => {
-                path = Some(literal(text(arg, source)))
-            }
+            "string" | "template_string" if path.is_none() => path = Some(url(arg)),
             "object" => {
                 for pair in children(arg).into_iter().filter(|p| p.kind() == "pair") {
                     let value = pair.child_by_field_name("value")?;
                     if !matches!(value.kind(), "string" | "template_string") {
                         continue;
                     }
-                    let v = literal(text(value, source));
                     match literal(field(pair, "key", source)) {
-                        "url" => path = Some(v),
-                        "method" => verb = v.to_uppercase(),
+                        "url" => path = Some(url(value)),
+                        "method" => verb = literal(text(value, source)).to_uppercase(),
                         _ => (),
                     }
                 }
@@ -540,7 +551,7 @@ fn http_request(n: Node<'_>, callee: &str, source: &str) -> Option<HttpRequest> 
             _ => (),
         }
     }
-    let path = path?.to_string();
+    let path = path?;
     if !path.starts_with('/')
         || !matches!(
             verb.as_str(),
@@ -551,9 +562,59 @@ fn http_request(n: Node<'_>, callee: &str, source: &str) -> Option<HttpRequest> 
     }
     Some(HttpRequest { method: verb, path })
 }
+/// A file-level string constant such as `const PREFIX = '/api'`.
+fn constant<'a>(n: Node<'_>, name: &str, source: &'a str) -> Option<&'a str> {
+    let mut root = n;
+    while let Some(p) = root.parent() {
+        root = p;
+    }
+    children(root)
+        .into_iter()
+        .filter_map(|d| {
+            if d.kind() == "export_statement" {
+                d.child_by_field_name("declaration")
+            } else {
+                Some(d)
+            }
+        })
+        .filter(|d| matches!(d.kind(), "lexical_declaration" | "variable_declaration"))
+        .flat_map(children)
+        .filter(|v| v.kind() == "variable_declarator" && field(*v, "name", source) == name)
+        .find_map(|v| {
+            v.child_by_field_name("value")
+                .filter(|s| s.kind() == "string")
+                .map(|s| literal(text(s, source)))
+        })
+}
+
+/// `export * from './x'` and `export { a as b } from './x'`.
+fn frontend_reexport(n: Node<'_>, source: &str, u: &mut CodeUnit) {
+    let path = literal(field(n, "source", source));
+    if path.is_empty() || !path.starts_with(['.', '@', '/', '~']) {
+        return;
+    }
+    let mut push = |local: &str, imported: &str| {
+        u.signals.reexports.push(Import {
+            source: path.into(),
+            local: local.into(),
+            imported: imported.into(),
+        })
+    };
+    let specifiers: Vec<_> = nodes(n).filter(|c| c.kind() == "export_specifier").collect();
+    if specifiers.is_empty() {
+        push("*", "*");
+    }
+    for s in specifiers {
+        let name = field(s, "name", source);
+        let alias = field(s, "alias", source);
+        push(if alias.is_empty() { name } else { alias }, name);
+    }
+    u.referenced_symbols.push(file_symbol(path).into());
+}
+
 fn frontend_import(n: Node<'_>, source: &str, u: &mut CodeUnit) {
     let path = literal(field(n, "source", source));
-    if !path.starts_with(['.', '@', '/']) {
+    if !path.starts_with(['.', '@', '/', '~']) {
         return;
     }
     let mut add = |local: &str, imported: &str| {
@@ -624,9 +685,14 @@ fn frontend(root: Node<'_>, source: &str, u: &mut CodeUnit) {
     let mut app = false;
     let mut mounted = false;
     let mut request = false;
+    let mut guard = false;
+    let mut http_client = false;
     for n in nodes(root) {
         match n.kind() {
             "import_statement" => frontend_import(n, source, u),
+            "export_statement" if n.child_by_field_name("source").is_some() => {
+                frontend_reexport(n, source, u)
+            }
             "call_expression" => {
                 let callee = field(n, "function", source);
                 app |= matches!(callee, "createApp" | "createSSRApp");
@@ -636,6 +702,10 @@ fn frontend(root: Node<'_>, source: &str, u: &mut CodeUnit) {
                     callee,
                     "createRouter" | "createBrowserRouter" | "createHashRouter"
                 );
+                guard |= [".beforeEach", ".beforeResolve", ".afterEach"]
+                    .iter()
+                    .any(|hook| callee.ends_with(hook));
+                http_client |= matches!(callee, "axios.create" | "ofetch.create" | "ky.create");
                 store |= matches!(callee, "defineStore" | "configureStore" | "createSlice");
                 if let Some(http) = http_request(n, callee, source) {
                     request = true;
@@ -654,6 +724,15 @@ fn frontend(root: Node<'_>, source: &str, u: &mut CodeUnit) {
                     let Some(parent) = n.parent() else { continue };
                     match parent.kind() {
                         "variable_declarator" => field(parent, "name", source),
+                        // `component: () => import(...)` inside a route record is
+                        // a lazy loader, not behaviour of the router file.
+                        "pair"
+                            if parent
+                                .parent()
+                                .is_some_and(|o| route_path(o, source).is_some()) =>
+                        {
+                            continue
+                        }
                         "pair" => field(parent, "key", source),
                         _ => continue,
                     }
@@ -672,6 +751,11 @@ fn frontend(root: Node<'_>, source: &str, u: &mut CodeUnit) {
             continue;
         };
         if u.stack == "vue" && vue::default_child(n, source) {
+            continue;
+        }
+        // A record with children is a layout wrapper (Shell + <router-view>);
+        // its children are the pages users actually navigate to.
+        if has_children(n, source) {
             continue;
         }
         let mut target = None;
@@ -706,6 +790,22 @@ fn frontend(root: Node<'_>, source: &str, u: &mut CodeUnit) {
                 .map(|i| i.source.as_str())
                 .or_else(|| name.starts_with(['.', '@', '/']).then_some(name));
             let symbol = component.map(file_symbol).unwrap_or(name);
+            if !u.methods.iter().any(|m| m.name == path) {
+                // Route records are the router's endpoints, like a
+                // controller's @GetMapping methods.
+                u.methods.push(Method {
+                    name: path.clone(),
+                    key: None,
+                    params: vec![],
+                    annotations: vec!["route".into()],
+                    calls: vec![],
+                    visibility: "public".into(),
+                    returns: Some(symbol.into()),
+                    helper: false,
+                    requests: vec![],
+                    tables: vec![],
+                });
+            }
             u.routes.push(Route {
                 method: "GET".into(),
                 path,
@@ -715,72 +815,164 @@ fn frontend(root: Node<'_>, source: &str, u: &mut CodeUnit) {
             u.referenced_symbols.push(symbol.into());
         }
     }
-    let view = (u.file.ends_with(".vue") || u.file.ends_with("sx"))
-        && !u
-            .file
-            .split('/')
-            .any(|s| matches!(s, "components" | "widgets" | "layouts"))
-        && u.file
-            .split('/')
-            .any(|s| matches!(s, "views" | "pages" | "screens"));
-    let (kind, role) = if is_router || !u.routes.is_empty() {
-        (
-            "router",
-            Role::Component {
-                layer: Layer::Entry,
-            },
-        )
-    } else if app && mounted {
-        (
-            "bootstrap",
-            Role::Component {
-                layer: Layer::Entry,
-            },
-        )
-    } else if view {
-        (
-            "view",
-            Role::Component {
-                layer: Layer::Function,
-            },
-        )
-    } else if pure_state && !request {
-        ("store", Role::Data)
-    } else if store {
-        (
-            "store",
-            Role::Component {
-                layer: Layer::Function,
-            },
-        )
-    } else if u.file.ends_with(".vue") || u.file.ends_with("sx") {
-        ("component", Role::Support)
-    } else if request {
-        (
-            "api",
-            Role::Component {
-                layer: Layer::Foundation,
-            },
-        )
-    } else if u.symbol.starts_with("use") {
-        ("composable", Role::Support)
-    } else if u
-        .file
-        .split('/')
-        .any(|s| matches!(s, "types" | "models" | "schemas"))
-    {
-        ("dto", Role::Data)
-    } else if u
-        .file
-        .split('/')
-        .any(|s| matches!(s, "utils" | "constants" | "config"))
-    {
-        ("support", Role::Support)
-    } else {
-        ("support", Role::Unclassified)
-    };
+    if !u.file.ends_with(".vue") && !u.file.ends_with("sx") {
+        u.fields = typescript_fields(root, source);
+    }
+    let (kind, role) = frontend_role(
+        u,
+        FrontendSignals {
+            router: is_router,
+            bootstrap: app && mounted,
+            guard,
+            store,
+            pure_state,
+            request: request || http_client,
+        },
+    );
     u.kind = kind.into();
     u.role = role;
+}
+
+struct FrontendSignals {
+    router: bool,
+    bootstrap: bool,
+    guard: bool,
+    store: bool,
+    pure_state: bool,
+    request: bool,
+}
+
+const API_DIRS: &[&str] = &["api", "apis", "endpoints", "requests", "services", "http"];
+const API_NAMES: &[&str] = &["api", "apis", "request", "requests", "http", "endpoints", "service", "services"];
+const DATA_DIRS: &[&str] = &["types", "typings", "models", "interfaces", "schemas", "dto", "entities"];
+const DATA_NAMES: &[&str] = &[
+    "types", "type", "typings", "models", "model", "interfaces", "schema", "schemas", "dto", "entity",
+    "entities",
+];
+const SUPPORT_DIRS: &[&str] = &[
+    "utils", "util", "helpers", "constants", "config", "configs", "lib", "directives", "plugins",
+    "mock", "mocks", "i18n", "locales", "enums", "styles",
+];
+const SUPPORT_NAMES: &[&str] = &[
+    "utils", "util", "helpers", "helper", "constants", "constant", "const", "config", "mock", "mocks",
+    "enums", "enum", "format", "formatter", "formatters", "meta", "menu", "menus", "theme", "directive",
+    "directives", "plugin", "plugins", "env", "settings", "cron",
+];
+
+/// Front-end layers mirror the back end:
+/// entry = router / bootstrap / navigation guard, function = routed pages,
+/// stores and business composables, foundation = HTTP api modules,
+/// data = types and state-only stores, support = UI components, layouts,
+/// UI composables and utilities.
+fn frontend_role(u: &CodeUnit, s: FrontendSignals) -> (&'static str, Role) {
+    let component = |layer| Role::Component { layer };
+    let parts: Vec<String> = u.file.split('/').map(str::to_lowercase).collect();
+    let dirs = &parts[..parts.len().saturating_sub(1)];
+    let in_dir = |names: &[&str]| dirs.iter().any(|d| names.contains(&d.as_str()));
+    // `user.types.ts`, `collect-log-meta.ts`, `chart_theme.ts` all end in a role word.
+    let stem = file_symbol(&u.file).to_lowercase();
+    let named = |names: &[&str]| {
+        names.iter().any(|n| {
+            stem == *n
+                || [".", "-", "_"]
+                    .iter()
+                    .any(|sep| stem.ends_with(&format!("{sep}{n}")))
+        })
+    };
+    let sfc = u.file.ends_with(".vue") || u.file.ends_with("sx");
+    if s.router || !u.routes.is_empty() {
+        ("router", component(Layer::Entry))
+    } else if s.bootstrap {
+        ("bootstrap", component(Layer::Entry))
+    } else if s.guard {
+        ("guard", component(Layer::Entry))
+    } else if sfc && (in_dir(&["layouts", "layout"]) || stem == "app") {
+        ("layout", Role::Support)
+    } else if sfc
+        && !in_dir(&["components", "widgets"])
+        && in_dir(&["views", "pages", "screens"])
+    {
+        ("view", component(Layer::Function))
+    } else if s.pure_state && !s.request {
+        ("store", Role::Data)
+    } else if s.store {
+        ("store", component(Layer::Function))
+    } else if sfc {
+        ("component", Role::Support)
+    } else if s.request {
+        ("api", component(Layer::Foundation))
+    } else if named(DATA_NAMES) {
+        ("dto", Role::Data)
+    } else if in_dir(API_DIRS) {
+        ("api", component(Layer::Foundation))
+    } else if u.symbol.starts_with("use") {
+        ("composable", Role::Support)
+    } else if in_dir(DATA_DIRS) {
+        ("dto", Role::Data)
+    } else if named(API_NAMES) {
+        ("api", component(Layer::Foundation))
+    } else if in_dir(SUPPORT_DIRS) || named(SUPPORT_NAMES) {
+        ("support", Role::Support)
+    } else if u.methods.is_empty() && !u.signals.reexports.is_empty() {
+        ("barrel", Role::Support)
+    } else {
+        ("support", Role::Unclassified)
+    }
+}
+
+fn typescript_fields(root: Node<'_>, source: &str) -> Vec<Parameter> {
+    let mut groups: Vec<(&str, Vec<(&str, &str)>)> = Vec::new();
+    for n in nodes(root) {
+        let (owner, body) = match n.kind() {
+            "interface_declaration" => (field(n, "name", source), n.child_by_field_name("body")),
+            "type_alias_declaration" => (
+                field(n, "name", source),
+                n.child_by_field_name("value")
+                    .filter(|v| v.kind() == "object_type"),
+            ),
+            _ => continue,
+        };
+        let Some(body) = body else { continue };
+        let props: Vec<_> = children(body)
+            .into_iter()
+            .filter(|p| p.kind() == "property_signature")
+            .filter_map(|p| {
+                let name = literal(field(p, "name", source));
+                (!name.is_empty()).then(|| {
+                    (
+                        name,
+                        field(p, "type", source).trim_start_matches(':').trim(),
+                    )
+                })
+            })
+            .collect();
+        if !props.is_empty() {
+            groups.push((owner, props));
+        }
+    }
+    let qualify = groups.len() > 1;
+    groups
+        .into_iter()
+        .flat_map(|(owner, props)| {
+            props.into_iter().map(move |(name, ty)| Parameter {
+                name: if qualify && !owner.is_empty() {
+                    format!("{owner}.{name}")
+                } else {
+                    name.into()
+                },
+                ty: ty.into(),
+            })
+        })
+        .collect()
+}
+
+fn has_children(object: Node<'_>, source: &str) -> bool {
+    children(object).into_iter().any(|p| {
+        p.kind() == "pair"
+            && literal(field(p, "key", source)) == "children"
+            && p.child_by_field_name("value")
+                .is_some_and(|v| children(v).iter().any(|c| c.kind() == "object"))
+    })
 }
 fn python(root: Node<'_>, source: &str, u: &mut CodeUnit) {
     for n in nodes(root) {
