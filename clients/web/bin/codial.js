@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-import {execFileSync, spawn} from 'node:child_process';
+import {spawn} from 'node:child_process';
 import {existsSync, readFileSync} from 'node:fs';
-import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
@@ -24,15 +23,11 @@ if (!args.length) args.push('serve');
 const has = flag => args.some(a=>a===flag || a.startsWith(flag+'='));
 if (args.includes('serve') && !has('--help') && !has('-h')) {
   if (!has('--no-static') && !has('--static')) args.push('--static',join(dist,'web'));
-  if (!has('--root') && !existsSync('codial/workspace.json')) {
-    const workspace=process.env.CODIAL_WORKSPACE || join(homedir(),'.codial','default');
-    if (!process.env.CODIAL_WORKSPACE && !has('--read-only') && !existsSync(join(workspace,'codial/workspace.json'))) {
-      execFileSync(binary,['init','--root',workspace],{stdio:'inherit'});
-    }
-    args.push('--root',workspace);
-  }
 }
 const proc=spawn(binary,args,{stdio:'inherit',windowsHide:true});
+// If a desktop host started this CLI over IPC, stop the server when the host exits.
+if (process.connected) process.once('disconnect', () => proc.kill());
+proc.once('close', () => { if (process.connected) process.disconnect(); });
 proc.on('error',err=>{console.error(err.message);process.exitCode=1;});
 proc.on('exit', code=>{process.exitCode=code??1;});
 for(const signal of ['SIGINT','SIGTERM']) process.once(signal,()=>proc.kill(signal));

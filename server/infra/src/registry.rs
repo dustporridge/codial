@@ -6,7 +6,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-fn home() -> Result<PathBuf> {
+pub(super) fn home() -> Result<PathBuf> {
     match std::env::var_os("CODIAL_HOME").filter(|s| !s.is_empty()) {
         Some(p) => Ok(std::path::absolute(p)?),
         None => Ok(std::env::home_dir()

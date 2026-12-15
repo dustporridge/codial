@@ -392,6 +392,7 @@ pub(crate) async fn add_project(State(app): State<App>, Json(input): Json<AddPro
             name: input.name,
             stacks: input.stacks,
         }),
+        input.scan,
     )
     .await
 }
@@ -403,11 +404,12 @@ pub(crate) async fn remove_project(
     update(
         app,
         Change::Remove(projects::RemoveProject { id: input.id }),
+        false,
     )
     .await
 }
 
-async fn update(app: App, change: Change) -> Response {
+async fn update(app: App, change: Change, scan: bool) -> Response {
     if app.read_only {
         return Err(error(StatusCode::FORBIDDEN, "Workspace is read-only"));
     }
@@ -419,12 +421,20 @@ async fn update(app: App, change: Change) -> Response {
     tokio::task::spawn_blocking(move || {
         let _guard = guard;
         let (ws, facts) = app.current.blocking_read().clone();
-        let next = ws
-            .update_projects(change)
-            .map_err(|e| error(StatusCode::BAD_REQUEST, &format!("{e:#}")))?;
-        let mut data = (*facts).clone();
-        next.reconcile(&mut data);
-        codial_application::views::derive(&mut data, &next.config);
+        let (next, data) = match change {
+            Change::Add(input) if scan => ws
+                .import_project(input)
+                .map_err(|e| error(StatusCode::BAD_REQUEST, &format!("{e:#}")))?,
+            change => {
+                let next = ws
+                    .update_projects(change)
+                    .map_err(|e| error(StatusCode::BAD_REQUEST, &format!("{e:#}")))?;
+                let mut data = (*facts).clone();
+                next.reconcile(&mut data);
+                codial_application::views::derive(&mut data, &next.config);
+                (next, data)
+            }
+        };
         let projects = json!(next.projects);
         *app.current.blocking_write() = (Arc::new(next), Arc::new(data));
         app.changes.send_replace(());

@@ -8,6 +8,10 @@ use tempfile::NamedTempFile;
 
 pub struct LocalStore;
 
+pub fn default_workspace() -> Result<std::path::PathBuf> {
+    Ok(registry::home()?.join("default"))
+}
+
 mod credentials;
 mod database;
 pub mod files;
@@ -31,7 +35,7 @@ impl Repository for LocalStore {
     fn cached_units(
         &self,
         root: &Path,
-        project: &str,
+        project: &codial_domain::workspace::ProjectConfig,
     ) -> Result<std::collections::HashMap<String, codial_domain::analysis::CodeUnit>> {
         let mut cache = std::collections::HashMap::new();
         let path = root.join("codial/analysis.sqlite3");
@@ -39,10 +43,13 @@ impl Repository for LocalStore {
             return Ok(cache);
         }
         let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        if reviews::has(&db, "analysis_rows")? {
-            let mut query = db
-                .prepare("SELECT body FROM analysis_rows WHERE section='units' AND project_id=?")?;
-            let mut rows = query.query([project])?;
+        if snapshot::has_sources(&db)? {
+            let mut query = db.prepare(
+                "SELECT body FROM analysis_rows JOIN project_signatures USING (project_id)
+                          WHERE project_id=? AND section='units' AND source=?",
+            )?;
+            let mut rows =
+                query.query(rusqlite::params![project.id.0, snapshot::source(project)?])?;
             while let Some(row) = rows.next()? {
                 // 跳过不兼容的历史解析缓存，下一次扫描会重新生成。
                 if let Ok(unit) = serde_json::from_str::<codial_domain::analysis::CodeUnit>(
@@ -185,6 +192,40 @@ mod tests {
         assert!(ws.scan().is_err());
         assert_eq!(data, ws.load()?);
         assert!(!tmp.path().join("codial/codial.db").exists());
+        Ok(())
+    }
+    #[test]
+    fn partial_scan_does_not_restore_another_directory_with_the_same_project_id() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let input = |name: &str, id: &str| -> Result<AddProject> {
+            let path = tmp.path().join(name);
+            fs::create_dir(&path)?;
+            fs::write(
+                path.join(format!("{name}.java")),
+                format!("class {name} {{}}"),
+            )?;
+            Ok(AddProject {
+                path: path.to_string_lossy().into_owned(),
+                id: Some(id.into()),
+                name: None,
+                stacks: None,
+            })
+        };
+        init(&LocalStore, tmp.path(), &[])?;
+        let ws = Workspace::open(tmp.path().to_owned(), Arc::new(LocalStore))?;
+        let (ws, _) = ws.import_project(input("Old", "same")?)?;
+        let ws = ws.update_projects(Change::Remove(
+            codial_application::projects::RemoveProject { id: "same".into() },
+        ))?;
+        let ws = ws.update_projects(Change::Add(input("New", "same")?))?;
+        assert_eq!(ws.load()?["units"], json!([]));
+        let (ws, facts) = ws.import_project(input("Other", "other")?)?;
+        assert_eq!(facts["units"].as_array().unwrap().len(), 1);
+        assert_eq!(facts["units"][0]["file"], "Other.java");
+        assert_eq!(ws.reopen()?.load()?["units"], facts["units"]);
+        let scanned = ws.scan()?;
+        assert_eq!(scanned["units"][0]["file"], "New.java");
+        assert_eq!(scanned["scanStats"], json!({"parsed":1,"reused":1}));
         Ok(())
     }
     #[test]

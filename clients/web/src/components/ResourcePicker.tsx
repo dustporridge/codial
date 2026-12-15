@@ -59,7 +59,7 @@ export function ResourcePicker(): React.ReactElement {
   const [open, setOpen] = useState<'project' | 'database' | null>(null);
   /** 正在打开系统目录选择器或提交添加。 */
   const [picking, setPicking] = useState(false);
-  /** 仅当系统选择框不可用（如隔离桌面/无头环境）时才展开的单行路径输入兜底。 */
+  /** 工程菜单提供路径输入，系统选择器不可用时也可从这里添加。 */
   const [manualOpen, setManualOpen] = useState(false);
   const [manualPath, setManualPath] = useState('');
 
@@ -124,8 +124,7 @@ export function ResourcePicker(): React.ReactElement {
     if (!target || picking) return;
     setPicking(true);
     try {
-      await api.addProject({ path: target });
-      await actions.refresh();
+      await actions.addProject(target);
       actions.reportError(null);
       setManualPath('');
       setManualOpen(false);
@@ -181,7 +180,7 @@ export function ResourcePicker(): React.ReactElement {
           type="button"
           className="btn-icon rs-picker-add"
           title="添加工程目录"
-          disabled={picking}
+          disabled={picking || state.scanning}
           onClick={() => void addProject()}
         >
           {picking ? '…' : '+'}
@@ -221,6 +220,12 @@ export function ResourcePicker(): React.ReactElement {
 
         {open === 'project' && (
           <ul className="rs-menu">
+            <li className="rs-menu-item">
+              <button type="button" className="btn" disabled={picking || state.scanning}
+                onClick={() => { setOpen(null); setManualOpen(true); }}>
+                输入工程路径
+              </button>
+            </li>
             {state.projects.length === 0 && <li className="rs-menu-empty">还没有工程目录</li>}
             {state.projects.map((p) => (
               <li key={p.id} className={`rs-menu-item ${p.exists ? '' : 'missing'}`} title={p.absolutePath}>

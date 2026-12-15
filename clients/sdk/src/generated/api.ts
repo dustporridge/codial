@@ -1064,6 +1064,8 @@ export interface components {
             id?: string | null;
             name?: string | null;
             path: string;
+            /** @description Analyze only the newly registered project before publishing the workspace. */
+            scan?: boolean;
             stacks?: string[] | null;
         };
         Health: {

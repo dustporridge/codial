@@ -1,25 +1,97 @@
-import {execFileSync} from 'node:child_process';
-import {tmpdir} from 'node:os';
-import {join,resolve} from 'node:path';
-import {mkdtempSync,rmSync,readFileSync,writeFileSync,existsSync} from 'node:fs';
-import {strict as assert} from 'node:assert';
-import {sha256,host,binaryName,inputs} from '../../tooling/client-kit/artifacts.mjs';
+import { execFileSync, fork } from 'node:child_process';
+import { once } from 'node:events';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { strict as assert } from 'node:assert';
+import { sha256, host, binaryName, inputs } from '../../tooling/client-kit/artifacts.mjs';
 
-const tmp=mkdtempSync(join(tmpdir(),'codial-npm-'));
-const npm=(cwd,args)=>execFileSync(process.execPath,[process.env.npm_execpath,...args],{cwd,encoding:'utf8',maxBuffer:4*1024*1024});
+const tmp = mkdtempSync(join(tmpdir(), 'codial-npm-'));
+const env = { ...process.env, CODIAL_HOME: join(tmp, 'home') };
+delete env.CODIAL_WORKSPACE;
+const npm = (cwd, args) => execFileSync(process.execPath, [process.env.npm_execpath, ...args],
+  { cwd, env, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
+
+async function withServer(bin, cwd, check) {
+  const child = fork(bin, ['serve', '--port', '0'], { cwd, env, silent: true, windowsHide: true });
+  let timer;
+  try {
+    const url = await new Promise((resolve, reject) => {
+      let log = '';
+      timer = setTimeout(() => reject(new Error(log || 'No listening address')), 10000);
+      child.once('error', reject);
+      child.once('exit', () => reject(new Error(log || 'Server exited')));
+      child.stderr.on('data', chunk => {
+        log += chunk;
+        const match = log.match(/http:\/\/127\.0\.0\.1:\d+(?=\s)/);
+        if (match) resolve(match[0]);
+      });
+    });
+    await check(url);
+  } finally {
+    clearTimeout(timer);
+    if (child.connected) child.disconnect();
+    if (child.exitCode === null && child.signalCode === null) await once(child, 'exit');
+  }
+}
+
 try {
-  const packed=npm(resolve('clients/web'),['pack','--silent','--pack-destination',tmp]).trim().split(/\r?\n/).at(-1);
-  writeFileSync(join(tmp,'package.json'),'{"private":true}');
-  npm(tmp,['install','--no-audit','--no-fund','--offline','--ignore-scripts',join(tmp,packed)]);
-  const base=join(tmp,'node_modules','@dustporridge','codial');
-  const meta=JSON.parse(readFileSync(join(base,'package.json'),'utf8'));
-  assert.deepEqual(meta.dependencies||{},{});
-  for(const f of ['dist/core','src','node_modules']) assert.ok(!existsSync(join(base,f)));
-  const exe=join(base,'dist/server',host,binaryName(host));
-  assert.equal(sha256(exe),sha256(join(inputs(),'release',host,binaryName(host))));
-  const cli=(...args)=>execFileSync(process.execPath,[join(base,'bin/codial.js'),...args],{cwd:tmp,encoding:'utf8'});
-  cli('init');
-  assert.equal(JSON.parse(cli('status')).totals.units,0);
-  execFileSync(process.execPath,['--input-type=module','-e',"import {CodialClient} from '@dustporridge/codial'; if(!CodialClient)process.exit(1)"],{cwd:tmp});
-  console.log('npm 离线安装、零运行时依赖、CLI、SDK 和服务端校验通过',packed);
-} finally {rmSync(tmp,{recursive:true,force:true});}
+  const packed = process.argv[2] ? resolve(process.argv[2]) :
+    join(tmp, npm(resolve('clients/web'), ['pack', '--silent', '--pack-destination', tmp]).trim().split(/\r?\n/).at(-1));
+  writeFileSync(join(tmp, 'package.json'), '{"private":true}');
+  npm(tmp, ['install', '--no-audit', '--no-fund', '--offline', '--ignore-scripts', packed]);
+  const base = join(tmp, 'node_modules', '@dustporridge', 'codial');
+  const meta = JSON.parse(readFileSync(join(base, 'package.json'), 'utf8'));
+  assert.deepEqual(meta.dependencies || {}, {});
+  for (const f of ['dist/core', 'src', 'node_modules']) assert.ok(!existsSync(join(base, f)));
+  const exe = join(base, 'dist/server', host, binaryName(host));
+  assert.equal(sha256(exe), sha256(join(inputs(), 'release', host, binaryName(host))));
+  const bin = join(base, 'bin/codial.js');
+  const cli = (cwd, args, input) => execFileSync(process.execPath, [bin, ...args],
+    { cwd, env, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 10000 });
+  cli(tmp, ['init']);
+  assert.equal(JSON.parse(cli(tmp, ['status'])).totals.units, 0);
+  execFileSync(process.execPath, ['--input-type=module', '-e',
+    "import {CodialClient} from '@dustporridge/codial'; if(!CodialClient)process.exit(1)"], { cwd: tmp, env });
+
+  const { CodialClient } = await import(pathToFileURL(join(base, 'dist/http/client.js')).href);
+  const launch = join(tmp, 'launch');
+  const app = join(tmp, 'orders');
+  const broken = join(tmp, 'broken');
+  for (const path of [launch, app, broken]) mkdirSync(path);
+  writeFileSync(join(app, 'OrderController.java'),
+    '@RestController class OrderController { OrderService s; @GetMapping("/orders") public String list() {return s.list();} }');
+  writeFileSync(join(app, 'OrderService.java'), '@Service class OrderService {public String list(){return "ok";}}');
+  writeFileSync(join(broken, 'Broken.java'), Buffer.from([0xff, 0xfe]));
+  let workspace;
+  await withServer(bin, launch, async url => {
+    const api = new CodialClient({ url });
+    assert.match(await fetch(url).then(r => r.text()), /<script/);
+    assert.equal((await api.workspace()).root, join(env.CODIAL_HOME, 'default'));
+    workspace = await api.createDefaultWorkspace({ name: '订单工作区' });
+    await api.switchWorkspace(workspace.root);
+    const [project] = await api.addProject({ path: app, scan: true });
+    assert.equal((await api.entries())[0].path, '/orders');
+    const [chain] = await api.functionalChains(project.id);
+    assert.equal(chain.anchorMethod, 'list');
+    assert.equal((await api.relations(chain.id)).nodes.length, 2);
+    assert.equal((await api.domains()).domains[0].chainIds[0].chainId, chain.id);
+    await assert.rejects(api.addProject({ path: broken, scan: true }), /首次扫描失败/);
+    assert.deepEqual(await api.projects(), [project]);
+    assert.equal(JSON.parse(cli(launch, ['status'])).totals.units, 2);
+    assert.throws(() => cli(launch, ['project', 'remove', project.id]), /--root/);
+    const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'codial_status', arguments: {} } };
+    const mcp = JSON.parse(cli(launch, ['mcp'], JSON.stringify(request) + '\n'));
+    assert.equal(JSON.parse(mcp.result.content[0].text).totals.units, 2);
+  });
+  await withServer(bin, launch, async url => {
+    const api = new CodialClient({ url });
+    assert.equal((await api.workspace()).root, workspace.root);
+    assert.equal((await api.projects()).length, 1);
+    assert.equal((await api.units()).length, 2);
+  });
+  console.log('npm 离线安装、CLI、HTTP SDK、Web 启动、首次扫描与回滚、MCP 和工作区恢复通过', packed);
+} finally {
+  rmSync(tmp, { recursive: true, force: true, maxRetries: 3 });
+}

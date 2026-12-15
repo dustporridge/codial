@@ -31,7 +31,7 @@ import type {
 /**
  * Web 端的 API 门面 —— 薄适配层。
  *
- * ★ 真正的实现在 core 的客户端产物里（纯 fetch，零 Node 依赖，
+ * HTTP 由 clients/sdk 实现（纯 fetch，零 Node 依赖，
  *   浏览器 / Node / IDE / Electron 通用）。
  *   这里只做两件事：
  *   1. 固定内核地址（开发时走 Vite proxy，'/api' → 127.0.0.1:3780）；
@@ -65,7 +65,7 @@ export const api = {
   // ── 工程 ──
   listProjects: () => client.projects(),
   addProject: (body: { id?: string; name?: string; path: string; stacks?: string[] }) =>
-    client.addProject(body),
+    client.addProject({ ...body, scan: true }),
   removeProject: (id: string) => client.removeProject(id),
 
   // ── 数据库 ──

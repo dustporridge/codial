@@ -17,6 +17,9 @@ pub struct Health {
 
 #[derive(Deserialize, ToSchema)]
 pub struct AddProject {
+    /// Analyze only the newly registered project before publishing the workspace.
+    #[serde(default)]
+    pub scan: bool,
     pub id: Option<String>,
     pub name: Option<String>,
     pub path: String,

@@ -14,6 +14,8 @@ npm run dev
 
 打开 [Web 工作台](http://127.0.0.1:5199)。开发服务器将 `/api` 转发给本机 3780 端口。第一次运行会在 `.codial-home/native-dev` 建立开发工作区。可以通过 `CODIAL_WORKSPACE` 指定已有工作区。
 
+在顶栏点「工程」旁的加号选择目录，也可以在工程菜单里点「输入工程路径」。Web 会自动扫描新增工程，完成后可在左侧查看基础分类、功能链路和业务模块。
+
 已有同平台产物时，设置 `CODIAL_SERVER_ARTIFACTS` 指向含 `release` 或 `debug` 子目录的制品根目录，即可跳过服务端构建。只改 Web 时进入 `clients/web` 运行 `npm run dev`，只构建界面和 SDK 用 `npm run build`。
 
 ## 生产包

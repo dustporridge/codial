@@ -120,7 +120,7 @@ export class StaleFactsError extends Error {
 export interface CodialClientOptions {
   /** 内核服务地址（如 http://127.0.0.1:3780）。空串 = 相对路径（当前源）。 */
   url?: string;
-  /** 请求超时（毫秒），默认 30s */
+  /** 请求超时（毫秒），普通请求默认 30 秒，扫描和导入默认 180 秒。 */
   timeout?: number;
   /** 自定义 fetch 实现（测试或特殊宿主用） */
   fetch?: typeof globalThis.fetch;
@@ -138,6 +138,7 @@ export class CodialClient {
   /** 内核服务地址（去掉末尾斜杠）。空串表示「相对路径」。 */
   readonly url: string;
   private readonly timeoutMs: number;
+  private readonly scanTimeoutMs: number;
   private readonly fetchImpl: typeof globalThis.fetch;
 
   constructor(options: CodialClientOptions = {}) {
@@ -145,6 +146,7 @@ export class CodialClient {
     //   空串不是「没填」，而是「就当前源」。
     this.url = (options.url ?? '').replace(/\/$/, '');
     this.timeoutMs = options.timeout ?? 30_000;
+    this.scanTimeoutMs = options.timeout ?? 180_000;
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
   }
 
@@ -281,7 +283,7 @@ export class CodialClient {
   }
 
   async addProject(body: components['schemas']['AddProject']): Promise<WorkspaceProject[]> {
-    return this.post('/api/projects', body);
+    return this.post('/api/projects', body, body.scan ? { timeout: this.scanTimeoutMs } : {});
   }
 
   async removeProject(id: string): Promise<WorkspaceProject[]> {
@@ -314,7 +316,7 @@ export class CodialClient {
       profiles?: ProfileSelection;
     } = {},
   ): Promise<Facts> {
-    return this.post('/api/scan', options);
+    return this.post('/api/scan', options, { timeout: this.scanTimeoutMs });
   }
 
   async facts(): Promise<Facts> {

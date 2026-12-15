@@ -77,14 +77,46 @@ async fn main() -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&contract::describe())?);
         return Ok(());
     }
-    let root = match cli.root {
-        Some(path) => std::path::absolute(path)?,
-        None if matches!(cli.command, Command::Serve { .. } | Command::Mcp { .. })
-            && !std::path::Path::new("codial/workspace.json").exists() =>
+    let cwd = std::env::current_dir()?;
+    let configured = std::env::var_os("CODIAL_WORKSPACE")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from);
+    let root = match (cli.root, configured) {
+        (Some(dir), _) => std::path::absolute(dir)?,
+        (None, _) if matches!(cli.command, Command::Init { .. }) => cwd,
+        (None, Some(dir)) => std::path::absolute(dir)?,
+        (None, None) if cwd.join("codial/workspace.json").is_file() => cwd,
+        (None, None)
+            if matches!(
+                cli.command,
+                Command::Scan
+                    | Command::Project {
+                        command: ProjectCommand::Add { .. } | ProjectCommand::Remove { .. },
+                    }
+            ) =>
         {
-            codial_application::registry::recent(&LocalStore)?.unwrap_or(std::env::current_dir()?)
+            anyhow::bail!(
+                "当前目录没有工作区，请通过 --root 或 CODIAL_WORKSPACE 指定要修改的工作区"
+            )
         }
-        None => std::env::current_dir()?,
+        (None, None) => {
+            if let Some(recent) = codial_application::registry::recent(&LocalStore)? {
+                recent
+            } else {
+                let path = codial_infra::default_workspace()?;
+                if matches!(
+                    cli.command,
+                    Command::Serve {
+                        read_only: false,
+                        ..
+                    }
+                ) && !path.join("codial/workspace.json").try_exists()?
+                {
+                    workspace::init(&LocalStore, &path, &[])?;
+                }
+                path
+            }
+        }
     };
     if let Command::Init { projects } = &cli.command {
         return workspace::init(&LocalStore, &root, projects);

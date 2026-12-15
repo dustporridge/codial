@@ -78,6 +78,33 @@ impl Workspace {
             extra: Default::default(),
         })
     }
+    pub fn import_project(&self, input: AddProject) -> Result<(Self, serde_json::Value)> {
+        let next = self.update_projects(Change::Add(input))?;
+        let new_id = next
+            .config
+            .projects
+            .last()
+            .context("未登记工程")?
+            .id
+            .0
+            .clone();
+        let options = codial_domain::workspace::ScanOptions {
+            projects: vec![new_id],
+            ..Default::default()
+        };
+        match next.scan_with(options) {
+            Ok(facts) => Ok((next, facts)),
+            Err(scan_error) => {
+                // Only undo our registration if no other process edited the configuration.
+                self.repo
+                    .save(&self.root, &next.config, &self.config)
+                    .with_context(|| {
+                        format!("首次扫描失败，工作区配置已变化，请重新加载。{scan_error:#}")
+                    })?;
+                Err(scan_error.context("首次扫描失败，已撤销本次工程登记"))
+            }
+        }
+    }
     pub fn update_projects(&self, change: Change) -> Result<Self> {
         ensure!(!self.root.as_os_str().is_empty(), "请先打开工作区");
         let mut cfg = self.config.clone();

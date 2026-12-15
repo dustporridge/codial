@@ -17,12 +17,19 @@ $server = ".\server\artifacts\release\win32-x64\codial.exe"
 
 另开终端在 `clients/web` 运行 `npm run dev:ui`。直接运行裸服务端时默认只提供接口。指定 `--static clients/web/dist/web` 可以托管已构建页面。`serve --read-only` 禁止 HTTP 写入。
 
+## 工作区选择
+
+已安装的 Web 启动器、MCP、`status` 和 `project list` 启动时依次查找 `--root`、`CODIAL_WORKSPACE`、当前目录的 `codial/workspace.json`、最近选中的工作区和默认工作区。仅可写的 `serve` 会在首次启动时初始化默认工作区 `$CODIAL_HOME/default`，未设置 `CODIAL_HOME` 时使用 `~/.codial`。已在运行的 MCP 进程继续使用启动时的工作区。
+
+`init` 使用 `--root` 或当前目录。执行 `project add`、`project remove` 或 `scan` 时，需要明确指定工作区、设置 `CODIAL_WORKSPACE` 或在工作区根目录执行，以免修改其他工程。开发脚本默认传入仓库内的开发工作区。
+
 ## 接口与 Agent
 
 - `codial openapi` 导出当前协议，无需打开工作区。`GET /api/health` 返回 API 版本、运行时和只读状态。
 - `codial mcp --root <目录>` 启用 stdio 工具服务。`mcp --read-only` 在工具列表和执行入口都禁用写操作。
 - Agent 通过 `codial_classify_queue` 和 `codial_classify_explain` 获取证据，再用 `codial_classify_units` 提交。可以传入结构指纹，防止依据改变后写入过时结论。服务端将 MCP 提交记为 Agent。人工分类优先。
 - 扫描返回 `scanStats.parsed` 和 `scanStats.reused`。按工程或栈扫描可传 `projects` 或 `stacks` 字符串数组。`profiles.genericOnly` 关闭框架增强。
+- `POST /api/projects` 默认只登记。Web 和 `api.addProject({ path, scan: true })` 会登记并扫描新增工程。首次扫描失败时，若配置未经其他进程修改，服务端撤销本次登记。SDK 默认扫描超时为 180 秒，其他普通请求为 30 秒。
 - 手动切换、增删工程和扫描共用进程内写锁。复核表使用版本号校验并发写入。独立 CLI 和 MCP 进程写入后，HTTP 服务会检测配置文件和数据库变动。
 
 ## 数据库和本地文档

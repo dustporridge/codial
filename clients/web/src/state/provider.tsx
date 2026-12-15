@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
 import type { ReactNode } from 'react';
 import type React from 'react';
 import { api } from '../api/client';
@@ -16,6 +16,7 @@ import type { AppActions } from './types';
  */
 export function AppProvider({ children }: { children: ReactNode }): React.ReactElement {
   const [state, dispatch] = useReducer(reducer, initialState);
+  const refreshId = useRef(0);
 
   const dispatchSafe = useCallback((action: Action) => {
     dispatch(action);
@@ -24,6 +25,7 @@ export function AppProvider({ children }: { children: ReactNode }): React.ReactE
   /** 拉取当前工作区的全部数据。 */
   const refresh = useCallback(
     async (options?: { silent?: boolean }) => {
+      const requestId = ++refreshId.current;
       if (!options?.silent) dispatchSafe({ type: 'loading', value: true });
     try {
       const [
@@ -59,6 +61,8 @@ export function AppProvider({ children }: { children: ReactNode }): React.ReactE
         api.domains().catch(() => null),
       ]);
 
+      // An older SSE refresh must not replace data from a newer workspace or import.
+      if (requestId !== refreshId.current) return;
       dispatchSafe({ type: 'workspaces', items: workspaces });
       dispatchSafe({ type: 'current', value: current });
       dispatchSafe({ type: 'projects', items: projects });
@@ -79,9 +83,9 @@ export function AppProvider({ children }: { children: ReactNode }): React.ReactE
       dispatchSafe({ type: 'domains', value: domains });
       dispatchSafe({ type: 'error', message: null });
     } catch (err) {
-      dispatchSafe({ type: 'error', message: (err as Error).message });
+      if (requestId === refreshId.current) dispatchSafe({ type: 'error', message: (err as Error).message });
     } finally {
-      if (!options?.silent) dispatchSafe({ type: 'loading', value: false });
+      if (requestId === refreshId.current) dispatchSafe({ type: 'loading', value: false });
     }
   }, [dispatchSafe]);
 
@@ -160,11 +164,15 @@ export function AppProvider({ children }: { children: ReactNode }): React.ReactE
           await refresh();
         }),
 
-      addProject: (path, name) =>
-        withError(async () => {
+      addProject: async (path, name) => {
+        dispatchSafe({ type: 'scanning', value: true });
+        try {
           await api.addProject({ path, name: name || undefined });
           await refresh();
-        }),
+        } finally {
+          dispatchSafe({ type: 'scanning', value: false });
+        }
+      },
       removeProject: (id) =>
         withError(async () => {
           await api.removeProject(id);

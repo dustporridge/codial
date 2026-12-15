@@ -137,7 +137,10 @@ impl Workspace {
                         .filter_map(|p| {
                             let id = p["id"].as_str()?;
                             let prior = previous.get(id)?;
-                            (p["path"] == prior["path"] && p["scan"] == prior["scan"]).then_some(id)
+                            (p["path"] == prior["path"]
+                                && p["scan"] == prior["scan"]
+                                && p["stacks"] == prior["stacks"])
+                                .then_some(id)
                         })
                         .collect();
                     for key in ["units", "entries", "chains"] {
@@ -196,7 +199,7 @@ impl Workspace {
             {
                 bail!("不支持的工程技术栈，工程 ID 为 {}", p.id.0);
             }
-            let cached = self.repo.cached_units(&self.root, &p.id.0)?;
+            let cached = self.repo.cached_units(&self.root, p)?;
             let result = if !options.projects.is_empty() && !options.projects.contains(&p.id.0) {
                 let mut units: Vec<_> = cached.into_values().collect();
                 units.sort_by(|a, b| a.file.cmp(&b.file));

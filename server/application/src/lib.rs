@@ -21,7 +21,11 @@ pub trait Repository: Send + Sync {
     fn database_write(&self, root: &Path, action: &str, id: &str, data: &Value) -> Result<()>;
     fn inspect_tables(&self, root: &Path, profile: &Value, options: &Value) -> Result<Value>;
     fn create_asset(&self, root: &Path, folder: &str, stem: &str, content: &str) -> Result<String>;
-    fn cached_units(&self, root: &Path, project: &str) -> Result<codial_engine::scan::UnitCache>;
+    fn cached_units(
+        &self,
+        root: &Path,
+        project: &codial_domain::workspace::ProjectConfig,
+    ) -> Result<codial_engine::scan::UnitCache>;
     fn reviews(&self, root: &Path) -> Result<Reviews>;
     fn save_reviews(&self, root: &Path, store: &Reviews) -> Result<()>;
     fn index(&self) -> Result<Index>;
