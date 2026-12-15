@@ -13,6 +13,16 @@ import {
   spreadEdgeLabels,
   type RoutedEdgeResult,
 } from './libavoidRouting.js';
+import {
+  buildLaneObstacles,
+  computeScopedBusRoutes,
+  deconflictCollinearSegments,
+  routeIntraLaneEdges,
+  routeMountGroupBus,
+  routeTrunkToMountBus,
+} from './routingPipeline.js';
+
+export { routeIntraLaneEdges, routeMountGroupBus, routeTrunkToMountBus };
 import type { FunctionalChain } from '../api/types.js';
 import {
   layoutUnifiedModules,
@@ -3223,568 +3233,6 @@ export function layoutCanvas(
   return { nodes: out, edges: outEdges, lanes };
 }
 
-/**
- * L1 泳道内通道路由（Intra-Lane Routing）：
- * 当横向模式下同一主干泳道（如功能层）内部两个节点互相调用时，
- * 连线严格约束在该泳道内侧边缘通道（位于节点左边缘与泳道左边框之间），
- * 绝不自上而下穿过中间兄弟节点，也不越出泳道外侧与跨层连线混淆。
- */
-export function routeIntraLaneEdges(
-  nodes: ReadonlyArray<CanvasNode>,
-  edges: ReadonlyArray<CanvasEdge>,
-  lanes: ReadonlyArray<CanvasLaneSlot>,
-  direction: CanvasDirection,
-): Map<string, RoutedEdgeResult> {
-  const out = new Map<string, RoutedEdgeResult>();
-  if (direction !== 'horizontal' || lanes.length === 0 || edges.length === 0) return out;
-
-  const nodeById = new Map(nodes.map((n) => [n.id, n]));
-  const laneByLayer = new Map(lanes.map((l) => [l.layer, l]));
-
-  interface IntraItem {
-    key: string;
-    a: CanvasNode;
-    b: CanvasNode;
-    lane: CanvasLaneSlot;
-    spanY: number;
-  }
-
-  const byLayer = new Map<string, IntraItem[]>();
-  edges.forEach((e, i) => {
-    const a = nodeById.get(e.from);
-    const b = nodeById.get(e.to);
-    if (!a || !b || a.id === b.id) return;
-    if (a.layer !== b.layer || !VIRTUAL_TRUNK_LAYERS.has(a.layer)) return;
-    const lane = laneByLayer.get(a.layer);
-    if (!lane) return;
-    const arr = byLayer.get(a.layer) ?? [];
-    arr.push({
-      key: edgeKey(e, i),
-      a,
-      b,
-      lane,
-      spanY: Math.abs(a.y - b.y),
-    });
-    byLayer.set(a.layer, arr);
-  });
-
-  const ARROW_GAP = 2;
-  const INTRA_MIN_STUB = 22;
-  for (const list of byLayer.values()) {
-    // 跨度短的贴近节点内侧，跨度长的略靠泳道内边框，减少交叉；且每条均严格保留 >= 22px 出入延伸段
-    list.sort((lhs, rhs) => lhs.spanY - rhs.spanY);
-    const count = list.length;
-    list.forEach((item, idx) => {
-      const { a, b, lane } = item;
-      const rightBound = Math.max(lane.x + 10, a.x - INTRA_MIN_STUB);
-      const leftBound = Math.min(rightBound, lane.x + 8);
-      const slotRatio = count === 1 ? 0.5 : idx / (count - 1);
-      // 跨度越大越靠近 lane.x（左），跨度越小越靠近 rightBound（仍距节点 >= 22px）
-      const channelX = rightBound - slotRatio * (rightBound - leftBound);
-      const y1 = a.y + a.h / 2;
-      const y2 = b.y + b.h / 2;
-      const tipX = b.x;
-      const endX = Math.max(channelX + 0.5, tipX - ARROW_GAP);
-      const pts = [
-        { x: a.x, y: y1 },
-        { x: channelX, y: y1 },
-        { x: channelX, y: y2 },
-        { x: endX, y: y2 },
-      ];
-      const d = pts
-        .map((p, pIdx) => `${pIdx === 0 ? 'M' : 'L'} ${Math.round(p.x * 10) / 10} ${Math.round(p.y * 10) / 10}`)
-        .join(' ');
-      out.set(item.key, {
-        d,
-        mid: { x: channelX, y: (y1 + y2) / 2 },
-        tip: { x: tipX, y: y2 },
-        angle: 0,
-        midSeg: { horizontal: false, length: Math.abs(y2 - y1) },
-      });
-    });
-  }
-
-  return out;
-}
-
-/**
- * L2 泳道外侧汇合总线路由（Bus Routing）：
- * 当横向模式下同一主干泳道（如功能层）有多个节点（>= 2）连向同一个上方/下方挂载节点（如 BusinessException）时，
- * 根据目标偏左/偏右自动选择源泳道左侧或右侧外走廊设立汇合干道（严格避开相邻泳道），
- * 各节点先水平穿出泳道边界汇合，走出泳道上下边界后再水平折入挂载节点。
- */
-export function routeTrunkToMountBus(
-  nodes: ReadonlyArray<CanvasNode>,
-  edges: ReadonlyArray<CanvasEdge>,
-  lanes: ReadonlyArray<CanvasLaneSlot>,
-  direction: CanvasDirection,
-): Map<string, RoutedEdgeResult> {
-  const out = new Map<string, RoutedEdgeResult>();
-  if (direction !== 'horizontal' || lanes.length === 0 || edges.length < 2) return out;
-
-  const nodeById = new Map(nodes.map((n) => [n.id, n]));
-  const laneByLayer = new Map(lanes.map((l) => [l.layer, l]));
-  const sortedLanes = [...lanes].sort((a, b) => a.x - b.x);
-  const isMount = (layer: string): boolean =>
-    layer === 'data' || layer === 'support' || layer === 'unclassified';
-
-  interface BusItem {
-    key: string;
-    trunk: CanvasNode;
-    mount: CanvasNode;
-    reversed: boolean;
-  }
-
-  type BusPlacement = 'below' | 'above' | 'right' | 'left';
-  const groups = new Map<
-    string,
-    { lane: CanvasLaneSlot; mount: CanvasNode; placement: BusPlacement; items: BusItem[] }
-  >();
-  edges.forEach((e, i) => {
-    const a = nodeById.get(e.from);
-    const b = nodeById.get(e.to);
-    if (!a || !b) return;
-    const aTrunk = VIRTUAL_TRUNK_LAYERS.has(a.layer) && isMount(b.layer);
-    const bTrunk = VIRTUAL_TRUNK_LAYERS.has(b.layer) && isMount(a.layer);
-    if (!aTrunk && !bTrunk) return;
-    const trunk = aTrunk ? a : b;
-    const mount = aTrunk ? b : a;
-    const lane = laneByLayer.get(trunk.layer);
-    if (!lane) return;
-
-    let placement: BusPlacement | null = null;
-    if (mount.y >= lane.y + lane.h - 4) placement = 'below';
-    else if (mount.y + mount.h <= lane.y + 4) placement = 'above';
-    else if (mount.x >= lane.x + lane.w - 4) placement = 'right';
-    else if (mount.x + mount.w <= lane.x + 4) placement = 'left';
-    if (!placement) return;
-
-    const gKey = `${trunk.layer}::${mount.id}::${e.kind}`;
-    const g = groups.get(gKey) ?? { lane, mount, placement, items: [] };
-    g.items.push({ key: edgeKey(e, i), trunk, mount, reversed: !aTrunk });
-    groups.set(gKey, g);
-  });
-
-  // 统计同一挂载节点同侧接收了几组不同类型/不同层的总线，使不同组错开目标箭头位置
-  const mountSideGroups = new Map<string, string[]>();
-  const targetSideOf = (p: BusPlacement): 'N' | 'S' | 'W' | 'E' =>
-    p === 'below' ? 'N' : p === 'above' ? 'S' : p === 'right' ? 'W' : 'E';
-  for (const [gKey, g] of groups.entries()) {
-    if (g.items.length < 2) continue;
-    const msKey = `${g.mount.id}::${targetSideOf(g.placement)}`;
-    const arr = mountSideGroups.get(msKey) ?? [];
-    arr.push(gKey);
-    mountSideGroups.set(msKey, arr);
-  }
-
-  const laneSideCounter = new Map<string, number>();
-  const ARROW_GAP = 2;
-  const MIN_OUT_STUB = 24;
-  const MIN_IN_STUB = 28;
-
-  const horizontalSegmentBlocked = (
-    x1: number,
-    x2: number,
-    y: number,
-    ignoreLaneLayer: string,
-    ignoreMountId: string,
-  ): boolean => {
-    const lo = Math.min(x1, x2) + 2;
-    const hi = Math.max(x1, x2) - 2;
-    if (hi <= lo) return false;
-    for (const l of lanes) {
-      if (l.layer === ignoreLaneLayer) continue;
-      if (l.x < hi && l.x + l.w > lo && y >= l.y - 4 && y <= l.y + l.h + 4) return true;
-    }
-    for (const n of nodes) {
-      if (n.id === ignoreMountId || n.layer === ignoreLaneLayer) continue;
-      if (n.x < hi && n.x + n.w > lo && y >= n.y - 4 && y <= n.y + n.h + 4) return true;
-    }
-    return false;
-  };
-
-  for (const [gKey, g] of groups.entries()) {
-    if (g.items.length < 2) continue;
-    const { lane, mount, placement, items } = g;
-    const laneRight = lane.x + lane.w;
-    const laneCenterX = lane.x + lane.w / 2;
-    const mountCenterX = mount.x + mount.w / 2;
-
-    const prevLane = [...sortedLanes].reverse().find((l) => l.x + l.w < lane.x - 4);
-    const nextLane = sortedLanes.find((l) => l.x > laneRight + 4);
-    const leftCorridorFree = !prevLane || lane.x - (prevLane.x + prevLane.w) >= 48;
-    const useLeft =
-      placement === 'left'
-        ? true
-        : placement === 'right'
-          ? false
-          : mountCenterX < laneCenterX - 20 && leftCorridorFree;
-
-    const sideKey = `${lane.layer}:${useLeft ? 'L' : 'R'}`;
-    const groupIdx = laneSideCounter.get(sideKey) ?? 0;
-    laneSideCounter.set(sideKey, groupIdx + 1);
-
-    let busX: number;
-    if (useLeft) {
-      const minBusX =
-        placement === 'left'
-          ? mount.x + mount.w + MIN_IN_STUB
-          : prevLane
-            ? prevLane.x + prevLane.w + 18
-            : lane.x - BAND_GAP + 24;
-      const desiredLeft = Math.min(lane.x - 24, items[0]!.trunk.x - MIN_OUT_STUB) - groupIdx * 14;
-      busX = Math.max(minBusX, desiredLeft);
-    } else {
-      const maxBusX =
-        placement === 'right'
-          ? mount.x - MIN_IN_STUB
-          : nextLane
-            ? nextLane.x - 18
-            : laneRight + BAND_GAP - 24;
-      const trunkRight = items[0]!.trunk.x + items[0]!.trunk.w;
-      const desiredRight = Math.max(laneRight + 24, trunkRight + MIN_OUT_STUB) + groupIdx * 14;
-      busX = Math.min(maxBusX, desiredRight);
-    }
-
-    const msKey = `${mount.id}::${targetSideOf(placement)}`;
-    const peers = mountSideGroups.get(msKey) ?? [gKey];
-    const peerIdx = Math.max(0, peers.indexOf(gKey));
-
-    if (placement === 'right' || placement === 'left') {
-      // ★ 目标在源泳道左侧或右侧：多个节点在源泳道旁 busX 处聚合为 1 根单线，直达目标节点
-      const peerSep = peers.length > 1 ? Math.min(18, Math.max(10, (mount.h - 16) / (peers.length - 1))) : 0;
-      const targetOffsetY = (peerIdx - (peers.length - 1) / 2) * peerSep;
-      const targetX = placement === 'right' ? mount.x : mount.x + mount.w;
-      const targetY = Math.max(
-        mount.y + 8,
-        Math.min(mount.y + mount.h - 8, mount.y + mount.h / 2 + targetOffsetY),
-      );
-      const blockedDirect = horizontalSegmentBlocked(busX, targetX, targetY, lane.layer, mount.id);
-      const detourY = Math.min(...lanes.map((l) => l.y)) - 26 - groupIdx * 14;
-      const approachX =
-        placement === 'right'
-          ? targetX - MIN_IN_STUB - peerIdx * 14
-          : targetX + MIN_IN_STUB + peerIdx * 14;
-
-      for (const item of items) {
-        const startX = useLeft ? item.trunk.x : item.trunk.x + item.trunk.w;
-        const startY = item.trunk.y + item.trunk.h / 2;
-        const rawPts = blockedDirect
-          ? [
-              { x: startX, y: startY },
-              { x: busX, y: startY },
-              { x: busX, y: detourY },
-              { x: approachX, y: detourY },
-              { x: approachX, y: targetY },
-              { x: targetX, y: targetY },
-            ]
-          : [
-              { x: startX, y: startY },
-              { x: busX, y: startY },
-              { x: busX, y: targetY },
-              { x: targetX, y: targetY },
-            ];
-        const pts = item.reversed ? rawPts.reverse() : rawPts;
-        const tip = { ...pts[pts.length - 1]! };
-        const prev = pts[pts.length - 2]!;
-        const dx = tip.x - prev.x;
-        const dy = tip.y - prev.y;
-        const lastLen = Math.hypot(dx, dy);
-        const angle = lastLen > 1e-6 ? Math.atan2(dy, dx) : 0;
-        if (lastLen > 0.5) {
-          const pull = Math.min(ARROW_GAP, lastLen - 0.5);
-          pts[pts.length - 1] = {
-            x: tip.x - (dx * pull) / lastLen,
-            y: tip.y - (dy * pull) / lastLen,
-          };
-        }
-        const d = pts
-          .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${Math.round(p.x * 10) / 10} ${Math.round(p.y * 10) / 10}`)
-          .join(' ');
-        out.set(item.key, {
-          d,
-          mid: { x: (busX + targetX) / 2, y: blockedDirect ? detourY : targetY },
-          tip,
-          angle,
-          midSeg: { horizontal: true, length: Math.abs(targetX - busX) },
-        });
-      }
-      continue;
-    }
-
-    const isBelow = placement === 'below';
-    const laneBottom = lane.y + lane.h;
-    const peerSep = peers.length > 1 ? Math.min(24, Math.max(12, (mount.w - 32) / (peers.length - 1))) : 0;
-    const targetOffset = (peerIdx - (peers.length - 1) / 2) * peerSep;
-    const targetX = Math.max(mount.x + 16, Math.min(mount.x + mount.w - 16, mount.x + mount.w / 2 + targetOffset));
-    const targetY = isBelow ? mount.y : mount.y + mount.h;
-
-    // ★ 严格保证目标节点箭头前至少保留 MIN_IN_STUB (28px) 垂直延伸段，且不同分组按 14px 阶梯错开水平汇合线
-    const baseTurnY = isBelow
-      ? Math.min(mount.y - MIN_IN_STUB, Math.max(laneBottom + 18, (laneBottom + mount.y) / 2))
-      : Math.max(
-          mount.y + mount.h + MIN_IN_STUB,
-          Math.min(lane.y - 18, (lane.y + mount.y + mount.h) / 2),
-        );
-    const turnY = isBelow ? baseTurnY - peerIdx * 14 : baseTurnY + peerIdx * 14;
-
-    for (const item of items) {
-      const startX = useLeft ? item.trunk.x : item.trunk.x + item.trunk.w;
-      const startY = item.trunk.y + item.trunk.h / 2;
-      const rawPts = [
-        { x: startX, y: startY },
-        { x: busX, y: startY },
-        { x: busX, y: turnY },
-        { x: targetX, y: turnY },
-        { x: targetX, y: targetY },
-      ];
-      const pts = item.reversed ? rawPts.reverse() : rawPts;
-      const tip = { ...pts[pts.length - 1]! };
-      const prev = pts[pts.length - 2]!;
-      const dx = tip.x - prev.x;
-      const dy = tip.y - prev.y;
-      const lastLen = Math.hypot(dx, dy);
-      const angle = lastLen > 1e-6 ? Math.atan2(dy, dx) : 0;
-      if (lastLen > 0.5) {
-        const pull = Math.min(ARROW_GAP, lastLen - 0.5);
-        pts[pts.length - 1] = {
-          x: tip.x - (dx * pull) / lastLen,
-          y: tip.y - (dy * pull) / lastLen,
-        };
-      }
-      const d = pts
-        .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${Math.round(p.x * 10) / 10} ${Math.round(p.y * 10) / 10}`)
-        .join(' ');
-
-      out.set(item.key, {
-        d,
-        mid: { x: (startX + busX) / 2, y: startY },
-        tip,
-        angle,
-        midSeg: { horizontal: true, length: Math.abs(busX - startX) },
-      });
-    }
-  }
-
-  return out;
-}
-
-/**
- * 非主干节点（未分类 / 支撑层 / 数据体）多对一单线聚合总线：
- * 当多个同层、同类型的非主干节点（例如多个未分类 node）共同连向同一个目标节点（如 BusinessException）时：
- * - 同列竖排：在源列靠近目标一侧的边缘（24px）先聚合成 1 根单线，再延伸到目标；
- * - 同行横排：在源行靠近目标一侧的行间走廊（11px~22px）先聚合成 1 根单线，再延伸到目标；
- * 彻底消除多个未分类节点层层拐弯的杂乱感。
- */
-export function routeMountGroupBus(
-  nodes: ReadonlyArray<CanvasNode>,
-  edges: ReadonlyArray<CanvasEdge>,
-  direction: CanvasDirection,
-  alreadyRouted: ReadonlySet<string>,
-): Map<string, RoutedEdgeResult> {
-  const out = new Map<string, RoutedEdgeResult>();
-  if (direction !== 'horizontal' || edges.length < 2) return out;
-
-  const nodeById = new Map(nodes.map((n) => [n.id, n]));
-  const ARROW_GAP = 2;
-
-  interface MountBusItem {
-    key: string;
-    src: CanvasNode;
-    dst: CanvasNode;
-  }
-
-  // 按「源层 + 目标节点 + 边类型」分组（仅处理非主干源节点）
-  const groups = new Map<string, { dst: CanvasNode; items: MountBusItem[] }>();
-  edges.forEach((e, i) => {
-    const key = edgeKey(e, i);
-    if (alreadyRouted.has(key)) return;
-    const src = nodeById.get(e.from);
-    const dst = nodeById.get(e.to);
-    if (!src || !dst || src.id === dst.id) return;
-    if (VIRTUAL_TRUNK_LAYERS.has(src.layer)) return;
-    const gKey = `${src.layer}::${dst.id}::${e.kind}`;
-    const g = groups.get(gKey) ?? { dst, items: [] };
-    g.items.push({ key, src, dst });
-    groups.set(gKey, g);
-  });
-
-  const dstSideCounter = new Map<string, number>();
-
-  const emitPolyline = (key: string, rawPts: Array<{ x: number; y: number }>) => {
-    const pts = rawPts.map((p) => ({ ...p }));
-    const tip = { ...pts[pts.length - 1]! };
-    const prev = pts[pts.length - 2]!;
-    const dx = tip.x - prev.x;
-    const dy = tip.y - prev.y;
-    const lastLen = Math.hypot(dx, dy);
-    const angle = lastLen > 1e-6 ? Math.atan2(dy, dx) : 0;
-    if (lastLen > 0.5) {
-      const pull = Math.min(ARROW_GAP, lastLen - 0.5);
-      pts[pts.length - 1] = {
-        x: tip.x - (dx * pull) / lastLen,
-        y: tip.y - (dy * pull) / lastLen,
-      };
-    }
-    const d = pts
-      .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${Math.round(p.x * 10) / 10} ${Math.round(p.y * 10) / 10}`)
-      .join(' ');
-    const midIdx = Math.floor(pts.length / 2);
-    const ma = pts[Math.max(0, midIdx - 1)]!;
-    const mb = pts[Math.min(pts.length - 1, midIdx)]!;
-    out.set(key, {
-      d,
-      mid: { x: (ma.x + mb.x) / 2, y: (ma.y + mb.y) / 2 },
-      tip,
-      angle,
-      midSeg: {
-        horizontal: Math.abs(mb.x - ma.x) >= Math.abs(mb.y - ma.y),
-        length: Math.hypot(mb.x - ma.x, mb.y - ma.y),
-      },
-    });
-  };
-
-  for (const g of groups.values()) {
-    if (g.items.length < 2) continue;
-    const { dst, items } = g;
-
-    // 1. 先按「同列（x 相同）」拆分竖排子组，再按「同行（y 相同）」拆分横排子组
-    const byCol = new Map<number, MountBusItem[]>();
-    for (const it of items) {
-      const colKey = Math.round(it.src.x / 16) * 16;
-      const arr = byCol.get(colKey) ?? [];
-      arr.push(it);
-      byCol.set(colKey, arr);
-    }
-
-    const handled = new Set<string>();
-
-    // ★ 情况 A：同列竖排的多源节点（如走廊或侧边列）-> 在靠近目标一侧边缘聚合为 1 根单线
-    for (const colItems of byCol.values()) {
-      if (colItems.length < 2) continue;
-      const colLeft = Math.min(...colItems.map((it) => it.src.x));
-      const colRight = Math.max(...colItems.map((it) => it.src.x + it.src.w));
-      const targetOnRight = dst.x >= colRight - 4;
-      const targetOnLeft = dst.x + dst.w <= colLeft + 4;
-      if (!targetOnRight && !targetOnLeft) continue;
-
-      const sideKey = `${dst.id}::${targetOnRight ? 'W' : 'E'}`;
-      const rank = dstSideCounter.get(sideKey) ?? 0;
-      dstSideCounter.set(sideKey, rank + 1);
-
-      const busX = targetOnRight
-        ? Math.min(dst.x - 24, colRight + 22 + rank * 14)
-        : Math.max(dst.x + dst.w + 24, colLeft - 22 - rank * 14);
-      const targetX = targetOnRight ? dst.x : dst.x + dst.w;
-      const targetY = Math.max(
-        dst.y + 8,
-        Math.min(dst.y + dst.h - 8, dst.y + dst.h / 2 + (rank === 0 ? 0 : (rank % 2 === 1 ? -14 : 14) * Math.ceil(rank / 2))),
-      );
-
-      for (const it of colItems) {
-        const startX = targetOnRight ? it.src.x + it.src.w : it.src.x;
-        const startY = it.src.y + it.src.h / 2;
-        emitPolyline(it.key, [
-          { x: startX, y: startY },
-          { x: busX, y: startY },
-          { x: busX, y: targetY },
-          { x: targetX, y: targetY },
-        ]);
-        handled.add(it.key);
-      }
-    }
-
-    // ★ 情况 B：剩余未处理节点按行/上下方向聚合（如 top-global / below-function 中横排的多个未分类节点）
-    const remaining = items.filter((it) => !handled.has(it.key));
-    if (remaining.length < 2) continue;
-
-    // 按源节点相对目标在上方 / 下方分组，每组内部按行汇聚到紧贴源行的水平总线，再单线直达目标
-    const aboveItems = remaining.filter((it) => it.src.y + it.src.h <= dst.y + 4);
-    const belowItems = remaining.filter((it) => it.src.y >= dst.y + dst.h - 4);
-
-    const routeRowBundle = (bundle: MountBusItem[], isSourceAbove: boolean) => {
-      if (bundle.length < 2) return;
-      const sideKey = `${dst.id}::${isSourceAbove ? 'N' : 'S'}`;
-      const rank = dstSideCounter.get(sideKey) ?? 0;
-      dstSideCounter.set(sideKey, rank + 1);
-
-      const targetX = Math.max(
-        dst.x + 16,
-        Math.min(
-          dst.x + dst.w - 16,
-          dst.x + dst.w / 2 + (rank === 0 ? 0 : (rank % 2 === 1 ? -18 : 18) * Math.ceil(rank / 2)),
-        ),
-      );
-      const targetY = isSourceAbove ? dst.y : dst.y + dst.h;
-
-      // 在最靠近目标的那一行与目标之间设立统一汇合水平线（距目标至少 24px）
-      const nearEdgeY = isSourceAbove
-        ? Math.max(...bundle.map((it) => it.src.y + it.src.h))
-        : Math.min(...bundle.map((it) => it.src.y));
-      const trunkY = isSourceAbove
-        ? Math.min(dst.y - 24 - rank * 14, Math.max(nearEdgeY + 12, (nearEdgeY + dst.y) / 2))
-        : Math.max(dst.y + dst.h + 24 + rank * 14, Math.min(nearEdgeY - 12, (nearEdgeY + dst.y + dst.h) / 2));
-
-      // 若源节点分布在多行（即同一列存在最上/中间/最下节点），严禁从被同列邻居占用的上/下方伸出，
-      // 改为每列从左右侧翼伸出到列间走廊先聚合成竖支线，再统一汇入 trunkY 单线直达目标。
-      const byRow = new Map<number, MountBusItem[]>();
-      for (const it of bundle) {
-        const rowKey = Math.round(it.src.y / 24) * 24;
-        const arr = byRow.get(rowKey) ?? [];
-        arr.push(it);
-        byRow.set(rowKey, arr);
-      }
-
-      if (byRow.size === 1) {
-        // 单行节点（每列唯一节点）：直接从面向目标的一侧伸出到 trunkY 聚合成单线
-        for (const it of bundle) {
-          const startX = it.src.x + it.src.w / 2;
-          const startY = isSourceAbove ? it.src.y + it.src.h : it.src.y;
-          emitPolyline(it.key, [
-            { x: startX, y: startY },
-            { x: startX, y: trunkY },
-            { x: targetX, y: trunkY },
-            { x: targetX, y: targetY },
-          ]);
-        }
-        return;
-      }
-
-      // 多行网格：按列聚合，每列所有节点统一从右侧（或左侧）伸出到列旁走廊聚合成 1 根竖支线，再汇入 trunkY 单线
-      const colGroups = new Map<number, MountBusItem[]>();
-      for (const it of bundle) {
-        const ck = Math.round(it.src.x / 24) * 24;
-        const arr = colGroups.get(ck) ?? [];
-        arr.push(it);
-        colGroups.set(ck, arr);
-      }
-      for (const colItems of colGroups.values()) {
-        const colLeft = Math.min(...colItems.map((it) => it.src.x));
-        const colRight = Math.max(...colItems.map((it) => it.src.x + it.src.w));
-        const colCenter = (colLeft + colRight) / 2;
-        const exitRight = targetX >= colCenter;
-        const colBusX = exitRight ? colRight + 18 : colLeft - 18;
-        for (const it of colItems) {
-          const startX = exitRight ? it.src.x + it.src.w : it.src.x;
-          const startY = it.src.y + it.src.h / 2;
-          emitPolyline(it.key, [
-            { x: startX, y: startY },
-            { x: colBusX, y: startY },
-            { x: colBusX, y: trunkY },
-            { x: targetX, y: trunkY },
-            { x: targetX, y: targetY },
-          ]);
-        }
-      }
-    };
-
-    routeRowBundle(aboveItems, true);
-    routeRowBundle(belowItems, false);
-  }
-
-  return out;
-}
-
 // ══════════════════════════════════════════════════════════
 // 组件
 // ══════════════════════════════════════════════════════════
@@ -4258,25 +3706,13 @@ export function RelationCanvas({
   const nodeDisplayLabels = useMemo(() => resolveCanvasNodeLabels(data.nodes), [data.nodes]);
 
   // ══════════════════════════════════════════════════════════
-  // ★★★ 三级作用域正交路由（L1 泳道内侧通道 + L2 泳道外侧汇合总线 + libavoid）★★★
+  // ★★★ 三级作用域正交路由（L1 泳道内 + L2 聚合总线 + libavoid + Stage 4 防重叠）★★★
   // ══════════════════════════════════════════════════════════
-  const scopedRoutes = useMemo(() => {
-    const merged = routeIntraLaneEdges(data.nodes, data.edges, data.lanes ?? [], direction);
-    const bus = routeTrunkToMountBus(data.nodes, data.edges, data.lanes ?? [], direction);
-    for (const [k, v] of bus.entries()) {
-      merged.set(k, v);
-    }
-    const mountBus = routeMountGroupBus(
-      data.nodes,
-      data.edges,
-      direction,
-      new Set(merged.keys()),
-    );
-    for (const [k, v] of mountBus.entries()) {
-      merged.set(k, v);
-    }
-    return merged;
-  }, [data, direction]);
+  const scopedBus = useMemo(
+    () => computeScopedBusRoutes(data.nodes, data.edges, data.lanes ?? [], direction),
+    [data, direction],
+  );
+  const scopedRoutes = scopedBus.routes;
 
   const fallbackRoutes = useMemo(() => {
     const LAYER_BAND: Record<string, number> = {
@@ -4335,8 +3771,14 @@ export function RelationCanvas({
         routeOrthogonal(a, b, slots.get(key) ?? 0, direction, obstacles),
       );
     });
-    return map;
-  }, [data, direction, scopedRoutes]);
+    const laneObstacles = buildLaneObstacles(lanes, data.nodes, data.edges, direction);
+    return deconflictCollinearSegments(
+      map,
+      [...data.nodes, ...laneObstacles],
+      data.edges,
+      scopedBus.groupOfEdge,
+    );
+  }, [data, direction, scopedRoutes, scopedBus.groupOfEdge]);
 
   const [libavoidState, setLibavoidState] = useState<{
     data: typeof data;
@@ -4372,12 +3814,15 @@ export function RelationCanvas({
       return;
     }
     let cancelled = false;
-    const emptyLaneObstacles: Obstacle[] = (data.lanes ?? [])
-      .filter((lane) => lane.empty)
-      .map((lane) => ({ x: lane.x, y: lane.y, w: lane.w, h: lane.h }));
+    const laneObstacles = buildLaneObstacles(
+      data.lanes ?? [],
+      data.nodes,
+      data.edges,
+      direction,
+    );
     routeWithLibavoid(data.nodes, data.edges, direction, {
       rowTops,
-      extraObstacles: emptyLaneObstacles,
+      extraObstacles: laneObstacles,
     })
       .then((nextRoutes) => {
         if (cancelled) return;
@@ -4385,7 +3830,13 @@ export function RelationCanvas({
         for (const [k, v] of scopedRoutes.entries()) {
           merged.set(k, v);
         }
-        setLibavoidState({ data, direction, routes: merged });
+        const deconflicted = deconflictCollinearSegments(
+          merged,
+          [...data.nodes, ...laneObstacles],
+          data.edges,
+          scopedBus.groupOfEdge,
+        );
+        setLibavoidState({ data, direction, routes: deconflicted });
       })
       .catch(() => {
         // ★ WASM 未就绪或运行失败时保持 fallbackRoutes，不打断交互渲染
@@ -4393,7 +3844,7 @@ export function RelationCanvas({
     return () => {
       cancelled = true;
     };
-  }, [data, direction, rowTops, skipHeavyRouting, scopedRoutes, draggingLane]);
+  }, [data, direction, rowTops, skipHeavyRouting, scopedRoutes, scopedBus.groupOfEdge, draggingLane]);
 
   const routes = useMemo(
     () =>

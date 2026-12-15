@@ -17,6 +17,7 @@ import {
   type LibavoidEdgeInput,
   type LibavoidNodeInput,
 } from '../src/components/libavoidRouting';
+import { buildLaneObstacles } from '../src/components/routingPipeline';
 
 interface Pt {
   x: number;
@@ -614,5 +615,60 @@ describe('libavoid orthogonal routing', () => {
     const fnTurnX = fnPts[fnPts.length - 2]!.x;
     const supTurnX = supPts[supPts.length - 2]!.x;
     expect(Math.abs(fnTurnX - supTurnX)).toBeGreaterThanOrEqual(12);
+  });
+
+  it('deconflicts fold segments between two adjacent data nodes connected to entry and function nodes', async () => {
+    const nodes = [
+      { id: 'e1', label: 'OrderController', layer: 'entry', kind: 'unit' as const },
+      { id: 'f1', label: 'OrderService', layer: 'function', kind: 'unit' as const },
+      { id: 'd1', label: 'OrderReqDTO', layer: 'data', kind: 'unit' as const },
+      { id: 'd2', label: 'OrderBO', layer: 'data', kind: 'unit' as const },
+    ];
+    const rawEdges: CanvasEdge[] = [
+      { from: 'e1', to: 'd1', kind: 'data' },
+      { from: 'd1', to: 'd2', kind: 'code' },
+      { from: 'f1', to: 'd2', kind: 'data' },
+      { from: 'e1', to: 'd2', kind: 'code' },
+      { from: 'f1', to: 'd1', kind: 'code' },
+    ];
+    const laid = layoutCanvas(nodes, rawEdges, 'horizontal', []);
+    const routes = await routeWithLibavoid(laid.nodes, laid.edges, 'horizontal');
+    expect(routes.size).toBe(laid.edges.length);
+
+    // 验证任意两条不同边的折线不存在共线重叠段（包括相邻数据体之间的折叠延伸段）
+    const allSegs = laid.edges.map((e, i) => segmentsOf(routes.get(edgeKey(e, i))!.d));
+    for (let i = 0; i < allSegs.length; i++) {
+      for (let j = i + 1; j < allSegs.length; j++) {
+        for (const sa of allSegs[i]!) {
+          for (const sb of allSegs[j]!) {
+            expect(segmentsOverlap(sa, sb)).toBe(false);
+          }
+        }
+      }
+    }
+  });
+
+  it('routes cross-lane edges around non-empty swimlane empty gaps without cutting through the lane box', async () => {
+    const nodes = [
+      { id: 'e1', label: 'CtrlA', layer: 'entry', kind: 'unit' as const },
+      { id: 'e2', label: 'CtrlB', layer: 'entry', kind: 'unit' as const },
+      { id: 'e3', label: 'CtrlC', layer: 'entry', kind: 'unit' as const },
+      { id: 'f1', label: 'OnlySvc', layer: 'function', kind: 'unit' as const },
+      { id: 'b1', label: 'RepoA', layer: 'foundation', kind: 'unit' as const },
+      { id: 'b2', label: 'RepoB', layer: 'foundation', kind: 'unit' as const },
+      { id: 'b3', label: 'RepoC', layer: 'foundation', kind: 'unit' as const },
+    ];
+    const rawEdges: CanvasEdge[] = [{ from: 'e3', to: 'b3', kind: 'code' }];
+    const laid = layoutCanvas(nodes, rawEdges, 'horizontal', []);
+    const fnLane = laid.lanes!.find((l) => l.layer === 'function')!;
+    const laneObs = buildLaneObstacles(laid.lanes ?? [], laid.nodes, laid.edges, 'horizontal');
+    const routes = await routeWithLibavoid(laid.nodes, laid.edges, 'horizontal', {
+      extraObstacles: laneObs,
+    });
+    const r = routes.get(edgeKey(laid.edges[0]!, 0))!;
+    // e3 -> b3 绝不能穿过功能层泳道的空白区域
+    for (const seg of segmentsOf(r.d)) {
+      expect(segCutsRectInterior(seg, { id: 'fn-lane', ...fnLane })).toBe(false);
+    }
   });
 });

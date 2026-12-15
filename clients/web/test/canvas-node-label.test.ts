@@ -567,7 +567,8 @@ describe('sliceTrunkSwimlanes virtual windowing', () => {
         x: Number(m[1]),
         y: Number(m[2]),
       }));
-      trunkYs.add(pts[1]!.y);
+      // 折线在 trunkY 处汇合（正对目标的直连线简化为 2 点直线）
+      if (pts.length >= 3) trunkYs.add(pts[1]!.y);
       tipXs.add(Math.round(r.tip.x));
     }
     expect(trunkYs.size).toBe(1);

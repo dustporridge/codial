@@ -12,10 +12,19 @@ import {
 
 import {
   routeOrthogonal,
-  type EdgeRoute,
   type Obstacle,
   type RouteNode,
 } from './edgeRouting.js';
+import {
+  buildEdgeRouteFromPoints,
+  deconflictCollinearSegments,
+  edgeKey,
+  segmentCutsAnyNode,
+  simplifyOrthogonalPolyline,
+  type RoutedEdgeResult,
+} from './routingPipeline.js';
+
+export { edgeKey, type RoutedEdgeResult };
 
 export type PortSide = 'NORTH' | 'SOUTH' | 'EAST' | 'WEST';
 export type RoutingDirection = 'horizontal' | 'vertical';
@@ -37,14 +46,6 @@ export interface LibavoidEdgeInput {
   label?: string;
 }
 
-export interface RoutedEdgeResult extends EdgeRoute {
-  /** 中点所在主线段信息 —— 给标签避让 pass 沿线滑动使用 */
-  midSeg?: {
-    horizontal: boolean;
-    length: number;
-  };
-}
-
 export interface RouteCanvasOptions {
   wasmUrl?: string;
   /** `${nodeId}::${methodName}` -> offsetTop（由 DOM 测量得到） */
@@ -59,7 +60,6 @@ export interface EdgeLabelInput {
   route: RoutedEdgeResult;
 }
 
-const ARROW_GAP = 2;
 const METHOD_ROW_H = 15;
 const COORD_SHIFT_PAD = 64;
 const PORT_EDGE_PAD = 8;
@@ -92,7 +92,13 @@ const LIBAVOID_ROUTER_OPTIONS: LibavoidRoutingOptions = {
   selfLoopHandling: 'skip',
 };
 
-const PORT_STUB_MAX = 24;
+/**
+ * 为每个节点四个方向计算安全的外扩禁飞区与强制出入延伸段（Stub）长度：
+ * - 保护壳深度严格不超过可用缝隙的 1/3（且封顶 20px），例如相邻数据体间 64px 走廊里每侧最多占 19px，
+ *   中间始终保留 >= 26px 自由走廊给平行线与折叠段错轨，彻底防止相邻节点保护壳互相顶死导致折线重合；
+ * - 极窄缝隙（如 8px）自动收缩为 0px，绝不封死通行走廊。
+ */
+const PORT_STUB_MAX = 20;
 
 interface NodeStubPads {
   top: number;
@@ -101,13 +107,6 @@ interface NodeStubPads {
   right: number;
 }
 
-/**
- * 为每个节点四个方向计算安全的外扩禁飞区与强制出入延伸段（Stub）长度：
- * - 在面向宽敞走廊（>= 44px，如 BusinessException 四周或泳道左右两侧）时，每侧物理外扩 18px，
- *   确保所有线条离开节点至少垂直伸出 18px、进入节点箭头前至少有 18px 笔直引入段，
- *   且任何汇聚/路过线条都绝不可能进入距离节点边框 18px 以内与边框重合；
- * - 在紧邻兄弟节点间自动按净空收敛（8px 紧凑走廊收缩为 0px），绝不封死通行走廊。
- */
 function computeNodeStubPads(
   nodes: ReadonlyArray<LibavoidNodeInput>,
   extraObstacles: ReadonlyArray<Obstacle> = [],
@@ -117,7 +116,7 @@ function computeNodeStubPads(
     ...extraObstacles.map((o) => ({ x: o.x, y: o.y, w: o.w, h: o.h })),
   ];
   const toPad = (clear: number): number =>
-    Number.isFinite(clear) ? Math.max(0, Math.min(PORT_STUB_MAX, Math.floor((clear - 8) / 2))) : PORT_STUB_MAX;
+    Number.isFinite(clear) ? Math.max(0, Math.min(PORT_STUB_MAX, Math.floor(clear / 3) - 2)) : PORT_STUB_MAX;
 
   const out = new Map<string, NodeStubPads>();
   for (const a of nodes) {
@@ -158,14 +157,6 @@ function computeNodeStubPads(
 
 let readyPromise: Promise<void> | null = null;
 
-/** 生成稳定边键 —— 路由计算与渲染查表共用同一映射规则 */
-export function edgeKey(
-  edge: Pick<LibavoidEdgeInput, 'from' | 'to' | 'kind'>,
-  index: number,
-): string {
-  return `${index}:${edge.from}->${edge.to}:${edge.kind}`;
-}
-
 /**
  * 初始化 libavoid WASM 模块。
  *
@@ -191,10 +182,6 @@ export function initLibavoid(wasmUrl?: string): Promise<void> {
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
-}
-
-function round1(v: number): number {
-  return Math.round(v * 10) / 10;
 }
 
 function isMountLayer(layer?: string): boolean {
@@ -692,134 +679,6 @@ function buildPortsAndEndpoints(
   return { nodePorts, edgeEndpoints, portBorderPoints };
 }
 
-function simplifyOrthogonalPolyline(raw: ReadonlyArray<ElkPoint>): ElkPoint[] {
-  const deduped: ElkPoint[] = [];
-  for (const pt of raw) {
-    const prev = deduped[deduped.length - 1];
-    if (!prev || Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 0.05) {
-      deduped.push({ x: pt.x, y: pt.y });
-    }
-  }
-  if (deduped.length <= 2) return deduped;
-
-  let changed = true;
-  let pts = deduped;
-  while (changed && pts.length > 2) {
-    changed = false;
-    const next: ElkPoint[] = [pts[0]];
-    for (let i = 1; i < pts.length - 1; i++) {
-      const a = next[next.length - 1];
-      const b = pts[i];
-      const c = pts[i + 1];
-      const collinearX = Math.abs(a.x - b.x) < 0.05 && Math.abs(b.x - c.x) < 0.05;
-      const collinearY = Math.abs(a.y - b.y) < 0.05 && Math.abs(b.y - c.y) < 0.05;
-      if (collinearX || collinearY) {
-        changed = true;
-        continue;
-      }
-      next.push(b);
-    }
-    next.push(pts[pts.length - 1]);
-    pts = next;
-  }
-  return pts;
-}
-
-function buildEdgeRouteFromPoints(rawPts: ReadonlyArray<ElkPoint>): RoutedEdgeResult {
-  const pts = simplifyOrthogonalPolyline(rawPts);
-
-  if (pts.length < 2) {
-    const p = pts[0] ?? { x: 0, y: 0 };
-    return {
-      d: `M ${round1(p.x)} ${round1(p.y)}`,
-      mid: { x: p.x, y: p.y },
-      tip: { x: p.x, y: p.y },
-      angle: 0,
-    };
-  }
-
-  const tip = { ...pts[pts.length - 1] };
-  const prev = pts[pts.length - 2];
-  const lastDx = tip.x - prev.x;
-  const lastDy = tip.y - prev.y;
-  const lastLen = Math.hypot(lastDx, lastDy);
-  const angle = lastLen > 1e-6 ? Math.atan2(lastDy, lastDx) : 0;
-
-  // ★ 终点回退 ARROW_GAP（2px），保留 >= 0.5px 末段切线以保证 markerEnd 箭头朝向精确
-  if (lastLen > 0.5) {
-    const pull = Math.min(ARROW_GAP, lastLen - 0.5);
-    const ratio = pull / lastLen;
-    pts[pts.length - 1] = {
-      x: tip.x - lastDx * ratio,
-      y: tip.y - lastDy * ratio,
-    };
-  }
-
-  let totalLen = 0;
-  const segLens: number[] = [];
-  for (let i = 0; i < pts.length - 1; i++) {
-    const len = Math.hypot(pts[i + 1].x - pts[i].x, pts[i + 1].y - pts[i].y);
-    segLens.push(len);
-    totalLen += len;
-  }
-
-  let mid = {
-    x: (pts[0].x + pts[pts.length - 1].x) / 2,
-    y: (pts[0].y + pts[pts.length - 1].y) / 2,
-  };
-  let midSeg: RoutedEdgeResult['midSeg'];
-
-  if (totalLen > 1e-6) {
-    let target = totalLen / 2;
-    for (let i = 0; i < segLens.length; i++) {
-      const len = segLens[i];
-      if (target <= len || i === segLens.length - 1) {
-        const t = len > 1e-6 ? clamp(target / len, 0, 1) : 0.5;
-        const a = pts[i];
-        const b = pts[i + 1];
-        mid = {
-          x: a.x + (b.x - a.x) * t,
-          y: a.y + (b.y - a.y) * t,
-        };
-        midSeg = {
-          horizontal: Math.abs(b.x - a.x) >= Math.abs(b.y - a.y),
-          length: len,
-        };
-        break;
-      }
-      target -= len;
-    }
-  }
-
-  const d = pts
-    .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${round1(p.x)} ${round1(p.y)}`)
-    .join(' ');
-
-  return { d, mid, tip, angle, midSeg };
-}
-
-function segmentCutsAnyNode(
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  nodes: ReadonlyArray<LibavoidNodeInput>,
-  ignoreA: string,
-  ignoreB: string,
-): boolean {
-  const minX = Math.min(x1, x2);
-  const maxX = Math.max(x1, x2);
-  const minY = Math.min(y1, y2);
-  const maxY = Math.max(y1, y2);
-  for (const n of nodes) {
-    if (n.id === ignoreA || n.id === ignoreB) continue;
-    if (maxX > n.x - 1 && minX < n.x + n.w + 1 && maxY > n.y - 1 && minY < n.y + n.h + 1) {
-      return true;
-    }
-  }
-  return false;
-}
-
 const STAGGER_TRACK_STEP = 14;
 
 /**
@@ -1044,11 +903,13 @@ export async function routeWithLibavoid(
   // ★ 不同类型/不同来源层的汇聚折线按阶梯轨道错开，避免拐角后的垂直/水平段混在一起
   staggerConvergingTurnTracks(polylines, nodes);
 
+  const mergeGroups = new Map<string, string>();
   for (const [key, item] of polylines.entries()) {
+    if (item.ep.targetMergeKey) mergeGroups.set(key, `merge:${item.ep.targetMergeKey}`);
     result.set(key, buildEdgeRouteFromPoints(item.pts));
   }
 
-  return result;
+  return deconflictCollinearSegments(result, nodes, edges, mergeGroups);
 }
 
 interface LabelBox {
