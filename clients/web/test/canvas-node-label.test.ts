@@ -9,6 +9,8 @@ import {
   resolveCanvasNodeLabels,
   resolveEffectiveNodeMode,
   shortUnitDisplayName,
+  sliceTrunkSwimlanes,
+  TRUNK_LANE_WINDOW_SIZE,
 } from '../src/components/RelationCanvas';
 
 describe('shortUnitDisplayName & resolveCanvasNodeLabels', () => {
@@ -197,5 +199,86 @@ describe('partitionNodeMethods & dual-container standard node height', () => {
     expect(fullPreset.support.fields).toBe(false);
     expect(fullPreset.data.fields).toBe(true);
     expect(fullPreset.data.methods).toBe(false);
+  });
+});
+
+describe('sliceTrunkSwimlanes virtual windowing', () => {
+  it('caps high-fan-in trunk lanes to windowSize while keeping support/data nodes intact', () => {
+    const fnNodes = Array.from({ length: 40 }, (_, i) => ({
+      id: `fn:${i}`,
+      label: `com.demo.service.Order${i}Service`,
+      layer: 'function',
+      kind: 'unit' as const,
+    }));
+    const excNode = {
+      id: 'sup:BusinessException',
+      label: 'com.demo.common.BusinessException',
+      layer: 'support',
+      kind: 'unit' as const,
+    };
+    const dtoNode = {
+      id: 'data:OrderDTO',
+      label: 'com.demo.dto.OrderDTO',
+      layer: 'data',
+      kind: 'unit' as const,
+    };
+    const edges = fnNodes.map((n) => ({
+      from: n.id,
+      to: excNode.id,
+      kind: 'code' as const,
+    }));
+
+    const firstPage = sliceTrunkSwimlanes({
+      nodes: [...fnNodes, excNode, dtoNode],
+      edges,
+      mounts: [],
+      focusId: excNode.id,
+    });
+
+    const visibleFn = firstPage.nodes.filter((n) => n.layer === 'function');
+    expect(visibleFn).toHaveLength(TRUNK_LANE_WINDOW_SIZE);
+    expect(firstPage.edges).toHaveLength(TRUNK_LANE_WINDOW_SIZE);
+    // 非主干节点（支撑层、数据体）不受泳道虚拟窗口截断
+    expect(firstPage.nodes.some((n) => n.id === excNode.id)).toBe(true);
+    expect(firstPage.nodes.some((n) => n.id === dtoNode.id)).toBe(true);
+    expect(firstPage.laneMeta.function).toMatchObject({
+      total: 40,
+      filteredTotal: 40,
+      start: 0,
+      end: TRUNK_LANE_WINDOW_SIZE,
+      hiddenAbove: 0,
+      hiddenBelow: 40 - TRUNK_LANE_WINDOW_SIZE,
+      virtualized: true,
+    });
+
+    // 滚动窗口后切换为下一批节点
+    const scrolled = sliceTrunkSwimlanes({
+      nodes: [...fnNodes, excNode, dtoNode],
+      edges,
+      mounts: [],
+      focusId: excNode.id,
+      laneOffsets: { function: 10 },
+    });
+    expect(scrolled.nodes.filter((n) => n.layer === 'function')[0]?.id).toBe('fn:10');
+    expect(scrolled.laneMeta.function?.hiddenAbove).toBe(10);
+
+    // 泳道内筛选快速定位
+    const filtered = sliceTrunkSwimlanes({
+      nodes: [...fnNodes, excNode, dtoNode],
+      edges,
+      mounts: [],
+      focusId: excNode.id,
+      laneQueries: { function: 'Order25' },
+    });
+    expect(filtered.nodes.filter((n) => n.layer === 'function').map((n) => n.id)).toEqual(['fn:25']);
+
+    // 焦点节点在主干泳道中自动置顶
+    const focused = sliceTrunkSwimlanes({
+      nodes: [...fnNodes, excNode],
+      edges,
+      mounts: [],
+      focusId: 'fn:35',
+    });
+    expect(focused.nodes.filter((n) => n.layer === 'function')[0]?.id).toBe('fn:35');
   });
 });
