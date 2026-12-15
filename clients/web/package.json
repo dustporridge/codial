@@ -56,7 +56,7 @@
     "tag": "preview"
   },
   "scripts": {
-    "dev": "node ../../tooling/client-kit/native.mjs dev",
+    "dev": "node ../../tooling/client-kit/native.mjs ui-dev",
     "dev:ui": "node ../../tooling/client-kit/native.mjs ui-dev",
     "dev:server": "node ../../tooling/client-kit/native.mjs server",
     "dev:rust": "node ../../tooling/client-kit/native.mjs dev",

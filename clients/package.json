@@ -1,0 +1,33 @@
+{
+  "name": "codial-clients",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Codial 客户端工作区（Web、SDK 等）",
+  "workspaces": [
+    "sdk",
+    "web"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @dustporridge/codial",
+    "build": "npm run build -w @dustporridge/codial",
+    "build:prod": "npm run build:prod -w @dustporridge/codial",
+    "start": "node web/bin/codial.js serve",
+    "sdk:generate": "node ../tooling/codegen/sdk.mjs",
+    "sdk:coverage": "node ../tooling/codegen/coverage.mjs",
+    "sdk:check": "node ../tooling/codegen/sdk.mjs --check",
+    "test": "npm test -w @dustporridge/codial",
+    "test:tooling": "node --test ../tests/tooling/*.test.mjs",
+    "test:integration": "node --test ../tests/native/*.test.mjs ../tests/integration/*.test.mjs",
+    "test:pack": "node ../tests/pack/smoke.mjs",
+    "typecheck": "npm run typecheck -w @dustporridge/codial-sdk && npm run typecheck -w @dustporridge/codial"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "esbuild": "^0.28.2",
+    "openapi-typescript": "^7.10.1"
+  }
+}

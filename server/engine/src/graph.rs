@@ -10,130 +10,244 @@ fn name(unit: &CodeUnit, method: &str) -> String {
 fn reference(unit: &CodeUnit, m: usize) -> MethodRef {
     let method = &unit.methods[m];
     MethodRef {
-        id: name(unit, &method.name),
+        id: name(unit, method.key()),
         unit_id: unit.id.clone(),
-        name: method.name.clone(),
+        name: method.key().into(),
         active: true,
     }
 }
 fn method_edge(u: &[CodeUnit], (a, i): Position, (b, j): Position) -> Option<MethodEdge> {
     Some(MethodEdge {
-        from: name(&u[a], &u[a].methods[i?].name),
-        to: name(&u[b], &u[b].methods[j?].name),
+        from: name(&u[a], u[a].methods[i?].key()),
+        to: name(&u[b], u[b].methods[j?].key()),
         confidence: 1.0,
         via: "resolved".into(),
     })
 }
-fn unique<T: Copy>(values: Option<&Vec<T>>) -> Option<T> {
-    if let Some([one]) = values.map(Vec::as_slice) {
-        Some(*one)
-    } else {
-        None
+pub fn identify_pages(units: &mut [CodeUnit]) {
+    if !units
+        .iter()
+        .any(|u| matches!(u.stack.as_str(), "vue" | "react") && !u.routes.is_empty())
+    {
+        return;
     }
-}
-fn graph(
-    units: &[CodeUnit],
-    links: &mut Vec<Link>,
-    method_edges: &mut Vec<MethodEdge>,
-) -> (Vec<Vec<usize>>, Edges) {
-    let mut symbols: HashMap<_, Vec<_>> = HashMap::new();
-    let mut implementors: HashMap<_, Vec<_>> = HashMap::new();
-    for (i, u) in units.iter().enumerate() {
-        symbols
-            .entry((u.stack.as_str(), u.symbol.as_str()))
-            .or_default()
-            .push(i);
-        for ty in &u.signals.super_types {
-            implementors
-                .entry((u.stack.as_str(), ty.as_str()))
-                .or_default()
-                .push(i);
+    let resolver = crate::resolve::Resolver::new(units);
+    let pages: HashSet<_> = units
+        .iter()
+        .filter(|u| matches!(u.stack.as_str(), "vue" | "react"))
+        .flat_map(|u| u.routes.iter().filter_map(|r| resolver.page(u, r)))
+        .collect();
+    for i in pages {
+        let u = &mut units[i];
+        if u.kind == "component" && u.role == Role::Support {
+            u.kind = "route-view".into();
+            u.role = Role::Component {
+                layer: Layer::Function,
+            };
         }
     }
+}
+
+struct Graph {
+    files: Vec<Vec<usize>>,
+    edges: Edges,
+    pages: HashMap<(usize, usize), usize>,
+}
+fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<MethodEdge>) -> Graph {
+    let resolver = crate::resolve::Resolver::new(units);
     let mut files = vec![vec![]; units.len()];
     let mut edges = Edges::new();
+    let mut pages = HashMap::new();
     for (i, u) in units.iter().enumerate() {
-        let resolve = |symbol: &str| {
-            let key = (u.stack.as_str(), symbol);
-            let direct = unique(symbols.get(&key));
-            if let Some(j) = direct {
-                if let Some(k) = unique(implementors.get(&key)) {
-                    if units[j].kind == "interface" || units[k].symbol.ends_with("Impl") {
-                        return Some(k);
-                    }
-                }
-            }
-            direct
-        };
         let mut seen = HashSet::new();
-        for sym in &u.referenced_symbols {
-            let Some(j) = resolve(sym) else { continue };
+        let mut link = |j: usize, via: &str| {
             if i == j || !seen.insert(j) {
-                continue;
+                return;
             }
             files[i].push(j);
             links.push(Link {
                 from: u.id.clone(),
                 to: units[j].id.clone(),
                 kind: "code".into(),
-                via: "symbol".into(),
-                confidence: 0.6,
+                via: via.into(),
+                confidence: if via == "symbol" { 0.6 } else { 1.0 },
             });
+        };
+        if matches!(u.stack.as_str(), "vue" | "react") {
+            for (r, route) in u.routes.iter().enumerate() {
+                if let Some(j) = resolver.page(u, route) {
+                    pages.insert((i, r), j);
+                    link(j, "route");
+                }
+            }
+            for import in &u.signals.imports {
+                if let Some(j) = resolver.module(u, &import.source) {
+                    if u.signals.rendered.contains(&import.local) {
+                        link(j, "render");
+                        edges.entry((i, None)).or_default().push((j, None));
+                    } else {
+                        link(j, "import")
+                    }
+                }
+            }
+        } else {
+            for sym in &u.referenced_symbols {
+                if let Some(j) = resolver.symbol(u, sym) {
+                    link(j, "symbol")
+                }
+            }
+        }
+        for call in &u.signals.setup_calls {
+            if let Some(end) = resolver.call(i, call, &files[i]) {
+                edges.entry((i, None)).or_default().push(end);
+            }
         }
         for (m, method) in u.methods.iter().enumerate() {
             let start = (i, Some(m));
             let mut targets = HashSet::new();
             for call in &method.calls {
-                let mut to = call
-                    .receiver
-                    .as_deref()
-                    .and_then(|s| resolve(s.split('<').next()?.rsplit('.').next()?));
-                if call.local && u.methods.iter().any(|x| x.name == call.target) {
-                    to = Some(i);
-                }
-                if to.is_none() && u.stack != "java" {
-                    let mut matches = files[i]
-                        .iter()
-                        .filter(|&&j| units[j].methods.iter().any(|x| x.name == call.target));
-                    if let Some(&j) = matches.next() {
-                        if matches.next().is_none() {
-                            to = Some(j);
-                        }
-                    }
-                }
-                let Some(j) = to else { continue };
-                let end = (
-                    j,
-                    units[j].methods.iter().position(|x| x.name == call.target),
-                );
+                let Some(end) = resolver.call(i, call, &files[i]) else {
+                    continue;
+                };
                 if start == end || !targets.insert(end) {
                     continue;
                 }
                 edges.entry(start).or_default().push(end);
                 if let Some(edge) = method_edge(units, start, end) {
-                    method_edges.push(edge);
+                    method_edges.push(edge)
                 }
             }
         }
     }
-    (files, edges)
+    Graph {
+        files,
+        edges,
+        pages,
+    }
 }
-pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>) {
+impl Graph {
+    // Require both resolved calls to meet at the very same method. An unrelated
+    // DAO call in a sibling method is not evidence of orchestration.
+    fn classify_functions(&self, units: &mut [CodeUnit]) {
+        let mut matches = Vec::new();
+        for (i, controller) in units
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| u.stack == "java" && !u.routes.is_empty())
+        {
+            for (m, handler) in controller.methods.iter().enumerate() {
+                if !controller.routes.iter().any(|r| r.handler == handler.key()) {
+                    continue;
+                }
+                for &(j, method) in self.edges.get(&(i, Some(m))).into_iter().flatten() {
+                    let Some(n) = method else { continue };
+                    let u = &units[j];
+                    if u.signals.interface
+                        || !(u.role == Role::Unclassified
+                            || u.role.layer() == Some(Layer::Function))
+                    {
+                        continue;
+                    }
+                    if self.edges.get(&(j, Some(n))).is_some_and(|edges| {
+                        edges
+                            .iter()
+                            .any(|(k, _)| units[*k].role.layer() == Some(Layer::Foundation))
+                    }) {
+                        matches.push((j, n));
+                    }
+                }
+            }
+        }
+        for (j, n) in matches {
+            let u = &mut units[j];
+            if u.role == Role::Unclassified {
+                u.kind = "orchestration".into();
+                u.role = Role::Component {
+                    layer: Layer::Function,
+                };
+            }
+            if u.signals.function_method.is_none() {
+                u.signals.function_method = Some(u.methods[n].key().into());
+            }
+        }
+    }
+    fn outgoing(
+        &self,
+        units: &[CodeUnit],
+        pos: Position,
+        frontend: bool,
+    ) -> VecDeque<(Position, Position)> {
+        let (k, m) = pos;
+        let u = &units[k];
+        let pairs = |from| {
+            self.edges
+                .get(&from)
+                .into_iter()
+                .flatten()
+                .map(move |&to| (from, to))
+        };
+        let mut next: VecDeque<_> = pairs(pos).collect();
+        if m.is_none() {
+            // A route initially selects the whole page. Keep the concrete
+            // handler on each call so method navigation can find this chain.
+            for n in 0..u.methods.len() {
+                next.extend(pairs((k, Some(n))));
+            }
+        }
+        if u.stack == "vue" && m.is_none() {
+            let actions: HashSet<_> = next
+                .iter()
+                .filter_map(|(_, (i, method))| {
+                    (method.is_some() && units[*i].kind == "store").then_some(*i)
+                })
+                .collect();
+            next.retain(|(_, (i, method))| method.is_some() || !actions.contains(i));
+        }
+        if u.stack == "react" && m.is_none() {
+            for &j in &self.files[k] {
+                if next.iter().any(|(_, (target, _))| *target == j) {
+                    continue;
+                }
+                // Templates and top-level setup expressions may have no enclosing method.
+                if matches!(
+                    units[j].kind.as_str(),
+                    "component" | "composable" | "store" | "api"
+                ) {
+                    next.push_back((pos, (j, None)));
+                }
+            }
+        } else if !frontend
+            && (m.is_none()
+                || (u.methods.len() == 1 && u.methods[0].calls.is_empty() && u.routes.len() == 1))
+        {
+            next.extend(self.files[k].iter().map(|&j| (pos, (j, None))));
+        }
+        next
+    }
+}
+pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>, infer: bool) {
+    let graph = graph(&result.units, &mut result.links, &mut result.method_edges);
+    if infer {
+        graph.classify_functions(&mut result.units);
+    }
     let units = &result.units;
-    let (files, edges) = graph(units, &mut result.links, &mut result.method_edges);
     let mut ids = HashSet::new();
     let layer = |(i, m): Position| {
         m.and_then(|m| {
             overrides
-                .get(&name(&units[i], &units[i].methods[m].name))
+                .get(&name(&units[i], units[i].methods[m].key()))
                 .copied()
         })
         .or_else(|| units[i].role.layer())
     };
     for (i, unit) in units.iter().enumerate() {
         let frontend = matches!(unit.stack.as_str(), "vue" | "react");
-        for route in &unit.routes {
-            let handler = unit.methods.iter().position(|m| m.name == route.handler);
+        for (r, route) in unit.routes.iter().enumerate() {
+            let handler = if frontend {
+                None
+            } else {
+                unit.methods.iter().position(|m| m.key() == route.handler)
+            };
             let start = (i, handler);
             if layer(start) != Some(Layer::Entry) {
                 continue;
@@ -168,6 +282,8 @@ pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>) {
             let mut queue = VecDeque::from([start]);
             let mut visited = HashSet::from([start]);
             let mut method_edges = Vec::new();
+            let mut support_unit_ids = Vec::new();
+            let mut support_seen = HashSet::new();
             while let Some(pos @ (k, m)) = queue.pop_front() {
                 let u = &units[k];
                 let Some(current) = layer(pos) else { continue };
@@ -183,33 +299,52 @@ pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>) {
                         },
                         next: Vec::new(),
                         method: m.map(|n| reference(u, n)),
+                        additional_methods: Vec::new(),
                     });
                     layers.len() - 1
                 });
-                let mut next = edges.get(&pos).cloned().unwrap_or_default();
-                // 对缺少可解析方法的文件保留降级链。已解析的方法只跟随其调用。
-                if m.is_none()
-                    || (u.methods.len() == 1
-                        && u.methods[0].calls.is_empty()
-                        && u.routes.len() == 1)
-                {
-                    for &j in &files[k] {
-                        if frontend && k == i && units[j].symbol != route.handler {
-                            continue;
-                        }
-                        next.push((j, None));
-                    }
-                    if m.is_none() {
-                        for n in 0..u.methods.len() {
-                            next.extend(edges.get(&(k, Some(n))).into_iter().flatten().copied());
-                        }
+                if let Some(n) = m {
+                    let key = u.methods[n].key();
+                    if layers[index]
+                        .method
+                        .as_ref()
+                        .is_some_and(|first| first.name != key)
+                    {
+                        layers[index].additional_methods.push(key.into());
                     }
                 }
-                for end @ (j, _) in next {
+                let mut next: VecDeque<_> = if frontend && k == i {
+                    graph
+                        .pages
+                        .get(&(i, r))
+                        .map(|&j| (pos, (j, None)))
+                        .into_iter()
+                        .collect()
+                } else {
+                    graph.outgoing(units, pos, frontend)
+                };
+                let mut through_support = HashSet::new();
+                while let Some((from, end @ (j, _))) = next.pop_front() {
+                    if frontend
+                        && units[j].role == Role::Support
+                        && layer(end).is_none()
+                        && matches!(units[j].kind.as_str(), "composable" | "component")
+                    {
+                        if through_support.insert(end) {
+                            if support_seen.insert(j) {
+                                support_unit_ids.push(units[j].id.clone());
+                            }
+                            if let Some(edge) = method_edge(units, from, end) {
+                                method_edges.push(edge);
+                            }
+                            next.extend(graph.outgoing(units, end, true));
+                        }
+                        continue;
+                    }
                     if j != k && !matches!(layer(end), Some(Layer::Function | Layer::Foundation)) {
                         continue;
                     }
-                    if let Some(edge) = method_edge(units, pos, end) {
+                    if let Some(edge) = method_edge(units, from, end) {
                         method_edges.push(edge);
                     }
                     if j != k
@@ -233,6 +368,7 @@ pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>) {
                 method: route.method.clone(),
                 trigger: entry.clone(),
                 layers,
+                support_unit_ids,
                 entry_method: handler.map(|n| reference(unit, n)),
                 method_edges,
             });

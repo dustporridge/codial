@@ -4,18 +4,34 @@
 
 ## 从源码运行
 
-在仓库根目录执行 `npm run server:release`。以 Windows x64 为例，以下 PowerShell 命令使用单独的演示工作区。
+Rust 服务端使用独立的 Cargo workspace。以下命令均在 `server` 目录执行。
+
+| 命令 | 对应操作 |
+| --- | --- |
+| `cargo check --workspace` | 快速检查所有 crate，无需链接完整程序 |
+| `cargo test --workspace` | 执行整个服务端的测试 |
+| `cargo test -p codial-engine --test resolution` | 只跑引擎的分类与调用解析测试 |
+| `cargo build` | 生成 `target/debug/codial.exe`，不启动 |
+| `cargo run -- --help` | 查看 Codial 命令行帮助 |
+| `cargo run -- serve` | 编译并启动本地 HTTP 接口，默认端口 3780 |
+| `cargo build --release --locked` | 依据 `Cargo.lock` 生成 `target/release/codial.exe` |
+
+表中以 Windows 为例。Cargo 默认运行 `codial-server` 包的 `codial` 程序。`--` 左边是 Cargo 参数，右边交给 Codial。例如 `cargo run --release -- serve --port 3781` 启动优化构建并监听 3781。
+
+### 用单独工作区练习 CLI
 
 ```powershell
-$server = ".\server\artifacts\release\win32-x64\codial.exe"
-& $server init --root .\.codial-home\demo
-& $server project add .\clients\web --root .\.codial-home\demo
-& $server scan --root .\.codial-home\demo
-& $server status --root .\.codial-home\demo
-& $server serve --root .\.codial-home\demo --port 3780
+cd server
+cargo run -- init --root ../.codial-home/demo
+cargo run -- project add ../clients/web --root ../.codial-home/demo
+cargo run -- scan --root ../.codial-home/demo
+cargo run -- status --root ../.codial-home/demo
+cargo run -- serve --root ../.codial-home/demo
 ```
 
-另开终端在 `clients/web` 运行 `npm run dev:ui`。直接运行裸服务端时默认只提供接口。指定 `--static clients/web/dist/web` 可以托管已构建页面。`serve --read-only` 禁止 HTTP 写入。
+首次创建工作区时执行 `init`，每个工程只需登记一次。另开终端进入 `clients/web` 运行 `npm run dev:ui`，访问 [Web 工作台](http://127.0.0.1:5199)。变更 Rust 源码后停止旧进程再重新运行。仅运行 Rust 时默认提供 HTTP 接口，`--static ../clients/web/dist/web` 可托管已构建界面。`serve --read-only` 禁止 HTTP 写入。
+
+已有本机编译产物时，`npm run dev` 可以同时启动服务端和 Vite。此命令优先使用协议匹配的 Debug，否则尝试 Release。设置 `CODIAL_SERVER_PROFILE` 后只检查指定模式。已经用 Cargo 启动服务端时，配合 `npm run dev:ui` 可以避免端口冲突。
 
 ## 工作区选择
 

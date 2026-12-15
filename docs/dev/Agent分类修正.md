@@ -4,7 +4,7 @@
 
 [总体设计](../设计思路.md) · [静态分类规则](./静态分类模块开发文档.md) · [功能链路与业务模块](./功能链路与业务模块.md)
 
-Agent 可以分别优化 L1、L2、L3。首次扫描、重扫和浏览均不要求连接 Agent。每层读取下层已经生效的结果，无需运行前一层的 Agent。
+首次扫描、重扫和浏览均不要求连接 Agent。Rust 服务端已支持 L1 分类修正和 L3 模块提案。L2 根据生效的分类重新计算，独立的链路补丁仍在规划中。
 
 ## 1. 选择最小修正范围
 
@@ -18,15 +18,24 @@ Agent 可以分别优化 L1、L2、L3。首次扫描、重扫和浏览均不要�
 
 ## 2. 当前可用的接口
 
-以 MCP 工具注册 为准。各层写入的对象不同，调用前检查工程和目标 ID。
+以 Rust 的 [MCP 工具注册](../../server/server/src/mcp.rs) 为准。各层写入的对象不同，调用前检查工程和目标 ID。
 
 | 环节 | 读取 | 写入与回退 |
 | --- | --- | --- |
-| L1 基础分类 | `codial_classify_queue`、`codial_classify_explain`、`codial_unit_source` | `codial_classify_units`、`codial_classify_revert`，见 分类覆写 |
-| L2 功能链路 | `codial_chains`、`codial_links`、`codial_overlay_diff` | `codial_chain_propose`、`codial_chain_apply`、`codial_chain_revert`，见 链路补丁 |
+| L1 基础分类 | `codial_classify_queue`、`codial_classify_explain`、`codial_units` | `codial_classify_units`、`codial_classify_revert` |
+| L2 功能链路 | `codial_chains`、`codial_links`、`codial_relations`、`codial_functional_chains` | 修正 L1 后重新计算 |
 | L3 工程业务模块 | `codial_plan_get`、`codial_taxonomy`、`codial_intent_get` | `codial_plan_propose`、`codial_plan_apply`，见 规划服务 |
 
-现有 L2 补丁支持增边、屏蔽边、调整主干或旁挂以及绑定跨端关系。独立功能的任意拆分、合并与重命名还需扩展。现有 L3 提案按批保存和应用，提交前应核对已有草稿，不能假设单模块增量写入或独立撤销已经可用。
+### 方法级分类复核
+
+1. 用 `codial_classify_queue` 缩小范围。可传 `projectId`、`stack`、`reasonTag`，例如 `{"projectId":"backend","reasonTag":"stale-override"}`。`strongCallers` 和 `strongCallees` 只列出已解析的方法调用涉及的单元。
+2. 用 `codial_classify_explain` 查单元的静态依据、当前指纹、类级决策和 `methodDecisions`。过期项带有 `stale: true`。队列的 `staleMethods` 会保留原方法标识，方便找到已被删除或改签名的裁决。
+3. 从当前队列的 `methods` 或单元的 `method.key ?? method.name` 取目标。普通方法使用 `find`，重载方法使用 `find(String)` 等完整标识，不能只传 `find`。方法只能调整到入口、功能或基础层。将读到的 `fingerprint` 随裁决提交，结构已变化时整批拒绝。
+4. 复核后查询受影响的入口和功能链路。只撤回指定裁决时，向 `codial_classify_revert` 的 `targets` 数组提交原 `unitId` 和 `method`。Agent 不能覆盖或撤销同一目标的人工结论。
+
+### 模块提案与规划目标
+
+L3 提案按批保存和应用，提交前应核对已有草稿。后续 L2 补丁计划支持增边、屏蔽边、调整主干或旁挂以及绑定跨端关系。
 
 L3 的 `codial_plan_propose` 可以提供模块 `name` 和 `summary`，还可以在 `chainIds` 的成员上填写 `name` 和 `group`。例如 `{"chainId":"api:java:OrderService#cancelOrder","belong":"primary","name":"取消订单","group":"售后"}`。这些字段仅影响模块内展示，保留原始功能 ID 和定位信息。复核页先预览，应用后生效。
 

@@ -637,8 +637,12 @@ export class CodialClient {
   // 分类增强与人工 / Agent 覆写
   // ══════════════════════════════════════════════════════════
 
-  async classifyQueue(): Promise<ClassificationQueueItem[]> {
-    return this.get('/api/classify/queue');
+  async classifyQueue(filter: {
+    projectId?: string;
+    stack?: string;
+    reasonTag?: ClassificationQueueItem['reasonTag'];
+  } = {}): Promise<ClassificationQueueItem[]> {
+    return this.get(`/api/classify/queue${qs(filter)}`);
   }
 
   async explainClassification(unitId: string): Promise<ClassificationTrace> {

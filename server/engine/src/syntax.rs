@@ -3,6 +3,7 @@ use codial_domain::analysis::*;
 use regex::Regex;
 use std::{collections::HashMap, sync::LazyLock};
 use tree_sitter::{Node, Parser};
+mod vue;
 
 fn children(node: Node<'_>) -> Vec<Node<'_>> {
     node.named_children(&mut node.walk()).collect()
@@ -39,8 +40,9 @@ fn annotations<'a>(n: Node<'_>, source: &'a str) -> Vec<(&'a str, &'a str)> {
 }
 fn paths(input: &str) -> Vec<&str> {
     static STRING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""([^"]*)""#).unwrap());
-    static PATH: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r#"(?:path|value)\s*=\s*(\{[^}]*\}|"[^"]*")"#).unwrap());
+    static PATH: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"\b(?:path|value)\s*=\s*(\{(?:[^"}]|"[^"]*")*\}|"[^"]*")"#).unwrap()
+    });
     let arg = PATH
         .captures(input)
         .and_then(|c| c.get(1))
@@ -102,6 +104,7 @@ fn spring_routes(prefixes: &[&str], ann: &[(&str, &str)], handler: &str) -> Vec<
                         method: method.clone(),
                         path: path.clone(),
                         handler: handler.to_owned(),
+                        component: None,
                     });
                 }
             }
@@ -147,6 +150,39 @@ fn parameters(n: Node<'_>, source: &str) -> Vec<Parameter> {
         })
         .collect()
 }
+fn argument_type(arg: Node<'_>, source: &str, types: &HashMap<&str, &str>) -> String {
+    let raw = text(arg, source);
+    match arg.kind() {
+        "identifier" => types.get(raw).copied().unwrap_or(""),
+        "field_access" if field(arg, "object", source) == "this" => types
+            .get(field(arg, "field", source))
+            .copied()
+            .unwrap_or(""),
+        "object_creation_expression" | "cast_expression" => field(arg, "type", source),
+        "string_literal" => "String",
+        "character_literal" => "char",
+        "true" | "false" => "boolean",
+        "decimal_integer_literal"
+        | "hex_integer_literal"
+        | "octal_integer_literal"
+        | "binary_integer_literal" => {
+            if raw.ends_with(['L', 'l']) {
+                "long"
+            } else {
+                "int"
+            }
+        }
+        "decimal_floating_point_literal" | "hex_floating_point_literal" => {
+            if raw.ends_with(['F', 'f']) {
+                "float"
+            } else {
+                "double"
+            }
+        }
+        _ => "",
+    }
+    .into()
+}
 fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method {
     let params = parameters(n, source);
     let modifiers = children(n)
@@ -168,6 +204,7 @@ fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method
         .map(|p| (p.name.as_str(), p.ty.as_str()))
         .collect();
     let mut calls = Vec::new();
+    let mut requests = Vec::new();
     if let Some(body) = n.child_by_field_name("body") {
         for child in nodes(body) {
             let (owner, target) = match child.kind() {
@@ -185,6 +222,13 @@ fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method
                 }
                 "call_expression" | "call" => {
                     let called = field(child, "function", source);
+                    if child.kind() == "call_expression" {
+                        if let Some(request) = http_request(child, called, source) {
+                            if !requests.contains(&request) {
+                                requests.push(request);
+                            }
+                        }
+                    }
                     called.rsplit_once('.').unwrap_or(("", called))
                 }
                 _ => continue,
@@ -203,11 +247,25 @@ fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method
                 local,
                 owner: (!local).then(|| key.into()),
                 receiver: receiver.map(str::to_owned),
+                argument_types: if child.kind() == "method_invocation" {
+                    child
+                        .child_by_field_name("arguments")
+                        .into_iter()
+                        .flat_map(children)
+                        .filter(|arg| !arg.is_extra())
+                        .map(|arg| argument_type(arg, source, &types))
+                        .collect()
+                } else {
+                    vec![]
+                },
             });
         }
     }
     let returns = field(n, "type", source);
     Method {
+        key: None,
+        requests,
+        tables: vec![],
         name: name.into(),
         params,
         calls,
@@ -241,7 +299,26 @@ fn java(root: Node<'_>, source: &str, u: &mut CodeUnit) {
         return;
     };
     u.symbol = field(decl, "name", source).to_owned();
-    u.id = format!("{}:java:{}", u.project_id.0, u.symbol);
+    u.signals.interface = decl.kind() == "interface_declaration";
+    for import in children(root)
+        .into_iter()
+        .filter(|c| c.kind() == "import_declaration")
+    {
+        let raw = text(import, source)
+            .trim_start_matches("import")
+            .trim_end_matches(';')
+            .trim();
+        if raw.starts_with("static ") {
+            continue;
+        }
+        if let Some((_, local)) = raw.rsplit_once('.') {
+            u.signals.imports.push(Import {
+                source: raw.into(),
+                local: local.into(),
+                imported: local.into(),
+            });
+        }
+    }
     let package = children(root)
         .into_iter()
         .find(|c| c.kind() == "package_declaration")
@@ -263,10 +340,16 @@ fn java(root: Node<'_>, source: &str, u: &mut CodeUnit) {
             }
         }
     }
+    let feign = annotations.iter().find(|(s, _)| *s == "FeignClient");
+    static FEIGN_PATH: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r#"\bpath\s*=\s*"([^"]*)""#).unwrap());
     let base = annotations
         .iter()
         .find(|(s, _)| *s == "RequestMapping")
         .map(|(_, args)| paths(args))
+        .or_else(|| {
+            feign.and_then(|(_, args)| FEIGN_PATH.captures(args)?.get(1).map(|v| vec![v.as_str()]))
+        })
         .unwrap_or_else(|| vec![""]);
     for child in children(decl) {
         if matches!(
@@ -302,19 +385,45 @@ fn java(root: Node<'_>, source: &str, u: &mut CodeUnit) {
             });
         }
     }
-    for member in children(body)
+    let methods: Vec<_> = children(body)
         .into_iter()
         .filter(|c| c.kind() == "method_declaration")
-    {
+        .collect();
+    let mut counts = HashMap::new();
+    for &member in &methods {
+        *counts.entry(field(member, "name", source)).or_insert(0) += 1;
+    }
+    for member in methods {
         let name = field(member, "name", source);
+        let mut parsed = method(member, name, source, &u.fields);
+        if counts[name] > 1 {
+            let params = parsed
+                .params
+                .iter()
+                .map(|p| p.ty.replace(' ', ""))
+                .collect::<Vec<_>>();
+            parsed.key = Some(format!("{name}({})", params.join(",")));
+        }
         let ann = super::syntax::annotations(member, source);
         for &(tag, args) in &ann {
             if matches!(tag, "Select" | "Insert" | "Update" | "Delete") {
-                u.tables.extend(crate::sql::references(args, "sql"));
+                parsed.tables.extend(crate::sql::references(args, "sql"));
             }
         }
-        u.routes.extend(spring_routes(&base, &ann, name));
-        u.methods.push(method(member, name, source, &u.fields));
+        u.tables.extend(parsed.tables.iter().cloned());
+        let routes = spring_routes(&base, &ann, parsed.key());
+        if feign.is_some() {
+            parsed
+                .requests
+                .extend(routes.into_iter().map(|r| HttpRequest {
+                    method: r.method,
+                    path: r.path,
+                }));
+            u.requests.extend(parsed.requests.iter().cloned());
+        } else {
+            u.routes.extend(routes);
+        }
+        u.methods.push(parsed);
     }
     let has = |names: &[&str]| annotations.iter().any(|(name, _)| names.contains(name));
     let inherits = |names: &[&str]| {
@@ -324,9 +433,25 @@ fn java(root: Node<'_>, source: &str, u: &mut CodeUnit) {
             .any(|s| names.contains(&s.as_str()))
     };
     let component = |layer| Role::Component { layer };
-    let (kind, role) = if has(&["Controller", "RestController"]) || !u.routes.is_empty() {
+    let conversion_mapper = has(&["Mapper"])
+        && (u
+            .signals
+            .imports
+            .iter()
+            .any(|i| i.source == "org.mapstruct.Mapper")
+            || children(decl)
+                .into_iter()
+                .filter(|m| m.kind() == "modifiers")
+                .flat_map(children)
+                .any(|a| field(a, "name", source) == "org.mapstruct.Mapper"));
+    let (kind, role) = if conversion_mapper {
+        ("support", Role::Support)
+    } else if feign.is_some() {
+        ("client", component(Layer::Foundation))
+    } else if has(&["Controller", "RestController"]) || !u.routes.is_empty() {
         ("controller", component(Layer::Entry))
-    } else if has(&["Repository", "Mapper", "FeignClient"])
+    } else if has(&["Repository", "Mapper"])
+        || !u.tables.is_empty() && u.signals.interface
         || inherits(&[
             "BaseMapper",
             "JpaRepository",
@@ -348,6 +473,13 @@ fn java(root: Node<'_>, source: &str, u: &mut CodeUnit) {
         "RestControllerAdvice",
     ]) {
         ("config", Role::Support)
+    } else if u.symbol.ends_with("Service") || u.symbol.ends_with("ServiceImpl") {
+        ("service", component(Layer::Function))
+    } else if u.symbol.ends_with("Mapper")
+        || u.symbol.ends_with("Repository")
+        || u.symbol.ends_with("Repo")
+    {
+        ("repository", component(Layer::Foundation))
     } else if let Some(kind) = ["request", "response", "dto", "vo", "po", "bo"]
         .into_iter()
         .find(|k| u.symbol.to_lowercase().ends_with(k))
@@ -357,10 +489,6 @@ fn java(root: Node<'_>, source: &str, u: &mut CodeUnit) {
         || has(&["Data", "Value"])
     {
         ("dto", Role::Data)
-    } else if u.symbol.ends_with("Service") || u.symbol.ends_with("ServiceImpl") {
-        ("service", component(Layer::Function))
-    } else if u.symbol.ends_with("Mapper") || u.symbol.ends_with("Repository") {
-        ("repository", component(Layer::Foundation))
     } else if decl.kind() == "interface_declaration" {
         ("interface", Role::Unclassified)
     } else if ["Utils", "Util", "Helper", "Converter"]
@@ -423,26 +551,87 @@ fn http_request(n: Node<'_>, callee: &str, source: &str) -> Option<HttpRequest> 
     }
     Some(HttpRequest { method: verb, path })
 }
+fn frontend_import(n: Node<'_>, source: &str, u: &mut CodeUnit) {
+    let path = literal(field(n, "source", source));
+    if !path.starts_with(['.', '@', '/']) {
+        return;
+    }
+    let mut add = |local: &str, imported: &str| {
+        if !local.is_empty() {
+            u.signals.imports.push(Import {
+                source: path.into(),
+                local: local.into(),
+                imported: imported.into(),
+            });
+        }
+    };
+    for item in nodes(n) {
+        match item.kind() {
+            "import_specifier" => {
+                let name = field(item, "name", source);
+                let alias = field(item, "alias", source);
+                add(if alias.is_empty() { name } else { alias }, name);
+            }
+            "namespace_import" => {
+                if let Some(id) = item.named_child(0) {
+                    add(text(id, source), "*")
+                }
+            }
+            "identifier" if item.parent().is_some_and(|p| p.kind() == "import_clause") => {
+                add(text(item, source), "default")
+            }
+            _ => (),
+        }
+    }
+    u.referenced_symbols.push(file_symbol(path).into());
+}
+
+fn route_path<'a>(object: Node<'_>, source: &'a str) -> Option<&'a str> {
+    children(object).into_iter().find_map(|p| {
+        if p.kind() != "pair" || literal(field(p, "key", source)) != "path" {
+            return None;
+        }
+        let v = p.child_by_field_name("value")?;
+        (v.kind() == "string").then(|| literal(text(v, source)))
+    })
+}
+fn nested_route(mut object: Node<'_>, source: &str) -> Option<String> {
+    let mut path = route_path(object, source)?.to_string();
+    while !path.starts_with('/') {
+        let Some(pair) = object
+            .parent()
+            .filter(|n| n.kind() == "array")
+            .and_then(|a| a.parent())
+            .filter(|p| p.kind() == "pair" && literal(field(*p, "key", source)) == "children")
+        else {
+            break;
+        };
+        object = pair.parent()?;
+        let base = route_path(object, source)?;
+        path = if path.is_empty() {
+            base.to_owned()
+        } else {
+            format!("{}/{}", base.trim_end_matches('/'), path)
+        };
+    }
+    Some(path)
+}
+
 fn frontend(root: Node<'_>, source: &str, u: &mut CodeUnit) {
-    let mut imports = HashMap::new();
     let mut is_router = false;
     let mut store = false;
+    let mut pure_state = false;
+    let mut app = false;
+    let mut mounted = false;
     let mut request = false;
     for n in nodes(root) {
         match n.kind() {
-            "import_statement" => {
-                let path = literal(field(n, "source", source));
-                if !path.starts_with(['.', '@', '/']) {
-                    continue;
-                }
-                let symbol = file_symbol(path);
-                u.referenced_symbols.push(symbol.into());
-                for alias in nodes(n).filter(|c| c.kind() == "identifier") {
-                    imports.insert(text(alias, source), symbol);
-                }
-            }
+            "import_statement" => frontend_import(n, source, u),
             "call_expression" => {
                 let callee = field(n, "function", source);
+                app |= matches!(callee, "createApp" | "createSSRApp");
+                mounted |= callee.ends_with(".mount");
+                pure_state |= callee == "defineStore" && vue::state_only(n, source);
                 is_router |= matches!(
                     callee,
                     "createRouter" | "createBrowserRouter" | "createHashRouter"
@@ -479,17 +668,26 @@ fn frontend(root: Node<'_>, source: &str, u: &mut CodeUnit) {
         }
     }
     for n in nodes(root).filter(|c| c.kind() == "object") {
-        let mut path = None;
+        let Some(path) = nested_route(n, source) else {
+            continue;
+        };
+        if u.stack == "vue" && vue::default_child(n, source) {
+            continue;
+        }
         let mut target = None;
         for property in children(n).into_iter().filter(|p| p.kind() == "pair") {
             let Some(value) = property.child_by_field_name("value") else {
                 continue;
             };
             match literal(field(property, "key", source)) {
-                "path" if value.kind() == "string" => path = Some(literal(text(value, source))),
                 "component" | "Component" | "element" => {
-                    target = if let Some(s) = nodes(value).find(|v| v.kind() == "string") {
-                        Some(file_symbol(literal(text(s, source))))
+                    target = if let Some(s) = nodes(value).find(|v| {
+                        v.kind() == "string"
+                            && v.parent()
+                                .and_then(|a| a.parent())
+                                .is_some_and(|call| field(call, "function", source) == "import")
+                    }) {
+                        Some(literal(text(s, source)))
                     } else {
                         nodes(value)
                             .find(|v| v.kind() == "identifier")
@@ -499,23 +697,42 @@ fn frontend(root: Node<'_>, source: &str, u: &mut CodeUnit) {
                 _ => (),
             }
         }
-        if let (Some(path), Some(name)) = (path, target) {
-            let symbol = imports.get(name).copied().unwrap_or(name);
+        if let Some(name) = target {
+            let component = u
+                .signals
+                .imports
+                .iter()
+                .find(|i| i.local == name)
+                .map(|i| i.source.as_str())
+                .or_else(|| name.starts_with(['.', '@', '/']).then_some(name));
+            let symbol = component.map(file_symbol).unwrap_or(name);
             u.routes.push(Route {
                 method: "GET".into(),
-                path: path.into(),
+                path,
                 handler: symbol.into(),
+                component: component.map(str::to_owned),
             });
             u.referenced_symbols.push(symbol.into());
         }
     }
-    let view = u
-        .file
-        .split('/')
-        .any(|s| matches!(s, "views" | "pages" | "screens"));
+    let view = (u.file.ends_with(".vue") || u.file.ends_with("sx"))
+        && !u
+            .file
+            .split('/')
+            .any(|s| matches!(s, "components" | "widgets" | "layouts"))
+        && u.file
+            .split('/')
+            .any(|s| matches!(s, "views" | "pages" | "screens"));
     let (kind, role) = if is_router || !u.routes.is_empty() {
         (
             "router",
+            Role::Component {
+                layer: Layer::Entry,
+            },
+        )
+    } else if app && mounted {
+        (
+            "bootstrap",
             Role::Component {
                 layer: Layer::Entry,
             },
@@ -527,6 +744,8 @@ fn frontend(root: Node<'_>, source: &str, u: &mut CodeUnit) {
                 layer: Layer::Function,
             },
         )
+    } else if pure_state && !request {
+        ("store", Role::Data)
     } else if store {
         (
             "store",
@@ -589,6 +808,7 @@ fn python(root: Node<'_>, source: &str, u: &mut CodeUnit) {
                         };
                         u.routes.push(Route {
                             path: literal(text(s, source)).into(),
+                            component: None,
                             handler: name.into(),
                             method: if verb == "route" {
                                 "GET".into()
@@ -695,7 +915,15 @@ impl Parsers {
                 }
             }
             "python" => python(root, source, unit),
-            _ => frontend(root, source, unit),
+            _ => {
+                frontend(root, source, unit);
+                if unit.stack == "vue" && !unit.signals.imports.is_empty() {
+                    vue::setup(root, source, unit);
+                    if unit.file.ends_with(".vue") {
+                        vue::template(src, unit);
+                    }
+                }
+            }
         }
         unit.referenced_symbols.sort();
         unit.referenced_symbols.dedup();

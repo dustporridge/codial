@@ -1,8 +1,11 @@
-import openapiTS, {astToString} from 'openapi-typescript';
 import {readFileSync,writeFileSync, mkdirSync} from 'node:fs';
-import {fileURLToPath} from 'node:url';
+import {createRequire} from 'node:module';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {join} from 'node:path';
 import {verify,host,inputs} from '../client-kit/artifacts.mjs';
+
+const clientsReq = createRequire(new URL('../../clients/package.json', import.meta.url));
+const {default: openapiTS, astToString} = await import(pathToFileURL(clientsReq.resolve('openapi-typescript')).href);
 
 const dir = fileURLToPath(new URL('../../clients/sdk/src/generated/',import.meta.url));
 const {meta,contract}=verify(inputs(),'release',host);

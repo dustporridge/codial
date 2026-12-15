@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { strict as assert } from 'node:assert';
-import { sha256, host, binaryName, inputs } from '../../tooling/client-kit/artifacts.mjs';
+import { sha256, host, binaryName, inputs, verify } from '../../tooling/client-kit/artifacts.mjs';
 
 const tmp = mkdtempSync(join(tmpdir(), 'codial-npm-'));
 const env = { ...process.env, CODIAL_HOME: join(tmp, 'home') };
@@ -46,7 +46,11 @@ try {
   assert.deepEqual(meta.dependencies || {}, {});
   for (const f of ['dist/core', 'src', 'node_modules']) assert.ok(!existsSync(join(base, f)));
   const exe = join(base, 'dist/server', host, binaryName(host));
-  assert.equal(sha256(exe), sha256(join(inputs(), 'release', host, binaryName(host))));
+  const expected = verify(inputs(), 'release', host);
+  assert.equal(sha256(exe), expected.meta.sha256);
+  const bundled = join(base,'dist/server',host);
+  assert.deepEqual(JSON.parse(readFileSync(join(bundled,'manifest.json'),'utf8')),expected.meta);
+  assert.equal(sha256(join(bundled,'openapi.json')),expected.meta.openapiSha256);
   const bin = join(base, 'bin/codial.js');
   const cli = (cwd, args, input) => execFileSync(process.execPath, [bin, ...args],
     { cwd, env, input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 10000 });

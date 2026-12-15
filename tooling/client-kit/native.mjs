@@ -1,10 +1,14 @@
 import {execFileSync, spawn} from 'node:child_process';
-import {copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync} from 'node:fs';
+import {cpSync, existsSync, readFileSync, rmSync} from 'node:fs';
+import {createRequire} from 'node:module';
 import {join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
-import {build, createServer} from 'vite';
-import {build as bundle} from 'esbuild';
-import {host, inputs, verify, binaryName} from './artifacts.mjs';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {host, inputs, verify, writeArtifact, developmentArtifact} from './artifacts.mjs';
+
+const clientsReq = createRequire(new URL('../../clients/package.json', import.meta.url));
+const {build, createServer} = await import(pathToFileURL(clientsReq.resolve('vite')).href);
+const {build: bundle} = await import(pathToFileURL(clientsReq.resolve('esbuild')).href);
+const tscBin = clientsReq.resolve('typescript/bin/tsc');
 
 const root=fileURLToPath(new URL('../../', import.meta.url));
 const client=join(root,'clients/web');
@@ -19,8 +23,7 @@ const vite={
   server:{host:'127.0.0.1',port:Number(process.env.CODIAL_WEB_PORT||5199)},
 };
 function selectServer() {
-  const profile=process.env.CODIAL_SERVER_PROFILE || (existsSync(join(inputs(),'debug',host,'manifest.json')) ? 'debug':'release');
-  return verify(inputs(),profile,host,expected).binary;
+  return developmentArtifact(inputs(),host,expected,process.env.CODIAL_SERVER_PROFILE).binary;
 }
 
 async function buildWeb() {
@@ -28,7 +31,7 @@ async function buildWeb() {
   const src=join(sdk,'src');
   await bundle({entryPoints:{client:join(src,'sdk/index.ts'),contract:join(src,'contracts/index.ts')},
     outdir:join(out,'http'),format:'esm',platform:'browser',bundle:true,minify:true});
-  execFileSync(process.execPath,[join(root,'node_modules/typescript/bin/tsc'),'--emitDeclarationOnly'],{cwd:sdk,stdio:'inherit'});
+  execFileSync(process.execPath,[tscBin,'--emitDeclarationOnly'],{cwd:sdk,stdio:'inherit'});
   rmSync(join(out,'types'),{recursive:true,force:true});
   cpSync(join(sdk,'dist'),join(out,'types'),{recursive:true});
 }
@@ -43,10 +46,7 @@ if(command==='build'||command==='ui') {
     rmSync(dest,{recursive:true,force:true});
     for(const a of artifacts) {
       const dir=join(dest,a.meta.target);
-      mkdirSync(dir,{recursive:true});
-      copyFileSync(a.binary,join(dir,binaryName(a.meta.target)));
-      copyFileSync(a.manifest,join(dir,'manifest.json'));
-      copyFileSync(a.schema,join(dir,'openapi.json'));
+      writeArtifact(dir,a);
       console.log('[codial] 复用已校验的服务端',a.meta.target,a.meta.version,a.meta.sha256);
     }
   }

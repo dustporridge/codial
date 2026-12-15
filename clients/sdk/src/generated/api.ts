@@ -1279,7 +1279,9 @@ export interface operations {
     };
     "classify/explain": {
         parameters: {
-            query?: never;
+            query: {
+                unitId: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1299,7 +1301,11 @@ export interface operations {
     };
     "classify/queue": {
         parameters: {
-            query?: never;
+            query?: {
+                projectId?: string;
+                stack?: string;
+                reasonTag?: "unclassified" | "stale-override" | "low-confidence" | "conflicted-methods";
+            };
             header?: never;
             path?: never;
             cookie?: never;

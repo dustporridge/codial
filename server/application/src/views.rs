@@ -1,4 +1,4 @@
-use crate::query::items;
+use crate::query::{items, method_key};
 use anyhow::{ensure, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -52,14 +52,38 @@ fn functional(data: &Value, units: &HashMap<&str, &Value>) -> Vec<Value> {
         });
         add(row, "sourceChainIds", chain["id"].clone());
         add(row, "entries", chain["trigger"].clone());
+        for support in items(chain, "supportUnitIds") {
+            if let Some(u) = support.as_str().and_then(|id| units.get(id)) {
+                add(row, "supportUnits", tag(u));
+                for request in items(u, "requests") {
+                    add(row, "requests", request.clone());
+                }
+            }
+        }
         for node in layers {
             let current = text(node, "unitId");
             if let Some(u) = units.get(current) {
-                for r in items(u, "requests") {
-                    add(row, "requests", r.clone());
-                }
-                for t in items(u, "tables") {
-                    add(row, "tables", t["key"].clone());
+                // A public API file or mapper often implements unrelated operations.
+                // Use file totals only for nodes reached without a specific method.
+                if let Some(main) = node["method"]["name"].as_str() {
+                    for m in items(u, "methods").iter().filter(|m| {
+                        let key = method_key(m);
+                        key == main || items(node, "additionalMethods").iter().any(|v| v == key)
+                    }) {
+                        for r in items(m, "requests") {
+                            add(row, "requests", r.clone());
+                        }
+                        for t in items(m, "tables") {
+                            add(row, "tables", t["key"].clone());
+                        }
+                    }
+                } else {
+                    for r in items(u, "requests") {
+                        add(row, "requests", r.clone());
+                    }
+                    for t in items(u, "tables") {
+                        add(row, "tables", t["key"].clone());
+                    }
                 }
             }
             if node["layer"] == "foundation" {
@@ -73,6 +97,9 @@ fn functional(data: &Value, units: &HashMap<&str, &Value>) -> Vec<Value> {
                 };
                 match text(&target["role"], "category") {
                     "data" => add(row, "dataUnits", tag(target)),
+                    "support"
+                        if chain["stack"] == "vue"
+                            && matches!(text(target, "kind"), "component" | "composable") => {}
                     "support" => add(row, "supportUnits", tag(target)),
                     _ => (),
                 }
@@ -85,7 +112,7 @@ fn functional(data: &Value, units: &HashMap<&str, &Value>) -> Vec<Value> {
             if units.get(target).is_some_and(|u| {
                 items(u, "methods")
                     .iter()
-                    .any(|m| m["name"] == name && m["helper"] == true)
+                    .any(|m| method_key(m) == name && m["helper"] == true)
             }) {
                 add(row, "helperMethodIds", edge["to"].clone());
             }

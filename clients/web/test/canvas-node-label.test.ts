@@ -8,6 +8,7 @@ import {
   partitionNodeMethods,
   resolveCanvasNodeLabels,
   resolveEffectiveNodeMode,
+  routeTrunkToMountBus,
   shortUnitDisplayName,
   sliceTrunkSwimlanes,
   TRUNK_LANE_WINDOW_SIZE,
@@ -280,5 +281,62 @@ describe('sliceTrunkSwimlanes virtual windowing', () => {
       focusId: 'fn:35',
     });
     expect(focused.nodes.filter((n) => n.layer === 'function')[0]?.id).toBe('fn:35');
+  });
+
+  it('keeps virtualized swimlane nodes strictly inside lane bounds and converges bus edges beside function lane without overlapping foundation lane', () => {
+    const fnNodes = Array.from({ length: 8 }, (_, i) => ({
+      id: `fn:${i}`,
+      label: `Order${i}Service`,
+      layer: 'function',
+      kind: 'unit' as const,
+      methods: [{ id: `fn:${i}#run`, name: 'run', active: true }],
+    }));
+    const excNode = {
+      id: 'sup:BusinessException',
+      label: 'BusinessException',
+      layer: 'support',
+      kind: 'unit' as const,
+    };
+    const edges = fnNodes.map((n) => ({
+      from: n.id,
+      to: excNode.id,
+      kind: 'code' as const,
+    }));
+
+    const laid = layoutCanvas(
+      [...fnNodes, excNode],
+      edges,
+      'horizontal',
+      [],
+      {
+        nodeMode: 'standard',
+        virtualizedLayers: new Set(['function']),
+      },
+    );
+
+    const fnLane = laid.lanes?.find((l) => l.layer === 'function');
+    const foundLane = laid.lanes?.find((l) => l.layer === 'foundation');
+    expect(fnLane).toBeDefined();
+    expect(foundLane).toBeDefined();
+
+    // 1. 虚拟泳道内所有节点必须严格落在泳道框内，顶部紧贴标题下方无多余空白，底部绝不溢出
+    const laidFnNodes = laid.nodes.filter((n) => n.layer === 'function');
+    const firstNode = laidFnNodes[0]!;
+    const lastNode = laidFnNodes[laidFnNodes.length - 1]!;
+    expect(firstNode.y - fnLane!.y).toBeLessThanOrEqual(32);
+    expect(lastNode.y + lastNode.h).toBeLessThanOrEqual(fnLane!.y + fnLane!.h);
+
+    // 2. 多个功能层节点连向 BusinessException 时走功能层右侧汇合总线，且不触碰基础层泳道
+    const bus = routeTrunkToMountBus(laid.nodes, laid.edges, laid.lanes ?? [], 'horizontal');
+    expect(bus.size).toBe(8);
+    for (const route of bus.values()) {
+      const xs = [...route.d.matchAll(/[ML]\s*(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g)].map((m) =>
+        Number(m[1]),
+      );
+      // 干道 x 坐标（第二个点）必须位于功能层右侧与基础层左侧之间
+      const busX = xs[1]!;
+      expect(busX).toBeGreaterThan(fnLane!.x + fnLane!.w);
+      expect(busX).toBeLessThan(foundLane!.x);
+    }
   });
 });

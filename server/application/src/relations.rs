@@ -13,12 +13,18 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
     let feature = list(data, "functionalChains")
         .iter()
         .find(|f| f["id"] == id);
+    let entry = list(data, "entries").iter().find(|e| e["id"] == id);
     let (uid, method) = if let Some(f) = feature {
         (f["anchorUnitId"].as_str()?, f["anchorMethod"].as_str())
     } else if units.contains_key(id) {
         (id, None)
-    } else if let Some(e) = list(data, "entries").iter().find(|e| e["id"] == id) {
-        (e["ownerUnitId"].as_str()?, e["handler"].as_str())
+    } else if let Some(e) = entry {
+        (
+            e["ownerUnitId"].as_str()?,
+            (e["kind"] != "frontend-route")
+                .then(|| e["handler"].as_str())
+                .flatten(),
+        )
     } else {
         let (uid, m) = id.rsplit_once('#')?;
         (uid, m.split('@').next())
@@ -32,6 +38,9 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
         resolved.insert(uid, m);
     }
     for chain in list(data, "chains") {
+        if entry.is_some() && chain["entryId"] != id {
+            continue;
+        }
         let layers = list(chain, "layers");
         if let Some(fc) = feature {
             if !list(fc, "sourceChainIds").contains(&chain["id"]) {
@@ -44,6 +53,7 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
         if let Some(m) = method {
             let expected = format!("{uid}#{m}");
             let matches = layer["method"]["name"] == m
+                || list(layer, "additionalMethods").iter().any(|key| key == m)
                 || (chain["trigger"]["ownerUnitId"] == uid && chain["trigger"]["handler"] == m)
                 || list(chain, "methodEdges")
                     .iter()
@@ -60,16 +70,23 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
         }
         related.push(json!({"id":chain["id"],"label":chain["label"],"entryId":chain["entryId"]}));
         selected.extend(layers.iter().filter_map(|l| l["unitId"].as_str()));
+        selected.extend(
+            list(chain, "supportUnitIds")
+                .iter()
+                .filter_map(Value::as_str),
+        );
     }
     let links = list(data, "links");
     let mut up = HashSet::new();
-    let scoped = method.is_some() && !related.is_empty();
+    let scoped = (method.is_some() || entry.is_some() || feature.is_some()) && !related.is_empty();
     let selected_chain = selected.clone();
     let visible = |other: &str| {
         !scoped
-            || units
-                .get(other)
-                .is_some_and(|u| u["role"]["category"] != "component")
+            || units.get(other).is_some_and(|u| {
+                u["role"]["category"] != "component"
+                    && !(u["stack"] == "vue"
+                        && matches!(u["kind"].as_str(), Some("component" | "composable")))
+            })
             || selected_chain.contains(other)
     };
     for link in links {
@@ -87,7 +104,7 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
     let node = |u: &Value| {
         let unit = u["id"].as_str().unwrap_or_default();
         let methods:Vec<_> = list(u,"methods").iter().enumerate().map(|(order,m)|{
-            let name = m["name"].as_str().unwrap_or_default();
+            let name = crate::query::method_key(m);
             let arity = list(m,"params").len();
             json!({"id":format!("{unit}#{name}@{arity}"),"unitId":unit,"name":name,"order":order,
                 "active":resolved.get(unit).copied()==Some(name),"helper":m["helper"]})
@@ -97,8 +114,15 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
             .filter(|s| !s.is_empty())
             .or_else(|| u["fqn"].as_str())
             .unwrap_or_default();
+        let mut role = u["role"].clone();
+        if let Some(m) = resolved.get(unit) {
+            let decision = &u["methodRoles"][*m];
+            if decision["layer"].is_string() {
+                role = json!({"category":"component","layer":decision["layer"],"roleSource":decision["roleSource"]});
+            }
+        }
         let mut n = json!({"id":unit,"kind":"unit","label":label,"fqn":u["fqn"],"file":u["file"],
-            "role":u["role"],"layer":u["role"]["layer"],"depth":if unit==uid {0} else {1},
+            "role":role,"layer":role["layer"],"depth":if unit==uid {0} else {1},
             "fields":list(u,"fields"),"siblings":methods});
         if let Some(active) = list(&n, "siblings")
             .iter()

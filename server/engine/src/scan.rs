@@ -75,11 +75,19 @@ fn generic(unit: &mut CodeUnit) {
     unit.routes.clear();
     unit.tables.clear();
     unit.requests.clear();
+    for m in &mut unit.methods {
+        m.requests.clear();
+        m.tables.clear();
+    }
+    let (kind, role) = generic_role(unit);
+    unit.kind = kind.into();
+    unit.role = role;
+}
+fn generic_role(unit: &CodeUnit) -> (&'static str, Role) {
     let name = unit.symbol.to_lowercase();
-    let (kind, role) = if ["dto", "request", "response", "entity", "model"]
+    if ["dto", "request", "response", "entity", "model"]
         .iter()
         .any(|s| name.ends_with(s))
-        || (!unit.fields.is_empty() && unit.methods.is_empty())
     {
         ("dto", Role::Data)
     } else if name.ends_with("controller") || name.ends_with("router") {
@@ -99,7 +107,7 @@ fn generic(unit: &mut CodeUnit) {
                 layer: Layer::Function,
             },
         )
-    } else if ["repository", "client", "dao", "mapper", "api"]
+    } else if ["repository", "repo", "client", "dao", "mapper", "api"]
         .iter()
         .any(|s| name.ends_with(s))
     {
@@ -109,13 +117,16 @@ fn generic(unit: &mut CodeUnit) {
                 layer: Layer::Foundation,
             },
         )
+    } else if !unit.fields.is_empty()
+        && unit.methods.is_empty()
+        && unit.signals.annotations.is_empty()
+    {
+        ("dto", Role::Data)
     } else if !unit.methods.is_empty() {
         ("support", Role::Support)
     } else {
         ("support", Role::Unclassified)
-    };
-    unit.kind = kind.into();
-    unit.role = role;
+    }
 }
 
 pub type UnitCache = HashMap<String, CodeUnit>;
@@ -148,7 +159,7 @@ pub fn scan_selected(
     let mut result = Analysis::default();
     let mut parsers = Parsers::new()?;
     let mut ids = HashSet::new();
-    let mut mappers: HashMap<String, Vec<TableRef>> = HashMap::new();
+    let mut mappers: HashMap<String, Vec<crate::sql::Statement>> = HashMap::new();
     let use_react = stacks.iter().any(|s| s == "react") && !stacks.iter().any(|s| s == "vue");
     for entry in source_files(root) {
         let entry = entry?;
@@ -192,7 +203,7 @@ pub fn scan_selected(
         let source = fs::read_to_string(path).with_context(|| file.clone())?;
         // 解析规则升级时同步增加版本，避免复用旧结构。
         let enhanced = profiles.enhanced(stack);
-        let hash = format!("v4:{enhanced}:{}", blake3::hash(source.as_bytes()).to_hex());
+        let hash = format!("v6:{enhanced}:{}", blake3::hash(source.as_bytes()).to_hex());
         let mut unit = if let Some(hit) = cached
             .remove(&file)
             .filter(|u| u.source_hash == hash && u.stack == stack && u.project_id.0 == id)
@@ -227,11 +238,26 @@ pub fn scan_selected(
             parsers.parse(&source, &mut unit)?;
             if !enhanced {
                 generic(&mut unit);
+            } else if unit.role == Role::Unclassified {
+                let (kind, role) = generic_role(&unit);
+                if matches!(role, Role::Component { .. } | Role::Data) {
+                    unit.kind = kind.into();
+                    unit.role = role;
+                }
             }
             unit
         };
         if stack == "java" {
-            unit.id = format!("{id}:java:{}", unit.symbol);
+            unit.id = format!("{id}:java:{}", unit.fqn);
+            unit.signals.function_method = None;
+            if unit.kind == "orchestration" {
+                unit.kind = "support".into();
+                unit.role = Role::Unclassified;
+            }
+        } else if unit.kind == "route-view" {
+            // Page membership is derived from the current router, even for cached files.
+            unit.kind = "component".into();
+            unit.role = Role::Support;
         }
         if !ids.insert(unit.id.clone()) {
             unit.id = format!("{}${}", unit.id, unit.file);
@@ -242,8 +268,21 @@ pub fn scan_selected(
     for u in &mut result.units {
         if u.stack == "java" {
             u.tables.retain(|t| t.via != "mybatis");
-            if let Some(tables) = mappers.get(&u.fqn) {
-                u.tables.extend(tables.iter().cloned());
+            for m in &mut u.methods {
+                m.tables.retain(|t| t.via != "mybatis");
+            }
+            for statement in mappers.get(&u.fqn).into_iter().flatten() {
+                for t in &statement.tables {
+                    if !u.tables.contains(t) {
+                        u.tables.push(t.clone());
+                    }
+                }
+                let mut methods = u.methods.iter_mut().filter(|m| m.name == statement.method);
+                if let Some(m) = methods.next() {
+                    if methods.next().is_none() {
+                        m.tables.extend(statement.tables.iter().cloned());
+                    }
+                }
             }
         }
     }
@@ -256,7 +295,8 @@ pub fn scan_selected(
         }
         result.units.sort_by(|a, b| a.file.cmp(&b.file));
     }
-    crate::graph::connect(&mut result, &HashMap::new());
+    crate::graph::identify_pages(&mut result.units);
+    crate::graph::connect(&mut result, &HashMap::new(), true);
     Ok(result)
 }
 
@@ -265,14 +305,22 @@ pub fn rebuild(units: Vec<CodeUnit>, methods: &HashMap<String, Layer>) -> Analys
         units,
         ..Default::default()
     };
-    crate::graph::connect(&mut result, methods);
+    crate::graph::connect(&mut result, methods, false);
     result
 }
 
 pub fn signature(units: &[CodeUnit]) -> String {
     let mut digest = blake3::Hasher::new();
-    digest.update(b"codial-graph-1");
+    digest.update(b"codial-graph-3");
     for unit in units {
+        for m in &unit.methods {
+            for t in m.tables.iter().filter(|t| t.via == "mybatis") {
+                digest.update(m.key().as_bytes());
+                digest.update(&[0]);
+                digest.update(t.key.as_bytes());
+                digest.update(&[0]);
+            }
+        }
         for t in &unit.tables {
             digest.update(t.key.as_bytes());
             digest.update(&[0]);

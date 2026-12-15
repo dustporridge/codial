@@ -1,4 +1,5 @@
 mod graph;
+mod resolve;
 pub mod scan;
 mod sql;
 mod syntax;

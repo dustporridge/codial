@@ -585,6 +585,44 @@ export function buildProjectTree(options: BuildTreeOptions): ProjectTree {
   ]);
   const tablesOf = new Map<TreeCategory, TreeItem[]>([['data', tableItems]]);
 
+  // A reviewed method can move independently. Keep the class and all sibling
+  // methods in their original groups and retain the method's navigation ID.
+  if (units.some(u => u.methodRoles)) {
+    const moved = new Map<string, {category: TreeCategory; group: TreeGroup}>();
+    for (const [category, groups] of groupsOf) {
+      for (const group of groups) {
+        const before = group.items.length;
+        group.items = group.items.filter(item => {
+          if (item.kind !== 'method' || !item.unitId) return true;
+          const owner = unitById.get(item.unitId);
+          const key = item.id.slice(item.unitId.length + 1);
+          const decision = owner?.methodRoles?.[key];
+          if (!owner || decision?.state !== 'resolved' || !decision.layer ||
+              !['agent', 'human'].includes(decision.roleSource ?? '')) return true;
+          item.role = {category:'component', layer:decision.layer, roleSource:decision.roleSource};
+          item.layer = decision.layer;
+          if (decision.layer === category) return true;
+          item.category = decision.layer;
+          const id = `review:${decision.layer}:${owner.id}`;
+          if (!moved.has(id)) moved.set(id, {
+            category: decision.layer,
+            group: {id, label:displayName(owner), items:[], children:[], by:'unit'},
+          });
+          moved.get(id)!.group.items.push(item);
+          return false;
+        });
+        if (before !== group.items.length && group.by !== 'owner') {
+          group.sub = `${group.items.filter(i => i.kind === 'method').length} 个方法`;
+        }
+      }
+    }
+    for (const {category, group} of moved.values()) {
+      group.sub = `${group.items.length} 个方法`;
+      groupsOf.get(category)!.push(group);
+      countOf.set(category, (countOf.get(category) ?? 0) + 1);
+    }
+  }
+
   return {
     projectId,
     categories: CATEGORY_META.map((meta) => ({
@@ -711,16 +749,16 @@ function groupEntryUnits(
     // ── 方法项 ──
     const methodItems: TreeItem[] = methods.map((m) => {
       // ★ 路由串 —— 有几个就都列出来
-      const routes = routesOf.get(`${owner.id}#${m.name}`) ?? [];
+      const routes = routesOf.get(`${owner.id}#${m.key ?? m.name}`) ?? [];
       const sig = signatureOf(m);
 
       return {
         // ★★★ v17：方法 id 用**可读形式**（`<unitId>#<name>`）
         //   内核按 id 里有没有 `#` 判断走哪套 BFS ——
         //   带 `#` → 方法级（精准），不带 → 类级（整个类的引用）。
-        id: `${owner.id}#${m.name}`,
+        id: `${owner.id}#${m.key ?? m.name}`,
         kind: 'method' as const,
-        label: `${m.name}()`,
+        label: m.key ?? `${m.name}()`,
         // ★★★ v19：副标题 = **路由串**（有的话），否则用签名
         //
         //   ★ 路由信息没丢 —— 只是从「独立的项」变成「方法的注解」。
@@ -861,9 +899,9 @@ function groupByUnit(units: CodeUnit[], category: TreeCategory = 'function'): Tr
         // ★★★ v17：方法 id 用**可读形式**（`<unitId>#<name>`）
         //   与关联视图的节点 id 一致 —— 「双击画布方法 → 树里定位」才能对上。
         //   ★ 事实层（facts.json）仍用严格 id（带 arity）。
-        id: `${u.id}#${m.name}`,
+        id: `${u.id}#${m.key ?? m.name}`,
         kind: 'method' as const,
-        label: `${m.name}()`,
+        label: m.key ?? `${m.name}()`,
         // ★ 签名 —— UML 方法框的形态
         sub: sig,
         signature: sig,
@@ -1148,9 +1186,9 @@ function groupByOwner(
       const sig = signatureOf(m);
       g.items.push({
         // ★★★ v17：方法 id 用可读形式（与关联视图一致）
-        id: `${u.id}#${m.name}`,
+        id: `${u.id}#${m.key ?? m.name}`,
         kind: 'method',
-        label: `${m.name}()`,
+        label: m.key ?? `${m.name}()`,
         sub: sig,
         signature: sig,
         returns: m.returns,

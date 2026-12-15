@@ -74,38 +74,37 @@ pub fn note_key(target: &Value) -> String {
     json!([target["kind"], target["id"]]).to_string()
 }
 
-// 与旧工作区一致，按 UTF-16 码元计算结构指纹。
+/// A change in declarations, resolved resources or call structure requires review.
+/// Source formatting and review overlays must not invalidate the decision.
 pub fn fingerprint(unit: &Value) -> String {
-    let mut parts = vec![
-        unit["id"].as_str().unwrap_or_default().to_owned(),
-        unit["kind"].as_str().unwrap_or_default().to_owned(),
-    ];
-    for values in [
-        &unit["signals"]["annotations"],
-        &unit["signals"]["superTypes"],
-        &unit["resourceUse"]["ioImports"],
-        &unit["methods"],
+    let mut hash = blake3::Hasher::new();
+    for key in [
+        "id",
+        "file",
+        "kind",
+        "fqn",
+        "signals",
+        "resourceUse",
+        "fields",
+        "methods",
+        "routes",
+        "requests",
+        "tables",
     ] {
-        let mut group: Vec<_> = values
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|v| match v.as_str() {
-                Some(s) => s.to_owned(),
-                None => format!(
-                    "{}:{}",
-                    v["name"].as_str().unwrap_or_default(),
-                    v["params"].as_array().map_or(0, Vec::len)
-                ),
-            })
-            .collect();
-        group.sort_by(|a, b| a.encode_utf16().cmp(b.encode_utf16()));
-        parts.extend(group);
+        let value = &unit[key];
+        if let Some(entries) = value.as_array() {
+            let mut records: Vec<_> = entries.iter().map(Value::to_string).collect();
+            records.sort_unstable();
+            for record in records {
+                hash.update(record.as_bytes());
+                hash.update(&[0]);
+            }
+        } else {
+            hash.update(value.to_string().as_bytes());
+        }
+        hash.update(&[255]);
     }
-    let hash = parts.join("|").encode_utf16().fold(0x811c9dc5_u32, |h, c| {
-        (h ^ u32::from(c)).wrapping_mul(0x01000193)
-    });
-    format!("fp_{hash:08x}")
+    format!("fp_{}", &hash.finalize().to_hex()[..32])
 }
 
 #[cfg(test)]

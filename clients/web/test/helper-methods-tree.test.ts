@@ -103,6 +103,20 @@ function methodItemOf(category: string, groupLabel: string, methodLabel: string)
 }
 
 describe('★ v26 树 —— 核心方法 / 辅助方法区分', () => {
+  it('重载方法独立定位，复核只移动指定签名', () => {
+    const query: CodeUnit = {
+      ...service,
+      methods: ['String','int'].map(type => ({key:`find(${type})`,name:'find',params:[{name:'id',type}]})),
+      methodRoles: {'find(String)':{state:'resolved',layer:'foundation',roleSource:'agent'}},
+    };
+    const tree = buildProjectTree({projectId:'backend',units:[query],entries:[]});
+    const rows = (category:string) => tree.categories.find(c=>c.category===category)!
+      .groups.flatMap(g=>g.items).filter(i=>i.kind==='method');
+    expect(rows('function').map(i=>i.id)).toEqual([service.id+'#find(int)']);
+    expect(rows('foundation').map(i=>i.id)).toEqual([service.id+'#find(String)']);
+    expect(rows('foundation')[0]?.role?.roleSource).toBe('agent');
+    expect(query.methods).toHaveLength(2);
+  });
   it('★ 功能层：private 方法标上 helper', () => {
     expect(methodItemOf('function', 'QuantConfigService', 'listRows()')?.helper).toBe(true);
     expect(methodItemOf('function', 'QuantConfigService', 'saveOne()')?.helper).toBe(true);

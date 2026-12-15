@@ -30,6 +30,9 @@ impl Role {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Method {
     pub name: String,
+    /// Only overloaded methods need a signature to identify the declaration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
     pub params: Vec<Parameter>,
     pub annotations: Vec<String>,
     pub calls: Vec<Call>,
@@ -38,6 +41,15 @@ pub struct Method {
     pub returns: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub helper: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requests: Vec<HttpRequest>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<TableRef>,
+}
+impl Method {
+    pub fn key(&self) -> &str {
+        self.key.as_deref().unwrap_or(&self.name)
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Parameter {
@@ -51,6 +63,8 @@ pub struct Route {
     pub method: String,
     pub path: String,
     pub handler: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -62,6 +76,20 @@ pub struct Call {
     pub owner: Option<String>,
     #[serde(rename = "self")]
     pub local: bool,
+    /// Empty strings represent arguments with unknown static types.
+    #[serde(
+        default,
+        rename = "argumentTypes",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub argument_types: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Import {
+    pub source: String,
+    pub local: String,
+    pub imported: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -69,6 +97,20 @@ pub struct Call {
 pub struct Signals {
     pub annotations: Vec<String>,
     pub super_types: Vec<String>,
+    #[serde(
+        default,
+        rename = "importBindings",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub imports: Vec<Import>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rendered: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub setup_calls: Vec<Call>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub interface: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub function_method: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -107,10 +149,14 @@ pub struct TableRef {
 
 impl CodeUnit {
     pub fn role_source(&self) -> &'static str {
+        if self.signals.function_method.is_some() {
+            return "graph";
+        }
         if self.role == Role::Unclassified {
             return "guess";
         }
-        if !self.routes.is_empty()
+        if matches!(self.kind.as_str(), "route-view" | "bootstrap")
+            || !self.routes.is_empty()
             || !self.tables.is_empty()
             || !self.requests.is_empty()
             || self.signals.annotations.iter().any(|s| {
@@ -178,6 +224,8 @@ pub struct ChainNode {
     pub next: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub method: Option<MethodRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_methods: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -209,6 +257,8 @@ pub struct Chain {
     pub path: String,
     pub trigger: Entry,
     pub layers: Vec<ChainNode>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub support_unit_ids: Vec<String>,
     pub method_edges: Vec<MethodEdge>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entry_method: Option<MethodRef>,

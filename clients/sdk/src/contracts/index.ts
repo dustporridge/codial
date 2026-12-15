@@ -69,7 +69,9 @@ export type UnitKind =
   | 'controller'
   | 'router'
   | 'service'
+  | 'orchestration'
   | 'repository'
+  | 'client'
   | 'po'
   | 'request'
   | 'response'
@@ -78,6 +80,8 @@ export type UnitKind =
   | 'vo'
   // ── 前端 ──
   | 'view'
+  | 'route-view'
+  | 'bootstrap'
   | 'component'
   | 'api'
   | 'store'
@@ -120,6 +124,7 @@ export interface ParamSig {
  *   `xxx` 到底是哪个类型，要靠 refs 一起看。
  */
 export interface MethodCall {
+  argumentTypes?: string[];
   /** 被调用的方法名 */
   target: string;
   /** 接收者变量名（`this.poolService` → `poolService`） */
@@ -159,6 +164,11 @@ export interface MethodSignals {
 /** 方法签名。 */
 export interface MethodSig {
   name: string;
+  /** 重载时用来定位声明，未重载时使用 name。 */
+  key?: string;
+  requests?: { method: string; path: string }[];
+  tables?: TableRef[];
+  helper?: boolean;
   params: ParamSig[];
   returns?: string;
   async?: boolean;
@@ -321,6 +331,11 @@ export interface CodeUnit {
 
 /** 单元级客观结构信号（扫描期抽取，供分类管线消费）。 */
 export interface StructuralSignals {
+  importBindings?: {source:string; local:string; imported:string}[];
+  rendered?: string[];
+  setupCalls?: MethodCall[];
+  functionMethod?: string;
+  interface?: boolean;
   /** 类级注解 / 装饰器简单名（不含 @ 与参数） */
   annotations?: string[];
   /** 直接继承的父类与实现的接口名 */
@@ -1169,6 +1184,7 @@ export interface Entry {
 export type ChainLayer = Layer;
 
 export interface ChainNode {
+  additionalMethods?: string[];
   unitId: string;
   layer: ChainLayer;
   label: string;
@@ -1208,6 +1224,7 @@ export type PeripheralKind = 'cache' | 'util' | 'config' | 'mq' | 'remote' | 'ot
 export type Satellite = Peripheral;
 
 export interface Chain {
+  supportUnitIds?: string[];
   trigger?: Entry;
   id: string;
   projectId: string;
@@ -1840,9 +1857,11 @@ export interface ClassificationTrace {
   fingerprint: string;
   decisions: ClassificationDecision[];
   staleOverride: boolean;
+  methodDecisions?: (ClassificationDecision & {stale:boolean})[];
 }
 
 export interface ClassificationQueueItem {
+  staleMethods?: string[];
   unitId: string;
   projectId: string;
   stack: string;

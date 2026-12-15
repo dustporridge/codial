@@ -82,6 +82,9 @@ fn schema(name: &str) -> Value {
         "target_context" => required.extend(["kind", "id"]),
         "intent_set" => required.push("content"),
         "activity_revert" => required.push("entryId"),
+        "classify_queue" => {
+            fields = json!({"projectId":string,"stack":string,"reasonTag":{"enum":["stale-override","unclassified","low-confidence","conflicted-methods"]}});
+        }
         "classify_explain" => required.push("unitId"),
         "relations" => required.push("id"),
         "search" => required.push("q"),
@@ -117,9 +120,9 @@ fn schema(name: &str) -> Value {
     let read = READ.contains(&name);
     let description = match name {
         "classify_queue" => "列出未归类、置信度不足或裁决已过期的单元，附结构指纹",
-        "classify_explain" => "查询静态判定和复核轨迹",
+        "classify_explain" => "查询静态判定、单元与方法裁决及是否过期",
         "classify_units" => {
-            "提交 Agent 分类。component 必须指定层级。建议附上队列所列指纹，不能覆盖人工确认"
+            "提交 Agent 分类。component 必须指定层级。method 使用队列中的完整方法标识，重载须含参数类型。建议附上指纹，不能覆盖人工确认"
         }
         "classify_revert" => "撤销指定 Agent 分类",
         "propose_domains" => "按工程和功能链路提交业务模块提案",

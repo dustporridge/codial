@@ -132,7 +132,17 @@ pub fn describe() -> Value {
         spec["paths"][format!("/api/{key}")] = json!({"get":{
             "operationId":key,"responses":{"200":{"description":"OK","content":{"application/json":{"schema":schema}}}}
         }});
-        if key.contains("{id}") {
+        if key == "classify/queue" {
+            spec["paths"]["/api/classify/queue"]["get"]["parameters"] = json!([
+                {"name":"projectId","in":"query","schema":{"type":"string"}},
+                {"name":"stack","in":"query","schema":{"type":"string"}},
+                {"name":"reasonTag","in":"query","schema":{"type":"string","enum":["unclassified","stale-override","low-confidence","conflicted-methods"]}}
+            ]);
+        } else if key == "classify/explain" {
+            spec["paths"]["/api/classify/explain"]["get"]["parameters"] = json!([
+                {"name":"unitId","in":"query","required":true,"schema":{"type":"string"}}
+            ]);
+        } else if key.contains("{id}") {
             spec["paths"][format!("/api/{key}")]["get"]["parameters"] =
                 json!([{"name":"id","in":"path","required":true,"schema":{"type":"string"}}]);
         }

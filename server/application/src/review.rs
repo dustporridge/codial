@@ -1,5 +1,5 @@
 use crate::{
-    query::{items, Filters},
+    query::{items, method_key, Filters},
     Workspace,
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -89,11 +89,31 @@ fn explain(raw: &Value, store: &Reviews, id: &str) -> Result<Value> {
     let u = unit(raw, id)?;
     let fp = fingerprint(u);
     let mut evidence = Vec::new();
+    if let Some(method) = u["signals"]["functionMethod"].as_str() {
+        evidence.push(json!({"kind":"graph","value":format!("入口调用 {method}，该方法调用基础层"),"file":u["file"]}));
+    }
     for annotation in items(&u["signals"], "annotations") {
         evidence.push(json!({"kind":"annotation","value":annotation,"file":u["file"]}));
     }
     for route in items(u, "routes") {
         evidence.push(json!({"kind":"structure","value":format!("{} {}",route["method"].as_str().unwrap_or_default(),route["path"].as_str().unwrap_or_default()),"file":u["file"]}));
+    }
+    for parent in items(&u["signals"], "superTypes") {
+        evidence.push(json!({"kind":"inheritance","value":parent,"file":u["file"]}));
+    }
+    for req in items(u, "requests") {
+        evidence.push(json!({"kind":"io","value":format!("{} {}",req["method"].as_str().unwrap_or_default(),req["path"].as_str().unwrap_or_default()),"file":u["file"]}));
+    }
+    for table in items(u, "tables") {
+        evidence.push(json!({"kind":"io","value":table["key"],"file":u["file"]}));
+    }
+    if u["kind"] == "route-view" {
+        for link in items(raw, "links")
+            .iter()
+            .filter(|l| l["to"] == id && l["via"] == "route")
+        {
+            evidence.push(json!({"kind":"graph","value":link["from"],"file":u["file"]}));
+        }
     }
     if evidence.is_empty() {
         evidence.push(json!({"kind":"structure","value":u["kind"],"file":u["file"]}));
@@ -123,33 +143,67 @@ fn explain(raw: &Value, store: &Reviews, id: &str) -> Result<Value> {
             role = ov.effective_role();
         }
     }
+    let method_decisions: Vec<_> = store
+        .decisions
+        .values()
+        .filter(|d| d.target.unit_id == id && d.target.method.is_some())
+        .map(|d| {
+            let mut row = json!(d);
+            let expired = d.stale(&fp);
+            stale |= expired;
+            row["stale"] = json!(expired);
+            row
+        })
+        .collect();
     Ok(
-        json!({"unitId":id,"fingerprint":fp,"decisions":decisions,"staleOverride":stale,"finalRole":role}),
+        json!({"unitId":id,"fingerprint":fp,"decisions":decisions,"methodDecisions":method_decisions,"staleOverride":stale,"finalRole":role}),
     )
 }
 
-fn queue(data: &Value, store: &Reviews) -> Value {
+fn queue(data: &Value, store: &Reviews, q: &Filters) -> Value {
     let mut incoming = HashMap::new();
     let mut outgoing = HashMap::new();
-    for link in items(data, "links") {
+    let mut seen = HashSet::new();
+    for link in items(data, "methodEdges") {
         if let (Some(a), Some(b)) = (link["from"].as_str(), link["to"].as_str()) {
+            let (Some((a, _)), Some((b, _))) = (a.rsplit_once('#'), b.rsplit_once('#')) else {
+                continue;
+            };
+            if a == b || !seen.insert((a, b)) {
+                continue;
+            }
             incoming.entry(b).or_insert_with(Vec::new).push(a);
             outgoing.entry(a).or_insert_with(Vec::new).push(b);
         }
     }
+    let mut decisions = HashMap::new();
+    for d in store.decisions.values() {
+        decisions
+            .entry(d.target.unit_id.as_str())
+            .or_insert_with(Vec::new)
+            .push(d);
+    }
     let mut rows = Vec::new();
     for u in items(data, "units") {
-        let Some(id) = u["id"].as_str() else { continue };
-        let target = Target {
-            unit_id: id.into(),
-            method: None,
-        };
-        let fp = fingerprint(u);
-        let reason = if store
-            .decisions
-            .get(&target.key())
-            .is_some_and(|d| d.stale(&fp))
+        if ["projectId", "stack"]
+            .iter()
+            .any(|k| q.get(*k).is_some_and(|v| u[*k] != v.as_str()))
         {
+            continue;
+        }
+        let Some(id) = u["id"].as_str() else { continue };
+        let fp = std::cell::LazyCell::new(|| fingerprint(u));
+        let stale: Vec<_> = decisions
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter(|d| d.stale(&fp))
+            .collect();
+        let stale_methods: Vec<_> = stale
+            .iter()
+            .filter_map(|d| d.target.method.as_deref())
+            .collect();
+        let reason = if !stale.is_empty() {
             "stale-override"
         } else if u["role"]["category"] == "unclassified" {
             "unclassified"
@@ -166,16 +220,16 @@ fn queue(data: &Value, store: &Reviews) -> Value {
         } else {
             continue;
         };
-        let methods: Vec<_> = items(u, "methods")
-            .iter()
-            .filter_map(|m| m["name"].as_str())
-            .collect();
+        if q.get("reasonTag").is_some_and(|v| v != reason) {
+            continue;
+        }
+        let methods: Vec<_> = items(u, "methods").iter().map(method_key).collect();
         let routes: Vec<_> = items(u, "routes")
             .iter()
             .filter_map(|m| m["path"].as_str())
             .collect();
         rows.push(json!({"unitId":id,"projectId":u["projectId"],"file":u["file"],"stack":u["stack"],"fqn":u["fqn"],
-            "currentRole":u["role"],"reasonTag":reason,"fingerprint":fp,"annotations":items(&u["signals"],"annotations"),
+            "currentRole":u["role"],"reasonTag":reason,"fingerprint":*fp,"staleMethods":stale_methods,"annotations":items(&u["signals"],"annotations"),
             "superTypes":items(&u["signals"],"superTypes"),"ioImports":items(&u["resourceUse"],"ioImports"),
             "routes":routes,"methods":methods,"strongCallers":incoming.remove(id).unwrap_or_default(),
             "strongCallees":outgoing.remove(id).unwrap_or_default()}));
@@ -187,7 +241,7 @@ impl Workspace {
     pub fn review_read(&self, op: &str, q: &Filters, data: &Value) -> Result<Value> {
         let store = self.repo.reviews(&self.root)?;
         match op {
-            "classify/queue" => Ok(queue(data, &store)),
+            "classify/queue" => Ok(queue(data, &store, q)),
             "classify/explain" => explain(
                 &self.raw()?,
                 &store,
@@ -350,21 +404,33 @@ impl Workspace {
                         fields.entry("step").or_insert(json!("agent:classify"));
                     }
                 }
-                let decisions: Vec<Decision> = serde_json::from_value(body["decisions"].clone())?;
+                let decisions: Vec<Decision> = serde_json::from_value(body["decisions"].take())?;
                 ensure!(!decisions.is_empty(), "缺少分类裁决");
+                let units: HashMap<_, _> = items(&data, "units")
+                    .iter()
+                    .filter_map(|u| Some((u["id"].as_str()?, u)))
+                    .collect();
+                let mut fingerprints = HashMap::new();
                 for mut d in decisions {
                     ensure!(d.valid(), "无效的分类或置信度");
-                    let u = unit(&data, &d.target.unit_id)?;
+                    let (id, &u) = units
+                        .get_key_value(d.target.unit_id.as_str())
+                        .context("未找到代码单元")?;
                     if let Some(name) = &d.target.method {
                         ensure!(d.role["category"] == "component", "方法分类必须指定层级");
                         ensure!(
                             items(u, "methods")
                                 .iter()
-                                .any(|m| m["name"] == name.as_str()),
-                            "未找到方法"
+                                .filter(|m| method_key(m) == name)
+                                .count()
+                                == 1,
+                            "未找到唯一方法，重载方法请使用含参数类型的完整标识"
                         );
                     }
-                    let fp = fingerprint(u);
+                    let fp = fingerprints
+                        .entry(*id)
+                        .or_insert_with(|| fingerprint(u))
+                        .clone();
                     ensure!(!d.stale(&fp), "分类依据已变化，请重新复核");
                     if d.source == Author::Agent {
                         actor = "agent";

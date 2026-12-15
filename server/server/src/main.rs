@@ -16,7 +16,7 @@ struct Cli {
     #[arg(long, global = true)]
     root: Option<PathBuf>,
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
 }
 
 #[derive(Subcommand)]
@@ -73,7 +73,13 @@ enum Command {
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    if matches!(cli.command, Command::Openapi) {
+    let command = cli.command.unwrap_or(Command::Serve {
+        port: 3780,
+        web: None,
+        no_static: false,
+        read_only: false,
+    });
+    if matches!(command, Command::Openapi) {
         println!("{}", serde_json::to_string_pretty(&contract::describe())?);
         return Ok(());
     }
@@ -83,12 +89,12 @@ async fn main() -> Result<()> {
         .map(PathBuf::from);
     let root = match (cli.root, configured) {
         (Some(dir), _) => std::path::absolute(dir)?,
-        (None, _) if matches!(cli.command, Command::Init { .. }) => cwd,
+        (None, _) if matches!(command, Command::Init { .. }) => cwd,
         (None, Some(dir)) => std::path::absolute(dir)?,
         (None, None) if cwd.join("codial/workspace.json").is_file() => cwd,
         (None, None)
             if matches!(
-                cli.command,
+                command,
                 Command::Scan
                     | Command::Project {
                         command: ProjectCommand::Add { .. } | ProjectCommand::Remove { .. },
@@ -105,7 +111,7 @@ async fn main() -> Result<()> {
             } else {
                 let path = codial_infra::default_workspace()?;
                 if matches!(
-                    cli.command,
+                    command,
                     Command::Serve {
                         read_only: false,
                         ..
@@ -118,11 +124,11 @@ async fn main() -> Result<()> {
             }
         }
     };
-    if let Command::Init { projects } = &cli.command {
+    if let Command::Init { projects } = &command {
         return workspace::init(&LocalStore, &root, projects);
     }
     let ws = Workspace::open(root, Arc::new(LocalStore))?;
-    match cli.command {
+    match command {
         Command::Openapi | Command::Init { .. } => unreachable!(),
         Command::Project { command } => {
             let updated = match command {

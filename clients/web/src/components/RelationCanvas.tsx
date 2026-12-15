@@ -1013,6 +1013,7 @@ export function layoutCanvas(
     minTrunkSpan?: number;
     nodeMode?: CanvasNodeMode;
     expandedNodeIds?: ReadonlySet<string>;
+    virtualizedLayers?: ReadonlySet<string>;
   },
 ): CanvasData {
   const metaById = new Map(nodes.map((n) => [n.id, n]));
@@ -1199,15 +1200,18 @@ export function layoutCanvas(
   for (const layer of layers) {
     const ids = buckets.get(layer)!;
     if (direction === 'horizontal') {
-      // ★ 竖排 —— 累加每个节点的实际高度
-      const span = ids.reduce((sum, id) => {
-        const meta = metaById.get(id)!;
-        return sum + heightOf(meta) + 12;
-      }, -12);
+      // ★ 竖排 —— 与实际排布统一使用 NODE_GAP，避免泳道高度少算导致底部节点溢出
+      const span =
+        ids.length > 0
+          ? ids.reduce((sum, id) => {
+              const meta = metaById.get(id)!;
+              return sum + heightOf(meta) + NODE_GAP;
+            }, -NODE_GAP)
+          : 0;
       bandSpan.set(layer, span);
     } else {
       // ★ 横排 —— 高度不影响排布，用最大宽度
-      const span = ids.length * (NODE_W + 12) - 12;
+      const span = ids.length > 0 ? ids.length * (NODE_W + NODE_GAP) - NODE_GAP : 0;
       bandSpan.set(layer, span);
     }
   }
@@ -1295,8 +1299,9 @@ export function layoutCanvas(
     const span = bandSpan.get(layer) ?? 0;
 
     if (direction === 'horizontal') {
-      // ★ 竖排 —— 逐个累加高度，在**主干统一跨度**里居中
-      let y = CROSS_START + (trunkSpan - span) / 2;
+      const isVirtualLayer = Boolean(options?.virtualizedLayers?.has(layer));
+      // ★ 虚拟泳道从标题下方顶格排布，避免上方出现空白块；普通泳道在主干统一跨度里居中
+      let y = isVirtualLayer ? CROSS_START : CROSS_START + (trunkSpan - span) / 2;
       for (const id of ids) {
         const meta = metaById.get(id)!;
         const h = heightOf(meta);
@@ -1311,7 +1316,7 @@ export function layoutCanvas(
           label: LANE_LABELS[layer] ?? layer,
           x: offset - 10,
           y: CROSS_START - 28,
-          w: NODE_W + 20,
+          w: isVirtualLayer ? NODE_W + 28 : NODE_W + 20,
           h: trunkSpan + 38,
           empty: ids.length === 0,
         });
@@ -2718,6 +2723,120 @@ export function layoutCanvas(
   return { nodes: out, edges: outEdges, lanes };
 }
 
+/**
+ * 泳道旁汇合总线路由（Bus Routing）：
+ * 当横向模式下同一主干泳道（如功能层）有多个节点（>= 2）连向同一个上方/下方挂载节点（如 BusinessException）时，
+ * 将汇合干道固定在源泳道右侧紧贴处（主干带间走廊内，严格避开右侧的基础层泳道），
+ * 各节点先水平引出短支线到干道汇合，走出泳道上下边界后再水平折入挂载节点。
+ */
+export function routeTrunkToMountBus(
+  nodes: ReadonlyArray<CanvasNode>,
+  edges: ReadonlyArray<CanvasEdge>,
+  lanes: ReadonlyArray<CanvasLaneSlot>,
+  direction: CanvasDirection,
+): Map<string, RoutedEdgeResult> {
+  const out = new Map<string, RoutedEdgeResult>();
+  if (direction !== 'horizontal' || lanes.length === 0 || edges.length < 2) return out;
+
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const laneByLayer = new Map(lanes.map((l) => [l.layer, l]));
+  const sortedLanes = [...lanes].sort((a, b) => a.x - b.x);
+  const isMount = (layer: string): boolean =>
+    layer === 'data' || layer === 'support' || layer === 'unclassified';
+
+  interface BusItem {
+    key: string;
+    trunk: CanvasNode;
+    mount: CanvasNode;
+    reversed: boolean;
+  }
+
+  const groups = new Map<string, { lane: CanvasLaneSlot; mount: CanvasNode; items: BusItem[] }>();
+  edges.forEach((e, i) => {
+    const a = nodeById.get(e.from);
+    const b = nodeById.get(e.to);
+    if (!a || !b) return;
+    const aTrunk = VIRTUAL_TRUNK_LAYERS.has(a.layer) && isMount(b.layer);
+    const bTrunk = VIRTUAL_TRUNK_LAYERS.has(b.layer) && isMount(a.layer);
+    if (!aTrunk && !bTrunk) return;
+    const trunk = aTrunk ? a : b;
+    const mount = aTrunk ? b : a;
+    const lane = laneByLayer.get(trunk.layer);
+    if (!lane) return;
+    const isBelow = mount.y >= lane.y + lane.h - 4;
+    const isAbove = mount.y + mount.h <= lane.y + 4;
+    if (!isBelow && !isAbove) return;
+
+    const gKey = `${trunk.layer}::${mount.id}`;
+    const g = groups.get(gKey) ?? { lane, mount, items: [] };
+    g.items.push({ key: edgeKey(e, i), trunk, mount, reversed: !aTrunk });
+    groups.set(gKey, g);
+  });
+
+  const laneGroupCounter = new Map<string, number>();
+  const ARROW_GAP = 2;
+
+  for (const g of groups.values()) {
+    if (g.items.length < 2) continue;
+    const { lane, mount, items } = g;
+    const groupIdx = laneGroupCounter.get(lane.layer) ?? 0;
+    laneGroupCounter.set(lane.layer, groupIdx + 1);
+
+    const laneRight = lane.x + lane.w;
+    const nextLane = sortedLanes.find((l) => l.x > laneRight + 4);
+    const maxBusX = nextLane ? nextLane.x - 18 : laneRight + BAND_GAP - 24;
+    const busX = Math.min(maxBusX, laneRight + 24 + groupIdx * 16);
+
+    const isBelow = mount.y >= lane.y + lane.h - 4;
+    const laneBottom = lane.y + lane.h;
+    const turnY = isBelow
+      ? Math.max(laneBottom + 18, Math.min(mount.y - 18, (laneBottom + mount.y) / 2))
+      : Math.min(lane.y - 18, Math.max(mount.y + mount.h + 18, (lane.y + mount.y + mount.h) / 2));
+
+    const targetX = mount.x + mount.w / 2;
+    const targetY = isBelow ? mount.y : mount.y + mount.h;
+
+    for (const item of items) {
+      const startX = item.trunk.x + item.trunk.w;
+      const startY = item.trunk.y + item.trunk.h / 2;
+      const rawPts = [
+        { x: startX, y: startY },
+        { x: busX, y: startY },
+        { x: busX, y: turnY },
+        { x: targetX, y: turnY },
+        { x: targetX, y: targetY },
+      ];
+      const pts = item.reversed ? rawPts.reverse() : rawPts;
+      const tip = { ...pts[pts.length - 1]! };
+      const prev = pts[pts.length - 2]!;
+      const dx = tip.x - prev.x;
+      const dy = tip.y - prev.y;
+      const lastLen = Math.hypot(dx, dy);
+      const angle = lastLen > 1e-6 ? Math.atan2(dy, dx) : 0;
+      if (lastLen > 0.5) {
+        const pull = Math.min(ARROW_GAP, lastLen - 0.5);
+        pts[pts.length - 1] = {
+          x: tip.x - (dx * pull) / lastLen,
+          y: tip.y - (dy * pull) / lastLen,
+        };
+      }
+      const d = pts
+        .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${Math.round(p.x * 10) / 10} ${Math.round(p.y * 10) / 10}`)
+        .join(' ');
+
+      out.set(item.key, {
+        d,
+        mid: { x: (startX + busX) / 2, y: startY },
+        tip,
+        angle,
+        midSeg: { horizontal: true, length: Math.abs(busX - startX) },
+      });
+    }
+  }
+
+  return out;
+}
+
 // ══════════════════════════════════════════════════════════
 // 组件
 // ══════════════════════════════════════════════════════════
@@ -2830,7 +2949,14 @@ export function RelationCanvas({
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [expandedNodeIds, setExpandedNodeIds] = useState<Set<string>>(() => new Set());
   const [laneOffsets, setLaneOffsets] = useState<Record<string, number>>({});
-  const [laneQueries, setLaneQueries] = useState<Record<string, string>>({});
+  const [draggingLaneScroll, setDraggingLaneScroll] = useState<string | null>(null);
+  const laneScrollDragRef = useRef<{
+    layer: string;
+    startY: number;
+    startOffset: number;
+    maxOffset: number;
+    trackTravelPx: number;
+  } | null>(null);
   const [expandedModuleIds, setExpandedModuleIds] = useState<Set<string>>(
     () => new Set(unifiedModules?.initialExpandedIds ?? []),
   );
@@ -2849,21 +2975,80 @@ export function RelationCanvas({
 
   useEffect(() => {
     setLaneOffsets({});
-    setLaneQueries({});
   }, [focusId]);
 
-  const stepLaneOffset = useCallback((layer: string, delta: number) => {
+  const setLaneOffsetClamped = useCallback((layer: string, nextStart: number, maxStart: number) => {
+    const clamped = Math.max(0, Math.min(Math.round(nextStart), Math.max(0, maxStart)));
     setLaneOffsets((prev) => {
-      const nextVal = Math.max(0, (prev[layer] ?? 0) + delta);
-      if (nextVal === (prev[layer] ?? 0)) return prev;
-      return { ...prev, [layer]: nextVal };
+      if ((prev[layer] ?? 0) === clamped) return prev;
+      return { ...prev, [layer]: clamped };
     });
   }, []);
 
-  const updateLaneQuery = useCallback((layer: string, value: string) => {
-    setLaneQueries((prev) => ({ ...prev, [layer]: value }));
-    setLaneOffsets((prev) => (prev[layer] ? { ...prev, [layer]: 0 } : prev));
-  }, []);
+  useEffect(() => {
+    if (!draggingLaneScroll) return;
+    const onMove = (e: PointerEvent) => {
+      const drag = laneScrollDragRef.current;
+      if (!drag || drag.trackTravelPx <= 0) return;
+      const dy = (e.clientY - drag.startY) / scale;
+      const deltaOffset = (dy / drag.trackTravelPx) * drag.maxOffset;
+      setLaneOffsetClamped(drag.layer, drag.startOffset + deltaOffset, drag.maxOffset);
+    };
+    const onUp = () => {
+      laneScrollDragRef.current = null;
+      setDraggingLaneScroll(null);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [draggingLaneScroll, scale, setLaneOffsetClamped]);
+
+  const onLaneTrackPointerDown = useCallback(
+    (layer: string, meta: TrunkLaneWindowMeta, e: React.PointerEvent<HTMLDivElement>) => {
+      e.stopPropagation();
+      e.preventDefault();
+      if (e.target !== e.currentTarget) return;
+      const rect = e.currentTarget.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const maxOffset = Math.max(0, meta.filteredTotal - TRUNK_LANE_WINDOW_SIZE);
+      const ratio = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      setLaneOffsetClamped(layer, ratio * maxOffset, maxOffset);
+    },
+    [setLaneOffsetClamped],
+  );
+
+  const onLaneThumbPointerDown = useCallback(
+    (
+      layer: string,
+      meta: TrunkLaneWindowMeta,
+      thumbRatio: number,
+      e: React.PointerEvent<HTMLDivElement>,
+    ) => {
+      e.stopPropagation();
+      e.preventDefault();
+      const track = e.currentTarget.parentElement;
+      if (!track) return;
+      const trackScreenH = track.getBoundingClientRect().height;
+      const trackWorldH = trackScreenH / scale;
+      const thumbWorldH = Math.max(24, trackWorldH * thumbRatio);
+      const trackTravelPx = Math.max(1, trackWorldH - thumbWorldH);
+      const maxOffset = Math.max(0, meta.filteredTotal - TRUNK_LANE_WINDOW_SIZE);
+      laneScrollDragRef.current = {
+        layer,
+        startY: e.clientY,
+        startOffset: meta.start,
+        maxOffset,
+        trackTravelPx,
+      };
+      setDraggingLaneScroll(layer);
+    },
+    [scale],
+  );
 
   useEffect(() => {
     if (!unifiedModules) return;
@@ -2932,10 +3117,16 @@ export function RelationCanvas({
     sel.empty?.();
   }, []);
 
-  // ── 布局（同中心同方向下锁定主干跨度基准，避免切换显示范围导致三层主干上下漂移）──
-  const trunkSpanRef = useRef<{ focusId?: string | null; direction: CanvasDirection; span: number }>({
+  // ── 布局（同中心同方向同模式下锁定主干跨度基准，避免滚动虚拟泳道时三层主干上下漂移）──
+  const trunkSpanRef = useRef<{
+    focusId?: string | null;
+    direction: CanvasDirection;
+    nodeMode?: CanvasNodeMode;
+    span: number;
+  }>({
     focusId,
     direction,
+    nodeMode,
     span: 0,
   });
   const unifiedLayout = useMemo(() => {
@@ -2963,9 +3154,8 @@ export function RelationCanvas({
       mounts: mounts ?? [],
       focusId: focusId ?? undefined,
       laneOffsets,
-      laneQueries,
     });
-  }, [unifiedModules, nodes, edges, mounts, focusId, laneOffsets, laneQueries]);
+  }, [unifiedModules, nodes, edges, mounts, focusId, laneOffsets]);
 
   const laneMetaMap = swimlaneView?.laneMeta ?? {};
 
@@ -3007,8 +3197,12 @@ export function RelationCanvas({
       }));
       return { nodes: routableNodes, edges: mappedEdges, lanes: [] };
     }
-    if (trunkSpanRef.current.focusId !== focusId || trunkSpanRef.current.direction !== direction) {
-      trunkSpanRef.current = { focusId, direction, span: 0 };
+    if (
+      trunkSpanRef.current.focusId !== focusId ||
+      trunkSpanRef.current.direction !== direction ||
+      trunkSpanRef.current.nodeMode !== nodeMode
+    ) {
+      trunkSpanRef.current = { focusId, direction, nodeMode, span: 0 };
     }
     const sliced = swimlaneView ?? {
       nodes: nodes.map((n) => ({ ...n, focus: n.id === focusId })),
@@ -3016,12 +3210,22 @@ export function RelationCanvas({
       mounts: mounts ?? [],
       laneMeta: {} as Record<string, TrunkLaneWindowMeta>,
     };
+    const virtualizedLayers = new Set<string>(
+      Object.values(sliced.laneMeta)
+        .filter((m) => m.virtualized)
+        .map((m) => m.layer),
+    );
     const laid = layoutCanvas(
       sliced.nodes,
       sliced.edges,
       direction,
       sliced.mounts,
-      { minTrunkSpan: trunkSpanRef.current.span, nodeMode, expandedNodeIds },
+      {
+        minTrunkSpan: trunkSpanRef.current.span,
+        nodeMode,
+        expandedNodeIds,
+        virtualizedLayers,
+      },
     );
     let maxTrunkBottom = 0;
     let minTrunkTop = Infinity;
@@ -3040,23 +3244,19 @@ export function RelationCanvas({
         maxTrunkBottom - minTrunkTop,
       );
     }
-    const adjustedLanes = (laid.lanes ?? []).map((lane) => {
-      const meta = sliced.laneMeta[lane.layer];
-      if (!meta?.virtualized) return lane;
-      return {
-        ...lane,
-        y: lane.y - 26,
-        h: lane.h + 56,
-      };
-    });
-    return { ...laid, lanes: adjustedLanes };
+    return laid;
   }, [unifiedLayout, swimlaneView, nodes, edges, direction, focusId, mounts, nodeMode, expandedNodeIds]);
 
   const nodeDisplayLabels = useMemo(() => resolveCanvasNodeLabels(data.nodes), [data.nodes]);
 
   // ══════════════════════════════════════════════════════════
-  // ★★★ 正交避障路由（libavoid + 端口发散 + 同步降级兜底）★★★
+  // ★★★ 正交避障路由（泳道旁汇合总线 + libavoid + 泳道避障兜底）★★★
   // ══════════════════════════════════════════════════════════
+  const busRoutes = useMemo(
+    () => routeTrunkToMountBus(data.nodes, data.edges, data.lanes ?? [], direction),
+    [data, direction],
+  );
+
   const fallbackRoutes = useMemo(() => {
     const LAYER_BAND: Record<string, number> = {
       entry: 0,
@@ -3079,8 +3279,14 @@ export function RelationCanvas({
     const slots = allocateChannels(keyed, bandOf);
 
     const map = new Map<string, RoutedEdgeResult>();
+    const lanes = data.lanes ?? [];
     data.edges.forEach((e, i) => {
       const key = edgeKey(e, i);
+      const bus = busRoutes.get(key);
+      if (bus) {
+        map.set(key, bus);
+        return;
+      }
       const a = data.nodes.find((n) => n.id === e.from);
       const b = data.nodes.find((n) => n.id === e.to);
       if (!a || !b) return;
@@ -3090,6 +3296,11 @@ export function RelationCanvas({
         if (n.id === a.id || n.id === b.id) continue;
         obstacles.push({ x: n.x, y: n.y, w: n.w, h: n.h });
       }
+      // ★ 非端点所在的主干泳道（含空基础层泳道）作为障碍区域，避免连线穿过基础层泳道框
+      for (const lane of lanes) {
+        if (lane.layer === a.layer || lane.layer === b.layer) continue;
+        obstacles.push({ x: lane.x, y: lane.y, w: lane.w, h: lane.h });
+      }
 
       map.set(
         key,
@@ -3097,7 +3308,7 @@ export function RelationCanvas({
       );
     });
     return map;
-  }, [data, direction]);
+  }, [data, direction, busRoutes]);
 
   const [libavoidState, setLibavoidState] = useState<{
     data: typeof data;
@@ -3132,10 +3343,20 @@ export function RelationCanvas({
       return;
     }
     let cancelled = false;
-    routeWithLibavoid(data.nodes, data.edges, direction, { rowTops })
+    const emptyLaneObstacles: Obstacle[] = (data.lanes ?? [])
+      .filter((lane) => lane.empty)
+      .map((lane) => ({ x: lane.x, y: lane.y, w: lane.w, h: lane.h }));
+    routeWithLibavoid(data.nodes, data.edges, direction, {
+      rowTops,
+      extraObstacles: emptyLaneObstacles,
+    })
       .then((nextRoutes) => {
         if (cancelled) return;
-        setLibavoidState({ data, direction, routes: nextRoutes });
+        const merged = new Map(nextRoutes);
+        for (const [k, v] of busRoutes.entries()) {
+          merged.set(k, v);
+        }
+        setLibavoidState({ data, direction, routes: merged });
       })
       .catch(() => {
         // ★ WASM 未就绪或运行失败时保持 fallbackRoutes，不打断交互渲染
@@ -3143,7 +3364,7 @@ export function RelationCanvas({
     return () => {
       cancelled = true;
     };
-  }, [data, direction, rowTops, skipHeavyRouting]);
+  }, [data, direction, rowTops, skipHeavyRouting, busRoutes]);
 
   const routes = useMemo(
     () =>
@@ -3433,7 +3654,7 @@ export function RelationCanvas({
           const meta = laneMetaMap[lane.layer];
           if (!meta?.virtualized) continue;
           if (sx >= lane.x && sx <= lane.x + lane.w && sy >= lane.y && sy <= lane.y + lane.h) {
-            const step = deltaY > 0 ? 2 : -2;
+            const step = deltaY > 0 ? 1 : -1;
             const maxStart = Math.max(0, meta.filteredTotal - TRUNK_LANE_WINDOW_SIZE);
             setLaneOffsets((prev) => {
               const cur = prev[lane.layer] ?? 0;
@@ -3659,8 +3880,8 @@ export function RelationCanvas({
     (e: React.PointerEvent) => {
       // ★ 拖拽/点击前先清掉可能存在的选区
       clearSelection();
-      // ★ 点节点或连线热区时不触发画布拖拽平移
-      if ((e.target as HTMLElement).closest('.rc-node, .rc-edge-hit, .umc-mod, .umc-chain')) return;
+      // ★ 点节点、连线热区或泳道滚动条时不触发画布拖拽平移
+      if ((e.target as HTMLElement).closest('.rc-node, .rc-edge-hit, .rc-lane-scrollbar, .umc-mod, .umc-chain')) return;
       dragRef.current = { x: e.clientX, y: e.clientY, ox: offset.x, oy: offset.y };
       setDragging(true);
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -3862,11 +4083,18 @@ export function RelationCanvas({
             transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
           }}
         >
-          {/* ── 固定三层泳道槽位（入口层 / 功能层 / 基础层，超限时启用虚拟列表窗口）── */}
+          {/* ── 固定三层泳道槽位（入口层 / 功能层 / 基础层，超限时右侧内嵌虚拟滚动条）── */}
           {(data.lanes ?? []).map((lane) => {
             const meta = laneMetaMap[lane.layer];
             const isVirtual = Boolean(meta?.virtualized);
-            const query = laneQueries[lane.layer] ?? '';
+            const maxOffset = meta ? Math.max(0, meta.filteredTotal - TRUNK_LANE_WINDOW_SIZE) : 0;
+            const thumbRatio =
+              meta && meta.filteredTotal > 0
+                ? Math.min(1, TRUNK_LANE_WINDOW_SIZE / meta.filteredTotal)
+                : 1;
+            const thumbHeightPct = Math.max(12, thumbRatio * 100);
+            const thumbTopPct =
+              maxOffset > 0 ? (meta!.start / maxOffset) * (100 - thumbHeightPct) : 0;
             return (
               <div
                 key={lane.layer}
@@ -3879,65 +4107,32 @@ export function RelationCanvas({
                   height: lane.h,
                 }}
               >
-                {isVirtual && meta ? (
-                  <>
+                <span className="rc-lane-head">
+                  {lane.label}
+                  {isVirtual && meta ? (
+                    <em className="rc-lane-range">
+                      {` ${meta.start + 1}-${meta.end}/${meta.filteredTotal}`}
+                    </em>
+                  ) : lane.empty ? (
+                    ' · 无'
+                  ) : null}
+                </span>
+                {isVirtual && meta && maxOffset > 0 && direction === 'horizontal' && (
+                  <div
+                    className={`rc-lane-scrollbar ${draggingLaneScroll === lane.layer ? 'is-dragging' : ''}`}
+                    data-lane-scrollbar={lane.layer}
+                    title="上下滑动查看泳道中更多节点"
+                    onPointerDown={(e) => onLaneTrackPointerDown(lane.layer, meta, e)}
+                  >
                     <div
-                      className="rc-lane-head-bar"
-                      onPointerDown={(e) => e.stopPropagation()}
-                    >
-                      <span className="rc-lane-title">
-                        {lane.label}
-                        <em className="rc-lane-range">
-                          {meta.filteredTotal > 0
-                            ? ` ${meta.start + 1}-${meta.end}/${meta.filteredTotal}`
-                            : ' 0/0'}
-                        </em>
-                      </span>
-                      <input
-                        type="text"
-                        className="rc-lane-filter"
-                        placeholder="筛选..."
-                        value={query}
-                        onChange={(e) => updateLaneQuery(lane.layer, e.target.value)}
-                      />
-                      <div className="rc-lane-pager">
-                        <button
-                          type="button"
-                          className="rc-lane-page-btn"
-                          disabled={meta.hiddenAbove === 0}
-                          title="上翻泳道节点"
-                          onClick={() => stepLaneOffset(lane.layer, -4)}
-                        >
-                          ▲
-                        </button>
-                        <button
-                          type="button"
-                          className="rc-lane-page-btn"
-                          disabled={meta.hiddenBelow === 0}
-                          title="下翻泳道节点"
-                          onClick={() => stepLaneOffset(lane.layer, 4)}
-                        >
-                          ▼
-                        </button>
-                      </div>
-                    </div>
-                    {meta.hiddenBelow > 0 && (
-                      <button
-                        type="button"
-                        className="rc-lane-foot-bar"
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onClick={() => stepLaneOffset(lane.layer, 4)}
-                        title="滚动鼠标滚轮或点击下翻查看更多节点"
-                      >
-                        还有 {meta.hiddenBelow} 个节点 · 滚轮或点此下翻 ▾
-                      </button>
-                    )}
-                  </>
-                ) : (
-                  <span className="rc-lane-head">
-                    {lane.label}
-                    {lane.empty ? ' · 无' : ''}
-                  </span>
+                      className="rc-lane-scrollbar-thumb"
+                      style={{
+                        top: `${thumbTopPct}%`,
+                        height: `${thumbHeightPct}%`,
+                      }}
+                      onPointerDown={(e) => onLaneThumbPointerDown(lane.layer, meta, thumbRatio, e)}
+                    />
+                  </div>
                 )}
               </div>
             );

@@ -33,10 +33,53 @@ pub fn references(input: &str, via: &str) -> Vec<TableRef> {
     result
 }
 
-pub fn mapper(source: &str) -> Option<(String, Vec<TableRef>)> {
+pub struct Statement {
+    pub method: String,
+    pub tables: Vec<TableRef>,
+}
+
+pub fn mapper(source: &str) -> Option<(String, Vec<Statement>)> {
     static NAME: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?is)<mapper\b[^>]*?\bnamespace\s*=\s*["']([\w.$]+)["']"#).unwrap()
     });
-    let namespace = NAME.captures(source)?[1].to_string();
-    Some((namespace, references(source, "mybatis")))
+    static COMMENTS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<!--.*?-->").unwrap());
+    static TAGS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+        r#"(?is)<(select|update|insert|delete|sql)\b[^>]*?\bid\s*=\s*["']([\w.$]+)["'][^>]*>(.*?)</(?:select|update|insert|delete|sql)\s*>"#
+    ).unwrap()
+    });
+    static INCLUDE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?is)<include\b[^>]*?\brefid\s*=\s*["']([\w.$]+)["'][^>]*>"#).unwrap()
+    });
+    if !source.contains("<mapper") {
+        return None;
+    }
+    let xml = COMMENTS.replace_all(source, "");
+    let namespace = NAME.captures(&xml)?[1].to_string();
+    let mut fragments = std::collections::HashMap::new();
+    let mut queries = Vec::new();
+    for tag in TAGS.captures_iter(&xml) {
+        let id = tag.get(2)?.as_str();
+        let body = tag.get(3)?.as_str();
+        if tag[1].eq_ignore_ascii_case("sql") {
+            fragments.insert(id, body);
+        } else {
+            queries.push((id, body));
+        }
+    }
+    let namespace_prefix = format!("{namespace}.");
+    let statements = queries
+        .into_iter()
+        .map(|(id, sql)| {
+            let expanded = INCLUDE.replace_all(sql, |c: &regex::Captures<'_>| {
+                let id = c[1].strip_prefix(&namespace_prefix).unwrap_or(&c[1]);
+                fragments.get(id).copied().unwrap_or(" ")
+            });
+            Statement {
+                method: id.into(),
+                tables: references(&expanded, "mybatis"),
+            }
+        })
+        .collect();
+    Some((namespace, statements))
 }

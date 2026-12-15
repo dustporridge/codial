@@ -20,6 +20,19 @@ pub fn tree(data: &Value, project: Option<&str>) -> Result<Value> {
         "工程不存在"
     );
     let mut categories = Vec::new();
+    let mut entries = HashMap::new();
+    for e in items(data, "entries")
+        .iter()
+        .filter(|e| e["projectId"] == id)
+    {
+        if let Some(owner) = e["ownerUnitId"].as_str() {
+            entries.entry(owner).or_insert_with(Vec::new).push(e);
+        }
+    }
+    let units: Vec<_> = items(data, "units")
+        .iter()
+        .filter(|u| u["projectId"] == id)
+        .collect();
     for (category, label) in [
         ("entry", "入口层"),
         ("function", "功能层"),
@@ -30,35 +43,61 @@ pub fn tree(data: &Value, project: Option<&str>) -> Result<Value> {
     ] {
         let mut groups = Vec::new();
         let mut count = 0;
-        for u in items(data, "units").iter().filter(|u| {
-            u["projectId"] == id
-                && u["role"]["layer"]
-                    .as_str()
-                    .or_else(|| u["role"]["category"].as_str())
-                    == Some(category)
-        }) {
+        for u in &units {
+            let base = u["role"]["layer"]
+                .as_str()
+                .or_else(|| u["role"]["category"].as_str());
+            let own = base == Some(category);
+            if !own
+                && !u["methodRoles"]
+                    .as_object()
+                    .is_some_and(|map| map.values().any(|r| r["layer"] == category))
+            {
+                continue;
+            }
             let uid = u["id"].as_str().unwrap_or("");
             let mut rows = Vec::new();
             if category == "entry" {
-                for e in items(data, "entries")
-                    .iter()
-                    .filter(|e| e["ownerUnitId"] == uid)
-                {
+                for e in entries.get(uid).into_iter().flatten() {
                     rows.push(json!({"id":format!("entry:{}",e["id"].as_str().unwrap_or("")),"unitId":uid,"kind":"entry","handler":e["handler"],"label":e["label"],"category":category,"role":u["role"]}));
                 }
             }
-            if category == "function" {
+            if category == "function" || u["methodRoles"].is_object() {
                 for m in items(u, "methods") {
-                    let name = m["name"].as_str().unwrap_or("");
-                    rows.push(json!({"id":format!("{uid}#{name}"),"unitId":uid,"kind":"method","label":name,"category":category,"role":u["role"],"helper":m["helper"]}));
+                    let name = crate::query::method_key(m);
+                    let decision = &u["methodRoles"][name];
+                    if decision["layer"].as_str().or(base) != Some(category) {
+                        continue;
+                    }
+                    if category != "function" && !decision.is_object() {
+                        continue;
+                    }
+                    if category == "entry" && rows.iter().any(|r| r["handler"] == name) {
+                        continue;
+                    }
+                    let role = if decision.is_object() {
+                        json!({"category":"component","layer":category,"roleSource":decision["roleSource"]})
+                    } else {
+                        u["role"].clone()
+                    };
+                    rows.push(json!({"id":format!("{uid}#{name}"),"unitId":uid,"kind":"method","label":name,"category":category,"role":role,"helper":m["helper"]}));
                 }
+            }
+            if !own && rows.is_empty() {
+                continue;
             }
             if rows.is_empty() {
                 rows.push(json!({"id":uid,"unitId":uid,"kind":"unit","label":u["symbol"],"category":category,"role":u["role"]}));
             }
             count += rows.len();
-            groups
-                .push(json!({"id":uid,"by":"unit","label":u["symbol"],"items":rows,"children":[]}));
+            let group_id = if own {
+                uid.to_owned()
+            } else {
+                format!("review:{category}:{uid}")
+            };
+            groups.push(
+                json!({"id":group_id,"by":"unit","label":u["symbol"],"items":rows,"children":[]}),
+            );
         }
         categories.push(json!({"category":category,"label":label,"hint":label,"icon":category,"count":count,"groups":groups,"tables":[]}));
     }

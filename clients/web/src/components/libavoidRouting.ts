@@ -49,6 +49,8 @@ export interface RouteCanvasOptions {
   wasmUrl?: string;
   /** `${nodeId}::${methodName}` -> offsetTop（由 DOM 测量得到） */
   rowTops?: Readonly<Record<string, number>>;
+  /** 额外不可穿越的障碍区域（如空的主干泳道框） */
+  extraObstacles?: ReadonlyArray<Obstacle>;
 }
 
 export interface EdgeLabelInput {
@@ -641,6 +643,12 @@ export async function routeWithLibavoid(
     minY = Math.min(minY, n.y);
   }
 
+  const extraObstacles = options.extraObstacles ?? [];
+  for (const ob of extraObstacles) {
+    minX = Math.min(minX, ob.x);
+    minY = Math.min(minY, ob.y);
+  }
+
   const offsetX = COORD_SHIFT_PAD - minX;
   const offsetY = COORD_SHIFT_PAD - minY;
 
@@ -652,14 +660,23 @@ export async function routeWithLibavoid(
     options.rowTops,
   );
 
-  const elkChildren: ElkNode[] = nodes.map((n) => ({
-    id: n.id,
-    x: n.x + offsetX,
-    y: n.y + offsetY,
-    width: Math.max(1, n.w),
-    height: Math.max(1, n.h),
-    ports: nodePorts.get(n.id),
-  }));
+  const elkChildren: ElkNode[] = [
+    ...nodes.map((n) => ({
+      id: n.id,
+      x: n.x + offsetX,
+      y: n.y + offsetY,
+      width: Math.max(1, n.w),
+      height: Math.max(1, n.h),
+      ports: nodePorts.get(n.id),
+    })),
+    ...extraObstacles.map((ob, idx) => ({
+      id: `__lane_obs_${idx}`,
+      x: ob.x + offsetX,
+      y: ob.y + offsetY,
+      width: Math.max(1, ob.w),
+      height: Math.max(1, ob.h),
+    })),
+  ];
 
   const elkEdges: ElkEdge[] = [];
   edges.forEach((edge, i) => {

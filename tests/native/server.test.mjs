@@ -36,6 +36,131 @@ async function stop(child) {
   }
 }
 
+test('method-level Spring, Vue and review decisions survive scoped rescans', { timeout: 40000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codial-method-'));
+  const cli = (args, input) => execFileSync(binary, [...args, '--root', dir], {encoding: 'utf8', input, timeout: 10000});
+  const tool = (name, args) => JSON.parse(cli(['mcp'], JSON.stringify({
+    jsonrpc: '2.0', id: 1, method: 'tools/call', params: {name: 'codial_' + name, arguments: args},
+  }) + '\n')).result;
+  let child, ready;
+  try {
+    const backend = join(dir, 'backend'), web = join(dir, 'web');
+    await mkdir(backend);
+    await mkdir(join(web, 'views', 'users'), {recursive: true});
+    await mkdir(join(web, 'views', 'orders'), {recursive: true});
+    await writeFile(join(backend, 'Controller.java'), `
+      @RestController class Controller {
+        QueryService service;
+        @GetMapping("/orders") void load(){service.find(1);}
+        @GetMapping("/users") void load(String name){service.find(name);}
+      }`);
+    const service = `@Service class QueryService {
+      QueryMapper mapper;
+      void find(String name){mapper.users();}
+      void find(int id){mapper.orders();}
+    }`;
+    await writeFile(join(backend, 'QueryService.java'), service);
+    await writeFile(join(backend, 'QueryMapper.java'),
+      '@Mapper interface QueryMapper {void users(); void orders();}');
+    const xml = (a, b) => `<mapper namespace="QueryMapper">
+      <!-- <select id="users">SELECT * FROM stale</select> -->
+      <sql id="base">SELECT * FROM ${a}</sql>
+      <select id="users"><include refid="base"/></select>
+      <select id="orders">SELECT * FROM ${b}</select>
+    </mapper>`;
+    await writeFile(join(backend, 'Queries.xml'), xml('users', 'orders'));
+    await writeFile(join(web, 'router.ts'), `createRouter({routes:[
+      {path:'/pages',children:[
+        {path:'users',component:()=>import('./views/users/index.vue')},
+        {path:'orders',component:()=>import('./views/orders/index.vue')}
+      ]}]})`);
+    for (const action of ['users', 'orders']) {
+      await writeFile(join(web, 'views', action, 'index.vue'),
+        `<script setup>import {${action} as query} from '../../api'; function open(){query()}</script>`);
+    }
+    await writeFile(join(web, 'api.ts'), `
+      export function users(){return axios.get('/users')}
+      export function orders(){return axios.get('/orders')}
+      export function unused(){return axios.get('/unused')}
+    `);
+    cli(['init']);
+    cli(['project', 'add', backend]);
+    cli(['project', 'add', web]);
+    ({child,ready} = start(dir));
+    let api = new CodialClient({url: await ready});
+    const scan = await api.scan();
+    const unitId = scan.units.find(u => u.symbol === 'QueryService').id;
+    const check = async (names) => {
+      const back = await api.functionalChains('backend');
+      const ui = await api.functionalChains('web');
+      const {contracts} = await api.domains();
+      assert.equal(back.length, 2);
+      assert.equal(ui.length, 2);
+      assert.equal(contracts.length, 2);
+      for (const [action, table] of Object.entries(names)) {
+        const feature = back.find(f => f.entries[0].path === '/' + action);
+        const page = ui.find(f => f.entries[0].path === '/pages/' + action);
+        assert.deepEqual(feature.tables, [table]);
+        assert.deepEqual(page.requests, [{method:'GET',path:'/' + action}]);
+        assert.equal(contracts.find(c => c.fromChainId === page.id).toChainId, feature.id);
+        const graph = await api.relations('entry:' + page.entries[0].id);
+        assert.equal(graph.relatedChains.length, 1);
+        const fromPageMethod = await api.relations(page.anchorUnitId + '#open');
+        assert.deepEqual(fromPageMethod.relatedChains.map(c=>c.id),page.sourceChainIds);
+        assert.deepEqual(graph.nodes.filter(n => n.file.endsWith('.vue')).map(n => n.file), ['views/' + action + '/index.vue']);
+        const center = (await api.relations(feature.id)).center;
+        assert.equal(center.method.name, action === 'users' ? 'find(String)' : 'find(int)');
+        assert.equal(center.siblings.filter(m => m.active).length, 1);
+      }
+    };
+    await check({orders:'orders',users:'users'});
+    await writeFile(join(backend, 'Queries.xml'), xml('orders', 'users'));
+    assert.equal((await api.scan({projects:['backend']})).scanStats.parsed, 0);
+    await stop(child);
+    ({child,ready} = start(dir));
+    api = new CodialClient({url: await ready});
+    await check({orders:'users',users:'orders'});
+    const target = {unitId,method:'find(String)'};
+    const role = {category:'component',layer:'foundation'};
+    const trace = await api.explainClassification(unitId);
+    const decision = {target,role,fingerprint:trace.fingerprint};
+    assert.equal(tool('classify_units',{decisions:[{...decision,target:{unitId,method:'find'}}]}).isError,true);
+    assert.equal(JSON.parse(tool('classify_units',{decisions:[decision]}).content[0].text).updated,1);
+    const explanation = JSON.parse(tool('classify_explain',{unitId}).content[0].text);
+    assert.equal(explanation.methodDecisions[0].target.method, target.method);
+    assert.equal(explanation.methodDecisions[0].stale,false);
+    const chains = JSON.parse(tool('chains',{projectId:'backend'}).content[0].text);
+    assert.equal(chains.find(c=>c.path==='/users').layers[1].layer,'foundation');
+    assert.equal(chains.find(c=>c.path==='/orders').layers[1].layer,'function');
+    // The HTTP process observes changes committed by the separate MCP process.
+    let reviewed;
+    for(let attempt=0;attempt<50;attempt++){
+      reviewed = (await api.viewTree('backend')).categories;
+      if(reviewed.find(c=>c.category==='foundation').groups.some(g=>g.items.some(i=>i.unitId===unitId)))break;
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    const methods = layer => reviewed.find(c=>c.category===layer).groups.flatMap(g=>g.items)
+      .filter(i=>i.kind==='method' && i.unitId===unitId).map(i=>i.label);
+    assert.deepEqual(methods('function'),['find(int)']);
+    assert.deepEqual(methods('foundation'),['find(String)']);
+    assert.equal((await api.relations(unitId+'#find(String)')).center.layer,'foundation');
+    await writeFile(join(backend, 'QueryService.java'), service.replace('String name','Long name'));
+    await api.scan({projects:['backend']});
+    const stale = await api.explainClassification(unitId);
+    assert.equal(stale.staleOverride,true);
+    assert.equal(stale.methodDecisions[0].stale,true);
+    assert.notEqual(stale.fingerprint,trace.fingerprint);
+    const queue = await api.classifyQueue({projectId:'backend',reasonTag:'stale-override'});
+    assert.deepEqual(queue.map(u=>u.unitId),[unitId]);
+    assert.deepEqual(queue[0].staleMethods,['find(String)']);
+    assert.deepEqual(await api.classifyQueue({projectId:'web',reasonTag:'stale-override'}),[]);
+    assert.equal(tool('classify_units',{decisions:[{...decision,target:{unitId,method:'find(Long)'}}]}).isError,true);
+  } finally {
+    await stop(child);
+    await rm(dir,{recursive:true,force:true});
+  }
+});
+
 test('native CLI, isolated scan, HTTP, Web SDK, SQLite and MCP', { timeout: 40000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(),'codial-rust-'));
   const cli = (args,input) => execFileSync(binary,[...args,'--root',dir],{encoding:'utf8',input,timeout:10000});
