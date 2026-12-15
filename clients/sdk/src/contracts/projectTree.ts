@@ -196,6 +196,8 @@ export interface TreeItem {
   role?: Role;
   /** 所属分类 */
   category: TreeCategory;
+  /** 源文件的工程内相对路径（用于悬浮提示完整路径） */
+  file?: string;
   /** 表 key（表节点） */
   tableKey?: string;
   /** 该节点关联的表 key（PO 节点用） */
@@ -270,6 +272,8 @@ export interface TreeGroup {
    *   ★ 功能层按类分组时用 —— 让用户一眼看出这个组有多大。
    */
   sub?: string;
+  /** 源文件的工程内相对路径（用于悬浮提示完整路径） */
+  file?: string;
 }
 
 /** 一个分类的完整内容。 */
@@ -606,7 +610,7 @@ export function buildProjectTree(options: BuildTreeOptions): ProjectTree {
           const id = `review:${decision.layer}:${owner.id}`;
           if (!moved.has(id)) moved.set(id, {
             category: decision.layer,
-            group: {id, label:displayName(owner), items:[], children:[], by:'unit'},
+            group: {id, label:displayName(owner), file:owner.file, items:[], children:[], by:'unit'},
           });
           moved.get(id)!.group.items.push(item);
           return false;
@@ -770,6 +774,7 @@ function groupEntryUnits(
         layer: owner.role.layer,
         role: owner.role,
         category: 'entry',
+        file: owner.file,
         // ★★★ v26：辅助方法标记（和功能层 / 基础层同口径）
         helper: m.visibility === 'private' || m.internal === true ? true : undefined,
         unitId: owner.id,
@@ -781,6 +786,7 @@ function groupEntryUnits(
       label: displayName(owner),
       // ★ 组副标题 —— 「6 个方法」/ 文件路径（与功能层、基础层同口径）
       sub: methods.length ? `${methods.length} 个方法` : owner.file,
+      file: owner.file,
       // ★★★ v32：**类项排第一** —— 它的 id 不带 `#`，
       //   内核会走**类级** BFS，能画出 UML 的类关系。
       //   （方法项带 `#`，走方法级。）
@@ -793,6 +799,7 @@ function groupEntryUnits(
           layer: owner.role.layer,
           role: owner.role,
           category: 'entry' as const,
+          file: owner.file,
           unitId: owner.id,
         },
         ...methodItems,
@@ -909,6 +916,7 @@ function groupByUnit(units: CodeUnit[], category: TreeCategory = 'function'): Tr
         layer: u.role.layer,
         role: u.role,
         category,
+        file: u.file,
         unitId: u.id,
         // ★★★ v26：**辅助方法标记** —— 「它是内部细节，不是对外契约」
         //
@@ -950,6 +958,7 @@ function groupByUnit(units: CodeUnit[], category: TreeCategory = 'function'): Tr
       layer: u.role.layer,
       role: u.role,
       category,
+      file: u.file,
       unitId: u.id,
     };
 
@@ -958,6 +967,7 @@ function groupByUnit(units: CodeUnit[], category: TreeCategory = 'function'): Tr
       label: displayName(u),
       // ★ 组副标题 —— 「6 个方法」/ 文件路径
       sub: methods.length ? `${methods.length} 个方法` : u.file,
+      file: u.file,
       // ★★★ v32：**类项排第一** —— 它是这一组的「本体」，
       //   方法是它的细节。UML 类图就是从类出发的。
       items: [classItem, ...methodItems],
@@ -1131,6 +1141,7 @@ function groupByOwner(
         label: ownerUnit ? `${displayName(ownerUnit)} 引用` : '未被引用',
         // ★ 副标题说明归属者的层
         sub: ownerUnit ? layerLabelOf(ownerUnit) : undefined,
+        file: ownerUnit?.file,
         items: [],
         children: [],
         by: 'owner',
@@ -1145,6 +1156,7 @@ function groupByOwner(
       kind: 'unit',
       label: displayName(u),
       sub: u.file,
+      file: u.file,
       role: u.role,
       category: 'data',
       mapsToTable: table,
@@ -1194,6 +1206,7 @@ function groupByOwner(
         returns: m.returns,
         role: u.role,
         category: 'data',
+        file: u.file,
         unitId: u.id,
       });
     }
@@ -1236,13 +1249,18 @@ function groupByOwner(
  */
 
 export function displayName(unit: CodeUnit): string {
-  if (unit.stack !== 'python') {
+  if (unit.stack === 'java') {
     return unit.fqn.split('.').pop() ?? unit.fqn;
   }
-  const parts = unit.file.split('/').filter(Boolean);
-  const file = parts[parts.length - 1] ?? unit.file;
-  const name = file.replace(/\.py$/, '');
-  const parent = parts.length >= 2 ? parts[parts.length - 2] : undefined;
-  if (!parent || parent === '__init__' || parent === 'src') return name;
-  return `${parent}/${name}`;
+  if (unit.stack === 'python') {
+    const parts = unit.file.split(/[/\\]/).filter(Boolean);
+    const file = parts[parts.length - 1] ?? unit.file;
+    const name = file.replace(/\.py$/, '');
+    const parent = parts.length >= 2 ? parts[parts.length - 2] : undefined;
+    if (!parent || parent === '__init__' || parent === 'src') return name;
+    return `${parent}/${name}`;
+  }
+  const fileName = unit.file?.split(/[/\\]/).filter(Boolean).pop();
+  if (fileName) return fileName;
+  return unit.fqn.split(/[/\\]/).filter(Boolean).pop() ?? unit.fqn;
 }

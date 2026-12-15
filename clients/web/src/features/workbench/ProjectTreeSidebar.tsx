@@ -345,6 +345,11 @@ function GroupBranch({
 }): React.ReactElement {
   const isOpen = open.has(group.id);
 
+  const showSub = Boolean(group.sub && group.sub !== group.file);
+  const groupTitle = group.file
+    ? (showSub ? `${group.file} —— ${group.sub}` : group.file)
+    : (group.sub ? `${group.label} —— ${group.sub}` : group.label);
+
   return (
     <div className="cb-group">
       <button
@@ -352,13 +357,13 @@ function GroupBranch({
         className="cb-group-head"
         aria-expanded={isOpen}
         onClick={() => toggle(group.id)}
-        title={group.sub ? `${group.label} —— ${group.sub}` : group.label}
+        title={groupTitle}
       >
         <span className="cb-caret">{isOpen ? '▾' : '▸'}</span>
         <span className="cb-group-name">{group.label}</span>
         {/* ★★★ v7：组副标题 —— 「6 个方法」
-            ★ 让用户一眼看出这个组有多大。 */}
-        {group.sub && <span className="cb-group-sub">{group.sub}</span>}
+            ★ 让用户一眼看出这个组有多大；无方法时不再把冗长文件路径直接摊在行内，改为悬浮提示。 */}
+        {showSub && <span className="cb-group-sub">{group.sub}</span>}
         <span className="cb-group-count">{group.items.length}</span>
       </button>
 
@@ -412,13 +417,15 @@ function ItemRow({
       onClick={onSelect}
       title={
         item.kind === 'method'
-          ? `${item.sub ?? item.label}  —— 属于 ${item.unitId ?? ''}${
+          ? `${item.sub ?? item.label}  —— 属于 ${item.file ?? item.unitId ?? ''}${
               // ★ 辅助方法额外说明 —— 让用户知道点它会看到什么
               item.helper ? '（辅助方法 · 点击显示核心方法的链路）' : ''
             }`
-          : item.handler
-            ? `${item.sub ?? item.label}  →  ${item.handler}()`
-            : (item.sub ?? item.label)
+          : item.kind === 'unit' && item.file
+            ? (item.sub && item.sub !== item.file ? `${item.file} —— ${item.sub}` : item.file)
+            : item.handler
+              ? `${item.sub ?? item.label}  →  ${item.handler}()`
+              : (item.sub ?? item.label)
       }
     >
       <span className="cb-item-label">{item.label}</span>

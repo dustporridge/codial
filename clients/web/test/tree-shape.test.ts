@@ -202,4 +202,70 @@ describe('v19 快照 —— 三个链路层同构', () => {
     const helper = items.find((i) => i.id.endsWith('#helper'))!;
     expect(helper.sub).toContain('helper');
   });
+
+  it('★ Vue 工程树仅显示文件名，并在 file 字段保留相对路径供悬浮提示', () => {
+    const vueUnits: CodeUnit[] = [
+      {
+        id: 'fe:vue:src/router/routes',
+        projectId: 'fe',
+        stack: 'vue',
+        role: { category: 'component', layer: 'entry', roleSource: 'fact' },
+        fqn: 'src/router/routes',
+        file: 'src/router/routes.ts',
+        kind: 'router',
+        belong: 'primary',
+        methods: [{ name: '/account', params: [], returns: 'AccountPage' }],
+      } as CodeUnit,
+      {
+        id: 'fe:vue:src/app/store/auth',
+        projectId: 'fe',
+        stack: 'vue',
+        role: { category: 'component', layer: 'function', roleSource: 'fact' },
+        fqn: 'src/app/store/auth',
+        file: 'src/app/store/auth.ts',
+        kind: 'store',
+        belong: 'primary',
+        methods: [{ name: 'login', params: [], returns: 'Promise<void>' }],
+      } as CodeUnit,
+      {
+        id: 'fe:vue:src/features/account/account.types',
+        projectId: 'fe',
+        stack: 'vue',
+        role: { category: 'data', roleSource: 'fact' },
+        fqn: 'src/features/account/account.types',
+        file: 'src/features/account/account.types.ts',
+        kind: 'dto',
+        belong: 'primary',
+        methods: [],
+      } as CodeUnit,
+    ];
+
+    const tree = buildProjectTree({
+      projectId: 'fe',
+      units: vueUnits,
+      entries: [],
+      links: [
+        { from: 'fe:vue:src/app/store/auth', to: 'fe:vue:src/features/account/account.types', kind: 'code' },
+      ],
+    });
+
+    const entryGroup = tree.categories.find((c) => c.category === 'entry')!.groups[0]!;
+    expect(entryGroup.label).toBe('routes.ts');
+    expect(entryGroup.file).toBe('src/router/routes.ts');
+    expect(entryGroup.items[0]!.label).toBe('routes.ts');
+    expect(entryGroup.items[0]!.file).toBe('src/router/routes.ts');
+
+    const fnGroup = tree.categories.find((c) => c.category === 'function')!.groups[0]!;
+    expect(fnGroup.label).toBe('auth.ts');
+    expect(fnGroup.file).toBe('src/app/store/auth.ts');
+    expect(fnGroup.items[0]!.label).toBe('auth.ts');
+    expect(fnGroup.items[0]!.file).toBe('src/app/store/auth.ts');
+    expect(fnGroup.items[1]!.file).toBe('src/app/store/auth.ts');
+
+    const dataGroup = tree.categories.find((c) => c.category === 'data')!.groups[0]!;
+    expect(dataGroup.label).toBe('auth.ts 引用');
+    expect(dataGroup.file).toBe('src/app/store/auth.ts');
+    expect(dataGroup.items[0]!.label).toBe('account.types.ts');
+    expect(dataGroup.items[0]!.file).toBe('src/features/account/account.types.ts');
+  });
 });
