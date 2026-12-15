@@ -3,9 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Codial 插件公共开发与构建脚手架（支持 bundled / attached 两种插件模式）",
-  "main": "./index.mjs",
-  "bin": {
-    "codial-kit": "./bin/codial-kit.mjs"
+  "description": "Codial 客户端开发与预编译服务端组装",
+  "devDependencies": {
+    "vite": "^6.4.1",
+    "esbuild": "^0.28.2"
   }
 }

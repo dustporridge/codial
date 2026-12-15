@@ -1,67 +1,12 @@
+use crate::syntax::Parsers;
 use anyhow::{ensure, Context, Result};
-use regex::Regex;
-use serde_json::{json, Value};
+use codial_domain::{analysis::*, workspace::ProjectId};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     fs,
     path::Path,
 };
 use walkdir::WalkDir;
-
-#[derive(Default)]
-pub struct Analysis {
-    pub units: Vec<Value>,
-    pub entries: Vec<Value>,
-    pub chains: Vec<Value>,
-    pub links: Vec<Value>,
-}
-
-fn classify(java: bool, file: &str, text: &str) -> (&'static str, Value) {
-    let component = |layer: &str| json!({"category":"component","layer":layer});
-    if java {
-        if text.contains("@RestController") || text.contains("@Controller") {
-            return ("controller", component("entry"));
-        }
-        if text.contains("@Repository")
-            || text.contains("@Mapper")
-            || text.contains("extends JpaRepository")
-        {
-            return ("repository", component("foundation"));
-        }
-        if text.contains("@Service") {
-            return ("service", component("function"));
-        }
-        if text.contains("@Entity") || text.contains("@TableName") {
-            return ("po", json!({"category":"data"}));
-        }
-        if file.to_lowercase().ends_with("dto.java") {
-            return ("dto", json!({"category":"data"}));
-        }
-        if text.contains("@Configuration") {
-            return ("config", json!({"category":"support"}));
-        }
-    } else {
-        if text.contains("createRouter(")
-            || file.starts_with("router/")
-            || file.contains("/router/")
-        {
-            return ("router", component("entry"));
-        }
-        if file.ends_with(".vue") {
-            if file.split('/').any(|p| matches!(p, "views" | "pages")) {
-                return ("view", component("function"));
-            }
-            return ("component", json!({"category":"support"}));
-        }
-        if text.contains("defineStore(") {
-            return ("store", component("function"));
-        }
-        if text.contains("axios.") || text.contains("fetch(") {
-            return ("api", component("foundation"));
-        }
-    }
-    ("support", json!({"category":"unclassified"}))
-}
 
 fn source_files(root: &Path) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> {
     WalkDir::new(root)
@@ -80,74 +25,155 @@ fn source_files(root: &Path) -> impl Iterator<Item = walkdir::Result<walkdir::Di
                             | "codial"
                             | ".idea"
                             | ".gradle"
+                            | "venv"
+                            | ".venv"
+                            | "__pycache__"
+                            | ".next"
+                            | "coverage"
                     )
                 )
         })
 }
 
 pub fn detect_stacks(root: &Path) -> Result<Vec<String>> {
-    let mut java = false;
-    let mut vue = false;
+    let mut stacks = std::collections::BTreeSet::new();
+    let mut shared = false;
     for entry in source_files(root) {
         let entry = entry?;
         if !entry.file_type().is_file() {
             continue;
         }
         match entry.path().extension().and_then(|e| e.to_str()) {
-            Some("java") => java = true,
-            Some("vue" | "ts" | "js") => vue = true,
-            _ => {}
+            Some("java") => {
+                stacks.insert("java");
+            }
+            Some("vue") => {
+                stacks.insert("vue");
+            }
+            Some("tsx" | "jsx") => {
+                stacks.insert("react");
+            }
+            Some("py") => {
+                stacks.insert("python");
+            }
+            Some("ts" | "js") => shared = true,
+            _ => (),
         }
-        if java && vue {
-            break;
-        }
     }
-    let mut stacks = Vec::new();
-    if java {
-        stacks.push("java".to_owned());
+    if shared && !stacks.contains("react") {
+        stacks.insert("vue");
     }
-    if vue {
-        stacks.push("vue".to_owned());
-    }
-    ensure!(!stacks.is_empty(), "没有识别到 Java 或 Vue 源文件");
-    Ok(stacks)
+    ensure!(
+        !stacks.is_empty(),
+        "没有识别到 Java、Vue、React 或 Python 源文件"
+    );
+    Ok(stacks.into_iter().map(str::to_owned).collect())
 }
 
+use codial_domain::workspace::ProfileSelection;
+fn generic(unit: &mut CodeUnit) {
+    unit.routes.clear();
+    unit.tables.clear();
+    unit.requests.clear();
+    let name = unit.symbol.to_lowercase();
+    let (kind, role) = if ["dto", "request", "response", "entity", "model"]
+        .iter()
+        .any(|s| name.ends_with(s))
+        || (!unit.fields.is_empty() && unit.methods.is_empty())
+    {
+        ("dto", Role::Data)
+    } else if name.ends_with("controller") || name.ends_with("router") {
+        (
+            "controller",
+            Role::Component {
+                layer: Layer::Entry,
+            },
+        )
+    } else if ["service", "serviceimpl", "usecase", "facade", "page"]
+        .iter()
+        .any(|s| name.ends_with(s))
+    {
+        (
+            "service",
+            Role::Component {
+                layer: Layer::Function,
+            },
+        )
+    } else if ["repository", "client", "dao", "mapper", "api"]
+        .iter()
+        .any(|s| name.ends_with(s))
+    {
+        (
+            "repository",
+            Role::Component {
+                layer: Layer::Foundation,
+            },
+        )
+    } else if !unit.methods.is_empty() {
+        ("support", Role::Support)
+    } else {
+        ("support", Role::Unclassified)
+    };
+    unit.kind = kind.into();
+    unit.role = role;
+}
+
+pub type UnitCache = HashMap<String, CodeUnit>;
 pub fn project(id: &str, root: &Path, stacks: &[String]) -> Result<Analysis> {
+    cached_project(id, root, stacks, UnitCache::new())
+}
+
+pub fn cached_project(
+    id: &str,
+    root: &Path,
+    stacks: &[String],
+    cached: UnitCache,
+) -> Result<Analysis> {
+    scan_selected(id, root, stacks, cached, &ProfileSelection::default(), &[])
+}
+
+pub fn scan_selected(
+    id: &str,
+    root: &Path,
+    stacks: &[String],
+    mut cached: UnitCache,
+    profiles: &ProfileSelection,
+    selected: &[String],
+) -> Result<Analysis> {
     ensure!(
         root.is_dir(),
         "Project directory unavailable: {}",
         root.display()
     );
     let mut result = Analysis::default();
-    let mut refs = Vec::new();
-    let mut symbols: HashMap<String, Vec<usize>> = HashMap::new();
-    let package = Regex::new(r"(?m)^\s*package\s+([\w.]+)\s*;")?;
-    let token = Regex::new(r"\b[A-Z][\w$]*\b")?;
-    let method =
-        Regex::new(r"\b(?:public|private|protected)\s+(?:static\s+)?[\w<>,.?\[\] ]+\s+(\w+)\s*\(")?;
-    let function = Regex::new(
-        r"\b(?:function\s+(\w+)|(?:const|let)\s+(\w+)\s*=\s*(?:async\s*)?\([^)]*\)\s*=>)",
-    )?;
-    let mapping = Regex::new(
-        r#"@(Get|Post|Put|Patch|Delete)Mapping\b(?:\s*\(\s*(?:(?:value|path)\s*=\s*)?"([^"]*)"[^)]*\))?[^{;]*?\b(\w+)\s*\([^{};]*\)\s*(?:throws [\w., ]+)?\{"#,
-    )?;
-    let prefix = Regex::new(r#"@RequestMapping\s*\(\s*(?:(?:value|path)\s*=\s*)?"([^"]*)""#)?;
-    let page = Regex::new(
-        r#"path\s*:\s*["']([^"']+)["'][^{}]*?component\s*:\s*(?:\(\)\s*=>\s*import\(["'](?:[^"']*/)?(\w+)\.vue|(\w+))"#,
-    )?;
-    let ignore = Regex::new(r"(?s)/\*.*?\*/|(?m:^\s*//[^\n]*)")?;
-    let files = source_files(root);
-    for entry in files {
+    let mut parsers = Parsers::new()?;
+    let mut ids = HashSet::new();
+    let mut mappers: HashMap<String, Vec<TableRef>> = HashMap::new();
+    let use_react = stacks.iter().any(|s| s == "react") && !stacks.iter().any(|s| s == "vue");
+    for entry in source_files(root) {
         let entry = entry?;
         if !entry.file_type().is_file() {
             continue;
         }
         let path = entry.path();
-        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
-        let stack = match ext {
-            "java" => "java",
-            "vue" | "ts" | "js" => "vue",
+        if path.extension().is_some_and(|ext| ext == "xml")
+            && profiles.enhanced("java")
+            && (stacks.is_empty() || stacks.iter().any(|s| s == "java"))
+            && (selected.is_empty() || selected.iter().any(|s| s == "java"))
+        {
+            if let Ok(raw) = fs::read_to_string(path) {
+                if let Some((namespace, tables)) = crate::sql::mapper(&raw) {
+                    mappers.entry(namespace).or_default().extend(tables);
+                }
+            }
+            continue;
+        }
+        let stack = match path.extension().and_then(|s| s.to_str()) {
+            Some("java") => "java",
+            Some("vue") => "vue",
+            Some("ts" | "js") if !use_react => "vue",
+            Some("tsx" | "jsx" | "ts" | "js") => "react",
+            Some("py") => "python",
             _ => continue,
         };
         if !stacks.is_empty() && !stacks.iter().any(|s| s == stack) {
@@ -160,127 +186,103 @@ pub fn project(id: &str, root: &Path, stacks: &[String]) -> Result<Analysis> {
         if file.ends_with(".d.ts") || file.ends_with(".min.js") {
             continue;
         }
+        if !selected.is_empty() && !selected.iter().any(|s| s == stack) {
+            continue;
+        }
         let source = fs::read_to_string(path).with_context(|| file.clone())?;
-        let text = ignore.replace_all(&source, " ");
-        let java = stack == "java";
-        let name = path.file_stem().unwrap_or_default().to_string_lossy();
-        let fqn = package
-            .captures(&text)
-            .map(|c| format!("{}.{}", &c[1], name))
-            .unwrap_or_else(|| name.to_string());
-        let (kind, role) = classify(java, &file, &text);
-        let uid = format!("{id}:{file}");
-        let methods: Vec<_> = (if java { &method } else { &function })
-            .captures_iter(&text)
-            .filter_map(|c| {
-                c.get(1)
-                    .or_else(|| c.get(2))
-                    .map(|m| json!({"name":m.as_str(),"params":[]}))
-            })
-            .collect();
-        let mut routes = Vec::new();
-        let mut references: Vec<String> = token
-            .find_iter(&text)
-            .map(|s| s.as_str().to_owned())
-            .collect();
-        if kind == "controller" {
-            let base = prefix
-                .captures(&text)
-                .map(|c| c[1].trim_matches('/').to_owned())
-                .unwrap_or_default();
-            for c in mapping.captures_iter(&text) {
-                let part = c.get(2).map_or("", |s| s.as_str()).trim_matches('/');
-                let route = format!(
-                    "/{}",
-                    [base.as_str(), part]
-                        .into_iter()
-                        .filter(|s| !s.is_empty())
-                        .collect::<Vec<_>>()
-                        .join("/")
-                );
-                routes.push(json!({"method":c[1].to_uppercase(),"path":route,"handler":&c[3]}));
+        // 解析规则升级时同步增加版本，避免复用旧结构。
+        let enhanced = profiles.enhanced(stack);
+        let hash = format!("v4:{enhanced}:{}", blake3::hash(source.as_bytes()).to_hex());
+        let mut unit = if let Some(hit) = cached
+            .remove(&file)
+            .filter(|u| u.source_hash == hash && u.stack == stack && u.project_id.0 == id)
+        {
+            result.reused += 1;
+            hit
+        } else {
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            let mut fqn = file.rsplit_once('.').unwrap().0.to_owned();
+            if stack == "python" {
+                fqn = fqn.replace('/', ".");
             }
-        } else if kind == "router" {
-            for c in page.captures_iter(&text) {
-                let handler = c.get(2).or_else(|| c.get(3)).unwrap().as_str();
-                references.push(handler.to_owned());
-                routes.push(json!({"method":"GET","path":&c[1],"handler":handler}));
-            }
-        }
-        let i = result.units.len();
-        symbols.entry(name.to_string()).or_default().push(i);
-        refs.push(references);
-        result.units.push(json!({"id":uid,"projectId":id,"file":file,"fqn":fqn,"symbol":name,
-            "stack":stack,"role":role,"kind":kind,"belong":"primary","methods":methods,"routes":routes}));
-    }
-    let mut edges = vec![Vec::new(); result.units.len()];
-    for (i, names) in refs.iter().enumerate() {
-        let mut seen = HashSet::new();
-        for name in names {
-            let Some(hits) = symbols.get(name) else {
-                continue;
+            let mut unit = CodeUnit {
+                id: format!("{id}:{stack}:{fqn}"),
+                project_id: ProjectId(id.into()),
+                file,
+                fqn,
+                symbol: name.into_owned(),
+                stack: stack.into(),
+                role: Role::Unclassified,
+                kind: "support".into(),
+                belong: "primary".into(),
+                methods: vec![],
+                routes: vec![],
+                fields: vec![],
+                signals: Signals::default(),
+                source_hash: hash,
+                referenced_symbols: vec![],
+                requests: vec![],
+                tables: vec![],
             };
-            let [j] = hits.as_slice() else { continue };
-            if i == *j || !seen.insert(*j) || result.units[i]["stack"] != result.units[*j]["stack"]
-            {
-                continue;
+            parsers.parse(&source, &mut unit)?;
+            if !enhanced {
+                generic(&mut unit);
             }
-            edges[i].push(*j);
-            result.links.push(
-                json!({"from":result.units[i]["id"],"to":result.units[*j]["id"],
-                "kind":"code","via":"symbol","confidence":0.6}),
-            );
+            unit
+        };
+        if stack == "java" {
+            unit.id = format!("{id}:java:{}", unit.symbol);
+        }
+        if !ids.insert(unit.id.clone()) {
+            unit.id = format!("{}${}", unit.id, unit.file);
+            ids.insert(unit.id.clone());
+        }
+        result.units.push(unit);
+    }
+    for u in &mut result.units {
+        if u.stack == "java" {
+            u.tables.retain(|t| t.via != "mybatis");
+            if let Some(tables) = mappers.get(&u.fqn) {
+                u.tables.extend(tables.iter().cloned());
+            }
         }
     }
-    // These are class-level candidates, not resolved method calls.
-    for (i, unit) in result.units.iter().enumerate() {
-        for (n, route) in unit["routes"].as_array().unwrap().iter().enumerate() {
-            let frontend = unit["stack"] == "vue";
-            let eid = format!("{}#{n}", unit["id"].as_str().unwrap());
-            let label = format!(
-                "{} {}",
-                route["method"].as_str().unwrap(),
-                route["path"].as_str().unwrap()
-            );
-            let entry = json!({"id":eid,"projectId":id,"stack":unit["stack"],"label":label,
-                "kind":if frontend {"frontend-route"} else {"http"},"ownerUnitId":unit["id"],
-                "handler":route["handler"],"method":route["method"],"path":route["path"]});
-            let mut layers = Vec::new();
-            let mut queue = VecDeque::from([i]);
-            let mut visited = HashSet::from([i]);
-            while let Some(k) = queue.pop_front() {
-                let current = &result.units[k];
-                let mut next = Vec::new();
-                for &j in &edges[k] {
-                    let target = &result.units[j];
-                    if frontend && k == i && target["symbol"] != route["handler"] {
-                        continue;
-                    }
-                    if !matches!(
-                        target["role"]["layer"].as_str(),
-                        Some("function" | "foundation")
-                    ) {
-                        continue;
-                    }
-                    if visited.insert(j) {
-                        next.push(&target["id"]);
-                        queue.push_back(j);
-                    }
-                }
-                layers.push(
-                    json!({"unitId":current["id"],"layer":current["role"]["layer"],
-                    "file":current["file"],"label":current["fqn"],"next":next}),
-                );
-            }
-            result.chains.push(
-                json!({"id":format!("chain:{eid}"),"projectId":id,"entryId":eid,
-                "stack":unit["stack"],"label":label,"path":route["path"],"method":route["method"],
-                "trigger":entry,"layers":layers}),
-            );
-            result.entries.push(entry);
+    if !selected.is_empty() {
+        for unit in cached.into_values().filter(|u| {
+            !selected.contains(&u.stack) && (stacks.is_empty() || stacks.contains(&u.stack))
+        }) {
+            result.reused += 1;
+            result.units.push(unit);
         }
+        result.units.sort_by(|a, b| a.file.cmp(&b.file));
     }
+    crate::graph::connect(&mut result, &HashMap::new());
     Ok(result)
+}
+
+pub fn rebuild(units: Vec<CodeUnit>, methods: &HashMap<String, Layer>) -> Analysis {
+    let mut result = Analysis {
+        units,
+        ..Default::default()
+    };
+    crate::graph::connect(&mut result, methods);
+    result
+}
+
+pub fn signature(units: &[CodeUnit]) -> String {
+    let mut digest = blake3::Hasher::new();
+    digest.update(b"codial-graph-1");
+    for unit in units {
+        for t in &unit.tables {
+            digest.update(t.key.as_bytes());
+            digest.update(&[0]);
+        }
+        for s in [&unit.id, &unit.file, &unit.source_hash] {
+            digest.update(&(s.len() as u64).to_le_bytes());
+            digest.update(s.as_bytes());
+        }
+    }
+    digest.finalize().to_hex().to_string()
 }
 
 #[cfg(test)]
@@ -303,8 +305,8 @@ mod tests {
             "@Repository class OrderRepo { OrderService service; }",
         )?;
         let a = project("demo", tmp.path(), &[])?;
-        assert_eq!(a.chains[0]["path"], "/api/orders");
-        assert_eq!(a.chains[0]["layers"].as_array().unwrap().len(), 3);
+        assert_eq!(a.chains[0].path, "/api/orders");
+        assert_eq!(a.chains[0].layers.len(), 3);
         Ok(())
     }
 
@@ -318,7 +320,109 @@ mod tests {
         )?;
         fs::write(tmp.path().join("router.ts"), "createRouter({ routes: [{path:'/orders',component:()=>import('./views/Orders.vue')}] })")?;
         let a = project("ui", tmp.path(), &[])?;
-        assert_eq!(a.chains[0]["layers"][1]["layer"], "function");
+        assert_eq!(a.chains[0].layers[1].layer, Layer::Function);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod integration {
+    use super::*;
+    #[test]
+    fn independent_spring_handlers_and_private_calls() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::write(
+            dir.path().join("OrderController.java"),
+            r#"
+            @RestController @RequestMapping(path={"/v1","/v2"}) class OrderController {
+                AService a; BService b;
+                // @GetMapping("/not-a-route") void wrong(){}
+                @GetMapping("/a") public String list(@RequestParam int page){ return a.get(page); }
+                @RequestMapping(method=RequestMethod.POST,value="/b")
+                public void save(){ helper(); }
+                private void helper(){this.b.save();}
+            }
+        "#,
+        )?;
+        fs::write(
+            dir.path().join("AService.java"),
+            "@Service class AService { public String get(int page){return null;} }",
+        )?;
+        fs::write(
+            dir.path().join("BService.java"),
+            "@Service class BService {Mapper mapper; public void save(){mapper.insert();}}",
+        )?;
+        fs::write(
+            dir.path().join("Mapper.java"),
+            "@Mapper interface Mapper extends BaseMapper<Order> {void insert();}",
+        )?;
+        let result = project("p", dir.path(), &[])?;
+        assert_eq!(result.chains.len(), 4);
+        let first = &result.chains[0];
+        assert_eq!(first.layers.len(), 2);
+        assert_eq!(first.layers[1].method.as_ref().unwrap().name, "get");
+        assert_eq!(first.layers[1].file, "AService.java");
+        let second = &result.chains[2];
+        assert_eq!(second.method, "POST");
+        assert_eq!(second.layers.len(), 3);
+        assert_eq!(second.layers[1].file, "BService.java");
+        assert_eq!(second.layers[2].layer, Layer::Foundation);
+        assert_eq!(second.method_edges.len(), 3);
+        let controller = result
+            .units
+            .iter()
+            .find(|u| u.kind == "controller")
+            .unwrap();
+        assert_eq!(controller.methods[0].params[0].ty, "int");
+        assert!(controller.methods[2].helper);
+        Ok(())
+    }
+    #[test]
+    fn file_cache_invalidates_on_changes_and_deletions() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let f = dir.path().join("order.py");
+        fs::write(&f, "@app.get('/a')\ndef get_order():\n    pass\n")?;
+        let first = project("p", dir.path(), &[])?;
+        assert_eq!(first.entries[0].route.path, "/a");
+        let cache = |a: Analysis| {
+            a.units
+                .into_iter()
+                .map(|u| (u.file.clone(), u))
+                .collect::<UnitCache>()
+        };
+        let second = cached_project("p", dir.path(), &[], cache(first))?;
+        assert_eq!(second.reused, 1);
+        fs::write(&f, "@app.get('/b')\ndef get_order():\n    pass\n")?;
+        let third = cached_project("p", dir.path(), &[], cache(second))?;
+        assert_eq!(third.reused, 0);
+        assert_eq!(third.entries[0].route.path, "/b");
+        fs::remove_file(f)?;
+        let fourth = cached_project("p", dir.path(), &[], cache(third))?;
+        assert!(fourth.entries.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn tsx_and_vue_routes_are_isolated() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        fs::create_dir(dir.path().join("pages"))?;
+        fs::write(
+            dir.path().join("pages/Page.tsx"),
+            "export function Page(){return <main/>}",
+        )?;
+        fs::write(dir.path().join("router.tsx"),"import Page from './pages/Page'; createBrowserRouter([{path:'/home',element:<Page/>}])")?;
+        fs::write(
+            dir.path().join("pages/Page.vue"),
+            "<script setup lang='ts'>const save = (order: Order) => api.save(order)</script>",
+        )?;
+        fs::write(dir.path().join("router.ts"),"import Home from './pages/Page.vue'; createRouter({routes:[{path:'/vue',component:Home}]})")?;
+        let result = project("p", dir.path(), &[])?;
+        assert_eq!(result.chains.len(), 2);
+        for c in &result.chains {
+            assert_eq!(c.layers.len(), 2);
+            assert!(c.layers[1]
+                .file
+                .ends_with(if c.stack == "vue" { "vue" } else { "tsx" }));
+        }
         Ok(())
     }
 }

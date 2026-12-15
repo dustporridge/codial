@@ -1,4 +1,4 @@
-import { CodialClient } from '@dustporridge/codial-core/http/client';
+import { CodialClient } from '@dustporridge/codial-sdk/http/client';
 import type {
   Chain,
   CodeUnit,

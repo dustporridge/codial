@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
-import type { PickAnchor } from '@dustporridge/codial-core/http/contract';
+import type { PickAnchor } from '@dustporridge/codial-sdk/http/contract';
 import { api } from '../api/client';
 import { useAppActions, useAppState } from '../state/context';
 
@@ -99,10 +99,6 @@ export function ResourcePicker(): React.ReactElement {
   const addProject = useCallback(async (): Promise<void> => {
     setOpen(null);
     actions.reportError(null);
-    if (import.meta.env.CODIAL_NATIVE) {
-      setManualOpen(true);
-      return;
-    }
     setPicking(true);
     try {
       const anchor = computeButtonAnchor(addProjectBtnRef.current);

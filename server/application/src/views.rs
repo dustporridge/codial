@@ -1,0 +1,299 @@
+use crate::query::items;
+use anyhow::{ensure, Result};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+fn text<'a>(v: &'a Value, k: &str) -> &'a str {
+    v[k].as_str().unwrap_or_default()
+}
+fn add(row: &mut Value, key: &str, value: Value) {
+    if let Some(values) = row[key].as_array_mut() {
+        if !values.contains(&value) {
+            values.push(value);
+        }
+    }
+}
+fn tag(u: &Value) -> Value {
+    json!({"unitId":u["id"],"file":u["file"],"label":u["symbol"],"kind":u["kind"]})
+}
+fn functional(data: &Value, units: &HashMap<&str, &Value>) -> Vec<Value> {
+    let mut outgoing = HashMap::<_, Vec<_>>::new();
+    for link in items(data, "links") {
+        outgoing
+            .entry(text(link, "from"))
+            .or_default()
+            .push(text(link, "to"));
+    }
+    let mut grouped = BTreeMap::new();
+    for chain in items(data, "chains") {
+        let layers = items(chain, "layers");
+        let Some(anchor) = layers
+            .iter()
+            .find(|n| n["layer"] == "function")
+            .or_else(|| layers.first())
+        else {
+            continue;
+        };
+        let uid = text(anchor, "unitId");
+        let Some(unit) = units.get(uid) else { continue };
+        let method = text(&anchor["method"], "name");
+        let id = format!("fc:{uid}#{method}");
+        let label = if method.is_empty() {
+            text(unit, "symbol").into()
+        } else {
+            format!("{}.{}", text(unit, "symbol"), method)
+        };
+        let row=grouped.entry(id.clone()).or_insert_with(||{
+            let mut r=json!({"id":id,"anchorUnitId":uid,"anchorKind":anchor["layer"],"anchorFile":unit["file"],
+                "label":label,"projectId":chain["projectId"],"stack":chain["stack"],"sourceChainIds":[],"entries":[],
+                "foundations":[],"requests":[],"tables":[],"dataUnits":[],"supportUnits":[],"helperMethodIds":[],"calledChainIds":[]});
+            if !method.is_empty(){r["anchorMethod"]=json!(method);}
+            r
+        });
+        add(row, "sourceChainIds", chain["id"].clone());
+        add(row, "entries", chain["trigger"].clone());
+        for node in layers {
+            let current = text(node, "unitId");
+            if let Some(u) = units.get(current) {
+                for r in items(u, "requests") {
+                    add(row, "requests", r.clone());
+                }
+                for t in items(u, "tables") {
+                    add(row, "tables", t["key"].clone());
+                }
+            }
+            if node["layer"] == "foundation" {
+                if let Some(u) = units.get(current) {
+                    add(row, "foundations", tag(u));
+                }
+            }
+            for to in outgoing.get(current).into_iter().flatten() {
+                let Some(target) = units.get(to) else {
+                    continue;
+                };
+                match text(&target["role"], "category") {
+                    "data" => add(row, "dataUnits", tag(target)),
+                    "support" => add(row, "supportUnits", tag(target)),
+                    _ => (),
+                }
+            }
+        }
+        for edge in items(chain, "methodEdges") {
+            let Some((target, name)) = text(edge, "to").rsplit_once('#') else {
+                continue;
+            };
+            if units.get(target).is_some_and(|u| {
+                items(u, "methods")
+                    .iter()
+                    .any(|m| m["name"] == name && m["helper"] == true)
+            }) {
+                add(row, "helperMethodIds", edge["to"].clone());
+            }
+        }
+    }
+    grouped.into_values().collect()
+}
+
+fn module_name<'a>(fc: &'a Value, unit: &'a Value) -> &'a str {
+    let mut symbol = text(unit, "symbol");
+    for suffix in [
+        "Impl",
+        "Controller",
+        "Service",
+        "Facade",
+        "Manager",
+        "Page",
+        "View",
+        "List",
+    ] {
+        if let Some(s) = symbol.strip_suffix(suffix).filter(|s| !s.is_empty()) {
+            symbol = s;
+        }
+    }
+    if !matches!(
+        symbol.to_lowercase().as_str(),
+        "index" | "main" | "router" | "app" | "default"
+    ) {
+        return symbol;
+    }
+    for entry in items(fc, "entries") {
+        if let Some(part) = text(entry, "path").split('/').find(|s| {
+            !s.is_empty()
+                && *s != "api"
+                && !s.starts_with([':', '{'])
+                && !s
+                    .strip_prefix('v')
+                    .is_some_and(|v| v.parse::<usize>().is_ok())
+        }) {
+            return part;
+        }
+    }
+    symbol
+}
+fn group(
+    data: &Value,
+    units: &HashMap<&str, &Value>,
+    features: &[Value],
+    saved: Option<&Value>,
+) -> Value {
+    let chains: HashMap<_, _> = items(data, "chains")
+        .iter()
+        .map(|c| (text(c, "id"), c))
+        .collect();
+    let mut groups = BTreeMap::new();
+    let mut decisions = json!({});
+    let mut assignments = HashMap::new();
+    for module in saved.and_then(Value::as_array).into_iter().flatten() {
+        for link in items(module, "chainIds") {
+            assignments.insert(text(link, "chainId"), module);
+        }
+    }
+    let mut members = HashSet::new();
+    for fc in features {
+        let Some(unit) = units.get(text(fc, "anchorUnitId")) else {
+            continue;
+        };
+        let project = text(fc, "projectId");
+        let name = module_name(fc, unit);
+        let saved = assignments
+            .get(text(fc, "id"))
+            .filter(|m| m["projectId"] == project);
+        let id = saved
+            .map(|m| text(m, "id").to_owned())
+            .unwrap_or_else(|| format!("auto:{project}:{}", name.to_lowercase()));
+        let group = groups.entry(id.clone()).or_insert_with(|| {
+            let mut r = saved.map(|m| (**m).clone()).unwrap_or_else(
+                || json!({"id":id,"name":name,"projectId":project,"status":"automatic"}),
+            );
+            r["chainIds"] = json!([]);
+            r["members"] = json!([]);
+            r["routes"] = json!([]);
+            r
+        });
+        let source = if saved.is_some() {
+            "confirmed"
+        } else {
+            "anchor"
+        };
+        decisions[text(fc, "id")] =
+            json!({"moduleId":id,"evidence":[format!("{} {}",source,text(fc,"label"))]});
+        let assignment = saved
+            .and_then(|m| {
+                items(m, "chainIds")
+                    .iter()
+                    .find(|c| c["chainId"] == fc["id"])
+            })
+            .cloned()
+            .unwrap_or_else(|| json!({"chainId":fc["id"],"belong":"primary"}));
+        group["chainIds"].as_array_mut().unwrap().push(assignment);
+        for source in items(fc, "sourceChainIds") {
+            let Some(c) = chains.get(source.as_str().unwrap_or_default()) else {
+                continue;
+            };
+            add(
+                group,
+                "routes",
+                json!({"path":c["path"],"method":c["method"]}),
+            );
+            for node in items(c, "layers") {
+                let uid = text(node, "unitId");
+                if members.insert((id.clone(), uid)) {
+                    if let Some(u) = units.get(uid) {
+                        group["members"].as_array_mut().unwrap().push(json!({"unitId":uid,"file":u["file"],"stack":u["stack"],"projectId":project,"role":u["role"],"belong":"primary"}));
+                    }
+                }
+            }
+        }
+    }
+    json!({"version":1,"domains":groups.into_values().collect::<Vec<_>>(),"decisions":decisions})
+}
+
+fn contracts(features: &[Value]) -> Vec<Value> {
+    let key = |v: &Value| codial_engine::http_key(text(v, "method"), text(v, "path"));
+    let mut targets = HashMap::<_, Vec<_>>::new();
+    for fc in features {
+        for e in items(fc, "entries").iter().filter(|e| e["kind"] == "http") {
+            let matches = targets.entry(key(e)).or_default();
+            if !matches.contains(&text(fc, "id")) {
+                matches.push(text(fc, "id"));
+            }
+        }
+    }
+    let mut result = Vec::new();
+    for fc in features {
+        for req in items(fc, "requests") {
+            if let Some(ids) = targets.get(&key(req)) {
+                for id in ids {
+                    result.push(json!({"fromChainId":fc["id"],"toChainId":id,"method":req["method"],"path":req["path"],"ambiguous":ids.len()>1}));
+                }
+            }
+        }
+    }
+    result
+}
+
+pub fn derive(data: &mut Value, config: &codial_domain::workspace::WorkspaceConfig) {
+    let units: HashMap<_, _> = items(data, "units")
+        .iter()
+        .map(|u| (text(u, "id"), u))
+        .collect();
+    let features = functional(data, &units);
+    let mut index = group(
+        data,
+        &units,
+        &features,
+        config.extra.get("confirmedDomains"),
+    );
+    index["contracts"] = Value::Array(contracts(&features));
+    if let Some(proposals) = config.extra.get("domainProposals") {
+        index["proposals"] = proposals.clone();
+    }
+    data["modules"]=Value::Array(items(&index,"domains").iter().map(|d|json!({"id":d["id"],"name":d["name"],"routes":d["routes"],"projectId":d["projectId"]})).collect());
+    data["domains"] = index;
+    data["functionalChains"] = Value::Array(features);
+}
+
+pub fn taxonomy(data: &Value, dimension: &str) -> Result<Value> {
+    ensure!(
+        matches!(
+            dimension,
+            "cluster" | "stack" | "module" | "layer" | "package" | "unclassified"
+        ),
+        "未知分类维度"
+    );
+    let mut groups = BTreeMap::new();
+    let mut membership = HashMap::new();
+    for module in items(&data["domains"], "domains") {
+        for member in items(module, "members") {
+            membership
+                .entry(text(member, "unitId"))
+                .or_insert(text(module, "name"));
+        }
+    }
+    for u in items(data, "units") {
+        let role = &u["role"];
+        let level = role["layer"].as_str().unwrap_or(text(role, "category"));
+        let project = text(u, "projectId");
+        let label = match dimension {
+            "module" | "cluster" => membership.get(text(u, "id")).copied().unwrap_or("未归类"),
+            "layer" => level,
+            "stack" => text(u, "stack"),
+            "unclassified" if level != "unclassified" => continue,
+            "unclassified" => "未归类",
+            _ => text(u, "file").rsplit_once('/').map_or(".", |(dir, _)| dir),
+        };
+        let id = format!("{project}/{dimension}/{label}");
+        let group=groups.entry(id.clone()).or_insert_with(||json!({"id":id,"label":label,"path":label,"dimension":dimension,"projectId":project,"breakdown":{},"unitIds":[],"unitCount":0,"routeCount":0,"tableCount":0}));
+        group["unitIds"]
+            .as_array_mut()
+            .unwrap()
+            .push(u["id"].clone());
+        group["unitCount"] = json!(items(group, "unitIds").len());
+        group["routeCount"] =
+            json!(group["routeCount"].as_u64().unwrap_or(0) + items(u, "routes").len() as u64);
+        group["breakdown"][level] = json!(group["breakdown"][level].as_u64().unwrap_or(0) + 1);
+    }
+    Ok(
+        json!({"version":1,"dimension":dimension,"groups":groups.into_values().collect::<Vec<_>>(),"dimensions":[{"id":dimension,"label":dimension,"primary":true}]}),
+    )
+}

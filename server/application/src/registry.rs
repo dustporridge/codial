@@ -1,0 +1,190 @@
+use crate::{Repository, Workspace};
+use anyhow::{anyhow, ensure, Context, Result};
+use codial_domain::registry::{Index, Record};
+use serde_json::{json, Value};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+pub struct Update {
+    pub response: Value,
+    pub active: Option<(Workspace, Value)>,
+}
+
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+fn config(path: &Path) -> PathBuf {
+    path.join("codial/workspace.json")
+}
+fn record(r: &Record) -> Value {
+    json!({"id":r.id,"name":r.name,"path":r.path,"hasWorkspace":config(&r.path).is_file()})
+}
+fn required<'a>(body: &'a Value, key: &str) -> Result<&'a str> {
+    body[key]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("缺少 {key}"))
+}
+
+pub fn recent(repo: &dyn Repository) -> Result<Option<PathBuf>> {
+    let index = repo.index()?;
+    Ok(index
+        .workspaces
+        .into_iter()
+        .find(|r| Some(&r.id) == index.active_id.as_ref() && config(&r.path).is_file())
+        .map(|r| r.path))
+}
+
+impl Workspace {
+    fn index_with_current(&self, mut index: Index) -> Index {
+        if !self.root.as_os_str().is_empty() {
+            let id = index.register(&self.root, &self.name, now()).id.clone();
+            index.active_id = Some(id);
+        }
+        index
+    }
+    pub fn registered(&self) -> Result<Value> {
+        let index = self.index_with_current(self.repo.index()?);
+        Ok(Value::Array(index.workspaces.iter().map(record).collect()))
+    }
+
+    fn prepare_root(&self, root: PathBuf, name: Option<&str>) -> Result<Workspace> {
+        if !config(&root).try_exists()? {
+            let fallback = root.file_name().unwrap_or_default().to_string_lossy();
+            let label = name.unwrap_or(&fallback);
+            ensure!(!label.is_empty(), "工作区名称为空");
+            let cfg = serde_json::from_value(
+                json!({"version":1,"name":label,"projects":[],"databases":[],"modules":[],"standards":[],"staleDays":14}),
+            )?;
+            self.repo.create(&root, &cfg)?;
+        }
+        Self::open(root, self.repo.clone())
+    }
+
+    pub fn manage(&self, action: &str, body: Value) -> Result<Update> {
+        let repo = &self.repo;
+        let previous = repo.index()?;
+        let mut index = self.index_with_current(previous.clone());
+        let mut active = None;
+        let name = body["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let response = match action {
+            "create" | "register" | "switch" => {
+                let root = if action == "create" {
+                    let parent = match body["baseDir"].as_str().filter(|p| !p.is_empty()) {
+                        Some(p) => std::path::absolute(p)?,
+                        None => repo.workspace_base()?,
+                    };
+                    let leaf = name.unwrap_or("workspace");
+                    ensure!(
+                        Path::new(leaf).file_name().and_then(|s| s.to_str()) == Some(leaf)
+                            && !leaf.contains(['/', '\\']),
+                        "工作区名称不能包含路径"
+                    );
+                    let mut root = parent.join(leaf);
+                    let mut n = 2;
+                    while root.try_exists()? {
+                        root = parent.join(format!("{leaf}-{n}"));
+                        n += 1;
+                    }
+                    root
+                } else {
+                    std::path::absolute(required(&body, "root")?)?
+                };
+                let next = if action == "switch" {
+                    Self::open(root.clone(), repo.clone())?
+                } else {
+                    self.prepare_root(root.clone(), name)?
+                };
+                let saved = index.register(&root, &next.name, now());
+                if action == "switch" {
+                    saved.last_opened_at = Some(now());
+                    index.active_id = Some(saved.id.clone());
+                    active = Some((next.clone(), next.load()?));
+                    json!({"root":root})
+                } else if action == "create" {
+                    json!({"id":saved.id,"name":saved.name,"root":root})
+                } else {
+                    record(saved)
+                }
+            }
+            "update" | "rename" => {
+                let name = name.context("工作区名称不能为空")?;
+                let row = index
+                    .workspaces
+                    .iter_mut()
+                    .find(|r| {
+                        if action == "rename" {
+                            r.path == self.root
+                        } else {
+                            Some(r.id.as_str()) == body["id"].as_str()
+                        }
+                    })
+                    .context("工作区不存在")?;
+                let current = Self::open(row.path.clone(), repo.clone())?;
+                let mut cfg = current.config.clone();
+                cfg.name = name.to_string();
+                let next = Self::from_config(row.path.clone(), cfg, repo.clone())?;
+                if row.path == self.root {
+                    let mut facts = next.load()?;
+                    facts["project"]["name"] = json!(name);
+                    active = Some((next.clone(), facts));
+                }
+                repo.save(&row.path, &current.config, &next.config)?;
+                row.name = name.to_owned();
+                if action == "rename" {
+                    json!(next.config)
+                } else {
+                    record(row)
+                }
+            }
+            "reorder" => {
+                let ids: Vec<String> = serde_json::from_value(body["ids"].clone())?;
+                index.reorder(&ids);
+                json!(index)
+            }
+            "remove" => {
+                let id = required(&body, "id").or_else(|_| required(&body, "path"))?;
+                let pos = index
+                    .workspaces
+                    .iter()
+                    .position(|w| w.id == id || w.path == Path::new(id))
+                    .context("工作区不存在")?;
+                let removed = index.workspaces.remove(pos);
+                if removed.path == self.root {
+                    let next = if let Some(row) =
+                        index.workspaces.iter().find(|r| config(&r.path).is_file())
+                    {
+                        index.active_id = Some(row.id.clone());
+                        let next = Self::open(row.path.clone(), repo.clone())?;
+                        let facts = next.load()?;
+                        (next, facts)
+                    } else {
+                        index.active_id = None;
+                        let closed = closed_workspace(repo.clone())?;
+                        let facts = closed.empty();
+                        (closed, facts)
+                    };
+                    active = Some(next);
+                }
+                json!({"ok":true})
+            }
+            _ => anyhow::bail!("不支持的工作区操作"),
+        };
+        repo.save_index(&previous, &index)?;
+        Ok(Update { active, response })
+    }
+}
+
+fn closed_workspace(repo: Arc<dyn Repository>) -> Result<Workspace> {
+    Workspace::from_config(
+        PathBuf::new(),
+        serde_json::from_value(json!({"name":"","projects":[]}))?,
+        repo,
+    )
+}

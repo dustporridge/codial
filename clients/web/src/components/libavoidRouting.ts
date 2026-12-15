@@ -108,7 +108,7 @@ export function edgeKey(
  */
 export function initLibavoid(wasmUrl?: string): Promise<void> {
   if (readyPromise) return readyPromise;
-  const isNode = typeof process !== 'undefined' && Boolean(process.versions?.node);
+  const isNode = Boolean((globalThis as { process?: { versions?: { node?: string } } }).process?.versions?.node);
   const resolvedUrl =
     wasmUrl ??
     (!isNode && typeof document !== 'undefined'

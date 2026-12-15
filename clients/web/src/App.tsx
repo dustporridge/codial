@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import { api } from './api/client';
-import type { ProfileMeta } from '@dustporridge/codial-core/http/contract';
+import type { ProfileMeta } from '@dustporridge/codial-sdk/http/contract';
 import { useAppActions, useAppState } from './state/context';
 import { WorkspacePicker } from './components/WorkspacePicker';
 import { ResourcePicker } from './components/ResourcePicker';

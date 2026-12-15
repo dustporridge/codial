@@ -5,30 +5,34 @@
   "type": "module",
   "description": "Codial —— 让开发者和 AI Agent 共用同一份工程事实的驱动工具",
   "workspaces": [
-    "server/application",
     "clients/*",
     "tooling/client-kit"
   ],
   "scripts": {
-    "server:build": "cargo build --manifest-path server/Cargo.toml -p codial-server",
-    "server:test": "cargo test --manifest-path server/Cargo.toml --workspace",
-    "server:verify": "npm run server:test && npm run build:rust -w @dustporridge/codial && node --test tests/native/server.test.mjs",
-    "server:start": "cargo run --manifest-path server/Cargo.toml -p codial-server -- serve",
-    "engine:verify": "node tooling/client-kit/verify-engine.mjs",
-    "engine:build": "cargo build --manifest-path server/engine/Cargo.toml",
-    "engine:test": "cargo test --manifest-path server/engine/Cargo.toml",
-    "test:integration": "node --test tests/integration/*.test.mjs",
-    "build": "npm run build -w @dustporridge/codial-core && npm run build -w @dustporridge/codial",
-    "build:core": "npm run build -w @dustporridge/codial-core",
+    "test:pack": "node tests/pack/smoke.mjs",
+    "server:build": "node tooling/server/build.mjs debug",
+    "server:release": "node tooling/server/build.mjs release",
+    "server:start": "npm run dev:server -w @dustporridge/codial",
+    "server:test": "cargo test --locked --manifest-path server/Cargo.toml --workspace",
+    "server:bench": "node tests/native/benchmark.mjs",
+    "server:verify": "npm run server:test && npm run server:release && npm run build:prod -w @dustporridge/codial && npm run test:integration",
+    "sdk:generate": "node tooling/codegen/sdk.mjs",
+    "sdk:coverage": "node tooling/codegen/coverage.mjs",
+    "sdk:check": "node tooling/codegen/sdk.mjs --check",
+    "test:integration": "node --test tests/native/*.test.mjs tests/integration/*.test.mjs",
+    "build": "npm run build -w @dustporridge/codial",
     "build:web": "npm run build -w @dustporridge/codial",
-    "dev": "npm run dev --workspace @dustporridge/codial-core -- dev",
-    "start": "npm run start --workspace @dustporridge/codial-core --",
-    "test": "npm run test -w @dustporridge/codial-core && npm run test -w @dustporridge/codial",
-    "typecheck": "npm run typecheck -w @dustporridge/codial-core && npm run typecheck -w @dustporridge/codial",
-    "typecheck:test": "npm run typecheck:test -w @dustporridge/codial-core",
-    "clean": "node -e \"for (const p of ['server/application','clients/web']) require('fs').rmSync(p+'/dist',{recursive:true,force:true})\""
+    "dev": "npm run dev -w @dustporridge/codial",
+    "start": "node clients/web/bin/codial.js serve",
+    "test": "npm run server:test && npm test -w @dustporridge/codial && node --test tests/tooling/*.test.mjs",
+    "typecheck": "npm run typecheck -w @dustporridge/codial-sdk && npm run typecheck -w @dustporridge/codial"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22.13"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "esbuild": "^0.28.2",
+    "openapi-typescript": "^7.10.1"
   }
 }

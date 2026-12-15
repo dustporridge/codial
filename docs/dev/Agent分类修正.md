@@ -1,5 +1,7 @@
 # 分层 Agent 优化与人工修正
 
+> 本文保留分类设计和历史样例。涉及 TypeScript 服务端的代码与测试以 Git 基线 `c6d2c3e` 为准。当前实现见 [Rust 服务端](../dev/Rust服务端.md) 和[验收记录](../dev/Rust重构进度.md)。
+
 [总体设计](../设计思路.md) · [静态分类规则](./静态分类模块开发文档.md) · [功能链路与业务模块](./功能链路与业务模块.md)
 
 Agent 可以分别优化 L1、L2、L3。首次扫描、重扫和浏览均不要求连接 Agent。每层读取下层已经生效的结果，无需运行前一层的 Agent。
@@ -16,13 +18,13 @@ Agent 可以分别优化 L1、L2、L3。首次扫描、重扫和浏览均不要�
 
 ## 2. 当前可用的接口
 
-以 [MCP 工具注册](../../server/application/src/expose/mcp/index.ts) 为准。各层写入的对象不同，调用前检查工程和目标 ID。
+以 MCP 工具注册 为准。各层写入的对象不同，调用前检查工程和目标 ID。
 
 | 环节 | 读取 | 写入与回退 |
 | --- | --- | --- |
-| L1 基础分类 | `codial_classify_queue`、`codial_classify_explain`、`codial_unit_source` | `codial_classify_units`、`codial_classify_revert`，见 [分类覆写](../../server/application/src/kernel/store/overrideStore.ts) |
-| L2 功能链路 | `codial_chains`、`codial_links`、`codial_overlay_diff` | `codial_chain_propose`、`codial_chain_apply`、`codial_chain_revert`，见 [链路补丁](../../server/application/src/kernel/store/chainOverrideStore.ts) |
-| L3 工程业务模块 | `codial_plan_get`、`codial_taxonomy`、`codial_intent_get` | `codial_plan_propose`、`codial_plan_apply`，见 [规划服务](../../server/application/src/services/planningService.ts) |
+| L1 基础分类 | `codial_classify_queue`、`codial_classify_explain`、`codial_unit_source` | `codial_classify_units`、`codial_classify_revert`，见 分类覆写 |
+| L2 功能链路 | `codial_chains`、`codial_links`、`codial_overlay_diff` | `codial_chain_propose`、`codial_chain_apply`、`codial_chain_revert`，见 链路补丁 |
+| L3 工程业务模块 | `codial_plan_get`、`codial_taxonomy`、`codial_intent_get` | `codial_plan_propose`、`codial_plan_apply`，见 规划服务 |
 
 现有 L2 补丁支持增边、屏蔽边、调整主干或旁挂以及绑定跨端关系。独立功能的任意拆分、合并与重命名还需扩展。现有 L3 提案按批保存和应用，提交前应核对已有草稿，不能假设单模块增量写入或独立撤销已经可用。
 

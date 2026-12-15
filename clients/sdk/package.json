@@ -1,0 +1,14 @@
+{
+  "name": "@dustporridge/codial-sdk",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./http/client": "./src/sdk/index.ts",
+    "./http/contract": "./src/contracts/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --emitDeclarationOnly"
+  }
+}

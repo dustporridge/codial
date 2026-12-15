@@ -1,0 +1,246 @@
+use crate::{query::filter, Workspace};
+use serde_json::{json, Value};
+use std::io::{self, BufRead, Write};
+
+const READ: &[&str] = &[
+    "status",
+    "facts",
+    "units",
+    "links",
+    "entries",
+    "chains",
+    "tables",
+    "modules",
+    "search",
+    "drift",
+    "taxonomy",
+    "domains",
+    "graph",
+    "functional_chains",
+    "classify_queue",
+    "classify_explain",
+    "activity_list",
+    "plan_get",
+    "intent_get",
+    "annotations_list",
+    "target_context",
+    "relations",
+];
+const WRITE: &[&str] = &[
+    "scan",
+    "classify_units",
+    "classify_revert",
+    "propose_domains",
+    "apply_domains",
+    "doc_create",
+    "skill_create",
+    "plan_propose",
+    "plan_apply",
+    "intent_set",
+    "annotation_set",
+    "activity_revert",
+];
+fn schema(name: &str) -> Value {
+    let string = json!({"type":"string"});
+    let target = json!({"type":"object","properties":{"unitId":string,"method":string},"required":["unitId"]});
+    let mut fields = json!({});
+    let mut required = vec![];
+    match name {
+        "classify_units" => {
+            fields["decisions"] = json!({"type":"array","items":{"type":"object","properties":{
+                "target":target,"role":{"type":"object","properties":{"category":{"enum":["component","support","data","unclassified"]},"layer":{"enum":["entry","function","foundation"]}},"required":["category"]},
+                "reason":string,"step":string,"confidence":{"type":"number","minimum":0,"maximum":1},"fingerprint":string,"evidence":{"type":"array","items":{"type":"object"}}
+            },"required":["target","role"]}});
+            required.push("decisions");
+        }
+        "classify_revert" => {
+            fields["targets"] = json!({"type":"array","items":target});
+            required.push("targets");
+        }
+        "plan_propose" | "propose_domains" => {
+            fields["domains"] = json!({"type":"array","items":{"type":"object","properties":{"id":string,"projectId":string,"name":string,"chainIds":{"type":"array","items":{"type":"object","properties":{"chainId":string,"belong":{"enum":["primary","secondary"]}},"required":["chainId"]}}},"required":["id","projectId","chainIds"]}});
+            if name == "plan_propose" {
+                fields["modules"] = fields["domains"].take();
+                fields.as_object_mut().unwrap().remove("domains");
+                required.push("modules");
+            } else {
+                required.push("domains");
+            }
+        }
+        "skill_create" | "doc_create" | "annotation_set" => {
+            fields = json!({"target":{"type":"object","properties":{"kind":string,"id":string},"required":["kind","id"]},"goal":string,"summary":string,"status":string,"progress":{"type":"number"}});
+            required.push("target");
+            if name != "annotation_set" {
+                let label = if name == "doc_create" { "title" } else { "id" };
+                fields[label] = string.clone();
+                fields["content"] = string.clone();
+                fields["kind"] = string.clone();
+                fields["description"] = string.clone();
+                required.push(label);
+            }
+        }
+        "target_context" => required.extend(["kind", "id"]),
+        "intent_set" => required.push("content"),
+        "activity_revert" => required.push("entryId"),
+        "classify_explain" => required.push("unitId"),
+        "relations" => required.push("id"),
+        "search" => required.push("q"),
+        "scan" => {
+            for k in ["projects", "stacks"] {
+                fields[k] = json!({"type":"array","items":string});
+            }
+        }
+        _ => {
+            for key in [
+                "projectId",
+                "kind",
+                "id",
+                "stack",
+                "unitId",
+                "chainId",
+                "layer",
+                "category",
+                "dimension",
+                "action",
+                "actor",
+                "target",
+            ] {
+                fields[key] = string.clone();
+            }
+        }
+    }
+    for key in &required {
+        if fields[*key].is_null() {
+            fields[*key] = string.clone();
+        }
+    }
+    let read = READ.contains(&name);
+    let description = match name {
+        "classify_queue" => "列出未归类、置信度不足或裁决已过期的单元，附结构指纹",
+        "classify_explain" => "查询静态判定和复核轨迹",
+        "classify_units" => {
+            "提交 Agent 分类。component 必须指定层级。建议附上队列所列指纹，不能覆盖人工确认"
+        }
+        "classify_revert" => "撤销指定 Agent 分类",
+        "propose_domains" => "按工程和功能链路提交业务模块提案",
+        "apply_domains" => "以 Agent 身份应用待处理的模块提案",
+        "scan" => "增量扫描当前工作区，返回统计信息",
+        _ => name,
+    };
+    json!({"name":format!("codial_{name}"),"description":format!("Codial {description}"),
+        "inputSchema":{"type":"object","properties":fields,"required":required},"annotations":{"readOnlyHint":read}})
+}
+
+fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
+    let ws = ws.reopen()?;
+    anyhow::ensure!(args.is_object(), "工具参数必须为对象");
+    let q = || serde_json::from_value(args.clone()).map_err(anyhow::Error::from);
+    Ok(match name {
+        "scan" => ws.status(&ws.scan_with(serde_json::from_value(args)?)?),
+        "classify_units" => ws.agent_review("classify/units", args)?,
+        "classify_revert" => ws.agent_review("classify/revert", args)?,
+        "plan_propose" => ws.configure("plan/propose", args, &ws.load()?)?.1,
+        "plan_apply" => {
+            ws.configure("plan/apply", json!({"confirmedBy":"agent"}), &ws.load()?)?
+                .1
+        }
+        "doc_create" => ws.agent_review("annotations/doc", args)?,
+        "skill_create" => ws.agent_review("annotations/skill", args)?,
+        "annotation_set" => ws.agent_review("annotations", args)?,
+        "activity_revert" => ws.agent_review("activity/revert", args)?,
+        "propose_domains" => ws.configure("domains", args, &ws.load()?)?.1,
+        "apply_domains" => {
+            ws.configure("domains/apply", json!({"confirmedBy":"agent"}), &ws.load()?)?
+                .1
+        }
+        "intent_set" => ws.configure("intent", args, &ws.load()?)?.1,
+        "classify_queue" | "classify_explain" | "activity_list" | "annotations_list"
+        | "target_context" => {
+            let key = match name {
+                "classify_queue" => "classify/queue",
+                "classify_explain" => "classify/explain",
+                "activity_list" => "activity",
+                "annotations_list" => "annotations",
+                _ => "target-context",
+            };
+            ws.review_read(key, &q()?, &ws.load()?)?
+        }
+        "status" => ws.status(&ws.load()?),
+        "facts" => ws.load()?,
+        "relations" => {
+            crate::relations::project(&ws.load()?, args["id"].as_str().unwrap_or_default())
+                .ok_or_else(|| anyhow::anyhow!("未知单元"))?
+        }
+        "units" | "entries" | "links" | "chains" | "tables" | "modules" => {
+            Value::Array(filter(&ws.load()?, name, &q()?))
+        }
+        _ => ws.inspect(
+            match name {
+                "functional_chains" => "functional-chains",
+                "intent_get" => "intent",
+                "plan_get" => "plan",
+                s => s,
+            },
+            &q()?,
+            &ws.load()?,
+        )?,
+    })
+}
+fn execute(ws: &Workspace, request: &Value, read_only: bool) -> Result<Value, (i32, String)> {
+    let params = &request["params"];
+    match request["method"].as_str() {
+        Some("initialize") => Ok(json!({"protocolVersion":"2025-06-18",
+            "capabilities":{"tools":{}},"serverInfo":{"name":"codial","version":env!("CARGO_PKG_VERSION")}})),
+        Some("ping") => Ok(json!({})),
+        Some("tools/list") => {
+            let tools: Vec<_> = READ
+                .iter()
+                .chain(WRITE.iter().filter(|_| !read_only))
+                .map(|name| schema(name))
+                .collect();
+            Ok(json!({"tools":tools}))
+        }
+        Some("tools/call") => {
+            let key = params["name"]
+                .as_str()
+                .and_then(|n| n.strip_prefix("codial_"))
+                .filter(|k| READ.contains(k) || (!read_only && WRITE.contains(k)))
+                .ok_or((-32602, "Unknown tool".into()))?;
+            match call(
+                ws,
+                key,
+                params.get("arguments").cloned().unwrap_or(json!({})),
+            ) {
+                Ok(result) => Ok(json!({"content":[{"type":"text","text":result.to_string()}]})),
+                Err(error) => Ok(
+                    json!({"isError":true,"content":[{"type":"text","text":format!("{error:#}")}]}),
+                ),
+            }
+        }
+        _ => Err((-32601, "Unknown method".into())),
+    }
+}
+
+pub fn run(ws: &Workspace, read_only: bool) -> anyhow::Result<()> {
+    let mut out = io::stdout().lock();
+    for line in io::stdin().lock().lines() {
+        let request: Value = serde_json::from_str(&line?).unwrap_or(Value::Null);
+        if request.get("id").is_none() && request["method"].is_string() {
+            continue;
+        }
+        let mut response = json!({"jsonrpc":"2.0","id":request["id"]});
+        if request.is_null() {
+            response["error"] = json!({"code":-32700,"message":"Parse error"});
+        } else if request["jsonrpc"] != "2.0" || !request["method"].is_string() {
+            response["error"] = json!({"code":-32600,"message":"Invalid request"});
+        } else {
+            match execute(ws, &request, read_only) {
+                Ok(v) => response["result"] = v,
+                Err((code, message)) => response["error"] = json!({"code":code,"message":message}),
+            }
+        }
+        writeln!(out, "{response}")?;
+        out.flush()?;
+    }
+    Ok(())
+}

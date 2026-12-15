@@ -1,7 +1,0 @@
-<mapper namespace="shop.order.OrderMapper">
-  <resultMap id="row" type="shop.order.OrderRow">
-    <id property="id" column="id"/>
-  </resultMap>
-  <select id="isOpen" resultType="boolean">SELECT active FROM orders WHERE id = #{id}</select>
-  <update id="cancel">UPDATE orders SET active = false WHERE id = #{id}</update>
-</mapper>

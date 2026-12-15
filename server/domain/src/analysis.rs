@@ -1,0 +1,243 @@
+use super::workspace::ProjectId;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Layer {
+    Entry,
+    Function,
+    Foundation,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "category", rename_all = "lowercase")]
+pub enum Role {
+    Component { layer: Layer },
+    Support,
+    Data,
+    Unclassified,
+}
+impl Role {
+    pub fn layer(self) -> Option<Layer> {
+        if let Self::Component { layer } = self {
+            Some(layer)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Method {
+    pub name: String,
+    pub params: Vec<Parameter>,
+    pub annotations: Vec<String>,
+    pub calls: Vec<Call>,
+    pub visibility: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub returns: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub helper: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Parameter {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub ty: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Route {
+    pub method: String,
+    pub path: String,
+    pub handler: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Call {
+    pub target: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receiver: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(rename = "self")]
+    pub local: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Signals {
+    pub annotations: Vec<String>,
+    pub super_types: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeUnit {
+    pub id: String,
+    pub project_id: ProjectId,
+    pub stack: String,
+    pub file: String,
+    pub fqn: String,
+    pub symbol: String,
+    pub role: Role,
+    pub kind: String,
+    pub belong: String,
+    pub methods: Vec<Method>,
+    pub fields: Vec<Parameter>,
+    pub signals: Signals,
+    pub source_hash: String,
+    pub referenced_symbols: Vec<String>,
+    pub requests: Vec<HttpRequest>,
+    pub tables: Vec<TableRef>,
+    pub routes: Vec<Route>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct HttpRequest {
+    pub method: String,
+    pub path: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct TableRef {
+    pub key: String,
+    pub via: String,
+    pub belong: String,
+}
+
+impl CodeUnit {
+    pub fn role_source(&self) -> &'static str {
+        if self.role == Role::Unclassified {
+            return "guess";
+        }
+        if !self.routes.is_empty()
+            || !self.tables.is_empty()
+            || !self.requests.is_empty()
+            || self.signals.annotations.iter().any(|s| {
+                matches!(
+                    s.as_str(),
+                    "Entity"
+                        | "TableName"
+                        | "RestController"
+                        | "Mapper"
+                        | "Repository"
+                        | "FeignClient"
+                )
+            })
+        {
+            return "fact";
+        }
+        if self
+            .signals
+            .annotations
+            .iter()
+            .any(|s| matches!(s.as_str(), "Service" | "Component"))
+        {
+            return "framework-hint";
+        }
+        if self.stack == "java"
+            && self.signals.annotations.is_empty()
+            && self.signals.super_types.is_empty()
+            && self.fields.is_empty()
+        {
+            return "name";
+        }
+        "structure"
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Link {
+    pub from: String,
+    pub to: String,
+    pub kind: String,
+    pub via: String,
+    pub confidence: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Entry {
+    pub id: String,
+    pub project_id: ProjectId,
+    pub stack: String,
+    pub kind: String,
+    pub owner_unit_id: String,
+    pub label: String,
+    #[serde(flatten)]
+    pub route: Route,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChainNode {
+    pub unit_id: String,
+    pub layer: Layer,
+    pub file: String,
+    pub label: String,
+    pub next: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<MethodRef>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MethodRef {
+    pub id: String,
+    pub unit_id: String,
+    pub name: String,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MethodEdge {
+    pub from: String,
+    pub to: String,
+    pub via: String,
+    pub confidence: f64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Chain {
+    pub id: String,
+    pub project_id: ProjectId,
+    pub entry_id: String,
+    pub stack: String,
+    pub label: String,
+    pub method: String,
+    pub path: String,
+    pub trigger: Entry,
+    pub layers: Vec<ChainNode>,
+    pub method_edges: Vec<MethodEdge>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub entry_method: Option<MethodRef>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Analysis {
+    pub units: Vec<CodeUnit>,
+    pub entries: Vec<Entry>,
+    pub chains: Vec<Chain>,
+    pub links: Vec<Link>,
+    pub method_edges: Vec<MethodEdge>,
+    pub reused: usize,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn role_shape_is_stable() {
+        let json = serde_json::to_value(Role::Component {
+            layer: Layer::Function,
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"category":"component","layer":"function"})
+        );
+        assert!(serde_json::from_str::<Role>(r#"{"category":"component"}"#).is_err());
+        assert_eq!(Role::Data.layer(), None);
+    }
+}

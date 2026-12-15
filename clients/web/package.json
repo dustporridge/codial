@@ -1,33 +1,33 @@
 {
   "name": "@dustporridge/codial",
-  "version": "0.1.1",
+  "version": "0.2.0-preview.0",
   "type": "module",
   "description": "Codial —— 让开发者和 AI Agent 共用同一份工程事实：扫描工程、生成事实、查看关联图",
   "license": "MIT",
   "bin": {
     "codial": "./bin/codial.js"
   },
-  "main": "./dist/core/index.js",
-  "module": "./dist/core/index.js",
-  "types": "./dist/core/index.d.ts",
   "exports": {
-    ".": {
-      "types": "./dist/core/index.d.ts",
-      "import": "./dist/core/index.js"
-    },
     "./http/client": {
-      "types": "./dist/core/api/sdk/index.d.ts",
+      "types": "./dist/types/sdk/index.d.ts",
       "import": "./dist/http/client.js"
     },
     "./http/contract": {
-      "types": "./dist/core/api/contracts/index.d.ts",
+      "types": "./dist/types/contracts/index.d.ts",
       "import": "./dist/http/contract.js"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    ".": {
+      "types": "./dist/types/sdk/index.d.ts",
+      "import": "./dist/http/client.js"
+    }
   },
   "files": [
-    "bin",
-    "dist",
+    "bin/codial.js",
+    "dist/server",
+    "dist/web",
+    "dist/http",
+    "dist/types",
     "README.md",
     "LICENSE"
   ],
@@ -52,30 +52,24 @@
     "url": "https://github.com/dustporridge/codial/issues"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "tag": "preview"
   },
   "scripts": {
+    "dev": "node ../../tooling/client-kit/native.mjs dev",
+    "dev:ui": "node ../../tooling/client-kit/native.mjs ui-dev",
+    "dev:server": "node ../../tooling/client-kit/native.mjs server",
     "dev:rust": "node ../../tooling/client-kit/native.mjs dev",
+    "build": "node ../../tooling/client-kit/native.mjs ui",
+    "build:prod": "node ../../tooling/client-kit/native.mjs build",
+    "prepack": "node ../../tooling/client-kit/native.mjs build",
     "build:rust": "node ../../tooling/client-kit/native.mjs build",
     "build:rust:ui": "node ../../tooling/client-kit/native.mjs ui",
-    "dev:ui": "node ../../tooling/client-kit/bin/codial-kit.mjs dev --ui-only",
-    "dev:server": "node ../../tooling/client-kit/bin/codial-kit.mjs dev --server-only",
-    "dev": "node ../../tooling/client-kit/bin/codial-kit.mjs dev",
-    "build": "node ../../tooling/client-kit/bin/codial-kit.mjs build",
-    "build:prod": "node ../../tooling/client-kit/bin/codial-kit.mjs build --prod",
-    "prepack": "node ../../tooling/client-kit/bin/codial-kit.mjs build --prod",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
-  "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
-    "@mr_mint/elkjs-libavoid": "^0.5.0",
-    "better-sqlite3": "^13.2.0",
-    "elkjs": "^0.12.2",
-    "fast-glob": "^3.3.3",
-    "zod": "^4.6.7"
-  },
+  "dependencies": {},
   "devDependencies": {
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
@@ -84,6 +78,9 @@
     "react-dom": "^19.3.1",
     "typescript": "^5.9.3",
     "vite": "^6.4.1",
-    "vitest": "^3.2.7"
+    "vitest": "^3.2.7",
+    "@dustporridge/codial-sdk": "0.1.0",
+    "@mr_mint/elkjs-libavoid": "^0.5.0",
+    "elkjs": "^0.12.2"
   }
 }

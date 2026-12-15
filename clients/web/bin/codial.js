@@ -1,88 +1,38 @@
 #!/usr/bin/env node
-/**
- * codial —— 命令行入口（npm 包 @dustporridge/codial）。
- *
- * ★ 这个包是「内核 + Web 客户端」的完整产物：
- *   bin/codal.js  →  dist/core/cli/index.js  （内核 CLI）
- *   dist/web/                                （Web 界面）
- *
- * ★ 为什么用转发而不是直接调内核 API：
- *   内核 CLI 已经有完整的子命令（scan / context / serve / mcp / workspace …），
- *   转发能原样保留它们的全部行为；直接调 API 就得把每个子命令重写一遍。
- *
- * ★ 内核 CLI 不知道 Web 的存在 —— 它只认 `--static <dir>`。
- *   静态目录是**这里**注入的，所以内核保持纯粹（不依赖任何客户端）。
- *
- * ★ `--static` 注入规则：
- *   - 用户没显式给 --static / --no-static，且命令是 serve → 注入本包的 dist/web
- *   - 用户显式给了 → 尊重用户的（调试时可以指向别的产物）
- */
+import {execFileSync, spawn} from 'node:child_process';
+import {existsSync, readFileSync} from 'node:fs';
+import {homedir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {createHash} from 'node:crypto';
 
-import { spawn } from 'node:child_process';
-import path from 'node:path';
-import { existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const pkgRoot = path.resolve(here, '..');
-
-/** 内核 CLI 的绝对路径。 */
-const coreCli = path.join(pkgRoot, 'dist', 'core', 'cli', 'index.js');
-
-/** 本包自带的 Web 静态产物。 */
-const webDir = path.join(pkgRoot, 'dist', 'web');
-
-const args = process.argv.slice(2);
-
-/** 用户的第一个非 flag 参数（子命令）。 */
-function firstCommand(argv) {
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a.startsWith('-')) {
-      // 带值的 flag 要跳过它的值
-      if (i + 1 < argv.length && !argv[i + 1].startsWith('-')) i++;
-      continue;
+const dist=fileURLToPath(new URL('../dist/', import.meta.url));
+const target=process.platform+'-'+process.arch;
+const dir=join(dist,'server',target);
+const binary=join(dir,process.platform==='win32'?'codial.exe':'codial');
+if (!existsSync(binary)) {
+  console.error('[codial] 发行包不包含 '+target+' 的服务端。请选择对应平台的版本。');
+  process.exit(1);
+}
+const manifest=JSON.parse(readFileSync(join(dir,'manifest.json'),'utf8'));
+if(manifest.target!==target || manifest.profile!=='release' ||
+    manifest.sha256!==createHash('sha256').update(readFileSync(binary)).digest('hex')) {
+  throw new Error('Codial 服务端产物校验失败');
+}
+const args=process.argv.slice(2);
+if (!args.length) args.push('serve');
+const has = flag => args.some(a=>a===flag || a.startsWith(flag+'='));
+if (args.includes('serve') && !has('--help') && !has('-h')) {
+  if (!has('--no-static') && !has('--static')) args.push('--static',join(dist,'web'));
+  if (!has('--root') && !existsSync('codial/workspace.json')) {
+    const workspace=process.env.CODIAL_WORKSPACE || join(homedir(),'.codial','default');
+    if (!process.env.CODIAL_WORKSPACE && !has('--read-only') && !existsSync(join(workspace,'codial/workspace.json'))) {
+      execFileSync(binary,['init','--root',workspace],{stdio:'inherit'});
     }
-    return a;
+    args.push('--root',workspace);
   }
-  return undefined;
 }
-
-function hasFlag(argv, flag) {
-  return argv.includes(flag);
-}
-
-if (!existsSync(coreCli)) {
-  console.error(
-    `[codial] 找不到内核 CLI：${coreCli}\n` +
-      `           这个包可能没构建完整 —— 试试 npm i -g @dustporridge/codial 重新安装。`,
-  );
-  process.exit(1);
-}
-
-const command = firstCommand(args);
-const wantsServe = command === 'serve' || command === undefined;
-const hasStatic = hasFlag(args, '--static');
-const noStatic = hasFlag(args, '--no-static');
-
-const finalArgs = [...args];
-if (wantsServe && !hasStatic && !noStatic && existsSync(webDir)) {
-  finalArgs.push('--static', webDir);
-}
-
-const child = spawn(process.execPath, [coreCli, ...finalArgs], {
-  stdio: 'inherit',
-  env: process.env,
-});
-
-child.on('exit', (code, signal) => {
-  if (signal) {
-    process.exit(1);
-  }
-  process.exit(code ?? 0);
-});
-
-child.on('error', (err) => {
-  console.error(`[codial] 启动内核失败：${err.message}`);
-  process.exit(1);
-});
+const proc=spawn(binary,args,{stdio:'inherit',windowsHide:true});
+proc.on('error',err=>{console.error(err.message);process.exitCode=1;});
+proc.on('exit', code=>{process.exitCode=code??1;});
+for(const signal of ['SIGINT','SIGTERM']) process.once(signal,()=>proc.kill(signal));
