@@ -146,7 +146,7 @@ export function UnitDetailPanel({
           >
             <option value="entry">入口层 (entry)</option>
             <option value="function">核心层 (function)</option>
-            <option value="foundation">基础层 (foundation)</option>
+            <option value="foundation">出口层 (foundation)</option>
             <option value="data">数据体 (data)</option>
             <option value="support">支撑层 (support)</option>
             <option value="unclassified">未分类 (unclassified)</option>

@@ -116,6 +116,37 @@ pub struct RequestSite {
     pub method: String,
     pub binding: Option<String>,
     pub endpoint: Option<HttpRequest>,
+    #[serde(default)]
+    pub line: usize,
+    #[serde(default)]
+    pub operation: String,
+}
+
+/// An observation inside a unit, independent of its primary classification.
+/// A declaration (e.g. Feign) only represents a call when a chain reaches it.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExitPoint {
+    pub id: String,
+    pub kind: ExitKind,
+    pub method: Option<String>,
+    pub operation: String,
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    pub via: String,
+    pub file: String,
+    pub line: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExitKind {
+    Http,
+    Table,
+    Cache,
+    Storage,
+    Message,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -143,6 +174,9 @@ pub struct Signals {
     pub component: Option<ComponentInfo>,
     pub annotations: Vec<String>,
     pub super_types: Vec<String>,
+    /// Generic entity type arguments on repository supertypes (e.g. `BaseMapper<OrderEntity>`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entity_types: Vec<String>,
     #[serde(
         default,
         rename = "importBindings",
@@ -177,6 +211,8 @@ pub struct CodeUnit {
     pub methods: Vec<Method>,
     pub fields: Vec<Parameter>,
     pub signals: Signals,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exit_points: Vec<ExitPoint>,
     pub source_hash: String,
     pub referenced_symbols: Vec<String>,
     pub requests: Vec<HttpRequest>,
@@ -306,6 +342,11 @@ pub struct Chain {
     pub path: String,
     pub trigger: Entry,
     pub layers: Vec<ChainNode>,
+    #[serde(default)]
+    pub exit_point_ids: Vec<String>,
+    /// Methods on actual upstream call paths, indexed by exit ID.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub exit_sources: std::collections::BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub support_unit_ids: Vec<String>,
     pub method_edges: Vec<MethodEdge>,

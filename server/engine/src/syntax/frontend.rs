@@ -308,6 +308,17 @@ impl<'a> Bindings<'a> {
         (known || req.is_some()).then(|| RequestSite {
             method: scope(n, src).into(),
             binding,
+            line: n.start_position().row + 1,
+            operation: req.as_ref().map(|r| r.method.clone()).unwrap_or_else(|| {
+                if matches!(
+                    action,
+                    "get" | "post" | "put" | "patch" | "delete" | "options" | "head"
+                ) {
+                    action.to_uppercase()
+                } else {
+                    "UNKNOWN".into()
+                }
+            }),
             endpoint: req,
         })
     }
@@ -387,6 +398,36 @@ pub(super) fn analyse(root: Node<'_>, src: &str, u: &mut CodeUnit, f: &mut Front
             "call_expression" => {
                 let name = field(n, "function", src);
                 let callee = bindings.canonical(name);
+                if let Some((storage, op)) = name
+                    .strip_prefix("window.")
+                    .or_else(|| name.strip_prefix("globalThis."))
+                    .unwrap_or(name)
+                    .split_once('.')
+                {
+                    let is_web_storage = matches!(storage, "localStorage" | "sessionStorage")
+                        && matches!(op, "getItem" | "setItem" | "removeItem" | "clear");
+                    let is_indexed_db =
+                        storage == "indexedDB" && matches!(op, "open" | "deleteDatabase");
+                    if (is_web_storage || is_indexed_db)
+                        && (!bindings.local.contains(storage)
+                            || name.starts_with("window.")
+                            || name.starts_with("globalThis."))
+                    {
+                        let key = n
+                            .child_by_field_name("arguments")
+                            .and_then(|a| a.named_child(0))
+                            .filter(|v| v.kind() == "string")
+                            .map(|v| literal(text(v, src)));
+                        u.exit_points.push(crate::exits::point(
+                            ExitKind::Storage,
+                            storage,
+                            scope(n, src),
+                            op,
+                            key,
+                            n.start_position().row + 1,
+                        ));
+                    }
+                }
                 match callee {
                     "createApp" | "createSSRApp" => bootstrap = true,
                     "createRouter" | "createBrowserRouter" | "createHashRouter" => router = true,
@@ -487,6 +528,8 @@ pub(super) fn analyse(root: Node<'_>, src: &str, u: &mut CodeUnit, f: &mut Front
         )
     } else if client || direct {
         ("api", layer(Layer::Foundation))
+    } else if !u.exit_points.is_empty() {
+        ("storage", layer(Layer::Foundation))
     } else if data && !executable {
         ("dto", Role::Data)
     } else if hook {

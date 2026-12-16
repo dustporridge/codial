@@ -183,11 +183,14 @@ pub(super) fn template(
     static ATTR: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"(?:^|\s)([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap()
     });
-    let template = OMIT.replace_all(source, "");
+    let template = OMIT.replace_all(source, |m: &regex::Captures<'_>| {
+        "\n".repeat(m[0].matches('\n').count())
+    });
     let Some(facts) = unit.signals.frontend.as_mut() else {
         return;
     };
     let mut expressions = String::new();
+    let mut cursor = 0;
     for tag in TAG.captures_iter(&template) {
         let key = tag[1].replace('-', "").to_lowercase();
         facts.outlet |= key == "routerview";
@@ -225,6 +228,12 @@ pub(super) fn template(
                 }
             }
             if expr.contains('(') || event {
+                let value = attr.get(2).or_else(|| attr.get(3)).unwrap();
+                let offset = tag.get(2).unwrap().start()
+                    + value.start()
+                    + (value.as_str().len() - value.as_str().trim_start().len());
+                expressions.extend(template[cursor..offset].chars().filter(|c| *c == '\n'));
+                cursor = offset + expr.len();
                 expressions.push_str(expr);
                 if event
                     && expr.split('.').all(|s| {
@@ -235,7 +244,7 @@ pub(super) fn template(
                 {
                     expressions.push_str("()");
                 }
-                expressions.push_str(";\n");
+                expressions.push(';');
             }
         }
     }

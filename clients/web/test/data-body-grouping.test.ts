@@ -103,7 +103,7 @@ describe('数据体分组 —— 标题自明 + 不撞组', () => {
     const ownerGroup = data.groups.find((g) => g.by === 'owner' && g.id !== 'data:tables')!;
 
     expect(ownerGroup.label).toBe('RoleMapper 引用');
-    expect(ownerGroup.sub).toBe('基础层');
+    expect(ownerGroup.sub).toBe('出口层');
   });
 
   it('★ 同名归属者（不同工程）—— 不撞组', () => {

@@ -52,7 +52,7 @@ export const CANVAS_DISPLAY_CATEGORIES: {
   },
   {
     key: 'foundation',
-    label: '基础层',
+    label: '出口层',
     hint: 'Mapper / Repository / Redis / Feign / API 请求层等（主干层默认保留）',
     trunk: true,
   },

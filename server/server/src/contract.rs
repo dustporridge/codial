@@ -81,6 +81,9 @@ pub fn describe() -> Value {
         "intent",
         "domains",
         "functional-chains",
+        "exit-points",
+        "contract-matches",
+        "projects/{id}/profile",
         "search",
         "databases",
         "taxonomy",
@@ -122,6 +125,9 @@ pub fn describe() -> Value {
             | "workspace"
             | "status"
             | "facts"
+            | "exit-points"
+            | "contract-matches"
+            | "projects/{id}/profile"
             | "classify/explain"
             | "target-context"
             | "activity" => {
@@ -142,6 +148,10 @@ pub fn describe() -> Value {
             spec["paths"]["/api/classify/explain"]["get"]["parameters"] = json!([
                 {"name":"unitId","in":"query","required":true,"schema":{"type":"string"}}
             ]);
+        } else if matches!(key, "exit-points" | "contract-matches") {
+            spec["paths"][format!("/api/{key}")]["get"]["parameters"]=Value::Array(codial_application::query::BOUNDARY_FILTERS.iter().map(|k|
+                json!({"name":k,"in":"query","schema":{"type":if matches!(*k,"offset"|"limit"){"integer"}else{"string"}}})
+            ).collect());
         } else if key.contains("{id}") {
             spec["paths"][format!("/api/{key}")]["get"]["parameters"] =
                 json!([{"name":"id","in":"path","required":true,"schema":{"type":"string"}}]);

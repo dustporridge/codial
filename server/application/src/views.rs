@@ -17,6 +17,11 @@ fn tag(u: &Value) -> Value {
     json!({"unitId":u["id"],"file":u["file"],"label":u["symbol"],"kind":u["kind"]})
 }
 fn functional(data: &Value, units: &HashMap<&str, &Value>) -> Vec<Value> {
+    let points: HashMap<_, _> = units
+        .values()
+        .flat_map(|u| items(u, "exitPoints"))
+        .map(|p| (text(p, "id"), p))
+        .collect();
     let mut outgoing = HashMap::<_, Vec<_>>::new();
     for link in items(data, "links") {
         outgoing
@@ -46,23 +51,46 @@ fn functional(data: &Value, units: &HashMap<&str, &Value>) -> Vec<Value> {
         let row=grouped.entry(id.clone()).or_insert_with(||{
             let mut r=json!({"id":id,"anchorUnitId":uid,"anchorKind":anchor["layer"],"anchorFile":unit["file"],
                 "label":label,"projectId":chain["projectId"],"stack":chain["stack"],"sourceChainIds":[],"entries":[],
-                "foundations":[],"requests":[],"tables":[],"dataUnits":[],"supportUnits":[],"helperMethodIds":[],"calledChainIds":[]});
+                "foundations":[],"exitPointIds":[],"requests":[],"tables":[],"dataUnits":[],"supportUnits":[],"helperMethodIds":[],"calledChainIds":[]});
             if !method.is_empty(){r["anchorMethod"]=json!(method);}
             r
         });
         add(row, "sourceChainIds", chain["id"].clone());
         add(row, "entries", chain["trigger"].clone());
+        let legacy = chain.get("exitPointIds").is_none();
+        for id in items(chain, "exitPointIds") {
+            let Some(p) = id.as_str().and_then(|k| points.get(k)) else {
+                continue;
+            };
+            add(row, "exitPointIds", id.clone());
+            let Some(target) = p["target"].as_str() else {
+                continue;
+            };
+            match text(p, "kind") {
+                "http" => add(
+                    row,
+                    "requests",
+                    json!({"method":p["operation"],"path":target}),
+                ),
+                "table" => add(
+                    row,
+                    "tables",
+                    json!(target.rsplit('.').next().unwrap_or(target)),
+                ),
+                _ => (),
+            }
+        }
         for support in items(chain, "supportUnitIds") {
             if let Some(u) = support.as_str().and_then(|id| units.get(id)) {
                 add(row, "supportUnits", tag(u));
-                for request in items(u, "requests") {
+                for request in items(u, "requests").iter().filter(|_| legacy) {
                     add(row, "requests", request.clone());
                 }
             }
         }
         for node in layers {
             let current = text(node, "unitId");
-            if let Some(u) = units.get(current) {
+            if let Some(u) = units.get(current).filter(|_| legacy) {
                 // A public API file or mapper often implements unrelated operations.
                 // Use file totals only for nodes reached without a specific method.
                 if let Some(main) = node["method"]["name"].as_str() {
@@ -234,30 +262,6 @@ fn group(
     json!({"version":1,"domains":groups.into_values().collect::<Vec<_>>(),"decisions":decisions})
 }
 
-fn contracts(features: &[Value]) -> Vec<Value> {
-    let key = |v: &Value| codial_engine::http_key(text(v, "method"), text(v, "path"));
-    let mut targets = HashMap::<_, Vec<_>>::new();
-    for fc in features {
-        for e in items(fc, "entries").iter().filter(|e| e["kind"] == "http") {
-            let matches = targets.entry(key(e)).or_default();
-            if !matches.contains(&text(fc, "id")) {
-                matches.push(text(fc, "id"));
-            }
-        }
-    }
-    let mut result = Vec::new();
-    for fc in features {
-        for req in items(fc, "requests") {
-            if let Some(ids) = targets.get(&key(req)) {
-                for id in ids {
-                    result.push(json!({"fromChainId":fc["id"],"toChainId":id,"method":req["method"],"path":req["path"],"ambiguous":ids.len()>1}));
-                }
-            }
-        }
-    }
-    result
-}
-
 pub fn derive(data: &mut Value, config: &codial_domain::workspace::WorkspaceConfig) {
     let units: HashMap<_, _> = items(data, "units")
         .iter()
@@ -270,7 +274,9 @@ pub fn derive(data: &mut Value, config: &codial_domain::workspace::WorkspaceConf
         &features,
         config.extra.get("confirmedDomains"),
     );
-    index["contracts"] = Value::Array(contracts(&features));
+    let (boundaries, contracts) = crate::boundaries::derive(data, &features, config);
+    index["contracts"] = contracts;
+    data["boundaries"] = boundaries;
     if let Some(proposals) = config.extra.get("domainProposals") {
         index["proposals"] = proposals.clone();
     }

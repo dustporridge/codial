@@ -93,6 +93,12 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
         if let Some(m) = method {
             let expected = format!("{uid}#{m}");
             let matches = layer["method"]["name"] == m
+                || chain["exitSources"].as_object().is_some_and(|sources| {
+                    sources.values().any(|ids| {
+                        ids.as_array()
+                            .is_some_and(|ids| ids.iter().any(|id| id == &expected))
+                    })
+                })
                 || list(layer, "additionalMethods").iter().any(|key| key == m)
                 || (chain["trigger"]["ownerUnitId"] == uid
                     && (chain["trigger"]["handler"] == m || chain["trigger"]["path"] == m))

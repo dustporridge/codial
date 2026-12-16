@@ -151,8 +151,8 @@ export const CATEGORY_META: {
   },
   {
     category: 'foundation',
-    label: '基础设施',
-    hint: '外部资源访问 —— Mapper / Redis / Feign / MQ',
+    label: '出口层',
+    hint: '外部资源与请求出口 —— Mapper / Redis / Feign / API / Storage',
     icon: '▣',
   },
   {
@@ -1126,7 +1126,7 @@ function groupByOwner(
   const layerLabelOf = (u: CodeUnit): string => {
     if (u.role.layer === 'entry') return '入口层';
     if (u.role.layer === 'function') return '核心层';
-    if (u.role.layer === 'foundation') return '基础层';
+    if (u.role.layer === 'foundation') return '出口层';
     if (u.role.category === 'support') return '支撑层';
     // ★★★ v25：未分类 —— 明确标注，不含糊
     if (u.role.category === 'unclassified') return '未分类';

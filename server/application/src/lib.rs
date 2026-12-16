@@ -1,3 +1,4 @@
+mod boundaries;
 pub mod database;
 pub mod navigation;
 pub mod projects;

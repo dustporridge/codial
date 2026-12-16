@@ -2,6 +2,20 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 pub type Filters = HashMap<String, String>;
+pub const BOUNDARY_FILTERS: &[&str] = &[
+    "projectId",
+    "targetProjectId",
+    "entryId",
+    "unitId",
+    "method",
+    "chainId",
+    "sourceMethodId",
+    "exitId",
+    "kind",
+    "status",
+    "offset",
+    "limit",
+];
 
 pub fn items<'a>(facts: &'a Value, key: &str) -> &'a [Value] {
     facts[key].as_array().map(Vec::as_slice).unwrap_or_default()

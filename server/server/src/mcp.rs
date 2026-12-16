@@ -17,6 +17,9 @@ const READ: &[&str] = &[
     "domains",
     "graph",
     "functional_chains",
+    "project_profile",
+    "exit_points",
+    "contract_matches",
     "classify_queue",
     "classify_explain",
     "activity_list",
@@ -46,6 +49,16 @@ fn schema(name: &str) -> Value {
     let mut fields = json!({});
     let mut required = vec![];
     match name {
+        "project_profile" => required.push("projectId"),
+        "exit_points" | "contract_matches" => {
+            for &k in codial_application::query::BOUNDARY_FILTERS {
+                fields[k] = if matches!(k, "offset" | "limit") {
+                    json!({"type":"integer","minimum":0})
+                } else {
+                    string.clone()
+                };
+            }
+        }
         "classify_units" => {
             fields["decisions"] = json!({"type":"array","items":{"type":"object","properties":{
                 "target":target,"role":{"type":"object","properties":{"category":{"enum":["component","support","data","unclassified"]},"layer":{"enum":["entry","function","foundation"]}},"required":["category"]},
@@ -119,6 +132,9 @@ fn schema(name: &str) -> Value {
     }
     let read = READ.contains(&name);
     let description = match name {
+        "project_profile"=>"查询工程入口、核心、出口、资源与已匹配的上下游工程",
+        "exit_points"=>"从工程、单元、方法或链路查询出口位置和上游方法",
+        "contract_matches"=>"查询 HTTP 出口对应的服务入口、匹配依据与候选，支持反查",
         "classify_queue" => "列出未归类、置信度不足或裁决已过期的单元，附结构指纹",
         "classify_explain" => "查询静态判定、单元与方法裁决及是否过期",
         "classify_units" => {
@@ -137,7 +153,15 @@ fn schema(name: &str) -> Value {
 fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
     let ws = ws.reopen()?;
     anyhow::ensure!(args.is_object(), "工具参数必须为对象");
-    let q = || serde_json::from_value(args.clone()).map_err(anyhow::Error::from);
+    let q = || {
+        let mut fields = args.clone();
+        for k in ["offset", "limit"] {
+            if let Some(n) = fields[k].as_u64() {
+                fields[k] = json!(n.to_string());
+            }
+        }
+        serde_json::from_value(fields).map_err(anyhow::Error::from)
+    };
     Ok(match name {
         "scan" => ws.status(&ws.scan_with(serde_json::from_value(args)?)?),
         "classify_units" => ws.agent_review("classify/units", args)?,
@@ -180,6 +204,9 @@ fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
         _ => ws.inspect(
             match name {
                 "functional_chains" => "functional-chains",
+                "project_profile" => "project-profile",
+                "exit_points" => "exit-points",
+                "contract_matches" => "contract-matches",
                 "intent_get" => "intent",
                 "plan_get" => "plan",
                 s => s,

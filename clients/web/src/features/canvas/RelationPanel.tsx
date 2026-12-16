@@ -451,7 +451,7 @@ export function RelationPanel({
         <p className="dim-hint">
           选<strong>入口</strong>看它的核心层和基础层；
           选<strong>核心</strong>看它的入口和基础层；
-          选<strong>基础设施</strong>看它的上层链路；
+          选<strong>出口层</strong>看它的上层链路；
           选<strong>数据体</strong>看用到它的整条链路。
         </p>
       </div>

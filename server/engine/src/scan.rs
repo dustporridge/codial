@@ -72,6 +72,7 @@ pub fn detect_stacks(root: &Path) -> Result<Vec<String>> {
 
 use codial_domain::workspace::ProfileSelection;
 fn generic(unit: &mut CodeUnit) {
+    unit.exit_points.clear();
     unit.routes.clear();
     unit.tables.clear();
     unit.requests.clear();
@@ -188,7 +189,14 @@ pub fn scan_selected(
             && (selected.is_empty() || selected.iter().any(|s| s == "java"))
         {
             if let Ok(raw) = fs::read_to_string(path) {
-                if let Some((namespace, tables)) = crate::sql::mapper(&raw) {
+                if let Some((namespace, mut tables)) = crate::sql::mapper(&raw) {
+                    let file = path
+                        .strip_prefix(root)?
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    for p in tables.iter_mut().flat_map(|s| &mut s.exits) {
+                        p.file = file.clone();
+                    }
                     mappers.entry(namespace).or_default().extend(tables);
                 }
             }
@@ -218,7 +226,10 @@ pub fn scan_selected(
         let source = fs::read_to_string(path).with_context(|| file.clone())?;
         // 解析规则升级时同步增加版本，避免复用旧结构。
         let enhanced = profiles.enhanced(stack);
-        let hash = format!("v8:{enhanced}:{}", blake3::hash(source.as_bytes()).to_hex());
+        let hash = format!(
+            "v10:{enhanced}:{}",
+            blake3::hash(source.as_bytes()).to_hex()
+        );
         let mut unit = if let Some(hit) = cached
             .remove(&file)
             .filter(|u| u.source_hash == hash && u.stack == stack && u.project_id.0 == id)
@@ -245,6 +256,7 @@ pub fn scan_selected(
                 routes: vec![],
                 fields: vec![],
                 signals: Signals::default(),
+                exit_points: vec![],
                 source_hash: hash,
                 referenced_symbols: vec![],
                 requests: vec![],
@@ -279,6 +291,7 @@ pub fn scan_selected(
     for u in &mut result.units {
         if u.stack == "java" {
             u.tables.retain(|t| t.via != "mybatis");
+            u.exit_points.retain(|p| p.via != "mybatis");
             for m in &mut u.methods {
                 m.tables.retain(|t| t.via != "mybatis");
             }
@@ -292,6 +305,7 @@ pub fn scan_selected(
                 if let Some(m) = methods.next() {
                     if methods.next().is_none() {
                         m.tables.extend(statement.tables.iter().cloned());
+                        u.exit_points.extend(statement.exits.iter().cloned());
                     }
                 }
             }
@@ -321,8 +335,13 @@ pub fn rebuild(units: Vec<CodeUnit>, methods: &HashMap<String, Layer>) -> Analys
 
 pub fn signature(units: &[CodeUnit]) -> String {
     let mut digest = blake3::Hasher::new();
-    digest.update(b"codial-graph-4");
+    digest.update(b"codial-graph-6");
     for unit in units {
+        for point in &unit.exit_points {
+            digest.update(point.id.as_bytes());
+            digest.update(point.file.as_bytes());
+            digest.update(&(point.line as u64).to_le_bytes());
+        }
         for m in &unit.methods {
             for t in m.tables.iter().filter(|t| t.via == "mybatis") {
                 digest.update(m.key().as_bytes());

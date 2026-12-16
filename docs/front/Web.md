@@ -12,10 +12,10 @@
 | --- | --- | --- |
 | 页面 `route-view` | 核心层 | 可静态解析的路由记录指向该组件。页面内的请求保留为证据 |
 | 业务组件 `business-component` | 核心层 | 直接请求、调用可追踪到请求的方法、执行 Store 动作或写入、执行导航等 |
-| 编排组件 `coordinator` | 核心层 | 渲染至少两个不同的核心子组件，且存在路由出口或对子组件同时有数据绑定和事件监听 |
+| 编排组件 `coordinator` | 核心层 | 渲染至少两个不同的核心子组件，且存在路由占位或对子组件同时有数据绑定和事件监听 |
 | 展示子组件 `presentation` | 支撑层 | 依附其他组件渲染或声明了展示契约，没有独立业务行为 |
 | 公共组件 `shared-ui` | 支撑层 | 由至少两个不同的路由页面实际渲染，未发现自身业务行为或下属核心组件 |
-| 布局 `layout`、组件 `component` | 支撑层 | 仅承载路由出口、被动装配核心组件或证据有限 |
+| 布局 `layout`、组件 `component` | 支撑层 | 仅承载路由占位、被动装配核心组件或证据有限 |
 
 公共组件是基于跨页复用的静态判断。多个 URL 指向同一页面只计一次。复用次数不会覆盖核心职责。静态分析无法单凭复用证明业务无关性，Agent 和人工可以继续复核。只读取 Store、读取路由参数、仅导入接口或只声明本地状态均不足以确认独立业务行为。
 
@@ -25,11 +25,23 @@ Vue 模板提取实际标签、属性和事件，指令表达式用 TypeScript �
 
 扫描结果的 `signals.frontend` 保存本地事实，`signals.component` 保存分类证据、最近核心归属 `ownerUnitIds`、去重页面 `pageUnitIds` 和复核标记 `review`。分类解释接口与 MCP 的 `codial_classify_explain` 可读取这些证据。支撑组件保留在页面链路的 `supportUnitIds`，独立业务组件进入核心层。公共组件在页面画布上默认只展开到组件本身。
 
+## 请求出口的重构目标
+
+| 代码行为 | 节点职责 | 需要保留的出口证据 |
+| --- | --- | --- |
+| 页面内直接调用 `fetch` | 页面保持核心层 | 对应交互方法或 setup 作用域、调用位置、HTTP 方法和原始 URL |
+| 业务组件通过 Hook 调用 API 封装 | 业务组件归核心层，纯请求适配器归出口层 | 追踪到实际请求点，Hook 和上游组件只保留引用 |
+| 同一 API 封装由两页使用 | 两个页面分别保留 | 同一出口关联两条来源路径，反查时两页都可达 |
+| 只导入客户端、读取路由参数或本地状态 | 依实际职责分类 | 不生成外部调用 |
+| 读写 IndexedDB、文件或设备 | 直接适配器归出口层 | 操作与资源目标，不参与 HTTP 匹配 |
+
+现有 `signals.frontend.requests` 包含语法候选，尤其是尚待验证接收者的导入调用。只有核实访问行为后才可生成有效出口。解析目标服务、保留动态地址、生成统一 `ExitPoint` 和按交互精确反查是下一阶段任务。
+
 ## 各框架目标规则
 
 以下是长期设计。框架依赖只触发检测，具体分类仍需源码证据。全局注册、运行时路由、跨组件回调的完整数据流分析仍需补充。
 
-| 框架 | 入口层 | 核心层 | 基础层 | 支撑层 | 数据体 |
+| 框架 | 入口层 | 核心层 | 出口层 | 支撑层 | 数据体 |
 | --- | --- | --- | --- | --- | --- |
 | Vue 3 | createApp 挂载、Vue Router | 路由目标 SFC、业务编排 | 请求封装、浏览器存储 | Layout、子组件、辅助 Composable | Props、ref、Pinia 状态 |
 | React | 根挂载、React Router | 页面组件、业务流程 | HTTP、存储适配器 | 子组件、辅助 Hook | Props、useState、Store 切片 |
@@ -40,7 +52,7 @@ Vue 模板提取实际标签、属性和事件，指令表达式用 TypeScript �
 
 ## 1. Vue 3
 
-在 Vue 适配器 与 前端公共解析 基础上增强。依据 [Vue Router 嵌套路由](https://router.vuejs.org/guide/essentials/nested-routes.html) 处理父子出口。
+在 Vue 适配器与前端公共解析基础上增强。依据 [Vue Router 嵌套路由](https://router.vuejs.org/guide/essentials/nested-routes.html) 处理父子路由的渲染位置。
 
 1. 解析 SFC 的 script、script setup 和 template，保存块偏移，统一转换回原文件行列。关联 setup 暴露的名称、Options API 的 methods、components 及模板局部作用域。
 2. 从 `app.use(router)` 追踪 `createRouter({ routes })`。展开可解析的常量、导入和 children。相对子路径与父路径合并，绝对子路径保留原值，空子路径保留默认子页。静态解析 `component`、命名视图 `components` 和懒加载 import。重定向记录目标，不生成新页面定义。
@@ -93,7 +105,7 @@ orders → loadComponent → OrdersComponent → orders.html
 (click)="save()" → inject(OrderService).save → HttpClient.post
 ```
 
-懒加载页面关联外部 HTML，保存操作能到达请求声明。两个模块定义同名 selector 时按可见范围绑定。只有 Injectable 装饰器的服务不自动归入基础层。
+懒加载页面关联外部 HTML，保存操作能到达请求声明。两个模块定义同名 selector 时按可见范围绑定。只有 Injectable 装饰器的服务不自动归入出口层。
 
 ## 4. Next.js
 

@@ -1,6 +1,6 @@
 # 分层 Agent 优化与人工修正
 
-> 本文保留分类设计和历史样例。涉及 TypeScript 服务端的代码与测试以 Git 基线 `c6d2c3e` 为准。当前实现见 [Rust 服务端](../dev/Rust服务端.md) 和[验收记录](../dev/Rust重构进度.md)。
+> 当前接口以 [Rust MCP 工具](../../server/server/src/mcp.rs)为准。L2 独立补丁与 L4 关联复核是[重构目标](../ARCHITECTURE.md)。
 
 [总体设计](../设计思路.md) · [静态分类规则](./静态分类模块开发文档.md) · [功能链路与业务模块](./功能链路与业务模块.md)
 
@@ -13,6 +13,8 @@
 | 标有 Service 的类只封装缓存 | L1 职责 | 方法体、直接资源、注入与调用点、静态判据 | 单元或方法的角色修正，说明原因 |
 | 取消订单缺少事件回调，或私有校验被展开成独立功能 | L2 链路 | 当前入口、方法边、订阅注册、辅助标记和局部源码 | 补边、降噪或功能边界调整建议，保留原始关系 |
 | 订单和库存因为共用基础设施被合并 | L3 模块 | 功能摘要、候选归属及反证、依赖、已确认模块、可选业务文档 | 工程内模块提案，列出新增、移出、主次归属及依据 |
+| 两个服务都提供相同的订单路径 | L4 工程关联 | 出口、原始与规范化契约、候选服务、网关映射 | 只提交目标选择和证据，保留未确认候选 |
+| 只希望在工作台隐藏一个模块 | L5 视图 | 当前画布引用与布局 | 仅更新视图，无需裁决源码职责 |
 
 优先修正问题的来源。例如链路已经正确，仅团队希望调整模块名称时，直接处理 L3。若基础职责错误导致链路缺失，先修正 L1，再由静态流程重算相关链路与模块。无法证实动态关系时保留疑点，不凭名称补出调用。
 
@@ -24,33 +26,34 @@
 | --- | --- | --- |
 | L1 基础分类 | `codial_classify_queue`、`codial_classify_explain`、`codial_units` | `codial_classify_units`、`codial_classify_revert` |
 | L2 功能链路 | `codial_chains`、`codial_links`、`codial_relations`、`codial_functional_chains` | 修正 L1 后重新计算 |
-| L3 工程业务模块 | `codial_plan_get`、`codial_taxonomy`、`codial_intent_get` | `codial_plan_propose`、`codial_plan_apply`，见 规划服务 |
+| L3 工程业务模块 | `codial_plan_get`、`codial_domains`、`codial_taxonomy`、`codial_intent_get` | `codial_plan_propose`、`codial_plan_apply` |
 
 ### 方法级分类复核
 
 1. 用 `codial_classify_queue` 缩小范围。可传 `projectId`、`stack`、`reasonTag`，例如 `{"projectId":"backend","reasonTag":"stale-override"}`。`strongCallers` 和 `strongCallees` 只列出已解析的方法调用涉及的单元。
 2. 用 `codial_classify_explain` 查单元的静态依据、当前指纹、类级决策和 `methodDecisions`。过期项带有 `stale: true`。队列的 `staleMethods` 会保留原方法标识，方便找到已被删除或改签名的裁决。
-3. 从当前队列的 `methods` 或单元的 `method.key ?? method.name` 取目标。普通方法使用 `find`，重载方法使用 `find(String)` 等完整标识，不能只传 `find`。方法只能调整到入口、功能或基础层。将读到的 `fingerprint` 随裁决提交，结构已变化时整批拒绝。
+3. 从当前队列的 `methods` 或单元的 `method.key ?? method.name` 取目标。普通方法使用 `find`，重载方法使用 `find(String)` 等完整标识，不能只传 `find`。方法只能调整到入口层、核心层或出口层。提交时沿用 `entry`、`function`、`foundation`。将读到的 `fingerprint` 随裁决提交，结构已变化时整批拒绝。
 4. 复核后查询受影响的入口和功能链路。只撤回指定裁决时，向 `codial_classify_revert` 的 `targets` 数组提交原 `unitId` 和 `method`。Agent 不能覆盖或撤销同一目标的人工结论。
 
 ### 模块提案与规划目标
 
-L3 提案按批保存和应用，提交前应核对已有草稿。后续 L2 补丁计划支持增边、屏蔽边、调整主干或旁挂以及绑定跨端关系。
+L3 提案按批保存和应用。`codial_plan_get` 返回当前模块和待处理提案，`codial_domains` 提供当前归属依据和 HTTP 关联摘要。提案中使用工程 ID 和功能链路 ID，移动主归属时同批更新两个模块。应用前核对现有草稿与人工确认。
 
-L3 的 `codial_plan_propose` 可以提供模块 `name` 和 `summary`，还可以在 `chainIds` 的成员上填写 `name` 和 `group`。例如 `{"chainId":"api:java:OrderService#cancelOrder","belong":"primary","name":"取消订单","group":"售后"}`。这些字段仅影响模块内展示，保留原始功能 ID 和定位信息。复核页先预览，应用后生效。
+### L4 关联复核目标
 
-`codial_plan_get` 的 `modules` 和 `proposals` 分别是已保存规划和草稿，`analysis.modules` 是目录当前使用的模块。先看 `analysis.decisions` 与 `analysis.changes` 定位未决或失效的功能，按需取源码。提案应指定工程及功能链路 ID。将已确认的主归属移到其他模块时，同批更新原模块和目标模块。应用前会将旧入口链和成员展开到功能，检查重复主归属。
+优先修正引起误连的证据。若根因是浏览器通过网关将 `/api/orders` 改写成 `/orders`，记录适用的调用方、目标服务、环境和改写规则。只在对应范围重算匹配，保留原始 URL。单次人工选定一个目标不能自动推广到全部同路径请求。
 
-Web 的「提议确认」会将选中的自动模块保存为草稿。已有草稿时先在「复核」应用或放弃本批。可在「动态」回撤规划应用。只恢复本批改动的模块，保留随后确认的其他模块。若同一模块已有更新，会提示先复核。L1、L2 仍通过各自的修正接口操作。
+目前没有独立 L4 裁决写接口。后续确认需同时校验来源出口、目标入口、规则版本和证据指纹。任一端消失或改签名时，旧裁决进入复核。不得通过修改 L1 职责或 L3 归属来强制制造跨工程边。ACP 接入后复用相同的应用用例与权限。
 
-## 3. 生效、比较与重扫
+## 3. 生效、比较与重扫目标
 
 ```text
 源码与框架事实
   → L1 静态职责 + 有效分类覆写
-  → L2 静态链路 + 有效关系或链路补丁
-  → L3 自动归纳 + 已确认模块归属
-  → 工程目录、画布与查询接口
+  → L2 静态链路与出口引用
+    ├─ L3 工程内自动归纳 + 已确认模块归属
+    └─ L4 出入口契约候选 + 有效关联确认（规划）
+  → L5 按需组合模块与连接
 ```
 
 - **区分依据和结论**。保持源文件、符号、静态引用和资源声明可追溯。修正记录注明工程、目标、操作者、原因、证据和版本。屏蔽噪音边只改变分析视图，不能抹掉源码引用。

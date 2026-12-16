@@ -60,7 +60,7 @@ impl<'a> Resolver<'a> {
         index
     }
 
-    fn java_type(&self, u: &CodeUnit, symbol: &str) -> Option<usize> {
+    pub(crate) fn java_type(&self, u: &CodeUnit, symbol: &str) -> Option<usize> {
         let name = symbol.split('<').next()?.trim_end_matches("[]");
         let full = |fqn: &str| unique(self.qualified.get(&("java", fqn)));
         if name.contains('.') {
@@ -88,12 +88,30 @@ impl<'a> Resolver<'a> {
         unique(self.symbols.get(&("java", name)))
     }
 
+    fn java_impl(&self, ty: usize) -> Option<usize> {
+        let impls = self.implementations.get(&ty)?;
+        match impls.as_slice() {
+            [one] => Some(*one),
+            many => {
+                let mut primary = many.iter().copied().filter(|&i| {
+                    self.units[i]
+                        .signals
+                        .annotations
+                        .iter()
+                        .any(|a| a == "Primary")
+                });
+                let first = primary.next()?;
+                primary.next().is_none().then_some(first)
+            }
+        }
+    }
+
     pub fn symbol(&self, u: &CodeUnit, name: &str) -> Option<usize> {
         if u.stack != "java" {
             return unique(self.symbols.get(&(&u.stack, name)));
         }
         let ty = self.java_type(u, name)?;
-        Some(unique(self.implementations.get(&ty)).unwrap_or(ty))
+        Some(self.java_impl(ty).unwrap_or(ty))
     }
 
     pub fn module(&self, u: &CodeUnit, source: &str) -> Option<usize> {

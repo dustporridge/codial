@@ -210,6 +210,16 @@ async fn module_view(
         .map_err(|e| error(StatusCode::NOT_FOUND, &e.to_string()))
 }
 
+async fn project_profile(State(app): State<App>, Path(id): Path<String>) -> Response {
+    let (ws, data) = app.current.read().await.clone();
+    ws.inspect(
+        "project-profile",
+        &Filters::from([("projectId".into(), id)]),
+        &data,
+    )
+    .map(Json)
+    .map_err(|e| error(StatusCode::NOT_FOUND, &e.to_string()))
+}
 async fn inspect(
     State(app): State<App>,
     uri: axum::http::Uri,
@@ -541,6 +551,9 @@ pub async fn serve(
         .route("/api/domains", get(inspect).post(configure))
         .route("/api/domains/apply", post(configure))
         .route("/api/functional-chains", get(inspect))
+        .route("/api/projects/{id}/profile", get(project_profile))
+        .route("/api/exit-points", get(inspect))
+        .route("/api/contract-matches", get(inspect))
         .route("/api/search", get(inspect))
         .route("/api/databases", get(inspect).post(database_write))
         .route("/api/databases/remove", post(database_write))

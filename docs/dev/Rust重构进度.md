@@ -1,6 +1,13 @@
 # Rust 服务端验收记录
 
-本地 Git 对照基线为 `c6d2c3e`。已确认无需兼容或迁移旧版数据。原生数据库为 `codial/analysis.sqlite3`。联调均使用临时工作区，未向远端推送或发布。
+原 TypeScript 版本的对照基线为 `c6d2c3e`。Rust 版使用 `codial/analysis.sqlite3`，不迁移旧版数据。以下记录区分已验证的提交与[下一轮重构目标](../ARCHITECTURE.md)。
+
+## 前端组件分类基线 `c5b4c33`
+
+- [前端专项测试](../../server/engine/tests/frontend.rs)覆盖路由页面、业务与编排组件、展示子组件、公共 UI、Store 动作、跨页归属和缓存重算。前端职责判定按调用与渲染事实进行。工程模块自动命名仍使用锚点名称和路由线索。
+- 目录、页面画布、分类解释和请求摘要已做联合验证。当前程序第三层仍显示旧称，协议值为 `foundation`。本轮设计统一称为出口层，显示名迁移列入 P0。
+- 已有功能摘要级 HTTP 关联。尚未交付统一出口 ID、目标服务消歧和跨工程逐跳影响反查。
+- Windows x64 的本次验证通过 33 项 Rust 测试、217 项 Web 测试、5 项集成测试及类型检查、Clippy 和 Release 构建。混合样例单轮首扫 512 ms，未修改重扫 301 ms，改一个文件后 322 ms，最后一次复用 1,601 个文件。该记录仅供对照，不作为性能门槛。
 
 ## 已接入
 
@@ -18,18 +25,18 @@
 - 局部扫描复用缓存前，按工程 ID、源码目录和扫描配置校验来源。回归测试覆盖移除工程后将相同 ID 分配给另一个目录，再导入第三个工程时旧结果不会复现。
 - Spring 与 Vue 联合样例覆盖多入口分流、私有辅助方法、Mapper 接口、MyBatis XML 表引用、前端请求与后端参数路由的关联。使用 SQLite 触发器检查仅修改后端时不会重写前端工程的分析行。
 - 使用临时 SQLite 库验证表名、主键、外键、过滤、快照、删除连接与原文件不变。Windows 使用系统当前用户保护含敏感字段的连接配置。其他平台使用 `CODIAL_DSN_` 前缀的环境变量，避免把凭据明文写入工作区。
-- 性能脚本 `npm run server:bench -- 400 2` 在临时目录生成两个工程、800 个接口、2,400 个 Java 文件。每次都启动新的 Release 进程。脚本核对实际复用量和结果数量，耗时仅供本机对照，不设固定阈值。
+- 性能脚本 `node tests/native/benchmark.mjs 400 2` 在临时目录生成两个工程、800 个接口、2,400 个 Java 文件。每次都启动新的 Release 进程。脚本核对实际复用量和结果数量，耗时仅供本机对照，不设固定阈值。
 
 ## Spring 与 Vue 3 分类专项
 
 - Java 用包限定名标识单元，按显式导入、同包和通配导入定位。接口存在唯一实现时可追到实现类。重载方法使用参数签名，优先比较实参数量，再比较已知静态类型，仍有歧义时停止展开。
-- Feign 客户端记录为基础层出站请求。MapStruct 转换器归支撑层。若入口直接调用某个方法，该方法又直接调用基础层，可据此把未分类的 Java 类识别为功能类。入口改调其他方法后会撤回失去依据的推断。
+- Feign 客户端记录为出口层请求。MapStruct 转换器归支撑层。若入口直接调用某个方法，该方法又直接调用出口层，可据此把未分类的 Java 类识别为核心层实现。入口改调其他方法后会撤回失去依据的推断。
 - 按调用方法关联 MyBatis 注解和 XML 语句，支持同一 XML 内的一层静态 `include`。XML 表集合相同但方法和表的对应关系变化时也会刷新快照。
-- Vue 支持相对路径、常用的 `@/` 到 `src/` 映射、静态懒加载、嵌套与默认子路由。模板中的局部组件可用 PascalCase 或短横线标签。跟踪初始化调用、组合式函数和 Pinia 动作，子组件和辅助逻辑作为支撑单元保留。仅含状态的选项式 store 可归数据体。已解析的页面方法可通过调用边反查所属链路。
+- Vue 支持相对路径、常用的 `@/` 到 `src/` 映射、静态懒加载、嵌套与默认子路由。模板中的局部组件可用 PascalCase 或短横线标签。跟踪初始化调用、组合式函数和 Pinia 动作，独立驱动业务的子组件进入核心层，展示子组件和辅助逻辑作为支撑单元保留。仅含状态的选项式 store 可归数据体。已解析的页面方法可通过调用边反查所属链路。
 - [复核流程](Agent分类修正.md) 支持按工程、技术栈和原因筛选。结构指纹涵盖参数类型、调用结构、路由和资源引用。重载方法可独立裁决，目录、关系图和功能链路使用同一方法标识。
 - 本轮修改了 Java 单元标识、解析缓存和裁决指纹。已有预览工作区请用新版重新扫描，历史裁决可能需要重新确认。没有迁移旧 ID 或旧数据。
 
-## 本机验证
+## 早期 Rust 迁移验证记录
 
 Windows x64 通过 21 项 Rust 测试、206 项 Web 测试、4 项构建工具测试、4 项跨进程联调，以及类型检查、Clippy、SDK 生成一致性检查、Vite 代理和 npm 包离线安装。专项样例见 [解析回归](../../server/engine/tests/resolution.rs) 和 [跨端联调](../../tests/native/server.test.mjs)。
 
@@ -41,7 +48,7 @@ Windows x64 上交替运行上一份预览构建 `f37f2bcc` 和本次构建 `00c
 | 未修改重扫 | 216 | 215.5 | 211～223 | 0 / 2400 |
 | 修改一个文件 | 264 | 267 | 256～277 | 1 / 2399 |
 
-`npm run server:bench -- 400 2 --mixed` 创建一个 Spring 工程和一个 Vue 工程，合计 1,602 个文件、800 个入口。400 个页面均名为 `index.vue`，共享一个请求文件。每次扫描后从 SQLite 逐条校验页面路径与请求方法。3 轮首扫、未修改重扫和单文件修改的中位数分别为 364、203、250 毫秒。单文件修改复用 1,601 个文件。
+`node tests/native/benchmark.mjs 400 2 --mixed` 创建一个 Spring 工程和一个 Vue 工程，合计 1,602 个文件、800 个入口。400 个页面均名为 `index.vue`，共享一个请求文件。每次扫描后从 SQLite 逐条校验页面路径与请求方法。3 轮首扫、未修改重扫和单文件修改的中位数分别为 364、203、250 毫秒。单文件修改复用 1,601 个文件。
 
 以上为本机合成样例。程序每次都以独立进程运行，计时不包含写样例和验证结果。新旧版本差异落在本次波动范围内，不能据此推断真实工程的耗时或分类准确率。
 
@@ -54,4 +61,18 @@ Windows x64 上交替运行上一份预览构建 `f37f2bcc` 和本次构建 `00c
 
 ## 检查命令
 
-在仓库根目录执行 `cargo fmt --all --manifest-path server/Cargo.toml -- --check`、`cargo clippy --workspace --manifest-path server/Cargo.toml --locked --all-targets -- -D warnings`、`npm run typecheck`、`npm test`、`npm run server:verify`、`npm run sdk:check`、`npm run sdk:coverage -- --strict` 和 `npm run test:pack`。要直接验证本机已生成的安装包，执行 `npm run test:pack -- <包路径.tgz>`。协议变化时先重新构建发行程序并执行 `npm run sdk:generate`。Windows 终端未找到 Cargo 时可临时把 `$HOME\.cargo\bin` 加入当前进程 PATH。
+在仓库根目录执行以下命令。Rust 产物先由 Cargo 生成，再交给 Web 打包。
+
+```powershell
+cargo fmt --all --manifest-path server/Cargo.toml -- --check
+cargo clippy --workspace --manifest-path server/Cargo.toml --locked --all-targets -- -D warnings
+cargo test --workspace --manifest-path server/Cargo.toml --locked
+cargo build --release --manifest-path server/Cargo.toml --locked
+npm --prefix clients run typecheck
+npm --prefix clients test
+npm --prefix clients run build:prod
+npm --prefix clients run test:integration
+node tests/native/benchmark.mjs 400 2 --mixed
+```
+
+协议变更时，在 `clients` 目录执行 `npm run sdk:generate`、`npm run sdk:check` 和 `npm run sdk:coverage -- --strict`。打包验证见[发布指南](../publishing.md)。

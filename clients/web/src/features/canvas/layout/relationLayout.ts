@@ -423,7 +423,7 @@ export function layoutCanvas(
   const LANE_LABELS: Record<string, string> = {
     entry: '入口层',
     function: '核心层',
-    foundation: '基础层',
+    foundation: '出口层',
     table: '数据表',
   };
 

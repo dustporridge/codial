@@ -25,6 +25,7 @@ fn method_edge(u: &[CodeUnit], (a, i): Position, (b, j): Position) -> Option<Met
     })
 }
 mod frontend;
+mod trace;
 
 #[derive(Clone, Copy)]
 struct Render {
@@ -260,11 +261,141 @@ impl Graph {
         next
     }
 }
+fn crud_operation(name: &str) -> Option<&'static str> {
+    if name.starts_with("select")
+        || name.starts_with("find")
+        || name.starts_with("exists")
+        || name.starts_with("get")
+        || name == "count"
+    {
+        Some("SELECT")
+    } else if name.starts_with("insert") || name.starts_with("save") {
+        Some("INSERT")
+    } else if name.starts_with("update") {
+        Some("UPDATE")
+    } else if name.starts_with("delete") || name.starts_with("remove") {
+        Some("DELETE")
+    } else {
+        None
+    }
+}
+
+/// Bind generic MyBatis-Plus / Spring Data repository entity tables and
+/// inherited CRUD operations (e.g. `BaseMapper<OrderEntity>` + `@TableName`).
+fn bind_generic_crud(units: &mut [CodeUnit]) {
+    for u in units.iter_mut().filter(|u| u.stack == "java") {
+        u.exit_points.retain(|p| p.via != "crud");
+    }
+    let mut repo_tables: HashMap<usize, Vec<String>> = HashMap::new();
+    let mut caller_exits: Vec<(usize, String, &'static str, String)> = Vec::new();
+    {
+        let resolver = crate::resolve::Resolver::new(units);
+        for (i, u) in units.iter().enumerate() {
+            if u.stack != "java" || u.signals.entity_types.is_empty() {
+                continue;
+            }
+            let mut tables = Vec::new();
+            for entity_ty in &u.signals.entity_types {
+                if let Some(entity_idx) = resolver.java_type(u, entity_ty) {
+                    for t in &units[entity_idx].tables {
+                        if !tables.iter().any(|k| k == &t.key) {
+                            tables.push(t.key.clone());
+                        }
+                    }
+                }
+            }
+            if !tables.is_empty() {
+                repo_tables.insert(i, tables);
+            }
+        }
+        if repo_tables.is_empty() {
+            return;
+        }
+        for (i, u) in units.iter().enumerate() {
+            if u.stack != "java" {
+                continue;
+            }
+            for m in &u.methods {
+                for call in &m.calls {
+                    let Some(receiver) = call.receiver.as_deref() else {
+                        continue;
+                    };
+                    let Some(target_idx) = resolver.symbol(u, receiver) else {
+                        continue;
+                    };
+                    let Some(tables) = repo_tables.get(&target_idx) else {
+                        continue;
+                    };
+                    // Explicit methods on the mapper itself (with @Select or XML) are handled directly.
+                    if units[target_idx]
+                        .methods
+                        .iter()
+                        .any(|tm| tm.name == call.target)
+                    {
+                        continue;
+                    }
+                    let Some(op) = crud_operation(&call.target) else {
+                        continue;
+                    };
+                    for table in tables {
+                        caller_exits.push((i, m.key().to_owned(), op, table.clone()));
+                    }
+                }
+            }
+        }
+    }
+    for (repo_idx, tables) in repo_tables {
+        let u = &mut units[repo_idx];
+        for key in tables {
+            if !u.tables.iter().any(|t| t.key == key) {
+                u.tables.push(TableRef {
+                    key,
+                    via: "orm".into(),
+                    belong: "primary".into(),
+                });
+            }
+        }
+    }
+    for (caller_idx, method_key, op, table) in caller_exits {
+        let u = &mut units[caller_idx];
+        u.exit_points.push(crate::exits::point(
+            ExitKind::Table,
+            "crud",
+            &method_key,
+            op,
+            Some(&table),
+            0,
+        ));
+        if let Some(m) = u.methods.iter_mut().find(|m| m.key() == method_key) {
+            if !m.tables.iter().any(|t| t.key == table) {
+                m.tables.push(TableRef {
+                    key: table.clone(),
+                    via: "crud".into(),
+                    belong: "primary".into(),
+                });
+            }
+        }
+        if !u.tables.iter().any(|t| t.key == table) {
+            u.tables.push(TableRef {
+                key: table,
+                via: "crud".into(),
+                belong: "primary".into(),
+            });
+        }
+    }
+}
+
 pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>, infer: bool) {
+    if infer {
+        bind_generic_crud(&mut result.units);
+    }
     let graph = graph(&result.units, &mut result.links, &mut result.method_edges);
     if infer {
         graph.classify_functions(&mut result.units);
         frontend::classify(&graph, &mut result.units);
+        for unit in &mut result.units {
+            crate::exits::identify(unit);
+        }
     }
     let units = &result.units;
     let mut ids = HashSet::new();
@@ -288,7 +419,12 @@ pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>, infer:
             if layer(start) != Some(Layer::Entry) {
                 continue;
             }
-            let kind = if frontend { "frontend-route" } else { "http" };
+            let kind = match route.method.as_str() {
+                "SCHEDULE" => "scheduled",
+                "MESSAGE" => "message",
+                _ if frontend => "frontend-route",
+                _ => "http",
+            };
             let mut eid = format!(
                 "{}:{kind}:{} {}",
                 unit.project_id.0, route.method, route.path
@@ -316,6 +452,8 @@ pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>, infer:
             let mut layers: Vec<ChainNode> = Vec::new();
             let mut positions: HashMap<usize, usize> = HashMap::new();
             let mut queue = VecDeque::from([start]);
+            let mut trace = trace::Trace::default();
+            trace.visit(start);
             let mut visited = HashSet::from([start]);
             let mut method_edges = Vec::new();
             let mut support_unit_ids = Vec::new();
@@ -366,6 +504,7 @@ pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>, infer:
                         && layer(end).is_none()
                         && units[j].signals.frontend.is_some()
                     {
+                        trace.edge(from, end);
                         if through_support.insert(end) {
                             if support_seen.insert(j) {
                                 support_unit_ids.push(units[j].id.clone());
@@ -382,6 +521,7 @@ pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>, infer:
                     if j != k && !matches!(layer(end), Some(Layer::Function | Layer::Foundation)) {
                         continue;
                     }
+                    trace.edge(from, end);
                     if let Some(edge) = method_edge(units, from, end) {
                         method_edges.push(edge);
                     }
@@ -396,7 +536,10 @@ pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>, infer:
                     }
                 }
             }
+            let exit_sources = trace.sources(units);
             result.chains.push(Chain {
+                exit_point_ids: exit_sources.keys().cloned().collect(),
+                exit_sources,
                 id: format!("chain:{eid}"),
                 project_id: unit.project_id.clone(),
                 entry_id: eid,

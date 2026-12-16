@@ -1,7 +1,7 @@
 //! Component responsibility follows calls. Reuse and ownership follow renders.
 //! Neither a module import nor mounting a business child transfers its effects.
 use super::{Graph, Position};
-use codial_domain::analysis::{CodeUnit, ComponentInfo, Layer, Role};
+use codial_domain::analysis::{CodeUnit, ComponentInfo, ExitKind, Layer, Role};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 type Reasons = BTreeSet<&'static str>;
@@ -24,6 +24,20 @@ fn effects(graph: &Graph, units: &mut [CodeUnit]) -> HashMap<Position, Reasons> 
         let Some(f) = &u.signals.frontend else {
             continue;
         };
+        u.exit_points.retain(|p| p.kind != ExitKind::Http);
+        for p in &u.exit_points {
+            if p.kind == ExitKind::Storage {
+                pending.push_back((
+                    (
+                        i,
+                        u.methods
+                            .iter()
+                            .position(|m| Some(&m.name) == p.method.as_ref()),
+                    ),
+                    "storage",
+                ));
+            }
+        }
         // Requests through imported clients can appear or disappear when
         // only the exporting file changes. Rebuild from local sites each time.
         if !f.requests.is_empty() {
@@ -39,6 +53,14 @@ fn effects(graph: &Graph, units: &mut [CodeUnit]) -> HashMap<Position, Reasons> 
                 active = true;
                 let method = u.methods.iter().position(|m| m.name == r.method);
                 pending.push_back(((i, method), "request"));
+                u.exit_points.push(crate::exits::point(
+                    ExitKind::Http,
+                    "request",
+                    &r.method,
+                    &r.operation,
+                    r.endpoint.as_ref().map(|e| e.path.as_str()),
+                    r.line,
+                ));
                 let Some(endpoint) = &r.endpoint else {
                     continue;
                 };

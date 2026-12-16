@@ -455,7 +455,7 @@ export function ModuleOverviewPanel({
                     {!!full?.requests?.length && <span>请求 {full.requests.length}</span>}
                   </> : <>
                     <span>{fc.anchorMethod ?? fc.projectId}</span>
-                    <span>基础 {fc.foundationCount}</span>
+                    <span>出口 {fc.foundationCount}</span>
                     <span>表 {fc.tableCount}</span>
                   </>}
                   {fc.dataCount > 0 && <span>数据 {fc.dataCount}</span>}

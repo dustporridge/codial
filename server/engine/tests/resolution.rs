@@ -606,3 +606,156 @@ fn vue_layers_follow_entry_function_foundation_in_a_monorepo() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn spring_http_exchange_primary_redis_mq_and_generic_crud() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    write(
+        dir.path(),
+        &[
+            (
+                "orders/OrderEntity.java",
+                r#"package orders;
+                @TableName("t_order")
+                public class OrderEntity { private Long id; }"#,
+            ),
+            (
+                "orders/OrderMapper.java",
+                r#"package orders;
+                import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+                @Mapper
+                public interface OrderMapper extends BaseMapper<OrderEntity> {}"#,
+            ),
+            (
+                "orders/StockExchangeClient.java",
+                r#"package orders;
+                @HttpExchange("/stock")
+                public interface StockExchangeClient {
+                    @PostExchange("/release")
+                    void release();
+                }"#,
+            ),
+            (
+                "orders/OrderService.java",
+                r#"package orders;
+                public interface OrderService { void cancel(Long id); }"#,
+            ),
+            (
+                "orders/PrimaryOrderService.java",
+                r#"package orders;
+                @Primary
+                @Service
+                public class PrimaryOrderService implements OrderService {
+                    private OrderMapper orderMapper;
+                    private RedisTemplate<String, String> redisTemplate;
+                    private RabbitTemplate rabbitTemplate;
+                    private WebClient webClient;
+                    private StockExchangeClient stockClient;
+                    public void cancel(Long id) {
+                        orderMapper.selectById(id);
+                        orderMapper.updateById(null);
+                        redisTemplate.opsForValue().set("order:lock", "1");
+                        rabbitTemplate.convertAndSend("order.cancelled", id);
+                        webClient.post().uri("/audit/log").retrieve();
+                        stockClient.release();
+                    }
+                }"#,
+            ),
+            (
+                "orders/FallbackOrderService.java",
+                r#"package orders;
+                @Service
+                public class FallbackOrderService implements OrderService {
+                    public void cancel(Long id) {}
+                }"#,
+            ),
+            (
+                "orders/OrderController.java",
+                r#"package orders;
+                @RestController
+                @RequestMapping("/orders")
+                public class OrderController {
+                    private OrderService orderService;
+                    @PostMapping("/{id}/cancel")
+                    public void cancel(Long id) { orderService.cancel(id); }
+                    @RequestMapping("/ping")
+                    public void ping() {}
+                }"#,
+            ),
+        ],
+    )?;
+    let a = scan::project("order-svc", dir.path(), &[])?;
+    let unit = |name: &str| a.units.iter().find(|u| u.file.ends_with(name)).unwrap();
+
+    // @HttpExchange is outbound client, never an inbound entry.
+    let exchange = unit("StockExchangeClient.java");
+    assert_eq!(exchange.role.layer(), Some(Layer::Foundation));
+    assert!(exchange.routes.is_empty());
+    assert!(exchange.exit_points.iter().any(|p| {
+        p.kind == codial_domain::analysis::ExitKind::Http
+            && p.via == "http-exchange"
+            && p.operation == "POST"
+            && p.target.as_deref() == Some("/stock/release")
+    }));
+
+    // Unconstrained @RequestMapping preserves ANY method semantics.
+    let ping = a
+        .entries
+        .iter()
+        .find(|e| e.route.path == "/orders/ping")
+        .unwrap();
+    assert_eq!(ping.route.method, "ANY");
+
+    // @Primary disambiguates between two implementations of OrderService.
+    let cancel_paths = paths(&a, "/orders/{id}/cancel");
+    assert!(cancel_paths.contains(&"orders/PrimaryOrderService.java"));
+    assert!(!cancel_paths.contains(&"orders/FallbackOrderService.java"));
+
+    // Generic BaseMapper<OrderEntity> binds @TableName("t_order") and CRUD read/write ops.
+    let mapper = unit("OrderMapper.java");
+    assert!(mapper.tables.iter().any(|t| t.key == "t_order"));
+    let svc = unit("PrimaryOrderService.java");
+    assert!(svc.exit_points.iter().any(|p| {
+        p.kind == codial_domain::analysis::ExitKind::Table
+            && p.operation == "SELECT"
+            && p.target.as_deref() == Some("t_order")
+    }));
+    assert!(svc.exit_points.iter().any(|p| {
+        p.kind == codial_domain::analysis::ExitKind::Table
+            && p.operation == "UPDATE"
+            && p.target.as_deref() == Some("t_order")
+    }));
+
+    // RedisTemplate, RabbitTemplate, and WebClient produce Cache, Message, and Http exits.
+    assert!(svc.exit_points.iter().any(|p| {
+        p.kind == codial_domain::analysis::ExitKind::Cache
+            && p.operation == "WRITE"
+            && p.target.as_deref() == Some("order:lock")
+    }));
+    assert!(svc.exit_points.iter().any(|p| {
+        p.kind == codial_domain::analysis::ExitKind::Message
+            && p.operation == "PUBLISH"
+            && p.target.as_deref() == Some("order.cancelled")
+    }));
+    assert!(svc.exit_points.iter().any(|p| {
+        p.kind == codial_domain::analysis::ExitKind::Http
+            && p.via == "WebClient"
+            && p.operation == "POST"
+            && p.target.as_deref() == Some("/audit/log")
+    }));
+
+    // Removing @Primary restores ambiguity so neither implementation is arbitrarily picked.
+    fs::write(
+        dir.path().join("orders/PrimaryOrderService.java"),
+        r#"package orders;
+        @Service
+        public class PrimaryOrderService implements OrderService {
+            public void cancel(Long id) {}
+        }"#,
+    )?;
+    let b = scan::project("order-svc", dir.path(), &[])?;
+    let ambiguous_paths = paths(&b, "/orders/{id}/cancel");
+    assert!(!ambiguous_paths.contains(&"orders/PrimaryOrderService.java"));
+    assert!(!ambiguous_paths.contains(&"orders/FallbackOrderService.java"));
+    Ok(())
+}

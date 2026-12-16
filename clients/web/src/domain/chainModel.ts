@@ -63,7 +63,7 @@ export interface MatrixNode {
 export const LAYER_META: { layer: string; label: string }[] = [
   { layer: 'entry', label: '入口层' },
   { layer: 'function', label: '核心层' },
-  { layer: 'foundation', label: '基础层' },
+  { layer: 'foundation', label: '出口层' },
 ];
 
 /**

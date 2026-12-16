@@ -1293,13 +1293,13 @@ export function RelationCanvas({
                                 )}
                                 {fc.functionText && (
                                   <div className="umc-chain-row">
-                                    <span className="umc-layer-tag func">功能</span>
+                                    <span className="umc-layer-tag func">核心</span>
                                     <span className="umc-row-val">{fc.functionText}</span>
                                   </div>
                                 )}
                                 {fc.foundationText && (
                                   <div className="umc-chain-row">
-                                    <span className="umc-layer-tag found">基础</span>
+                                    <span className="umc-layer-tag found">出口</span>
                                     <span className="umc-row-val">{fc.foundationText}</span>
                                     {fc.foundationExtra > 0 && (
                                       <span className="umc-row-extra">+{fc.foundationExtra}</span>

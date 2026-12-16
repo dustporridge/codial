@@ -49,6 +49,7 @@ impl Workspace {
     }
     pub fn inspect(&self, op: &str, q: &Filters, facts: &Value) -> Result<Value> {
         Ok(match op{
+            "project-profile"|"exit-points"|"contract-matches"=>crate::boundaries::query(facts,op,q)?,
             "view/tree"=>crate::navigation::tree(facts,q.get("projectId").map(String::as_str))?,
             "plan"=>crate::navigation::plan(facts),
             "requirements"=>Value::Array(self.repo.reviews(&self.root)?.notes.values().flat_map(|n|items(n,"docs")).filter(|d|d["kind"]=="req").cloned().collect()),

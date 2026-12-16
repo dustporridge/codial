@@ -36,7 +36,7 @@ pub fn tree(data: &Value, project: Option<&str>) -> Result<Value> {
     for (category, label) in [
         ("entry", "入口层"),
         ("function", "核心层"),
-        ("foundation", "基础层"),
+        ("foundation", "出口层"),
         ("support", "支撑层"),
         ("data", "数据体"),
         ("unclassified", "未分类"),

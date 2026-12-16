@@ -10,7 +10,8 @@ Rust 服务端使用独立的 Cargo workspace。以下命令均在 `server` 目�
 | --- | --- |
 | `cargo check --workspace` | 快速检查所有 crate，无需链接完整程序 |
 | `cargo test --workspace` | 执行整个服务端的测试 |
-| `cargo test -p codial-engine --test resolution` | 只跑引擎的分类与调用解析测试 |
+| `cargo test -p codial-engine --test resolution` | 验证 Spring、Vue 和 Python 的调用解析 |
+| `cargo test -p codial-engine --test frontend` | 验证组件职责、调用点、跨页复用和缓存撤回 |
 | `cargo build` | 生成 `target/debug/codial.exe`，不启动 |
 | `cargo run -- --help` | 查看 Codial 命令行帮助 |
 | `cargo run -- serve` | 编译并启动本地 HTTP 接口，默认端口 3780 |
@@ -38,6 +39,10 @@ cargo run -- serve --root ../.codial-home/demo
 已安装的 Web 启动器、MCP、`status` 和 `project list` 启动时依次查找 `--root`、`CODIAL_WORKSPACE`、当前目录的 `codial/workspace.json`、最近选中的工作区和默认工作区。仅可写的 `serve` 会在首次启动时初始化默认工作区 `$CODIAL_HOME/default`，未设置 `CODIAL_HOME` 时使用 `~/.codial`。已在运行的 MCP 进程继续使用启动时的工作区。
 
 `init` 使用 `--root` 或当前目录。执行 `project add`、`project remove` 或 `scan` 时，需要明确指定工作区、设置 `CODIAL_WORKSPACE` 或在工作区根目录执行，以免修改其他工程。开发脚本默认传入仓库内的开发工作区。
+
+## 分析结果的职责术语
+
+[整体重构方案](../ARCHITECTURE.md)将工程内主链定义为入口层、核心层和出口层。当前接口沿用 `entry`、`function`、`foundation`，支撑层与数据体使用 `support`、`data`。已提供的 `GET /api/domains` 返回功能间的 HTTP 关联摘要，后续按出口 ID 定位的查询仍在设计中。
 
 ## 接口与 Agent
 

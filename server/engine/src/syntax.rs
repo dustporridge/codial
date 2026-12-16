@@ -4,6 +4,7 @@ use regex::Regex;
 use std::{collections::HashMap, sync::LazyLock};
 use tree_sitter::{Node, Parser};
 mod frontend;
+mod spring;
 mod vue;
 
 fn children(node: Node<'_>) -> Vec<Node<'_>> {
@@ -42,7 +43,7 @@ fn annotations<'a>(n: Node<'_>, source: &'a str) -> Vec<(&'a str, &'a str)> {
 fn paths(input: &str) -> Vec<&str> {
     static STRING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""([^"]*)""#).unwrap());
     static PATH: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"\b(?:path|value)\s*=\s*(\{(?:[^"}]|"[^"]*")*\}|"[^"]*")"#).unwrap()
+        Regex::new(r#"\b(?:path|value|url)\s*=\s*(\{(?:[^"}]|"[^"]*")*\}|"[^"]*")"#).unwrap()
     });
     let arg = PATH
         .captures(input)
@@ -72,6 +73,9 @@ fn spring_routes(prefixes: &[&str], ann: &[(&str, &str)], handler: &str) -> Vec<
     static VERB: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"RequestMethod\.(GET|PUT|POST|DELETE|PATCH|OPTIONS|HEAD)\b").unwrap()
     });
+    static EXCHANGE_VERB: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"\bmethod\s*=\s*"(GET|PUT|POST|DELETE|PATCH|OPTIONS|HEAD)""#).unwrap()
+    });
     let mut result = Vec::new();
     for &(annotation, arguments) in ann {
         let verbs = match annotation {
@@ -81,12 +85,25 @@ fn spring_routes(prefixes: &[&str], ann: &[(&str, &str)], handler: &str) -> Vec<
                     .map(|c| c[1].to_owned())
                     .collect();
                 if verbs.is_empty() {
-                    verbs.push("GET".into());
+                    verbs.push("ANY".into());
+                }
+                verbs
+            }
+            "HttpExchange" => {
+                let mut verbs: Vec<_> = EXCHANGE_VERB
+                    .captures_iter(arguments)
+                    .map(|c| c[1].to_owned())
+                    .collect();
+                if verbs.is_empty() {
+                    verbs.push("ANY".into());
                 }
                 verbs
             }
             "GetMapping" | "PutMapping" | "DeleteMapping" | "PostMapping" | "PatchMapping" => {
                 vec![annotation.trim_end_matches("Mapping").to_uppercase()]
+            }
+            "GetExchange" | "PutExchange" | "DeleteExchange" | "PostExchange" | "PatchExchange" => {
+                vec![annotation.trim_end_matches("Exchange").to_uppercase()]
             }
             _ => continue,
         };
@@ -338,11 +355,12 @@ fn java(root: Node<'_>, source: &str, u: &mut CodeUnit) {
         }
     }
     let feign = annotations.iter().find(|(s, _)| *s == "FeignClient");
+    let http_exchange_class = annotations.iter().find(|(s, _)| *s == "HttpExchange");
     static FEIGN_PATH: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"\bpath\s*=\s*"([^"]*)""#).unwrap());
     let base = annotations
         .iter()
-        .find(|(s, _)| *s == "RequestMapping")
+        .find(|(s, _)| matches!(*s, "RequestMapping" | "HttpExchange"))
         .map(|(_, args)| paths(args))
         .or_else(|| {
             feign.and_then(|(_, args)| FEIGN_PATH.captures(args)?.get(1).map(|v| vec![v.as_str()]))
@@ -357,7 +375,40 @@ fn java(root: Node<'_>, source: &str, u: &mut CodeUnit) {
                 n.kind() == "type_identifier"
                     && !n.parent().is_some_and(|p| p.kind() == "type_arguments")
             }) {
-                u.signals.super_types.push(text(ty, source).into());
+                let super_name = text(ty, source);
+                u.signals.super_types.push(super_name.into());
+                if matches!(
+                    super_name,
+                    "BaseMapper"
+                        | "JpaRepository"
+                        | "CrudRepository"
+                        | "PagingAndSortingRepository"
+                        | "MongoRepository"
+                        | "IService"
+                        | "ServiceImpl"
+                ) {
+                    if let Some(generic) = ty.parent().filter(|p| p.kind() == "generic_type") {
+                        if let Some(args) = children(generic)
+                            .into_iter()
+                            .find(|c| c.kind() == "type_arguments")
+                        {
+                            // For ServiceImpl<Mapper, Entity>, entity is the 2nd type argument.
+                            let arg_index = usize::from(super_name == "ServiceImpl");
+                            let type_args: Vec<_> = children(args)
+                                .into_iter()
+                                .filter(|c| c.kind() == "type_identifier")
+                                .collect();
+                            if let Some(entity_node) = type_args.get(arg_index) {
+                                let entity = text(*entity_node, source);
+                                if !entity.is_empty()
+                                    && !u.signals.entity_types.iter().any(|e| e == entity)
+                                {
+                                    u.signals.entity_types.push(entity.into());
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -405,21 +456,67 @@ fn java(root: Node<'_>, source: &str, u: &mut CodeUnit) {
         for &(tag, args) in &ann {
             if matches!(tag, "Select" | "Insert" | "Update" | "Delete") {
                 parsed.tables.extend(crate::sql::references(args, "sql"));
+                u.exit_points.extend(crate::sql::table_exits(
+                    args,
+                    "sql",
+                    parsed.key(),
+                    member.start_position().row + 1,
+                ));
             }
         }
         u.tables.extend(parsed.tables.iter().cloned());
+        let is_exchange_method = ann.iter().any(|(tag, _)| {
+            matches!(
+                *tag,
+                "HttpExchange"
+                    | "GetExchange"
+                    | "PostExchange"
+                    | "PutExchange"
+                    | "DeleteExchange"
+                    | "PatchExchange"
+            )
+        });
         let routes = spring_routes(&base, &ann, parsed.key());
-        if feign.is_some() {
-            parsed
-                .requests
-                .extend(routes.into_iter().map(|r| HttpRequest {
-                    method: r.method,
-                    path: r.path,
-                }));
-            u.requests.extend(parsed.requests.iter().cloned());
+        if let Some((_, args)) = feign {
+            for route in routes {
+                let mut p = crate::exits::point(
+                    ExitKind::Http,
+                    "feign",
+                    parsed.key(),
+                    &route.method,
+                    Some(&route.path),
+                    member.start_position().row + 1,
+                );
+                p.service = spring::service(args);
+                u.exit_points.push(p);
+                parsed.requests.push(HttpRequest {
+                    method: route.method,
+                    path: route.path,
+                });
+            }
+        } else if http_exchange_class.is_some() || is_exchange_method {
+            for route in routes {
+                let p = crate::exits::point(
+                    ExitKind::Http,
+                    "http-exchange",
+                    parsed.key(),
+                    &route.method,
+                    Some(&route.path),
+                    member.start_position().row + 1,
+                );
+                u.exit_points.push(p);
+                parsed.requests.push(HttpRequest {
+                    method: route.method,
+                    path: route.path,
+                });
+            }
         } else {
             u.routes.extend(routes);
+            u.routes
+                .extend(spring::other_triggers(&ann, parsed.key(), &u.fqn));
+            spring::calls(member, source, &u.fields, &mut parsed, &mut u.exit_points);
         }
+        u.requests.extend(parsed.requests.iter().cloned());
         u.methods.push(parsed);
     }
     let has = |names: &[&str]| annotations.iter().any(|(name, _)| names.contains(name));
@@ -441,9 +538,11 @@ fn java(root: Node<'_>, source: &str, u: &mut CodeUnit) {
                 .filter(|m| m.kind() == "modifiers")
                 .flat_map(children)
                 .any(|a| field(a, "name", source) == "org.mapstruct.Mapper"));
+    let has_http_exchange =
+        http_exchange_class.is_some() || u.exit_points.iter().any(|p| p.via == "http-exchange");
     let (kind, role) = if conversion_mapper {
         ("support", Role::Support)
-    } else if feign.is_some() {
+    } else if feign.is_some() || has_http_exchange {
         ("client", component(Layer::Foundation))
     } else if has(&["Controller", "RestController"]) || !u.routes.is_empty() {
         ("controller", component(Layer::Entry))
@@ -526,19 +625,56 @@ fn http_request(n: Node<'_>, callee: &str, source: &str) -> Option<HttpRequest> 
         }
         raw.to_string()
     };
+    let extract_url = |node: Node<'_>| -> Option<String> {
+        match node.kind() {
+            "string" | "template_string" => Some(url(node)),
+            "binary_expression" if text(node, source).contains('+') => {
+                let mut parts = Vec::new();
+                fn collect<'a>(n: Node<'a>, src: &'a str, out: &mut Vec<String>) {
+                    if n.kind() == "binary_expression" {
+                        if let Some(l) = n.child_by_field_name("left") {
+                            collect(l, src, out);
+                        }
+                        if let Some(r) = n.child_by_field_name("right") {
+                            collect(r, src, out);
+                        }
+                    } else if matches!(n.kind(), "string" | "template_string") {
+                        out.push(literal(text(n, src)).to_owned());
+                    } else if n.kind() == "identifier" {
+                        if let Some(prefix) = constant(n, text(n, src), src) {
+                            out.push(prefix.to_owned());
+                        } else {
+                            out.push("{param}".to_owned());
+                        }
+                    } else {
+                        out.push("{param}".to_owned());
+                    }
+                }
+                collect(node, source, &mut parts);
+                let joined = parts.concat();
+                (!joined.is_empty()).then_some(joined)
+            }
+            _ => None,
+        }
+    };
     let args = n.child_by_field_name("arguments")?;
     for arg in children(args) {
         match arg.kind() {
-            "string" | "template_string" if path.is_none() => path = Some(url(arg)),
+            "string" | "template_string" | "binary_expression" if path.is_none() => {
+                path = extract_url(arg);
+            }
             "object" => {
                 for pair in children(arg).into_iter().filter(|p| p.kind() == "pair") {
                     let value = pair.child_by_field_name("value")?;
-                    if !matches!(value.kind(), "string" | "template_string") {
-                        continue;
-                    }
                     match literal(field(pair, "key", source)) {
-                        "url" => path = Some(url(value)),
-                        "method" => verb = literal(text(value, source)).to_uppercase(),
+                        "url" => {
+                            if let Some(u) = extract_url(value) {
+                                path = Some(u);
+                            }
+                        }
+                        "method" if matches!(value.kind(), "string" | "template_string") => {
+                            verb = literal(text(value, source)).to_uppercase();
+                        }
                         _ => (),
                     }
                 }
@@ -744,31 +880,45 @@ fn frontend(root: Node<'_>, source: &str, u: &mut CodeUnit) {
         if has_children(n, source) {
             continue;
         }
-        let mut target = None;
+        let extract_component = |value: Node<'_>| {
+            if let Some(s) = nodes(value).find(|v| {
+                v.kind() == "string"
+                    && v.parent()
+                        .and_then(|a| a.parent())
+                        .is_some_and(|call| field(call, "function", source) == "import")
+            }) {
+                Some(literal(text(s, source)))
+            } else {
+                nodes(value)
+                    .find(|v| v.kind() == "identifier")
+                    .map(|v| text(v, source))
+            }
+        };
+        let mut targets = Vec::new();
         for property in children(n).into_iter().filter(|p| p.kind() == "pair") {
             let Some(value) = property.child_by_field_name("value") else {
                 continue;
             };
             match literal(field(property, "key", source)) {
                 "component" | "Component" | "element" => {
-                    target = if let Some(s) = nodes(value).find(|v| {
-                        v.kind() == "string"
-                            && v.parent()
-                                .and_then(|a| a.parent())
-                                .is_some_and(|call| field(call, "function", source) == "import")
-                    }) {
-                        Some(literal(text(s, source)))
-                    } else {
-                        nodes(value)
-                            .find(|v| v.kind() == "identifier")
-                            .map(|v| text(v, source))
-                    };
+                    if let Some(name) = extract_component(value) {
+                        targets.push(name);
+                    }
+                }
+                "components" if value.kind() == "object" => {
+                    for view in children(value).into_iter().filter(|p| p.kind() == "pair") {
+                        if let Some(view_val) = view.child_by_field_name("value") {
+                            if let Some(name) = extract_component(view_val) {
+                                targets.push(name);
+                            }
+                        }
+                    }
                 }
                 _ => (),
             }
         }
-        if let Some(name) = target {
-            frontend_route(u, path, name);
+        for name in targets {
+            frontend_route(u, path.clone(), name);
         }
     }
     if u.stack == "react" {
@@ -975,11 +1125,17 @@ impl Parsers {
             LazyLock::new(|| Regex::new(r"(?is)<script\b[^>]*>(.*?)</script\s*>").unwrap());
         let scripts;
         let source = if unit.file.ends_with(".vue") {
-            scripts = SCRIPTS
-                .captures_iter(src)
-                .map(|c| c[1].to_owned())
-                .collect::<Vec<_>>()
-                .join("\n");
+            // Keep SFC source rows aligned with the original file.
+            let mut body = String::new();
+            let mut cursor = 0;
+            for c in SCRIPTS.captures_iter(src) {
+                let m = c.get(1).unwrap();
+                body.extend(src[cursor..m.start()].chars().filter(|ch| *ch == '\n'));
+                body.push_str(m.as_str());
+                body.push(';');
+                cursor = m.end();
+            }
+            scripts = body;
             &scripts
         } else {
             src

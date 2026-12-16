@@ -270,3 +270,124 @@ fn jsx_route_and_callback_references_resolve_default_exports() -> Result<()> {
     assert_eq!(a.chains[0].layers.len(), 4);
     Ok(())
 }
+
+#[test]
+fn vue_named_views_concatenated_urls_storage_and_isolated_shared_table() -> Result<()> {
+    let d = fixture(&[
+        (
+            "src/router.ts",
+            r#"import { createRouter } from 'vue-router'
+            import OrderList from './pages/OrderList.vue'
+            import OrderSidebar from './pages/OrderSidebar.vue'
+            import ArchiveList from './pages/ArchiveList.vue'
+            export default createRouter({
+              routes: [
+                { path: '/', redirect: '/orders' },
+                { path: '/orders', components: { default: OrderList, sidebar: OrderSidebar } },
+                { path: '/archive', component: ArchiveList }
+              ]
+            })"#,
+        ),
+        (
+            "src/pages/OrderList.vue",
+            r#"<template><OrderTable @cancel="onCancel" /></template>
+            <script setup>
+            import OrderTable from '../components/OrderTable.vue'
+            import { cancelOrder } from '../api/orders'
+            function onCancel(id) {
+              localStorage.setItem('lastCancel', id)
+              return cancelOrder(id)
+            }
+            </script>"#,
+        ),
+        (
+            "src/pages/OrderSidebar.vue",
+            r#"<template><aside>Summary</aside></template><script setup></script>"#,
+        ),
+        (
+            "src/pages/ArchiveList.vue",
+            r#"<template><OrderTable @cancel="onArchive" /></template>
+            <script setup>
+            import OrderTable from '../components/OrderTable.vue'
+            import { archiveOrder } from '../api/orders'
+            function onArchive(id) {
+              indexedDB.open('archive-cache')
+              return archiveOrder(id)
+            }
+            </script>"#,
+        ),
+        (
+            "src/components/OrderTable.vue",
+            r#"<template><button @click="$emit('cancel', row.id)">Cancel</button></template>
+            <script setup>defineProps(['rows']); defineEmits(['cancel'])</script>"#,
+        ),
+        (
+            "src/api/orders.ts",
+            r#"import axios from 'axios'
+            export function cancelOrder(id) { return axios.post('/api/orders/' + id + '/cancel') }
+            export function archiveOrder(id) { return axios.post(`/api/archive/${id}`) }"#,
+        ),
+    ])?;
+    let a = scan::project("web", d.path(), &[])?;
+
+    // Redirect does not create a route entry; named views both resolve as route-views.
+    assert!(!a.entries.iter().any(|e| e.route.path == "/"));
+    assert_eq!(unit(&a, "src/pages/OrderList.vue").kind, "route-view");
+    assert_eq!(unit(&a, "src/pages/OrderSidebar.vue").kind, "route-view");
+    assert_eq!(unit(&a, "src/pages/ArchiveList.vue").kind, "route-view");
+
+    // Shared presentational table stays in Support as shared-ui.
+    assert_eq!(unit(&a, "src/components/OrderTable.vue").kind, "shared-ui");
+    assert_eq!(
+        unit(&a, "src/components/OrderTable.vue").role,
+        Role::Support
+    );
+
+    // Concatenated URL and template literal URL both produce Http exits.
+    let api = unit(&a, "src/api/orders.ts");
+    assert!(api.exit_points.iter().any(|p| {
+        p.kind == codial_domain::analysis::ExitKind::Http
+            && p.operation == "POST"
+            && p.target.as_deref() == Some("/api/orders/{param}/cancel")
+    }));
+    assert!(api.exit_points.iter().any(|p| {
+        p.kind == codial_domain::analysis::ExitKind::Http
+            && p.operation == "POST"
+            && p.target.as_deref() == Some("/api/archive/${id}")
+    }));
+
+    // localStorage and indexedDB produce Storage exits without changing page role.
+    assert!(unit(&a, "src/pages/OrderList.vue")
+        .exit_points
+        .iter()
+        .any(|p| {
+            p.kind == codial_domain::analysis::ExitKind::Storage && p.via == "localStorage"
+        }));
+    assert!(unit(&a, "src/pages/ArchiveList.vue")
+        .exit_points
+        .iter()
+        .any(|p| { p.kind == codial_domain::analysis::ExitKind::Storage && p.via == "indexedDB" }));
+
+    // OrderList and ArchiveList chains stay isolated even though they share OrderTable and orders.ts.
+    let order_chain = a
+        .chains
+        .iter()
+        .find(|c| c.path == "/orders" && c.layers.iter().any(|l| l.file.ends_with("OrderList.vue")))
+        .unwrap();
+    let archive_chain = a.chains.iter().find(|c| c.path == "/archive").unwrap();
+    let cancel_exit = api
+        .exit_points
+        .iter()
+        .find(|p| p.method.as_deref() == Some("cancelOrder"))
+        .unwrap();
+    let archive_exit = api
+        .exit_points
+        .iter()
+        .find(|p| p.method.as_deref() == Some("archiveOrder"))
+        .unwrap();
+    assert!(order_chain.exit_point_ids.contains(&cancel_exit.id));
+    assert!(!order_chain.exit_point_ids.contains(&archive_exit.id));
+    assert!(archive_chain.exit_point_ids.contains(&archive_exit.id));
+    assert!(!archive_chain.exit_point_ids.contains(&cancel_exit.id));
+    Ok(())
+}

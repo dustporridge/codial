@@ -592,7 +592,7 @@ function stripArity(name: string): string {
                     </div>
                     {fc.foundations.length > 0 && (
                       <div className="umc-side-section">
-                        <h5>基础层（{fc.foundations.length}）</h5>
+                        <h5>出口层（{fc.foundations.length}）</h5>
                         <ul className="umc-side-bullets">
                           {fc.foundations.map((f) => (
                             <li key={f.unitId}>{f.label}</li>

@@ -115,7 +115,7 @@ fn explain(raw: &Value, store: &Reviews, id: &str) -> Result<Value> {
         evidence.push(json!({"kind":"structure","value":contract,"file":u["file"]}));
     }
     if let Some(method) = u["signals"]["functionMethod"].as_str() {
-        evidence.push(json!({"kind":"graph","value":format!("入口调用 {method}，该方法调用基础层"),"file":u["file"]}));
+        evidence.push(json!({"kind":"graph","value":format!("入口调用 {method}，该方法调用出口层"),"file":u["file"]}));
     }
     for annotation in items(&u["signals"], "annotations") {
         evidence.push(json!({"kind":"annotation","value":annotation,"file":u["file"]}));
