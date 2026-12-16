@@ -199,6 +199,9 @@ export function AgentChatPanel({
           setError(ev.message);
           break;
       }
+      if (!last.streaming && last.permissions) {
+        last.permissions = last.permissions.map(p => p.resolved ? p : { ...p, resolved: '已结束' });
+      }
       return next;
     });
   }, []);
@@ -206,9 +209,6 @@ export function AgentChatPanel({
   const resetSession = useCallback(async () => {
     unsubRef.current?.();
     unsubRef.current = null;
-    if (session) {
-      await acpApi.closeSession(session.sessionId).catch(() => {});
-    }
     setSession(null);
     setMessages([]);
     setBusy(false);
@@ -221,18 +221,34 @@ export function AgentChatPanel({
     }
     unsubRef.current?.();
     unsubRef.current = null;
-    if (session) {
-      await acpApi.closeSession(session.sessionId).catch(() => {});
-    }
     const created = await acpApi.createSession({
       agentId: selectedAgentId || undefined,
       scope,
       projectId: scope === 'workspace' ? undefined : projectId,
       moduleId: scope === 'module' ? moduleId : undefined,
     });
+    const stream = acpApi.subscribeEvents(created.sessionId, handleStreamEvent, () => {
+      setBusy(false);
+      setSession(null);
+      setError('Agent 事件流中断，请重新发送。');
+      unsubRef.current?.();
+      unsubRef.current = null;
+    });
+    const close = () => {
+      stream.close();
+      void acpApi.closeSession(created.sessionId).catch(() => {});
+    };
+    unsubRef.current = close;
+    try {
+      await stream.ready;
+      if (unsubRef.current !== close) throw new Error('会话已关闭');
+    } catch (e) {
+      close();
+      if (unsubRef.current === close) unsubRef.current = null;
+      throw e;
+    }
     activeScopeKeyRef.current = sessionScopeKey;
     setSession(created);
-    unsubRef.current = acpApi.subscribeEvents(created.sessionId, handleStreamEvent);
     return created;
   }, [session, sessionScopeKey, selectedAgentId, scope, projectId, moduleId, handleStreamEvent]);
 
@@ -273,8 +289,11 @@ export function AgentChatPanel({
 
   const handleCancel = async () => {
     if (!session) return;
-    await acpApi.cancelPrompt(session.sessionId).catch(() => {});
-    setBusy(false);
+    try {
+      await acpApi.cancelPrompt(session.sessionId);
+    } catch (e) {
+      setError((e as Error).message);
+    }
   };
 
   const handlePermission = async (
@@ -356,7 +375,7 @@ export function AgentChatPanel({
           </select>
         ) : (
           <button type="button" className="btn sm primary" onClick={onOpenConfig}>
-            + 配置 ACP Agent
+            + 一键接入本地 Agent
           </button>
         )}
         <div className="agent-toolbar-actions">
@@ -379,6 +398,7 @@ export function AgentChatPanel({
           </button>
         </div>
       </div>
+
 
       {error && (
         <div className="agent-error-bar">

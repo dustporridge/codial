@@ -2,6 +2,14 @@
 
 [后端设计](../README.md) · [整体架构](../../ARCHITECTURE.md) · [分层 Agent 优化](../../dev/Agent分类修正.md) · [协议与接口设计](./协议与接口设计.md)
 
+## 接入步骤
+
+在 Agent 管理中选择程序。服务端首先查找本机可执行文件，再检查 `CODIAL_HOME/agents/<id>/<version>`。已有配置保持用户指定的命令和参数。新装程序不会改写全局 PATH，移除配置不会卸载程序。
+
+- 内置目录在 `server/infra/src/agent_install.rs`。Antigravity 使用 [ACP 注册表](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json) 的固定平台快照，通过 curl 下载并校验 SHA-256。其他内置程序通过 npm 安装固定版本，需要本机 Node.js 和 npm。
+- 验证时创建临时会话，无工程上下文、MCP 或推理请求。验证成功不代表模型额度和工具访问均已可用。实际对话才注入工作区 MCP。
+- 由 Agent 自行复用本机凭据。如果需要认证，选择 Agent 返回的登录方式，在官方页面完成授权。仅提供终端认证的程序需要先在本机 CLI 中完成登录。Codial 不读取桌面应用或 CLI 凭据文件。
+
 Codial 通过 **ACP（Agent Client Protocol）+ MCP（Model Context Protocol）** 组合方式将用户本机的 Coding Agent（如 Codex、Claude Code、Gemini CLI、OpenCode 或自定义 ACP CLI）内嵌到工作台中：
 
 - **ACP 负责会话与控制面**：Codial Rust 服务端作为 **ACP Client**，管理本机 Agent 子进程生命周期、发起会话、流式接收思考/正文/工具进度，并向前端转发权限审批请求。
@@ -50,7 +58,7 @@ codial mcp（复用 server/application 全部 L1～L4 用例与人工裁决保�
 
 直接复用 ACP 官方 Rust SDK **`agent-client-protocol`**（提供标准协议类型、`Client` trait 与 `ClientSideConnection`），避免手写 JSON-RPC 2.0 编解码与协议字段维护。
 
-> **Axum 多线程适配要点（`!Send` 隔离）**：`agent-client-protocol` 的 `Client` trait 与 `ClientSideConnection` 使用 `?Send` Future，需运行在 `tokio::task::LocalSet` 中。Codial 采用 **Session Actor 模式**：每个 ACP 会话运行在独立单线程 Tokio runtime + `LocalSet` 中驱动 `ClientSideConnection`，对外向 Axum `State` 只暴露 `Send + Sync` 的 `SessionHandle`（`mpsc` 命令通道 + `broadcast` SSE 事件通道 + 权限审批 `oneshot` 表）。
+服务端在 Tokio 任务中运行 ACP 连接，通过命令通道同时处理请求和取消，通过 SSE 推送事件。
 
 保持现有 crate 依赖方向（`server -> application -> engine -> domain`，`server -> infra`），ACP 作为本机进程与会话适配层落在 `server/server` 与 `server/infra`：
 
@@ -72,7 +80,7 @@ server/
 - **进程回收**：会话关闭、超时空闲或主进程退出时必须终止对应子进程（Windows 使用 `kill_on_drop(true)`），防止孤儿 Agent 进程残留。
 - **stderr 隔离**：ACP 协议走 `stdout`/`stdin` 换行分隔 JSON-RPC；子进程的 `stderr` 单独异步收集为诊断日志，绝不能混入协议解析。
 - **权限解耦**：ACP Agent 发起 `session/request_permission` 时，Rust 端挂起一个 `oneshot::Sender` 并通过 SSE 推送给前端；用户点击“允许一次 / 始终允许 / 拒绝”后，HTTP 接口唤醒 `oneshot` 返回 JSON-RPC 响应。
-- **只读与提案优先**：默认放行 `codial_*` 只读工具；涉及修改工程源码或执行终端命令的权限请求必须交由用户在 UI 显式确认。
+- 所有 ACP 权限请求均需用户确认，不根据工具标题自动授权。
 
 ## 4. 分阶段开发与验收顺序
 

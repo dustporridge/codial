@@ -5,6 +5,7 @@ import {
   type AcpAgentConfig,
   type AcpPermissionPolicy,
   type AcpTestResult,
+  type DiscoveredAgent,
 } from '@/api/acp';
 
 interface AcpConfigModalProps {
@@ -18,7 +19,7 @@ const EMPTY_FORM: AcpAgentConfig = {
   command: '',
   args: [],
   env: {},
-  permissionPolicy: 'ask-writes',
+  permissionPolicy: 'ask-all',
 };
 
 function parseEnvText(raw: string): Record<string, string> {
@@ -45,6 +46,10 @@ function formatEnvText(env: Record<string, string>): string {
 export function AcpConfigModal({ onClose, onChanged }: AcpConfigModalProps): React.ReactElement {
   const [agents, setAgents] = useState<AcpAgentConfig[]>([]);
   const [presets, setPresets] = useState<AcpAgentConfig[]>([]);
+  const [discovered, setDiscovered] = useState<DiscoveredAgent[]>([]);
+  const [discovering, setDiscovering] = useState(false);
+  const [step, setStep] = useState('');
+  const [connectingId, setConnectingId] = useState<string | null>(null);
   const [defaultId, setDefaultId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -59,18 +64,75 @@ export function AcpConfigModal({ onClose, onChanged }: AcpConfigModalProps): Rea
 
   const load = useCallback(async () => {
     setLoading(true);
+    setDiscovering(true);
     setError(null);
     try {
-      const data = await acpApi.listAgents();
+      const [data, disc] = await Promise.all([
+        acpApi.listAgents(),
+        acpApi.discoverAgents(),
+      ]);
       setAgents(data.agents);
       setPresets(data.presets);
       setDefaultId(data.defaultAgentId ?? null);
+      setDiscovered(disc.discovered);
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setLoading(false);
+      setDiscovering(false);
     }
   }, []);
+
+  const refreshDiscover = useCallback(async () => {
+    setDiscovering(true);
+    try {
+      const disc = await acpApi.discoverAgents();
+      setDiscovered(disc.discovered);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setDiscovering(false);
+    }
+  }, []);
+
+  const connect = async (id: string, install = false, methodId?: string) => {
+    setConnectingId(id);
+    setError(null);
+    try {
+      if (install) {
+        setStep('下载安装中…');
+        await acpApi.install(id);
+        await refreshDiscover();
+      }
+      setStep(methodId ? '等待官方授权…' : '验证会话中…');
+      const result = await acpApi.connect(id, methodId);
+      setTestResults(prev => ({ ...prev, [id]: result }));
+      if (result.ok) {
+        await load();
+        onChanged?.();
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setConnectingId(null);
+    }
+  };
+
+  const authActions = (id: string) => {
+    const result = testResults[id];
+    const methods = result?.authMethods ?? [];
+    return (
+      <div className="acp-login-options">
+        {connectingId === id && <span role="status">{step}</span>}
+        {methods.filter(m => !m.terminal).map(m => (
+          <button className="btn sm" type="button" key={m.id} disabled={!!connectingId}
+            onClick={() => void connect(id, false, m.id)}>{m.name}</button>
+        ))}
+        {(!result?.ok && (methods.some(m => m.terminal) || result?.authRequired && !methods.length)) &&
+          <span>请在服务端本机通过官方 CLI 登录，再重新验证。</span>}
+      </div>
+    );
+  };
 
   useEffect(() => {
     void load();
@@ -126,6 +188,7 @@ export function AcpConfigModal({ onClose, onChanged }: AcpConfigModalProps): Rea
       setAgents(data.agents);
       setDefaultId(data.defaultAgentId ?? null);
       setEditing(false);
+      setTestResults({});
       onChanged?.();
     } catch (e) {
       setError((e as Error).message);
@@ -141,6 +204,10 @@ export function AcpConfigModal({ onClose, onChanged }: AcpConfigModalProps): Rea
       const data = await acpApi.deleteAgent(id);
       setAgents(data.agents);
       setDefaultId(data.defaultAgentId ?? null);
+      setTestResults({});
+      setDiscovered((prev) =>
+        prev.map((d) => (d.id === id ? { ...d, configured: false } : d)),
+      );
       onChanged?.();
     } catch (e) {
       setError((e as Error).message);
@@ -188,7 +255,7 @@ export function AcpConfigModal({ onClose, onChanged }: AcpConfigModalProps): Rea
       <div className="modal-box acp-modal">
         <header>
           <div>
-            <h3 id="acp-modal-title">ACP Agent 全局管理</h3>
+            <h3 id="acp-modal-title">Agent 管理</h3>
             <span className="acp-modal-sub">
               本机全局配置（跨工作区共用），发起会话时自动挂载当前工作区的 codial MCP
             </span>
@@ -201,9 +268,59 @@ export function AcpConfigModal({ onClose, onChanged }: AcpConfigModalProps): Rea
         {error && <div className="error-box">{error}</div>}
 
         <div className="acp-modal-body">
-          {/* 预设快捷填充 */}
+          {/* 本机主流 Agent 自动探测与一键接入 */}
+          <section className="acp-discover-section">
+            <div className="acp-discover-head">
+              <div>
+                <h4>添加 Agent</h4>
+                <span className="acp-modal-sub">
+                  优先使用服务端本机程序。安装包由 Codial 独立管理，登录由 Agent 处理。
+                </span>
+              </div>
+              <button
+                type="button"
+                className="btn sm"
+                disabled={discovering}
+                onClick={() => void refreshDiscover()}
+              >
+                {discovering ? '探测中…' : '↻ 重新探测'}
+              </button>
+            </div>
+            <div className="acp-discover-grid">
+              {discovered.filter(d => !agents.some(a => a.id === d.id)).map(d => {
+                const installed = d.status === 'ready';
+                const result = testResults[d.id];
+                return (
+                  <div key={d.id} className={`acp-discover-card is-${d.status}`}>
+                    <div className="acp-discover-top">
+                      <strong>{d.name}</strong>
+                      <span className={`acp-status-pill is-${d.status}`}>
+                        {installed ? d.source === 'system' ? '本机已有' : '已安装' : 'v' + d.version}
+                      </span>
+                    </div>
+                    <div className="acp-discover-auth" title={d.executablePath}>
+                      {installed ? d.executablePath : d.source === 'npm' ? '通过 npm 安装 · 需要 Node.js' : 'Google 官方下载 · SHA-256 校验'}
+                    </div>
+                    {result && !result.ok && <div role="alert" className="acp-test-res err">
+                      {result.authRequired ? '需要登录后创建会话' : result.error}
+                    </div>}
+                    {authActions(d.id)}
+                    <div className="acp-discover-foot">
+                      <button type="button" className="btn sm primary" disabled={!!connectingId}
+                        onClick={() => void connect(d.id, !installed)}>
+                        {installed ? '验证并接入' : '安装并接入'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          <details>
+            <summary>高级设置 · 手动配置</summary>
           <div className="acp-preset-bar">
-            <span className="acp-preset-label">快速添加预设：</span>
+            <span className="acp-preset-label">手动添加 / 预设：</span>
             {presets.map((p) => (
               <button
                 key={p.id}
@@ -219,6 +336,7 @@ export function AcpConfigModal({ onClose, onChanged }: AcpConfigModalProps): Rea
             </button>
           </div>
 
+          </details>
           {editing && (
             <div className="acp-form-card">
               <div className="form-grid" style={{ padding: 0 }}>
@@ -265,13 +383,13 @@ export function AcpConfigModal({ onClose, onChanged }: AcpConfigModalProps): Rea
                       })
                     }
                   >
-                    <option value="ask-writes">默认：只读自动放行，写操作/命令弹窗确认 (ask-writes)</option>
-                    <option value="auto-codial">Codial MCP 工具自动放行，源码修改仍确认 (auto-codial)</option>
-                    <option value="ask-all">严格：所有权限请求均弹窗确认 (ask-all)</option>
+                    <option value="ask-all">逐次确认权限请求</option>
+                    {form.permissionPolicy !== 'ask-all' &&
+                      <option value={form.permissionPolicy}>旧策略（当前逐次确认）</option>}
                   </select>
                 </label>
                 <label className="field span2">
-                  <span>环境变量 (可选，每行 KEY=VALUE)</span>
+                  <span>环境变量（每行 KEY=VALUE，本机明文保存，保留掩码可沿用原值）</span>
                   <textarea
                     className="acp-env-textarea"
                     rows={2}
@@ -303,7 +421,7 @@ export function AcpConfigModal({ onClose, onChanged }: AcpConfigModalProps): Rea
               <div className="acp-empty">正在加载配置…</div>
             ) : agents.length === 0 ? (
               <div className="acp-empty">
-                尚未配置任何 ACP Agent。点击上方预设或「+ 自定义 ACP」开始接入。
+                尚尚未配置任何 ACP Agent。请选择上方 Agent 安装或接入。
               </div>
             ) : (
               agents.map((a) => {
@@ -316,6 +434,7 @@ export function AcpConfigModal({ onClose, onChanged }: AcpConfigModalProps): Rea
                         <strong>{a.name}</strong>
                         <span className="acp-card-id">{a.id}</span>
                         {isDefault && <span className="acp-badge-default">默认</span>}
+
                       </div>
                       <div className="acp-card-cmd">
                         <code>
@@ -326,13 +445,14 @@ export function AcpConfigModal({ onClose, onChanged }: AcpConfigModalProps): Rea
                       {test && (
                         <div className={`acp-test-res ${test.ok ? 'ok' : 'err'}`}>
                           {test.ok
-                            ? `✓ 握手成功${test.agentName ? ` · ${test.agentName}` : ''}${
+                            ? `✓ 测试会话已创建${test.agentName ? ` · ${test.agentName}` : ''}${
                                 test.agentVersion ? ` ${test.agentVersion}` : ''
                               }${test.protocolVersion ? ` (${test.protocolVersion})` : ''}`
-                            : `✗ 握手失败：${test.error ?? '未知错误'}`}
+                            : `✗ 验证失败：${test.error ?? '未知错误'}`}
                         </div>
                       )}
                     </div>
+                    {authActions(a.id)}
                     <div className="acp-card-actions">
                       <button
                         type="button"
@@ -340,7 +460,7 @@ export function AcpConfigModal({ onClose, onChanged }: AcpConfigModalProps): Rea
                         disabled={testingId === a.id}
                         onClick={() => void handleTest(a.id)}
                       >
-                        {testingId === a.id ? '握手中…' : '测试握手'}
+                        {testingId === a.id ? '验证中…' : '验证 / 登录'}
                       </button>
                       {!isDefault && (
                         <button

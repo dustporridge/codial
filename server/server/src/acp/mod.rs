@@ -1,5 +1,6 @@
 pub mod client;
 pub mod context;
+pub mod discover;
 pub mod http;
 
 use anyhow::{Context, Result};
@@ -53,12 +54,18 @@ impl From<&AcpSession> for SessionInfo {
 
 #[derive(Default)]
 pub struct AcpManager {
+    pub setup: tokio::sync::Mutex<()>,
     sessions: RwLock<HashMap<String, Arc<AcpSession>>>,
 }
 
 impl AcpManager {
     pub fn list_agents(&self) -> Result<(AcpRegistry, Vec<AcpAgentConfig>)> {
         Ok((acp_config::load()?, acp_config::presets()))
+    }
+
+    pub fn discover_agents(&self) -> Result<Vec<discover::DiscoveredAgent>> {
+        let reg = acp_config::load()?;
+        Ok(discover::discover_local_agents(&reg))
     }
 
     pub fn upsert_agent(
@@ -83,7 +90,7 @@ impl AcpManager {
             .into_iter()
             .find(|a| a.id == id)
             .context("未找到指定 ACP Agent")?;
-        Ok(client::test_handshake(&cfg).await)
+        Ok(client::probe(&cfg, None).await)
     }
 
     pub async fn create_session(

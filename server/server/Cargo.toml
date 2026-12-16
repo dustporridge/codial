@@ -19,6 +19,8 @@ tower-http = { version = "0.6", features = ["fs"] }
 clap = { version = "4", features = ["derive"] }
 agent-client-protocol = { version = "5.9", features = ["process"] }
 
+tempfile = "3"
+
 [[bin]]
 name = "codial"
 path = "src/main.rs"

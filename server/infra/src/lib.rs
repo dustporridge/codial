@@ -13,6 +13,7 @@ pub fn default_workspace() -> Result<std::path::PathBuf> {
 }
 
 pub mod acp_config;
+pub mod agent_install;
 mod credentials;
 mod database;
 pub mod files;

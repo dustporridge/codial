@@ -53,40 +53,17 @@ impl Default for AcpRegistry {
 }
 
 pub fn presets() -> Vec<AcpAgentConfig> {
-    vec![
-        AcpAgentConfig {
-            id: "codex".into(),
-            name: "Codex".into(),
-            command: "codex-acp".into(),
-            args: vec![],
+    crate::agent_install::PACKAGES
+        .iter()
+        .map(|p| AcpAgentConfig {
+            id: p.id.into(),
+            name: p.name.into(),
+            command: p.bin.into(),
+            args: p.args.iter().map(|s| s.to_string()).collect(),
             env: BTreeMap::new(),
-            permission_policy: PermissionPolicy::AskWrites,
-        },
-        AcpAgentConfig {
-            id: "claude-code".into(),
-            name: "Claude Code".into(),
-            command: "claude-code-acp".into(),
-            args: vec![],
-            env: BTreeMap::new(),
-            permission_policy: PermissionPolicy::AskWrites,
-        },
-        AcpAgentConfig {
-            id: "gemini".into(),
-            name: "Gemini CLI".into(),
-            command: "gemini".into(),
-            args: vec!["--experimental-acp".into()],
-            env: BTreeMap::new(),
-            permission_policy: PermissionPolicy::AskWrites,
-        },
-        AcpAgentConfig {
-            id: "opencode".into(),
-            name: "OpenCode".into(),
-            command: "opencode".into(),
-            args: vec!["acp".into()],
-            env: BTreeMap::new(),
-            permission_policy: PermissionPolicy::AskWrites,
-        },
-    ]
+            permission_policy: PermissionPolicy::AskAll,
+        })
+        .collect()
 }
 
 fn read_at(path: &Path) -> Result<AcpRegistry> {

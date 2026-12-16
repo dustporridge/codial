@@ -39,7 +39,14 @@ struct PermissionBody {
     cancelled: bool,
 }
 
-fn payload(reg: codial_infra::acp_config::AcpRegistry, presets: Vec<AcpAgentConfig>) -> Value {
+const REDACTED: &str = "••••••••";
+
+fn payload(mut reg: codial_infra::acp_config::AcpRegistry, presets: Vec<AcpAgentConfig>) -> Value {
+    for agent in &mut reg.agents {
+        for v in agent.env.values_mut() {
+            *v = REDACTED.to_owned();
+        }
+    }
     json!({
         "version": reg.version,
         "defaultAgentId": reg.default_agent_id,
@@ -56,11 +63,50 @@ async fn list_agents(State(app): State<App>) -> Response {
     Ok(Json(payload(reg, presets)))
 }
 
+async fn discover_agents(State(app): State<App>) -> Response {
+    let discovered = app
+        .acp
+        .discover_agents()
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+    Ok(Json(json!({ "discovered": discovered })))
+}
+
 async fn upsert_agent(
     State(app): State<App>,
     Path(id): Path<String>,
     Json(mut body): Json<AcpAgentConfig>,
 ) -> Response {
+    let _lock = app
+        .acp
+        .setup
+        .try_lock()
+        .map_err(|_| error(StatusCode::CONFLICT, "接入任务正在运行"))?;
+    if body.env.values().any(|v| v == REDACTED) {
+        let old = app
+            .acp
+            .list_agents()
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?
+            .0
+            .agents
+            .into_iter()
+            .find(|a| a.id == id)
+            .ok_or_else(|| error(StatusCode::BAD_REQUEST, "请重新填写环境变量"))?;
+        for (key, v) in &mut body.env {
+            if v == REDACTED {
+                if old.command != body.command || old.args != body.args {
+                    return Err(error(
+                        StatusCode::BAD_REQUEST,
+                        "更换启动命令时请重新填写或删除环境变量",
+                    ));
+                }
+                *v = old
+                    .env
+                    .get(key)
+                    .ok_or_else(|| error(StatusCode::BAD_REQUEST, "请重新填写环境变量"))?
+                    .clone();
+            }
+        }
+    }
     body.id = id;
     let (reg, presets) = app
         .acp
@@ -70,6 +116,11 @@ async fn upsert_agent(
 }
 
 async fn delete_agent(State(app): State<App>, Path(id): Path<String>) -> Response {
+    let _lock = app
+        .acp
+        .setup
+        .try_lock()
+        .map_err(|_| error(StatusCode::CONFLICT, "接入任务正在运行"))?;
     let (reg, presets) = app
         .acp
         .remove_agent(&id)
@@ -78,6 +129,11 @@ async fn delete_agent(State(app): State<App>, Path(id): Path<String>) -> Respons
 }
 
 async fn set_default_agent(State(app): State<App>, Path(id): Path<String>) -> Response {
+    let _lock = app
+        .acp
+        .setup
+        .try_lock()
+        .map_err(|_| error(StatusCode::CONFLICT, "接入任务正在运行"))?;
     let (reg, presets) = app
         .acp
         .set_default_agent(&id)
@@ -92,6 +148,65 @@ async fn test_agent(State(app): State<App>, Path(id): Path<String>) -> Response 
         .await
         .map_err(|e| error(StatusCode::NOT_FOUND, &e.to_string()))?;
     Ok(Json(serde_json::to_value(info).unwrap_or_default()))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SetupBody {
+    #[serde(default)]
+    install: bool,
+    method_id: Option<String>,
+}
+
+async fn setup_agent(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(body): Json<SetupBody>,
+) -> Response {
+    let _lock = app
+        .acp
+        .setup
+        .try_lock()
+        .map_err(|_| error(StatusCode::CONFLICT, "另一项接入任务正在运行"))?;
+    let bad = |e: anyhow::Error| error(StatusCode::BAD_REQUEST, &format!("{e:#}"));
+    let existing = app
+        .acp
+        .list_agents()
+        .map_err(bad)?
+        .0
+        .agents
+        .into_iter()
+        .find(|a| a.id == id);
+    if body.install {
+        if existing.is_some() || body.method_id.is_some() {
+            return Err(error(StatusCode::CONFLICT, "请先核对现有配置"));
+        }
+        tokio::task::spawn_blocking(move || super::discover::prepare(&id, true))
+            .await
+            .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "安装任务失败"))?
+            .map_err(bad)?;
+        return Ok(Json(json!({"installed":true})));
+    }
+    let cfg = match &existing {
+        Some(cfg) => cfg.clone(),
+        None => super::discover::prepare(&id, false).map_err(bad)?,
+    };
+    let info = super::client::probe(&cfg, body.method_id).await;
+    if info.ok && existing.is_none() {
+        if app
+            .acp
+            .list_agents()
+            .map_err(bad)?
+            .0
+            .agents
+            .iter()
+            .any(|a| a.id == id)
+        {
+            return Err(error(StatusCode::CONFLICT, "配置已变更，请刷新"));
+        }
+        app.acp.upsert_agent(cfg).map_err(bad)?;
+    }
+    Ok(Json(json!(info)))
 }
 
 async fn list_sessions(State(app): State<App>) -> Response {
@@ -196,6 +311,8 @@ async fn session_events(
 
 pub fn router() -> Router<App> {
     Router::new()
+        .route("/api/acp/agents/{id}/setup", post(setup_agent))
+        .route("/api/acp/discover", get(discover_agents))
         .route("/api/acp/agents", get(list_agents))
         .route(
             "/api/acp/agents/{id}",

@@ -22,8 +22,20 @@ export interface AcpAgentsPayload {
   presets: AcpAgentConfig[];
 }
 
+export interface DiscoveredAgent {
+  id: string;
+  name: string;
+  status: 'ready' | 'missing';
+  executablePath?: string;
+  version: string;
+  source: 'system' | 'npm' | 'binary';
+  configured: boolean;
+}
+
 export interface AcpTestResult {
   ok: boolean;
+  authRequired?: boolean;
+  authMethods?: {id: string; name: string; terminal: boolean}[];
   protocolVersion?: string;
   agentName?: string;
   agentVersion?: string;
@@ -95,6 +107,17 @@ export const acpApi = {
   listAgents: (): Promise<AcpAgentsPayload> =>
     requestJson<AcpAgentsPayload>('/api/acp/agents'),
 
+  install: (id: string) => requestJson<{ installed: true }>(`/api/acp/agents/${encodeURIComponent(id)}/setup`, {
+    method: 'POST', body: JSON.stringify({install: true}),
+  }),
+
+  connect: (id: string, methodId?: string) => requestJson<AcpTestResult>(`/api/acp/agents/${encodeURIComponent(id)}/setup`, {
+    method: 'POST', body: JSON.stringify({methodId}),
+  }),
+
+  discoverAgents: (): Promise<{ discovered: DiscoveredAgent[] }> =>
+    requestJson<{ discovered: DiscoveredAgent[] }>('/api/acp/discover'),
+
   saveAgent: (agent: AcpAgentConfig): Promise<AcpAgentsPayload> =>
     requestJson<AcpAgentsPayload>(`/api/acp/agents/${encodeURIComponent(agent.id)}`, {
       method: 'PUT',
@@ -159,8 +182,17 @@ export const acpApi = {
     sessionId: string,
     onEvent: (ev: AcpStreamEvent) => void,
     onError?: () => void,
-  ): (() => void) => {
+  ): { ready: Promise<void>; close: () => void } => {
     const es = new EventSource(`/api/acp/sessions/${encodeURIComponent(sessionId)}/events`);
+    const ready = new Promise<void>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Agent 事件连接超时')), 10000);
+      es.onopen = () => { clearTimeout(timeout); resolve(); };
+      es.onerror = () => {
+        clearTimeout(timeout);
+        reject(new Error('Agent 事件流连接失败'));
+        onError?.();
+      };
+    });
     es.onmessage = (msg) => {
       try {
         const parsed = JSON.parse(msg.data) as AcpStreamEvent;
@@ -169,11 +201,6 @@ export const acpApi = {
         // ignore malformed chunk
       }
     };
-    es.onerror = () => {
-      onError?.();
-    };
-    return () => {
-      es.close();
-    };
+    return { ready, close: () => es.close() };
   },
 };

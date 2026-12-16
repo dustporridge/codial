@@ -2272,4 +2272,132 @@
   display: flex;
   justify-content: flex-end;
 }
+.acp-discover-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+}
+.acp-discover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.acp-discover-head h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 650;
+}
+.acp-discover-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.acp-login-options {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.acp-login-options:empty {
+  display: none;
+}
+.acp-discover-card .acp-test-res {
+  overflow-wrap: anywhere;
+}
+.acp-modal-body summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+  margin-bottom: 8px;
+}
+@media (max-width: 650px) {
+  .acp-discover-grid { grid-template-columns: 1fr; }
+}
+.acp-discover-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.acp-discover-card.is-ready {
+  border-color: rgba(46, 204, 113, 0.4);
+}
+.acp-discover-card.is-npx-ready {
+  border-color: rgba(91, 140, 255, 0.4);
+}
+.acp-discover-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 12.5px;
+}
+.acp-status-pill {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+.acp-status-pill.is-ready {
+  background: rgba(46, 204, 113, 0.14);
+  color: var(--ok);
+}
+.acp-status-pill.is-npx-ready {
+  background: rgba(91, 140, 255, 0.14);
+  color: var(--accent);
+}
+.acp-status-pill.is-missing {
+  background: var(--panel2);
+  color: var(--muted);
+}
+.acp-discover-auth {
+  font-size: 11px;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acp-auth-ok {
+  color: var(--ok);
+}
+.acp-auth-none {
+  color: var(--muted);
+}
+.acp-discover-foot {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  margin-top: 2px;
+}
+.acp-configured-tag {
+  font-size: 11px;
+  color: var(--muted);
+  padding: 2px 6px;
+}
+.acp-account-pill {
+  font-size: 10.5px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(46, 204, 113, 0.14);
+  color: var(--ok);
+}
+.agent-account-bar {
+  padding: 4px 10px;
+  font-size: 11px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 

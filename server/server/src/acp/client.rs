@@ -2,8 +2,8 @@ use agent_client_protocol::{
     schema::ProtocolVersion,
     v1::{
         schema::{
-            CancelNotification, ContentBlock, InitializeRequest, McpServer, McpServerStdio,
-            NewSessionRequest, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
+            AuthMethod, AuthenticateRequest, CancelNotification, ContentBlock, InitializeRequest,
+            McpServer, McpServerStdio, NewSessionRequest, PromptRequest, RequestPermissionOutcome,
             RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
             SessionId, SessionNotification, SessionUpdate, TextContent,
         },
@@ -12,7 +12,7 @@ use agent_client_protocol::{
     AcpAgent, AcpAgentConfig as SdkAgentConfig, Agent, Client,
 };
 use anyhow::{anyhow, Context, Result};
-use codial_infra::acp_config::{AcpAgentConfig, PermissionPolicy};
+use codial_infra::acp_config::AcpAgentConfig;
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -31,6 +31,8 @@ static REQ_SEQ: AtomicU64 = AtomicU64::new(1);
 #[serde(rename_all = "camelCase")]
 pub struct HandshakeInfo {
     pub ok: bool,
+    pub auth_methods: Vec<serde_json::Value>,
+    pub auth_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -115,8 +117,10 @@ impl AcpSession {
     }
 
     pub fn send_prompt(&self, content: String) -> Result<()> {
+        anyhow::ensure!(!self.busy.swap(true, Ordering::AcqRel), "当前请求尚未结束");
         self.tx
             .send(SessionCommand::Prompt { content })
+            .inspect_err(|_| self.busy.store(false, Ordering::Release))
             .map_err(|_| anyhow!("ACP 会话已关闭"))
     }
 
@@ -177,60 +181,6 @@ fn build_codial_mcp_server(workspace_root: &Path, read_only: bool) -> Result<Mcp
     ))
 }
 
-fn is_readonly_codial_tool(title: &str) -> bool {
-    const READONLY: &[&str] = &[
-        "codial_status",
-        "codial_facts",
-        "codial_units",
-        "codial_links",
-        "codial_entries",
-        "codial_chains",
-        "codial_tables",
-        "codial_modules",
-        "codial_search",
-        "codial_drift",
-        "codial_taxonomy",
-        "codial_domains",
-        "codial_graph",
-        "codial_functional_chains",
-        "codial_project_profile",
-        "codial_exit_points",
-        "codial_contract_matches",
-        "codial_classify_queue",
-        "codial_classify_explain",
-        "codial_activity_list",
-        "codial_plan_get",
-        "codial_intent_get",
-        "codial_annotations_list",
-        "codial_target_context",
-        "codial_relations",
-    ];
-    let lower = title.to_lowercase();
-    READONLY.iter().any(|name| lower.contains(name))
-}
-
-fn should_auto_allow(policy: PermissionPolicy, title: &str) -> bool {
-    match policy {
-        PermissionPolicy::AskAll => false,
-        PermissionPolicy::AskWrites => is_readonly_codial_tool(title),
-        PermissionPolicy::AutoCodial => title.to_lowercase().contains("codial_"),
-    }
-}
-
-fn pick_allow_option(req: &RequestPermissionRequest) -> Option<String> {
-    [
-        PermissionOptionKind::AllowOnce,
-        PermissionOptionKind::AllowAlways,
-    ]
-    .iter()
-    .find_map(|kind| {
-        req.options
-            .iter()
-            .find(|opt| opt.kind == *kind)
-            .map(|opt| opt.option_id.to_string())
-    })
-}
-
 fn extract_chunk_text(chunk: &agent_client_protocol::v1::schema::ContentChunk) -> Option<String> {
     match &chunk.content {
         ContentBlock::Text(t) => Some(t.text.clone()),
@@ -279,43 +229,91 @@ fn forward_notification(tx: &broadcast::Sender<StreamEvent>, notif: SessionNotif
     }
 }
 
-/// Launch the configured ACP CLI, perform `initialize`, and return handshake metadata.
-pub async fn test_handshake(cfg: &AcpAgentConfig) -> HandshakeInfo {
-    let agent = build_sdk_agent(cfg);
-    let fut =
-        Client
-            .v1()
-            .name("codial-test")
-            .connect_with(agent, |cx: ConnectionTo<Agent>| async move {
-                let resp = cx
-                    .send_request(InitializeRequest::new(ProtocolVersion::V1))
-                    .block_task()
-                    .await?;
-                Ok(resp)
-            });
+/// Probe a disposable session without sending project files, tools or prompts.
+async fn check_session(
+    cx: ConnectionTo<Agent>,
+    method: Option<String>,
+) -> Result<HandshakeInfo, agent_client_protocol::Error> {
+    let resp = cx
+        .send_request(InitializeRequest::new(ProtocolVersion::V1))
+        .block_task()
+        .await?;
+    let auth_methods = resp
+        .auth_methods
+        .iter()
+        .map(|a| {
+            serde_json::json!({
+                "id":a.id().to_string(),
+                "name":a.name(),
+                "terminal":matches!(a,AuthMethod::Terminal(_))
+            })
+        })
+        .collect();
+    let mut info = HandshakeInfo {
+        ok: false,
+        auth_methods,
+        auth_required: false,
+        protocol_version: Some(format!("{:?}", resp.protocol_version)),
+        agent_name: resp.agent_info.as_ref().map(|i| i.name.clone()),
+        agent_version: resp.agent_info.as_ref().map(|i| i.version.clone()),
+        error: None,
+    };
+    if let Some(id) = method {
+        let Some(auth) = resp
+            .auth_methods
+            .iter()
+            .find(|a| a.id().to_string() == id && matches!(a, AuthMethod::Agent(_)))
+        else {
+            info.error = Some("当前 Agent 未提供该登录方式".into());
+            return Ok(info);
+        };
+        if let Err(e) = cx
+            .send_request(AuthenticateRequest::new(auth.id().clone()))
+            .block_task()
+            .await
+        {
+            info.error = Some(e.to_string());
+            info.auth_required = true;
+            return Ok(info);
+        }
+    }
+    let Ok(dir) = tempfile::tempdir() else {
+        info.error = Some("临时目录不可用".into());
+        return Ok(info);
+    };
+    match cx
+        .send_request(NewSessionRequest::new(dir.path().to_owned()))
+        .block_task()
+        .await
+    {
+        Ok(_) => info.ok = true,
+        Err(e) => {
+            info.auth_required = e.code == agent_client_protocol::Error::auth_required().code;
+            info.error = Some(e.to_string())
+        }
+    }
+    Ok(info)
+}
 
-    match tokio::time::timeout(Duration::from_secs(12), fut).await {
-        Ok(Ok(resp)) => HandshakeInfo {
-            ok: true,
-            protocol_version: Some(format!("{:?}", resp.protocol_version)),
-            agent_name: resp.agent_info.as_ref().map(|i| i.name.clone()),
-            agent_version: resp.agent_info.as_ref().map(|i| i.version.clone()),
-            error: None,
-        },
-        Ok(Err(err)) => HandshakeInfo {
-            ok: false,
-            protocol_version: None,
-            agent_name: None,
-            agent_version: None,
-            error: Some(err.to_string()),
-        },
-        Err(_) => HandshakeInfo {
-            ok: false,
-            protocol_version: None,
-            agent_name: None,
-            agent_version: None,
-            error: Some("ACP 握手超时（12s），请确认该命令支持 stdio ACP 协议".into()),
-        },
+pub async fn probe(cfg: &AcpAgentConfig, method: Option<String>) -> HandshakeInfo {
+    let timeout = if method.is_some() { 180 } else { 35 };
+    let fut = Client
+        .v1()
+        .name("codial-test")
+        .connect_with(build_sdk_agent(cfg), move |cx| check_session(cx, method));
+    let error = match tokio::time::timeout(Duration::from_secs(timeout), fut).await {
+        Ok(Ok(info)) => return info,
+        Ok(Err(e)) => e.to_string(),
+        Err(_) => format!("ACP 连接或授权超时（{timeout}s）"),
+    };
+    HandshakeInfo {
+        ok: false,
+        auth_methods: vec![],
+        auth_required: false,
+        protocol_version: None,
+        agent_name: None,
+        agent_version: None,
+        error: Some(error),
     }
 }
 
@@ -341,8 +339,9 @@ pub async fn spawn_session(
     let perm_tx = event_tx.clone();
     let task_event_tx = event_tx.clone();
     let inner_event_tx = event_tx.clone();
+    let perm_map_for_cancel = pending_permissions.clone();
     let perm_map = pending_permissions.clone();
-    let policy = cfg.permission_policy;
+
     let task_busy = busy.clone();
     let inner_busy = busy.clone();
     let ready_slot = Arc::new(Mutex::new(Some(ready_tx)));
@@ -350,7 +349,7 @@ pub async fn spawn_session(
     let agent = build_sdk_agent(&cfg);
     let cwd_for_task = cwd.clone();
 
-    tokio::spawn(async move {
+    let worker = tokio::spawn(async move {
         let run_result = Client
             .v1()
             .name("codial")
@@ -377,15 +376,7 @@ pub async fn spawn_session(
                             .title
                             .clone()
                             .unwrap_or_else(|| req.tool_call.tool_call_id.to_string());
-                        if should_auto_allow(policy, &title) {
-                            if let Some(opt_id) = pick_allow_option(&req) {
-                                return responder.respond(RequestPermissionResponse::new(
-                                    RequestPermissionOutcome::Selected(
-                                        SelectedPermissionOutcome::new(opt_id),
-                                    ),
-                                ));
-                            }
-                        }
+                        // ACP titles are untrusted display text, never an authorization identity.
                         let request_id =
                             format!("perm-{}", REQ_SEQ.fetch_add(1, Ordering::Relaxed));
                         let (answer_tx, answer_rx) = oneshot::channel();
@@ -405,9 +396,9 @@ pub async fn spawn_session(
                             tool_call_id: Some(req.tool_call.tool_call_id.to_string()),
                             options,
                         });
-                        let outcome = match answer_rx.await {
-                            Ok(o) => o,
-                            Err(_) => RequestPermissionOutcome::Cancelled,
+                        let outcome = match tokio::time::timeout(Duration::from_secs(180),answer_rx).await {
+                            Ok(Ok(o)) => o,
+                            _ => {perms.lock().await.remove(&request_id);RequestPermissionOutcome::Cancelled}
                         };
                         responder.respond(RequestPermissionResponse::new(outcome))
                     }
@@ -447,7 +438,21 @@ pub async fn spawn_session(
                                 acp_session_id.clone(),
                                 vec![ContentBlock::Text(TextContent::new(full_prompt))],
                             );
-                            let result = cx.send_request(prompt_req).block_task().await;
+                            let pending = cx.send_request(prompt_req).block_task();
+                            tokio::pin!(pending);
+                            let result = loop {
+                                tokio::select!{
+                                    result=&mut pending=>break result,
+                                    cmd=cmd_rx.recv()=>match cmd{
+                                        Some(SessionCommand::Cancel)=>{
+                                            perm_map_for_cancel.lock().await.clear();
+                                            let _=cx.send_notification(CancelNotification::new(acp_session_id.clone()));
+                                        }
+                                        Some(SessionCommand::Prompt{..})=>continue,
+                                        _=>return Ok(()),
+                                    }
+                                }
+                            };
                             inner_busy.store(false, Ordering::Relaxed);
                             match result {
                                 Ok(resp) => {
@@ -496,39 +501,9 @@ pub async fn spawn_session(
         })),
         Ok(Ok(Err(e))) => Err(e),
         Ok(Err(_)) => Err(anyhow!("ACP 会话初始化意外中断")),
-        Err(_) => Err(anyhow!("ACP 会话启动超时（15s）")),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn permission_policy_gates_readonly_and_write_tools() {
-        assert!(should_auto_allow(
-            PermissionPolicy::AskWrites,
-            "codial_classify_queue"
-        ));
-        assert!(!should_auto_allow(
-            PermissionPolicy::AskWrites,
-            "codial_classify_units"
-        ));
-        assert!(!should_auto_allow(
-            PermissionPolicy::AskWrites,
-            "run_shell_command"
-        ));
-        assert!(should_auto_allow(
-            PermissionPolicy::AutoCodial,
-            "codial_classify_units"
-        ));
-        assert!(!should_auto_allow(
-            PermissionPolicy::AutoCodial,
-            "edit_file"
-        ));
-        assert!(!should_auto_allow(
-            PermissionPolicy::AskAll,
-            "codial_status"
-        ));
+        Err(_) => {
+            worker.abort();
+            Err(anyhow!("ACP 会话启动超时（15s）"))
+        }
     }
 }

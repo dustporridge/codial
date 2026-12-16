@@ -13,7 +13,11 @@ const out = fileURLToPath(new URL('../../clients/web/dist/',import.meta.url));
 const binary = join(out,'server',process.platform+'-'+process.arch,process.platform === 'win32' ? 'codial.exe' : 'codial');
 
 function start(dir,...args) {
-    const child = spawn(binary,['serve','--root',dir,'--port','0','--static',join(out,'web'),...args],{stdio:['ignore','ignore','pipe'],env:{...process.env,CODIAL_HOME:join(dir,'home')}});
+    return startWithEnv(dir,{...process.env,CODIAL_HOME:join(dir,'home')}, ...args);
+}
+
+function startWithEnv(dir,env,...args) {
+    const child = spawn(binary,['serve','--root',dir,'--port','0','--static',join(out,'web'),...args],{stdio:['ignore','ignore','pipe'],env});
     const ready = new Promise((resolve,reject) => {
       let log = '';
       const timeout = setTimeout(() => reject(new Error(log || 'no listening address')),10000);
@@ -35,6 +39,94 @@ async function stop(child) {
     await stopped;
   }
 }
+
+test('ACP managed setup saves only verified agents and reuses installations', {timeout:30000}, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codial acp setup '));
+  const fixture = fileURLToPath(new URL('./fixtures/acp-agent.mjs',import.meta.url));
+  const win = process.platform === 'win32';
+  const fakeBin = join(dir,'executables');
+  await mkdir(fakeBin);
+  const env = {CODIAL_HOME:join(dir,'home'), PATH:fakeBin, HOME:dir, USERPROFILE:dir,
+    APPDATA:dir, TEMP:dir, TMP:dir, SystemRoot:process.env.SystemRoot, ComSpec:process.env.ComSpec};
+  // Only a local npm stand-in is on PATH. It emits the platform's usual bin shim.
+  const shim = win ? '@echo off\r\n"'+process.execPath+'" "'+fixture+'" "'+join(dir,'auth')+'"\r\n'
+    : '#!/bin/sh\nexec "'+process.execPath+'" "'+fixture+'" "'+join(dir,'auth')+'"\n';
+  await writeFile(join(dir,'install.cjs'), `
+    const fs = require('node:fs');
+    if (!process.argv.at(-1).startsWith('@agentclientprotocol/codex-acp@')) process.exit(2);
+    fs.mkdirSync('node_modules/.bin',{recursive:true});
+    fs.writeFileSync('node_modules/.bin/codex-acp${win?'.cmd':''}',${JSON.stringify(shim)},{mode:0o755});
+  `);
+  await writeFile(join(fakeBin,win?'npm.cmd':'npm'),
+    win ? '@echo off\r\n"'+process.execPath+'" "'+join(dir,'install.cjs')+'" %*\r\n'
+        : '#!/bin/sh\nexec "'+process.execPath+'" "'+join(dir,'install.cjs')+'" "$@"\n',{mode:0o755});
+  let child;
+  try {
+    execFileSync(binary,['init','--root',dir],{env});
+    const server=startWithEnv(dir,env);
+    child=server.child;
+    const base=(await server.ready)+'/api/acp/';
+    const setup=async body=>{
+      const res=await fetch(base+'agents/codex/setup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      const data=await res.json();
+      assert.ok(res.ok,JSON.stringify(data));
+      return data;
+    };
+    const agents=async()=> (await fetch(base+'agents')).json();
+    assert.equal((await setup({install:true})).installed,true);
+    assert.equal((await setup({})).authRequired,true);
+    assert.equal((await agents()).agents.length,0);
+    assert.equal((await setup({methodId:'browser'})).ok,true);
+    assert.equal((await agents()).defaultAgentId,'codex');
+    assert.equal((await setup({})).ok,true);
+  } finally {
+    await stop(child);
+    await rm(dir,{recursive:true,force:true,maxRetries:5});
+  }
+});
+
+test('ACP connection verifies auth, masks secrets and cancels an active prompt', {timeout:30000}, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codial-acp-'));
+  const fixture = fileURLToPath(new URL('./fixtures/acp-agent.mjs',import.meta.url));
+  let child, ready;
+  try {
+    execFileSync(binary,['init','--root',dir],{env:{...process.env,CODIAL_HOME:join(dir,'home')}});
+    ({child,ready} = start(dir));
+    const base = (await ready)+'/api/acp/';
+    const api = async (path,body,method=body?'POST':'GET') => {
+      const res = await fetch(base+path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      const value = await res.json();
+      assert.equal(res.ok,true,JSON.stringify(value));
+      return value;
+    };
+    const {discovered} = await api('discover');
+    assert.ok(discovered.some(d => d.id==='antigravity'));
+    const saved = await api('agents/mock',{id:'mock',name:'Mock',command:process.execPath,
+      args:[fixture,join(dir,'authorized')],env:{MOCK_TOKEN:'secret-value'},permissionPolicy:'auto-codial'},'PUT');
+    assert.ok(!JSON.stringify(saved).includes('secret-value'));
+    const result = await api('agents/mock/setup',{});
+    assert.equal(result.authRequired,true,JSON.stringify(result));
+    assert.equal(result.authMethods[0].id,'browser');
+    assert.equal((await api('agents/mock/setup',{methodId:'unknown'})).ok,false);
+    assert.equal((await api('agents/mock/setup',{methodId:'browser'})).ok,true);
+    assert.equal((await api('agents/mock/test',{})).ok,true);
+    const session = await api('sessions',{agentId:'mock',scope:'workspace'});
+    const path='sessions/'+session.sessionId;
+    const events=await fetch(base+path+'/events',{signal:AbortSignal.timeout(8000)});
+    const reader=events.body.pipeThrough(new TextDecoderStream()).getReader();
+    await api(path+'/prompt',{content:'test'});
+    let output='';
+    while(!output.includes('permission_request')) output+=(await reader.read()).value;
+    await api(path+'/cancel',{});
+    while(!output.includes('"done"')) output+=(await reader.read()).value;
+    assert.match(output,/cancelled/i);
+    await reader.cancel();
+    await api(path,undefined,'DELETE');
+  } finally {
+    await stop(child);
+    await rm(dir,{recursive:true,force:true,maxRetries:5});
+  }
+});
 
 test('method-level Spring, Vue and review decisions survive scoped rescans', { timeout: 40000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'codial-method-'));
