@@ -3,8 +3,6 @@ import type React from 'react';
 import { api } from './api/client';
 import type { ProfileMeta } from '@dustporridge/codial-sdk/http/contract';
 import { useAppActions, useAppState } from './state/context';
-import { WorkspacePicker } from '@/features/workbench/WorkspacePicker';
-import { ResourcePicker } from '@/features/workbench/ResourcePicker';
 import { CombinedView } from '@/features/workbench/CombinedView';
 import { ModalHost } from '@/features/modals/ModalHost';
 import { buildMcpConfigJson, type McpLaunchMode, type McpScopeMode } from '@/domain/mcpConfig';
@@ -140,11 +138,10 @@ export function App(): React.ReactElement {
     <div className="app">
       <main className="main">
         <header className="topbar">
-          {/* ── 工作区选择 ── */}
-          <WorkspacePicker />
-
-          {/* ── 工程 / 数据库选择 ── */}
-          <ResourcePicker />
+          <div className="topbar-brand">
+            <span className="topbar-logo" aria-hidden="true">◈</span>
+            <span className="topbar-title">Codial</span>
+          </div>
 
           <div className="topbar-right">
             {state.loading && !state.scanning && <span className="loading">加载中…</span>}

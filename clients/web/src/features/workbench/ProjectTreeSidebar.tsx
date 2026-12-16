@@ -151,7 +151,7 @@ interface ProjectBranchProps {
   /** ★ 被双击定位到的节点 —— 临时高亮 */
   revealed: string | null;
   onSelect: (item: TreeItem) => void;
-
+  onRemove?: (id: string, name: string) => void;
 }
 
 export function ProjectBranch({
@@ -162,7 +162,7 @@ export function ProjectBranch({
   selected,
   revealed,
   onSelect,
-
+  onRemove,
 }: ProjectBranchProps): React.ReactElement {
   const p = project;
   const isOpen = open.has(p.id);
@@ -176,18 +176,30 @@ export function ProjectBranch({
     <section className="cb-project">
       {/* ★ 用 button —— 键盘可达，自动化也能定位
           ★ title 挂绝对路径 —— 路径是「偶尔要看」的信息 */}
-      <button
-        type="button"
-        className="cb-root"
-        title={p.path ? `${p.name} — ${p.path}` : p.name}
-        aria-expanded={isOpen}
-        onClick={() => isOpen ? toggle(p.id) : onOverview(p.id)}
-      >
-        <span className="cb-caret">{isOpen ? '▾' : '▸'}</span>
-        <span className="cb-root-name">{p.name}</span>
-        <span className="cb-root-stack">{stackLabel}</span>
-        <span className="cb-root-stats">{p.unitCount} 单元</span>
-      </button>
+      <div className="cb-root-row">
+        <button
+          type="button"
+          className="cb-root"
+          title={p.path ? `${p.name} — ${p.path}` : p.name}
+          aria-expanded={isOpen}
+          onClick={() => isOpen ? toggle(p.id) : onOverview(p.id)}
+        >
+          <span className="cb-caret">{isOpen ? '▾' : '▸'}</span>
+          <span className="cb-root-name">{p.name}</span>
+          <span className="cb-root-stack">{stackLabel}</span>
+          <span className="cb-root-stats">{p.unitCount} 单元</span>
+        </button>
+        {onRemove && (
+          <button
+            type="button"
+            className="btn-icon sm cb-root-del"
+            title={`移除工程「${p.name}」`}
+            onClick={() => onRemove(p.id, p.name)}
+          >
+            ×
+          </button>
+        )}
+      </div>
 
       {isOpen && (
         <div className="cb-children">

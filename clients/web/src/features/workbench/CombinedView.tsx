@@ -20,7 +20,12 @@ import { buildCatalog, pageKey, type Page } from '@/domain/moduleCatalog';
 import { RelationPanel } from '@/features/canvas/RelationPanel';
 import { UnitDetailPanel } from '@/features/inspector/UnitDetailPanel';
 import { KnowledgeBindingSection, type BindingTargetKind } from '@/features/inspector/KnowledgeBindingSection';
+import { WorkspacePicker } from '@/features/workbench/WorkspacePicker';
+import { AddResourceModal } from '@/features/modals/AddResourceModal';
 import { type TreeItem } from '@/domain/projectTree';
+
+type RightTab = 'tree' | 'agent' | 'md';
+type AgentScope = 'workspace' | 'project' | 'module';
 
 /** 工程分析使用单个主视图。历史只保留定位信息，数据始终取自当前扫描。 */
 export function CombinedView(): React.ReactElement {
@@ -31,11 +36,18 @@ export function CombinedView(): React.ReactElement {
   const cache = useRef(new Map<string, BrowseState>());
   const [pinOnOpen, setPinOnOpen] = useState<ProjectModule>();
   const [open, setOpen] = useState<Set<string>>(() => new Set());
-  /** ★ 左侧目录是否收起（类 VS Code 折叠侧边栏） */
-  const [treeCollapsed, setTreeCollapsed] = useState(false);
-  /** ★ 右侧文档与详情侧边栏是否展开（默认收起，点开或查看详情时展开） */
-  const [rightOpen, setRightOpen] = useState(false);
-  /** ★ 展开详情的单元 id —— 点看板方块时设置 */
+  /** ★ 「添加工程 / 数据库」弹窗是否打开 */
+  const [addResourceOpen, setAddResourceOpen] = useState(false);
+  /** ★ 右侧统一功能栏（工程目录 / Agent / MD）是否展开，默认展开工程目录 */
+  const [rightOpen, setRightOpen] = useState(true);
+  const [rightTab, setRightTab] = useState<RightTab>('tree');
+  const [rightWidth, setRightWidth] = useState(340);
+  /** ★ Agent 作用域胶囊：全工作区 / 当前工程 / 当前模块 */
+  const [agentScope, setAgentScope] = useState<AgentScope>('workspace');
+  /** ★ 画布下方可折叠终端槽位（默认收起） */
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [terminalHeight, setTerminalHeight] = useState(220);
+  /** ★ 展开详情的单元 id —— 点画布节点时在工程目录 Tab 内临时切入详情视图 */
   const [detailUnitId, setDetailUnitId] = useState<string | null>(null);
   const [detailModuleKey, setDetailModuleKey] = useState<string | null>(null);
   const [detailChainId, setDetailChainId] = useState<string | null>(null);
@@ -43,6 +55,44 @@ export function CombinedView(): React.ReactElement {
   const detailRef = useRef<HTMLDivElement | null>(null);
   /** ★ 被双击定位到的树节点 id —— 用于高亮 + 滚动 */
   const [revealed, setRevealed] = useState<string | null>(null);
+
+  const startResizeRight = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = rightWidth;
+      const onMove = (ev: PointerEvent) => {
+        const next = Math.min(640, Math.max(260, startW + (startX - ev.clientX)));
+        setRightWidth(next);
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    [rightWidth],
+  );
+
+  const startResizeTerminal = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const startY = e.clientY;
+      const startH = terminalHeight;
+      const onMove = (ev: PointerEvent) => {
+        const next = Math.min(520, Math.max(120, startH + (startY - ev.clientY)));
+        setTerminalHeight(next);
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    [terminalHeight],
+  );
 
   const toggle = (id: string) => {
     setOpen((prev) => {
@@ -123,7 +173,6 @@ export function CombinedView(): React.ReactElement {
     setDetailChainId(null);
     setRevealed(null);
     setPinOnOpen(undefined);
-    setRightOpen(false);
   }
   function navigate(next: Page, ancestor = false) {
     if (pageKey(next) === identity) return;
@@ -159,6 +208,7 @@ export function CombinedView(): React.ReactElement {
       setDetailChainId(null);
       setDetailUnitId(null);
       setRightOpen(true);
+      setRightTab('tree');
       return;
     }
     if (functionalChains.some((fc) => fc.id === id)) {
@@ -166,6 +216,7 @@ export function CombinedView(): React.ReactElement {
       setDetailModuleKey(null);
       setDetailUnitId(null);
       setRightOpen(true);
+      setRightTab('tree');
       return;
     }
     const unit = id.startsWith('entry:') ? entries.get(id.slice(6))?.ownerUnitId : id.split('#')[0];
@@ -174,6 +225,7 @@ export function CombinedView(): React.ReactElement {
     setDetailModuleKey(null);
     setDetailChainId(null);
     setRightOpen(true);
+    setRightTab('tree');
   }
   function selectNode(id: string, item: TreeItem) {
     const picked = pickTreeTarget(item);
@@ -265,7 +317,11 @@ export function CombinedView(): React.ReactElement {
    */
   const revealInTree = useCallback(
     (nodeId: string) => {
-      setTreeCollapsed(false);
+      setRightOpen(true);
+      setRightTab('tree');
+      setDetailUnitId(null);
+      setDetailModuleKey(null);
+      setDetailChainId(null);
       // ★★★ v11/v17：方法 id —— `<unitId>#<methodName>@<arity>`
       //
       //   ★ arity 必须在拆名字时剥掉 —— 否则 methodName 会变成
@@ -347,305 +403,564 @@ function stripArity(name: string): string {
   return name.slice(0, at);
 }
 
-  if (projects.length === 0) {
-    return (
-      <div className="empty">
-        {state.loading ? '正在加载…' : '还没有工程 —— 先添加工程并扫描'}
-      </div>
-    );
-  }
+  const removeProject = useCallback(
+    async (id: string, name: string): Promise<void> => {
+      if (!window.confirm(`移除工程「${name}」？`)) return;
+      try {
+        await actions.removeProject(id);
+      } catch (e) {
+        actions.reportError((e as Error).message);
+      }
+    },
+    [actions],
+  );
+
+  const removeDatabase = useCallback(
+    async (id: string, name: string): Promise<void> => {
+      if (!window.confirm(`移除数据库「${name}」？`)) return;
+      try {
+        await actions.removeDatabase(id);
+      } catch (e) {
+        actions.reportError((e as Error).message);
+      }
+    },
+    [actions],
+  );
+
+  const hasDetail = Boolean(
+    detailUnitId ||
+      (detailModuleKey && catalog.byKey.get(detailModuleKey)) ||
+      (detailChainId && functionalChains.some((c) => c.id === detailChainId)),
+  );
+
+  const openRightTab = (tab: RightTab): void => {
+    setRightTab(tab);
+    setRightOpen(true);
+  };
 
   return (
     <div
-      className={`combined ${treeCollapsed ? 'is-tree-collapsed' : ''} ${
-        rightOpen ? 'is-right-open' : ''
-      }`}
+      className={`combined ${rightOpen ? 'is-right-open' : 'is-right-collapsed'}`}
+      style={
+        rightOpen
+          ? ({ '--cb-right-w': `${rightWidth}px` } as React.CSSProperties)
+          : undefined
+      }
     >
       {/* ══════════════════════════════════════════════════════════
-          左：工程 → 业务模块 → 功能链路，以及工程基础分类
+          左：主画布 + 下方可折叠终端槽位
           ══════════════════════════════════════════════════════════ */}
-      {treeCollapsed ? (
-        <div className="combined-tree-rail">
-          <button
-            type="button"
-            className="btn-icon"
-            title="展开左侧目录"
-            onClick={() => setTreeCollapsed(false)}
-          >
-            »
-          </button>
-        </div>
-      ) : (
-      <div className="combined-tree">
-        <div className="cb-tree-bar">
-          <span className="cb-tree-bar-title">目录</span>
-          <button
-            type="button"
-            className="btn-icon sm"
-            title="收起左侧目录"
-            onClick={() => setTreeCollapsed(true)}
-          >
-            «
-          </button>
-        </div>
-        {projects.map((p) => (
-          <ProjectBranch
-            key={p.tree.projectId}
-            project={p}
-            modules={modules.get(p.id) ?? []}
-            activeModuleKey={activeModuleKey}
-            onModule={openModule}
-            onOverview={projectHome}
-            overviewActive={page.kind === 'overview' && projectId === p.id}
-            open={open}
-            toggle={toggle}
-            selected={selected}
-            revealed={revealed}
-            onSelect={item => selectNode(p.id, item)}
-          />
-        ))}
-      </div>
-      )}
-
-      <div className="combined-board">
-        {(() => {
-          const crumbs = (
-            <nav className="mx-crumbs" aria-label="浏览路径">
-              <button onClick={back} disabled={history.length < 2} title="返回上一视图">← 返回</button>
-              {mode === 'project' ? <>
-                <button onClick={() => projectHome(projectId)}>{project.name}</button>
-                <span>/</span>
-                {page.kind === 'code' ? <b>基础分类</b> :
-                  <button onClick={() => projectHome(projectId)}>业务模块</button>}
-                {detail && <><span>/</span><button onClick={() => navigate({
-                  kind: 'module', projectId, moduleKey: detail.item.key,
-                }, true)}>{detail.title}</button></>}
-                {page.label && <><span>/</span><b title={page.label}>{selectedFeature?.name ?? page.label}</b></>}
-                {selectedFeature && <button className="mx-locate" onClick={() => {
-                  const fc = selectedFeature.chain;
-                  const target = fc.anchorMethod ? fc.anchorUnitId + '#' + fc.anchorMethod : fc.anchorUnitId;
-                  navigate({ kind: 'code', projectId, center: target, label: fc.label });
-                  revealInTree(target);
-                }}>定位基础分类 ↗</button>}
-              </> : <b>{mode === 'board' ? '跨工程画布' : '复核'}</b>}
-            </nav>
-          );
-          if (chainError) {
-            return <>{crumbs}<div className="error-bar">功能链路加载失败　{chainError}</div></>;
-          }
-          if (page.kind === 'board' && state.current) {
-            return <>{crumbs}<ModuleBoard workspace={state.current.root}
-              key={state.current.root} items={items} index={state.domains} open={openModule} start={pinOnOpen} /></>;
-          }
-          if (page.kind === 'review') {
-            return <>{crumbs}<ModuleReview key={state.current?.root} items={items} index={state.domains} open={openModule}
-              apply={actions.applyDomains} discard={() => actions.proposeDomains([])} /></>;
-          }
-          if (!loaded && page.kind !== 'code') {
-            return <>{crumbs}<div className="empty">正在加载工程功能…</div></>;
-          }
-          if ((page.moduleKey && !detail) || (page.kind === 'chain' && !selectedFeature)) {
-            return <>{crumbs}<div className="empty">该归属已变更。<button className="btn" onClick={() => projectHome(projectId)}>返回业务模块</button></div></>;
-          }
-          if (page.kind === 'overview' || page.kind === 'module') {
+      <div className="cb-left-stage">
+        <div className="combined-board">
+          {projects.length === 0 ? (
+            <div className="empty cb-empty-board">
+              <p>{state.loading ? '正在加载工作区…' : '当前工作区还没有工程目录'}</p>
+              {!state.loading && (
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() => setAddResourceOpen(true)}
+                >
+                  + 添加工程目录
+                </button>
+              )}
+            </div>
+          ) : (() => {
+            const crumbs = (
+              <nav className="mx-crumbs" aria-label="浏览路径">
+                <button onClick={back} disabled={history.length < 2} title="返回上一视图">← 返回</button>
+                {mode === 'project' ? <>
+                  <button onClick={() => projectHome(projectId)}>{project.name}</button>
+                  <span>/</span>
+                  {page.kind === 'code' ? <b>基础分类</b> :
+                    <button onClick={() => projectHome(projectId)}>业务模块</button>}
+                  {detail && <><span>/</span><button onClick={() => navigate({
+                    kind: 'module', projectId, moduleKey: detail.item.key,
+                  }, true)}>{detail.title}</button></>}
+                  {page.label && <><span>/</span><b title={page.label}>{selectedFeature?.name ?? page.label}</b></>}
+                  {selectedFeature && <button className="mx-locate" onClick={() => {
+                    const fc = selectedFeature.chain;
+                    const target = fc.anchorMethod ? fc.anchorUnitId + '#' + fc.anchorMethod : fc.anchorUnitId;
+                    navigate({ kind: 'code', projectId, center: target, label: fc.label });
+                    revealInTree(target);
+                  }}>定位基础分类 ↗</button>}
+                </> : <b>{mode === 'board' ? '跨工程画布' : '复核'}</b>}
+              </nav>
+            );
+            if (chainError) {
+              return <>{crumbs}<div className="error-bar">功能链路加载失败　{chainError}</div></>;
+            }
+            if (page.kind === 'board' && state.current) {
+              return <>{crumbs}<ModuleBoard workspace={state.current.root}
+                key={state.current.root} items={items} index={state.domains} open={openModule} start={pinOnOpen} /></>;
+            }
+            if (page.kind === 'review') {
+              return <>{crumbs}<ModuleReview key={state.current?.root} items={items} index={state.domains} open={openModule}
+                apply={actions.applyDomains} discard={() => actions.proposeDomains([])} /></>;
+            }
+            if (!loaded && page.kind !== 'code') {
+              return <>{crumbs}<div className="empty">正在加载工程功能…</div></>;
+            }
+            if ((page.moduleKey && !detail) || (page.kind === 'chain' && !selectedFeature)) {
+              return <>{crumbs}<div className="empty">该归属已变更。<button className="btn" onClick={() => projectHome(projectId)}>返回业务模块</button></div></>;
+            }
+            if (page.kind === 'overview' || page.kind === 'module') {
+              return (
+                <div className="cb-main-canvas">
+                  {crumbs}
+                  <ModuleExplorer key={identity} project={project.name} catalog={catalog}
+                    current={detail} memory={memory} go={openModule} onSelectNode={showNode} />
+                </div>
+              );
+            }
             return (
               <div className="cb-main-canvas">
                 {crumbs}
-                <ModuleExplorer key={identity} project={project.name} catalog={catalog}
-                  current={detail} memory={memory} go={openModule} onSelectNode={showNode} />
+                {page.kind === 'chain' && decision && <div className="wb-evidence">
+                  <strong>{activeModule?.status === 'automatic' ? '自动归纳' : activeModule ? '已确认' : '未归类'}</strong>
+                  {decision.reason} {decision.evidence.join('　')}
+                </div>}
+                <RelationPanel key={identity} centerId={selected} centerLabel={page.label} memory={memory}
+                  onSelectNode={showNode} onRevealInTree={revealInTree} />
               </div>
             );
-          }
-          return (
-            <div className="cb-main-canvas">
-              {crumbs}
-              {page.kind === 'chain' && decision && <div className="wb-evidence">
-                <strong>{activeModule?.status === 'automatic' ? '自动归纳' : activeModule ? '已确认' : '未归类'}</strong>
-                {decision.reason} {decision.evidence.join('　')}
-              </div>}
-              <RelationPanel key={identity} centerId={selected} centerLabel={page.label} memory={memory}
-                onSelectNode={showNode} onRevealInTree={revealInTree} />
+          })()}
+        </div>
+
+        {/* ── 画布下方：可折叠终端槽位 ── */}
+        <section
+          className={`cb-terminal-dock ${terminalOpen ? 'is-open' : ''}`}
+          style={terminalOpen ? { height: `${terminalHeight}px` } : undefined}
+          aria-label="终端"
+        >
+          {terminalOpen && (
+            <div
+              className="cb-terminal-resizer"
+              title="拖拽调整终端高度"
+              onPointerDown={startResizeTerminal}
+            />
+          )}
+          <div className="cb-terminal-bar">
+            <button
+              type="button"
+              className="cb-terminal-toggle"
+              aria-expanded={terminalOpen}
+              onClick={() => setTerminalOpen((v) => !v)}
+            >
+              <span>{terminalOpen ? '▾' : '▸'}</span>
+              <span>终端</span>
+            </button>
+            {terminalOpen && (
+              <button
+                type="button"
+                className="btn-icon sm"
+                title="收起终端"
+                onClick={() => setTerminalOpen(false)}
+              >
+                ×
+              </button>
+            )}
+          </div>
+          {terminalOpen && (
+            <div className="cb-terminal-body">
+              <div className="cb-slot-placeholder">
+                <span className="cb-slot-badge">终端槽位已就绪</span>
+                <p>后续接入本机 Shell / PTY，在此执行构建、扫描、测试等命令。</p>
+              </div>
             </div>
-          );
-        })()}
+          )}
+        </section>
       </div>
 
       {/* ══════════════════════════════════════════════════════════
-          右：可折叠文档与单元详情侧边栏（类 VS Code 右侧边栏）
+          右：拖拽分割线 + 统一功能栏（工程目录 / Agent / MD）
           ══════════════════════════════════════════════════════════ */}
+      {rightOpen && (
+        <div
+          className="cb-split-handle"
+          title="拖拽调整右侧功能栏宽度"
+          onPointerDown={startResizeRight}
+        />
+      )}
+
       {!rightOpen ? (
-        <div className="combined-right-rail">
+        <aside className="combined-right-rail" aria-label="右侧功能栏（已收起）">
           <button
             type="button"
-            className="btn-icon"
-            title="展开文档与详情侧边栏"
-            onClick={() => setRightOpen(true)}
+            className="btn-icon cb-rail-btn"
+            title="工程目录"
+            onClick={() => openRightTab('tree')}
           >
-            «
+            ▤
           </button>
-        </div>
+          <button
+            type="button"
+            className="btn-icon cb-rail-btn"
+            title="Agent 对话"
+            onClick={() => openRightTab('agent')}
+          >
+            ✦
+          </button>
+          <button
+            type="button"
+            className="btn-icon cb-rail-btn"
+            title="MD 编辑器"
+            onClick={() => openRightTab('md')}
+          >
+            ✎
+          </button>
+        </aside>
       ) : (
-        <aside className="cb-right-sidebar" aria-label="文档与详情">
-          <div className="cb-tree-bar" style={{ padding: '6px 10px', borderBottom: '1px solid var(--border)' }}>
-            <span className="cb-tree-bar-title">
-              文档与详情
-              {activeDocTarget ? ` · ${activeDocTarget.label}` : ''}
-            </span>
+        <aside className="cb-right-sidebar" aria-label="功能栏">
+          <div className="cb-right-tabs" role="tablist" aria-label="功能区切换">
             <button
               type="button"
-              className="btn-icon sm"
-              title="收起右侧边栏"
+              role="tab"
+              aria-selected={rightTab === 'tree'}
+              className={`cb-right-tab ${rightTab === 'tree' ? 'active' : ''}`}
+              onClick={() => setRightTab('tree')}
+            >
+              工程目录
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={rightTab === 'agent'}
+              className={`cb-right-tab ${rightTab === 'agent' ? 'active' : ''}`}
+              onClick={() => setRightTab('agent')}
+            >
+              Agent
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={rightTab === 'md'}
+              className={`cb-right-tab ${rightTab === 'md' ? 'active' : ''}`}
+              onClick={() => setRightTab('md')}
+            >
+              MD
+            </button>
+            <button
+              type="button"
+              className="btn-icon sm cb-right-collapse"
+              title="收起右侧功能栏"
               onClick={() => setRightOpen(false)}
             >
               »
             </button>
           </div>
-          <div className="cb-right-body" ref={detailRef}>
-            {detailUnitId ? (
-              <UnitDetailPanel unitId={detailUnitId} onClose={() => setDetailUnitId(null)} />
-            ) : detailModuleKey && catalog.byKey.get(detailModuleKey) ? (
-              (() => {
-                const modEntry = catalog.byKey.get(detailModuleKey)!;
-                const mod = modEntry.item;
-                const dom = mod.domain;
-                return (
-                  <div className="udp-body umc-side-detail">
-                    <div className="umc-side-head">
-                      <div>
-                        <h4>{modEntry.title}</h4>
-                        <small>{dom?.status === 'automatic' ? '自动归纳' : '已确认'} · {mod.chains.length} 项功能</small>
-                      </div>
-                      <button
-                        type="button"
-                        className="btn-sm"
-                        onClick={() => openModule(mod)}
-                      >
-                        进入模块 ↗
-                      </button>
-                    </div>
-                    {dom?.summary && <p className="umc-side-summary">{dom.summary}</p>}
-                    <div className="umc-side-section">
-                      <h5>包含的功能链路（{mod.chains.length}）</h5>
-                      <div className="umc-side-list">
-                        {mod.chains.map((fc) => (
-                          <button
-                            key={fc.id}
-                            type="button"
-                            className="umc-side-item"
-                            onClick={() => openModule(mod, fc)}
-                            title={fc.anchorFile}
-                          >
-                            <span className="umc-side-item-title">{fc.label}</span>
-                            <span className="umc-side-item-sub">
-                              {fc.entries.length} 入口 · {fc.foundations.length} 基础 · {fc.tables.length} 表
-                            </span>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                    {activeDocTarget && (
-                      <KnowledgeBindingSection
-                        targetKind={activeDocTarget.kind}
-                        targetId={activeDocTarget.id}
-                      />
-                    )}
-                  </div>
-                );
-              })()
-            ) : detailChainId && functionalChains.find((c) => c.id === detailChainId) ? (
-              (() => {
-                const fc = functionalChains.find((c) => c.id === detailChainId)!;
-                const ownerMod = items.find((m) => m.chains.some((c) => c.id === fc.id));
-                return (
-                  <div className="udp-body umc-side-detail">
-                    <div className="umc-side-head">
-                      <div>
-                        <h4>{fc.label}</h4>
-                        <small>{fc.stack} · {fc.anchorFile}</small>
-                      </div>
-                      {ownerMod && (
-                        <button
-                          type="button"
-                          className="btn-sm"
-                          onClick={() => openModule(ownerMod, fc)}
-                        >
-                          完整链路 ↗
-                        </button>
-                      )}
-                    </div>
-                    {fc.entries.length > 0 && (
-                      <div className="umc-side-section">
-                        <h5>入口层（{fc.entries.length}）</h5>
-                        <ul className="umc-side-bullets">
-                          {fc.entries.map((e) => (
-                            <li key={e.id}>{e.path ? `${e.method ?? ''} ${e.path}`.trim() : e.label}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                    <div className="umc-side-section">
-                      <h5>核心功能</h5>
-                      <div className="umc-side-mono">
-                        {fc.anchorUnitId.split(/[:./]/).pop()}
-                        {fc.anchorMethod ? `.${fc.anchorMethod}()` : ''}
-                      </div>
-                    </div>
-                    {fc.foundations.length > 0 && (
-                      <div className="umc-side-section">
-                        <h5>出口层（{fc.foundations.length}）</h5>
-                        <ul className="umc-side-bullets">
-                          {fc.foundations.map((f) => (
-                            <li key={f.unitId}>{f.label}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                    {(fc.supportUnits.length > 0 || fc.dataUnits.length > 0) && (
-                      <div className="umc-side-section">
-                        <h5>支撑与数据体</h5>
-                        <ul className="umc-side-bullets">
-                          {fc.supportUnits.map((s) => (
-                            <li key={s.unitId}>[支撑] {s.label}</li>
-                          ))}
-                          {fc.dataUnits.map((d) => (
-                            <li key={d.unitId}>[数据] {d.label}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                    {fc.tables.length > 0 && (
-                      <div className="umc-side-section">
-                        <h5>涉及表（{fc.tables.length}）</h5>
-                        <ul className="umc-side-bullets">
-                          {fc.tables.map((t) => (
-                            <li key={t}>{t}</li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                    {activeDocTarget && (
-                      <KnowledgeBindingSection
-                        targetKind={activeDocTarget.kind}
-                        targetId={activeDocTarget.id}
-                      />
-                    )}
-                  </div>
-                );
-              })()
-            ) : activeDocTarget ? (
-              <div className="udp-body">
-                <KnowledgeBindingSection
-                  targetKind={activeDocTarget.kind}
-                  targetId={activeDocTarget.id}
-                />
+
+          {/* ── Tab 1: 工程目录（含临时节点详情视图）── */}
+          <div
+            className="cb-right-pane"
+            style={{ display: rightTab === 'tree' ? 'flex' : 'none' }}
+          >
+            {hasDetail ? (
+              <div className="cb-detail-wrap">
+                <div className="cb-detail-backbar">
+                  <button
+                    type="button"
+                    className="btn-sm"
+                    onClick={() => {
+                      setDetailUnitId(null);
+                      setDetailModuleKey(null);
+                      setDetailChainId(null);
+                    }}
+                  >
+                    ← 返回工程目录
+                  </button>
+                  {activeDocTarget && (
+                    <span className="cb-detail-label" title={activeDocTarget.label}>
+                      {activeDocTarget.label}
+                    </span>
+                  )}
+                </div>
+                <div className="cb-right-body" ref={detailRef}>
+                  {detailUnitId ? (
+                    <UnitDetailPanel unitId={detailUnitId} onClose={() => setDetailUnitId(null)} />
+                  ) : detailModuleKey && catalog.byKey.get(detailModuleKey) ? (
+                    (() => {
+                      const modEntry = catalog.byKey.get(detailModuleKey)!;
+                      const mod = modEntry.item;
+                      const dom = mod.domain;
+                      return (
+                        <div className="udp-body umc-side-detail">
+                          <div className="umc-side-head">
+                            <div>
+                              <h4>{modEntry.title}</h4>
+                              <small>{dom?.status === 'automatic' ? '自动归纳' : '已确认'} · {mod.chains.length} 项功能</small>
+                            </div>
+                            <button
+                              type="button"
+                              className="btn-sm"
+                              onClick={() => openModule(mod)}
+                            >
+                              进入模块 ↗
+                            </button>
+                          </div>
+                          {dom?.summary && <p className="umc-side-summary">{dom.summary}</p>}
+                          <div className="umc-side-section">
+                            <h5>包含的功能链路（{mod.chains.length}）</h5>
+                            <div className="umc-side-list">
+                              {mod.chains.map((fc) => (
+                                <button
+                                  key={fc.id}
+                                  type="button"
+                                  className="umc-side-item"
+                                  onClick={() => openModule(mod, fc)}
+                                  title={fc.anchorFile}
+                                >
+                                  <span className="umc-side-item-title">{fc.label}</span>
+                                  <span className="umc-side-item-sub">
+                                    {fc.entries.length} 入口 · {fc.foundations.length} 出口 · {fc.tables.length} 表
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })()
+                  ) : detailChainId && functionalChains.find((c) => c.id === detailChainId) ? (
+                    (() => {
+                      const fc = functionalChains.find((c) => c.id === detailChainId)!;
+                      const ownerMod = items.find((m) => m.chains.some((c) => c.id === fc.id));
+                      return (
+                        <div className="udp-body umc-side-detail">
+                          <div className="umc-side-head">
+                            <div>
+                              <h4>{fc.label}</h4>
+                              <small>{fc.stack} · {fc.anchorFile}</small>
+                            </div>
+                            {ownerMod && (
+                              <button
+                                type="button"
+                                className="btn-sm"
+                                onClick={() => openModule(ownerMod, fc)}
+                              >
+                                完整链路 ↗
+                              </button>
+                            )}
+                          </div>
+                          {fc.entries.length > 0 && (
+                            <div className="umc-side-section">
+                              <h5>入口层（{fc.entries.length}）</h5>
+                              <ul className="umc-side-bullets">
+                                {fc.entries.map((e) => (
+                                  <li key={e.id}>{e.path ? `${e.method ?? ''} ${e.path}`.trim() : e.label}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          <div className="umc-side-section">
+                            <h5>核心功能</h5>
+                            <div className="umc-side-mono">
+                              {fc.anchorUnitId.split(/[:./]/).pop()}
+                              {fc.anchorMethod ? `.${fc.anchorMethod}()` : ''}
+                            </div>
+                          </div>
+                          {fc.foundations.length > 0 && (
+                            <div className="umc-side-section">
+                              <h5>出口层（{fc.foundations.length}）</h5>
+                              <ul className="umc-side-bullets">
+                                {fc.foundations.map((f) => (
+                                  <li key={f.unitId}>{f.label}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {(fc.supportUnits.length > 0 || fc.dataUnits.length > 0) && (
+                            <div className="umc-side-section">
+                              <h5>支撑与数据体</h5>
+                              <ul className="umc-side-bullets">
+                                {fc.supportUnits.map((s) => (
+                                  <li key={s.unitId}>[支撑] {s.label}</li>
+                                ))}
+                                {fc.dataUnits.map((d) => (
+                                  <li key={d.unitId}>[数据] {d.label}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {fc.tables.length > 0 && (
+                            <div className="umc-side-section">
+                              <h5>涉及表（{fc.tables.length}）</h5>
+                              <ul className="umc-side-bullets">
+                                {fc.tables.map((t) => (
+                                  <li key={t}>{t}</li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()
+                  ) : null}
+                </div>
               </div>
             ) : (
-              <div className="empty" style={{ padding: 16 }}>
-                选中业务模块、功能链路或代码单元后，可在此绑定研发目标、文档与 Skill。
+              <div className="combined-tree">
+                <div className="cb-ws-bar">
+                  <WorkspacePicker />
+                </div>
+                <div className="cb-tree-bar">
+                  <span className="cb-tree-bar-title">工程目录</span>
+                  <div className="cb-tree-bar-actions">
+                    <button
+                      type="button"
+                      className="btn-icon sm"
+                      title="添加工程目录或数据库"
+                      onClick={() => setAddResourceOpen(true)}
+                    >
+                      +
+                    </button>
+                  </div>
+                </div>
+                {projects.length === 0 ? (
+                  <div className="cb-tree-empty">
+                    <span>{state.loading ? '正在加载…' : '暂无工程目录'}</span>
+                    {!state.loading && (
+                      <button
+                        type="button"
+                        className="btn sm"
+                        onClick={() => setAddResourceOpen(true)}
+                      >
+                        + 添加工程
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  projects.map((p) => (
+                    <ProjectBranch
+                      key={p.tree.projectId}
+                      project={p}
+                      modules={modules.get(p.id) ?? []}
+                      activeModuleKey={activeModuleKey}
+                      onModule={openModule}
+                      onOverview={projectHome}
+                      overviewActive={page.kind === 'overview' && projectId === p.id}
+                      open={open}
+                      toggle={toggle}
+                      selected={selected}
+                      revealed={revealed}
+                      onSelect={item => selectNode(p.id, item)}
+                      onRemove={(id, name) => void removeProject(id, name)}
+                    />
+                  ))
+                )}
+                {state.databases.length > 0 && (
+                  <section className="cb-db-section">
+                    <div className="cb-db-head">
+                      <span>数据库</span>
+                      <span className="cb-branch-count">{state.databases.length}</span>
+                    </div>
+                    <ul className="cb-db-list">
+                      {state.databases.map((db) => (
+                        <li
+                          key={db.id}
+                          className="cb-db-item"
+                          title={`${db.driver ?? ''}${db.endpoint ? ` · ${db.endpoint}` : ''}`}
+                        >
+                          <span className="cb-db-icon" aria-hidden="true">⛁</span>
+                          <span className="cb-db-name">{db.name ?? db.id}</span>
+                          <button
+                            type="button"
+                            className="btn-icon sm cb-db-act"
+                            title="生成 tbls 快照"
+                            onClick={() => void actions.snapshotDatabase(db.id)}
+                          >
+                            ⟳
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-icon sm cb-db-act"
+                            title={`移除数据库「${db.name ?? db.id}」`}
+                            onClick={() => void removeDatabase(db.id, db.name ?? db.id)}
+                          >
+                            ×
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
               </div>
             )}
           </div>
+
+          {/* ── Tab 2: Agent 对话区（三颗粒度作用域）── */}
+          <div
+            className="cb-right-pane"
+            style={{ display: rightTab === 'agent' ? 'flex' : 'none' }}
+          >
+            <div className="cb-agent-scope-bar">
+              <button
+                type="button"
+                className={`cb-scope-pill ${agentScope === 'workspace' ? 'active' : ''}`}
+                onClick={() => setAgentScope('workspace')}
+              >
+                全工作区
+              </button>
+              <button
+                type="button"
+                className={`cb-scope-pill ${agentScope === 'project' ? 'active' : ''}`}
+                disabled={!project}
+                onClick={() => setAgentScope('project')}
+              >
+                {project ? `工程 · ${project.name}` : '单工程'}
+              </button>
+              <button
+                type="button"
+                className={`cb-scope-pill ${agentScope === 'module' ? 'active' : ''}`}
+                disabled={!detail}
+                onClick={() => setAgentScope('module')}
+              >
+                {detail ? `模块 · ${detail.title}` : '单模块'}
+              </button>
+            </div>
+            <div className="cb-right-body">
+              <div className="cb-slot-placeholder">
+                <span className="cb-slot-badge">Agent (ACP) 对话槽位</span>
+                <p>
+                  当前作用域：
+                  <strong>
+                    {agentScope === 'workspace'
+                      ? '全工作区（跨工程关联编排）'
+                      : agentScope === 'project'
+                        ? `单工程 · ${project?.name ?? '未选择'}（分类整理与模块优化）`
+                        : `单模块 · ${detail?.title ?? '未选择'}（文档与代码创作）`}
+                  </strong>
+                </p>
+                <p className="cb-slot-sub">后续接入全局 ACP Agent 配置后，将自动注入当前工作区 MCP 工具并在此流式对话。</p>
+              </div>
+            </div>
+          </div>
+
+          {/* ── Tab 3: MD 编辑与知识绑定区 ── */}
+          <div
+            className="cb-right-pane"
+            style={{ display: rightTab === 'md' ? 'flex' : 'none' }}
+          >
+            <div className="cb-right-body">
+              {activeDocTarget ? (
+                <div className="udp-body">
+                  <KnowledgeBindingSection
+                    targetKind={activeDocTarget.kind}
+                    targetId={activeDocTarget.id}
+                  />
+                </div>
+              ) : (
+                <div className="cb-slot-placeholder">
+                  <span className="cb-slot-badge">Markdown 编辑区</span>
+                  <p>在工程目录或画布中选中业务模块、功能链路或代码单元后，可在此查看与编辑关联文档和 Skill。</p>
+                </div>
+              )}
+            </div>
+          </div>
         </aside>
+      )}
+      {addResourceOpen && (
+        <AddResourceModal onClose={() => setAddResourceOpen(false)} />
       )}
     </div>
   );
