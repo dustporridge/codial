@@ -35,7 +35,7 @@ pub fn tree(data: &Value, project: Option<&str>) -> Result<Value> {
         .collect();
     for (category, label) in [
         ("entry", "入口层"),
-        ("function", "功能层"),
+        ("function", "核心层"),
         ("foundation", "基础层"),
         ("support", "支撑层"),
         ("data", "数据体"),
@@ -89,6 +89,9 @@ pub fn tree(data: &Value, project: Option<&str>) -> Result<Value> {
             if rows.is_empty() {
                 rows.push(json!({"id":uid,"unitId":uid,"kind":"unit","label":u["symbol"],"category":category,"role":u["role"]}));
             }
+            for row in &mut rows {
+                row["unitKind"] = u["kind"].clone();
+            }
             count += rows.len();
             let group_id = if own {
                 uid.to_owned()
@@ -96,7 +99,7 @@ pub fn tree(data: &Value, project: Option<&str>) -> Result<Value> {
                 format!("review:{category}:{uid}")
             };
             groups.push(
-                json!({"id":group_id,"by":"unit","label":u["symbol"],"items":rows,"children":[]}),
+                json!({"id":group_id,"by":"unit","label":u["symbol"],"file":u["file"],"unitKind":u["kind"],"items":rows,"children":[]}),
             );
         }
         categories.push(json!({"category":category,"label":label,"hint":label,"icon":category,"count":count,"groups":groups,"tables":[]}));

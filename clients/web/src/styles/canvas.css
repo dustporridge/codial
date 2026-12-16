@@ -655,16 +655,20 @@
   color: var(--muted);
   white-space: nowrap;
 }
+.rc-node-kind-badge.kind-business-component,
+.rc-node-kind-badge.kind-coordinator,
 .rc-node-kind-badge.kind-route-view {
   border-color: rgba(56, 189, 248, 0.35);
   background: rgba(56, 189, 248, 0.12);
   color: #7dd3fc;
 }
+.rc-node-kind-badge.kind-presentation,
 .rc-node-kind-badge.kind-component {
   border-color: rgba(167, 139, 250, 0.35);
   background: rgba(167, 139, 250, 0.12);
   color: #c4b5fd;
 }
+.rc-node-kind-badge.kind-shared-ui,
 .rc-node-kind-badge.kind-composable {
   border-color: rgba(52, 211, 153, 0.35);
   background: rgba(52, 211, 153, 0.12);

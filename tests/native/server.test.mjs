@@ -161,6 +161,52 @@ test('method-level Spring, Vue and review decisions survive scoped rescans', { t
   }
 });
 
+test('frontend component roles reach the tree, page canvas, chains and review evidence', {timeout: 40000}, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codial-ui-roles-'));
+  const web = join(dir, 'web');
+  const cli = (...args) => execFileSync(binary, [...args, '--root', dir], {encoding: 'utf8', timeout: 10000});
+  let child, ready;
+  try {
+    await mkdir(web);
+    for (const [file, source] of Object.entries({
+      'routes.ts': "import A from './a.vue';import B from './b.vue';createRouter({routes:[{path:'/a',component:A},{path:'/b',component:B}]})",
+      'a.vue': "<script setup>import Panel from './panel.vue';import Unused from './unused.vue'</script><template><Panel/></template>",
+      'b.vue': "<script setup>import Tile from './tile.vue'</script><template><Tile/></template>",
+      'panel.vue': "<script setup>import Tile from './tile.vue';import Grid from './grid.vue';import {save} from './worker'</script><template><Grid @edit='save'/><Tile/></template>",
+      'worker.ts': "export function save(){return fetch('/save')}",
+      'tile.vue': "<script setup>defineProps(['size'])</script><template><div/></template>",
+      'grid.vue': "<script setup>defineProps(['rows']);defineEmits(['edit'])</script><template><div/></template>",
+      'unused.vue': "<script setup>fetch('/unrelated')</script>",
+    })) await writeFile(join(web, file), source);
+    cli('init');
+    cli('project', 'add', web);
+    ({child, ready} = start(dir));
+    const api = new CodialClient({url: await ready});
+    const {units} = await api.scan();
+    const id = file => units.find(u => u.file === file).id;
+    const tree = await api.viewTree('web');
+    const core = tree.categories.find(c => c.category === 'function');
+    assert.equal(core.label, '核心层');
+    assert.equal(core.groups.find(g => g.id === id('panel.vue')).unitKind, 'business-component');
+    const canvas = await api.relations(id('a.vue'));
+    assert.deepEqual(canvas.nodes.map(n => n.file).sort(), ['a.vue','grid.vue','panel.vue','routes.ts','tile.vue','worker.ts']);
+    assert.equal(canvas.nodes.find(n => n.file === 'grid.vue').unitKind, 'presentation');
+    assert.equal(canvas.nodes.find(n => n.file === 'tile.vue').unitKind, 'shared-ui');
+    const evidence = await api.explainClassification(id('panel.vue'));
+    assert.ok(evidence.component.evidence.includes('api-call'));
+    assert.deepEqual((await api.explainClassification(id('grid.vue'))).component.ownerUnitIds, [id('panel.vue')]);
+    const features = await api.functionalChains('web');
+    assert.equal(features.length, 2);
+    assert.deepEqual(features.find(f => f.anchorUnitId === id('a.vue')).requests, [{method:'GET',path:'/save'}]);
+    assert.deepEqual(features.find(f => f.anchorUnitId === id('b.vue')).requests, []);
+    assert.equal((await api.scan()).scanStats.parsed, 0);
+    assert.equal((await api.explainClassification(id('panel.vue'))).fingerprint, evidence.fingerprint);
+  } finally {
+    await stop(child);
+    await rm(dir, {recursive:true, force:true});
+  }
+});
+
 test('native CLI, isolated scan, HTTP, Web SDK, SQLite and MCP', { timeout: 40000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(),'codial-rust-'));
   const cli = (args,input) => execFileSync(binary,[...args,'--root',dir],{encoding:'utf8',input,timeout:10000});

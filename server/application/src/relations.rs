@@ -4,41 +4,39 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use super::query::items as list;
 
 const MAX_FRONTEND_ASSEMBLY_DEPTH: usize = 3;
-const SHARED_UTILITY_IN_DEGREE: usize = 8;
-
-fn is_shared_utility(u: &Value, in_deg: usize) -> bool {
-    let kind = u["kind"].as_str().unwrap_or_default();
-    if !matches!(kind, "component" | "composable" | "support" | "layout") {
-        return false;
-    }
-    if in_deg >= SHARED_UTILITY_IN_DEGREE {
-        return true;
-    }
-    let file = u["file"].as_str().unwrap_or_default().replace('\\', "/");
-    file.contains("/shared/components/")
-        || file.starts_with("shared/components/")
-        || file.contains("/shared/utils/")
-        || file.starts_with("shared/utils/")
-        || file.contains("/components/ui/")
-        || file.starts_with("components/ui/")
-}
-
 fn is_assembly_member(u: &Value) -> bool {
-    matches!(
-        u["kind"].as_str(),
-        Some("component" | "composable" | "store" | "api" | "dto" | "barrel" | "support")
-    ) || u["role"]["category"] == "data"
+    u["signals"]["component"].is_object()
+        || matches!(
+            u["kind"].as_str(),
+            Some(
+                "component"
+                    | "composable"
+                    | "store"
+                    | "api"
+                    | "dto"
+                    | "barrel"
+                    | "support"
+                    | "shared-ui"
+            )
+        )
+        || u["role"]["category"] == "data"
         || u["role"]["layer"] == "foundation"
 }
 
-fn should_continue_assembly(u: &Value, in_deg: usize) -> bool {
-    if is_shared_utility(u, in_deg) || u["role"]["category"] == "data" {
-        return false;
-    }
-    matches!(
-        u["kind"].as_str(),
-        Some("component" | "composable" | "store" | "barrel" | "api")
-    )
+fn assembly_link(link: &Value, target: &Value) -> bool {
+    // Keep type dependencies. Executable dependencies must have a resolved
+    // render, route or call edge to participate in a page's assembly.
+    link["via"] != "import" || target["role"]["category"] == "data"
+}
+
+fn should_continue_assembly(u: &Value) -> bool {
+    u["kind"] != "shared-ui"
+        && u["role"]["category"] != "data"
+        && (u["signals"]["component"].is_object()
+            || matches!(
+                u["kind"].as_str(),
+                Some("component" | "composable" | "store" | "barrel" | "api" | "support")
+            ))
 }
 
 /// Return the centered class graph; never invent method-to-method edges.
@@ -70,6 +68,8 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
         (uid, m.split('@').next())
     };
     let center = units.get(uid)?;
+    let frontend = matches!(center["stack"].as_str(), Some("vue" | "react"));
+    let overview = center["kind"] == "router" && method.is_none() && entry.is_none();
     let mut selected = HashSet::from([uid]);
     let mut related = Vec::new();
     let mut resolved = HashMap::new();
@@ -110,6 +110,9 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
             }
         }
         related.push(json!({"id":chain["id"],"label":chain["label"],"entryId":chain["entryId"]}));
+        if overview {
+            continue;
+        }
         selected.extend(layers.iter().filter_map(|l| l["unitId"].as_str()));
         selected.extend(
             list(chain, "supportUnitIds")
@@ -125,12 +128,26 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
         !scoped
             || units.get(other).is_some_and(|u| {
                 u["role"]["category"] != "component"
-                    && !(u["stack"] == "vue"
-                        && matches!(u["kind"].as_str(), Some("component" | "composable" | "layout")))
+                    && !(frontend
+                        && (u["signals"]["component"].is_object()
+                            || matches!(
+                                u["kind"].as_str(),
+                                Some("component" | "composable" | "layout")
+                            )))
             })
             || selected_chain.contains(other)
     };
     for link in links {
+        if frontend
+            && link["via"] == "import"
+            && (center["signals"]["component"].is_object() || center["kind"] == "router")
+            && !link["to"]
+                .as_str()
+                .and_then(|t| units.get(t))
+                .is_some_and(|u| assembly_link(link, u))
+        {
+            continue;
+        }
         if link["from"] == uid {
             if let Some(other) = link["to"].as_str().filter(|v| visible(v)) {
                 selected.insert(other);
@@ -163,6 +180,9 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
         let mut incoming: HashMap<&str, Vec<&str>> = HashMap::new();
         for link in links {
             if let (Some(a), Some(b)) = (link["from"].as_str(), link["to"].as_str()) {
+                if !units.get(b).is_some_and(|u| assembly_link(link, u)) {
+                    continue;
+                }
                 outgoing.entry(a).or_default().push(b);
                 incoming.entry(b).or_default().push(a);
             }
@@ -205,11 +225,8 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
                     continue;
                 }
                 selected.insert(child);
-                if visited.insert(child) {
-                    let in_deg = incoming.get(child).map_or(0, Vec::len);
-                    if should_continue_assembly(u, in_deg) {
-                        queue.push_back((child, depth + 1));
-                    }
+                if visited.insert(child) && should_continue_assembly(u) {
+                    queue.push_back((child, depth + 1));
                 }
             }
         }
@@ -295,7 +312,7 @@ mod tests {
                 unit("fe:sub", "component", "src/features/account/AccountCard.vue", "support", None),
                 unit("fe:hook", "composable", "src/features/account/useAccountDensity.ts", "support", None),
                 unit("fe:api", "api", "src/features/account/api.ts", "component", Some("foundation")),
-                unit("fe:shared", "component", "src/shared/components/BaseButton.vue", "support", None),
+                unit("fe:shared", "shared-ui", "src/arbitrary/BaseButton.vue", "support", None),
                 unit("fe:shared-inner", "component", "src/shared/components/IconSvg.vue", "support", None)
             ],
             "entries": [],

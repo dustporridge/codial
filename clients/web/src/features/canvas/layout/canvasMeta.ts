@@ -339,6 +339,8 @@ export function umlKindsOf(edges: CanvasEdge[]): CanvasEdgeKind[] {
 
 /** 挂载区节点按 unitKind 的聚类排序权重（子组件 → Hook → 布局 → 其它支撑 → 数据体）。 */
 export const MOUNT_UNIT_KIND_ORDER: Record<string, number> = {
+  presentation: 0,
+  'shared-ui': 0,
   component: 0,
   composable: 1,
   layout: 2,

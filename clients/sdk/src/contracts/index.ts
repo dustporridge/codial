@@ -83,6 +83,13 @@ export type UnitKind =
   | 'route-view'
   | 'bootstrap'
   | 'component'
+  | 'business-component'
+  | 'coordinator'
+  | 'presentation'
+  | 'shared-ui'
+  | 'guard'
+  | 'layout'
+  | 'barrel'
   | 'api'
   | 'store'
   | 'composable'
@@ -331,6 +338,26 @@ export interface CodeUnit {
 
 /** 单元级客观结构信号（扫描期抽取，供分类管线消费）。 */
 export interface StructuralSignals {
+  frontend?: {
+    component: boolean;
+    outlet: boolean;
+    defaultExport?: string;
+    contracts: string[];
+    boundChildren: string[];
+    eventChildren: string[];
+    requests: {method: string; binding: string | null; endpoint: {method: string; path: string} | null}[];
+    httpClients: string[];
+    navigation: string[];
+    storeActions: string[];
+    writes: {binding: string; method: string}[];
+    unresolved: boolean;
+  };
+  component?: {
+    evidence: string[];
+    ownerUnitIds: string[];
+    pageUnitIds: string[];
+    review: boolean;
+  };
   importBindings?: {source:string; local:string; imported:string}[];
   rendered?: string[];
   setupCalls?: MethodCall[];
@@ -1855,6 +1882,7 @@ export interface ClassificationDecision {
 
 export interface ClassificationTrace {
   unitId: string;
+  component?: StructuralSignals['component'] | null;
   finalRole: Role;
   fingerprint: string;
   decisions: ClassificationDecision[];

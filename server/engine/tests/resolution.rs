@@ -4,6 +4,28 @@ use codial_engine::scan;
 use std::{fs, path::Path};
 
 #[test]
+fn python_imports_keep_their_method_edges_without_js_bindings() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    write(
+        dir.path(),
+        &[
+            (
+                "web.py",
+                "from service import load\n@router.get('/x')\ndef handle():\n    return load()\n",
+            ),
+            ("service.py", "def load():\n    return []\n"),
+        ],
+    )?;
+    let a = scan::project("p", dir.path(), &[])?;
+    assert_eq!(paths(&a, "/x"), ["web.py", "service.py"]);
+    assert!(a
+        .method_edges
+        .iter()
+        .any(|e| e.from.ends_with("#handle") && e.to.ends_with("#load")));
+    Ok(())
+}
+
+#[test]
 fn pinia_actions_keep_requests_separate_with_two_stores() -> Result<()> {
     let dir = tempfile::tempdir()?;
     write(
@@ -213,13 +235,18 @@ fn setup_calls_and_rendered_children_are_scoped_to_the_vue_page() -> Result<()> 
     assert_eq!(unit("src/stores/state.ts").role, Role::Data);
     assert_eq!(unit("src/Layout.vue").role, Role::Support);
     assert_eq!(
-        unit("src/views/orders/components/OrderPanel.vue").role,
-        Role::Support
+        unit("src/views/orders/components/OrderPanel.vue").kind,
+        "business-component"
     );
     assert_eq!(a.entries.len(), 1);
     assert_eq!(
         paths(&a, "/orders"),
-        ["src/router.ts", "src/views/orders/index.vue", "src/api.ts"]
+        [
+            "src/router.ts",
+            "src/views/orders/index.vue",
+            "src/views/orders/components/OrderPanel.vue",
+            "src/api.ts"
+        ]
     );
     let api = a.chains[0].layers.last().unwrap();
     let mut reached = api.additional_methods.clone();
@@ -447,11 +474,24 @@ fn vue_uses_nested_route_paths_and_exact_imports_for_repeated_page_names() -> Re
     let cache = a.units.into_iter().map(|u| (u.file.clone(), u)).collect();
     let b = scan::cached_project("web", dir.path(), &[], cache)?;
     assert_eq!(b.reused, 6);
-    assert!(b
-        .units
-        .iter()
-        .filter(|u| u.file.ends_with(".vue"))
-        .all(|u| u.role == Role::Support));
+    // Removing the route withdraws page status, but the two components
+    // still execute their own request (one via a composable).
+    assert!(b.chains.is_empty());
+    for u in b.units.iter().filter(|u| u.file.ends_with(".vue")) {
+        assert!(u
+            .signals
+            .component
+            .as_ref()
+            .unwrap()
+            .page_unit_ids
+            .is_empty());
+        if u.file.contains("/other/") {
+            assert_eq!(u.role, Role::Support);
+        } else {
+            assert_eq!(u.kind, "business-component");
+            assert_eq!(u.role.layer(), Some(Layer::Function));
+        }
+    }
     Ok(())
 }
 

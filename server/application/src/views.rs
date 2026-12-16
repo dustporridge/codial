@@ -97,9 +97,8 @@ fn functional(data: &Value, units: &HashMap<&str, &Value>) -> Vec<Value> {
                 };
                 match text(&target["role"], "category") {
                     "data" => add(row, "dataUnits", tag(target)),
-                    "support"
-                        if chain["stack"] == "vue"
-                            && matches!(text(target, "kind"), "component" | "composable" | "layout") => {}
+                    // Frontend support was collected from actual calls and renders above.
+                    "support" if matches!(chain["stack"].as_str(), Some("vue" | "react")) => {}
                     "support" => add(row, "supportUnits", tag(target)),
                     _ => (),
                 }

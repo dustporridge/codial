@@ -145,8 +145,8 @@ export const CATEGORY_META: {
   },
   {
     category: 'function',
-    label: '核心',
-    hint: '核心实现 —— Service / 页面 / Store / UseCase / Handler',
+    label: '核心层',
+    hint: '页面、业务组件、编排组件、Store 动作与服务方法',
     icon: '◆',
   },
   {
@@ -1285,6 +1285,11 @@ const UNIT_KIND_LABELS: Record<string, string> = {
   router: '路由',
   guard: '守卫',
   'route-view': '页面',
+  'business-component': '业务组件',
+  coordinator: '编排组件',
+  presentation: '展示子组件',
+  'shared-ui': '公共组件',
+  bootstrap: '应用入口',
   store: 'Store',
   component: '组件',
   composable: 'Hook',

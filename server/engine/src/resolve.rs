@@ -98,7 +98,10 @@ impl<'a> Resolver<'a> {
 
     pub fn module(&self, u: &CodeUnit, source: &str) -> Option<usize> {
         let source = source.split(['?', '#']).next()?;
-        if let Some(name) = source.strip_prefix("@/").or_else(|| source.strip_prefix("~/")) {
+        if let Some(name) = source
+            .strip_prefix("@/")
+            .or_else(|| source.strip_prefix("~/"))
+        {
             // `@/` points at the package's `src`. A monorepo keeps it below a
             // sub-directory (frontend/src), and a scan rooted at src has none.
             return alias_roots(&u.file)
@@ -160,29 +163,72 @@ impl<'a> Resolver<'a> {
 
     /// Follow `export * from` / `export { x } from` barrels to the module that
     /// actually defines `name`. Only a unique definition counts.
-    pub fn reexported(&self, start: usize, name: &str) -> Option<usize> {
-        let mut todo = vec![(start, 0)];
-        let mut seen = vec![start];
+    fn reexported(&self, start: usize, name: &str) -> Option<(usize, usize)> {
+        let mut todo = vec![(start, name)];
+        let mut seen = std::collections::HashSet::new();
         let mut found = None;
-        while let Some((i, depth)) = todo.pop() {
+        while let Some((i, name)) = todo.pop() {
+            if !seen.insert((i, name)) {
+                continue;
+            }
             let u = &self.units[i];
             for r in &u.signals.reexports {
                 if r.local != "*" && r.local != name {
                     continue;
                 }
-                let Some(j) = self.module(u, &r.source) else { continue };
-                if seen.contains(&j) {
+                let Some(j) = self.module(u, &r.source) else {
                     continue;
-                }
-                seen.push(j);
-                let wanted = if r.local == "*" { name } else { r.imported.as_str() };
-                if self.units[j].methods.iter().any(|m| m.name == wanted) {
-                    if found.is_some_and(|f| f != j) {
+                };
+                let wanted = if r.local == "*" {
+                    name
+                } else {
+                    r.imported.as_str()
+                };
+                let mut matches = self.units[j]
+                    .methods
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| m.name == wanted);
+                if let Some((m, _)) = matches.next() {
+                    if matches.next().is_some() || found.is_some_and(|f| f != (j, m)) {
                         return None;
                     }
-                    found = Some(j);
-                } else if depth < 4 {
-                    todo.push((j, depth + 1));
+                    found = Some((j, m));
+                } else {
+                    todo.push((j, wanted));
+                }
+            }
+        }
+        found
+    }
+
+    pub fn component(&self, u: &CodeUnit, source: &str, export: &str) -> Option<usize> {
+        let start = self.module(u, source)?;
+        let mut todo = vec![(start, export)];
+        let mut seen = std::collections::HashSet::new();
+        let mut found = None;
+        while let Some((i, name)) = todo.pop() {
+            if !seen.insert((i, name)) {
+                continue;
+            }
+            let target = &self.units[i];
+            if target
+                .signals
+                .frontend
+                .as_ref()
+                .is_some_and(|f| f.component)
+            {
+                if found.is_some_and(|v| v != i) {
+                    return None;
+                }
+                found = Some(i);
+            } else {
+                for r in &target.signals.reexports {
+                    if r.local == name {
+                        if let Some(j) = self.module(target, &r.source) {
+                            todo.push((j, &r.imported));
+                        }
+                    }
                 }
             }
         }
@@ -190,13 +236,11 @@ impl<'a> Resolver<'a> {
     }
 
     pub fn page(&self, u: &CodeUnit, route: &codial_domain::analysis::Route) -> Option<usize> {
-        match route.component.as_deref() {
-            Some(path) => self.module(u, path),
-            None => self.symbol(u, &route.handler),
-        }
+        let path = route.component.as_deref()?;
+        self.component(u, path, &route.handler)
     }
 
-    pub fn call(&self, i: usize, call: &Call, files: &[usize]) -> Option<(usize, Option<usize>)> {
+    pub fn call(&self, i: usize, call: &Call) -> Option<(usize, Option<usize>)> {
         let u = &self.units[i];
         if call.local && u.methods.iter().any(|m| m.name == call.target) {
             return method(u, &call.target, call).map(|m| (i, Some(m)));
@@ -205,32 +249,40 @@ impl<'a> Resolver<'a> {
         let to = if u.stack == "java" {
             let ty = call.receiver.as_deref()?;
             self.symbol(u, ty)?
-        } else if let Some(import) = u
-            .signals
-            .imports
-            .iter()
-            .find(|v| call.owner.as_deref().unwrap_or(&call.target) == v.local)
-        {
-            if call.local && !matches!(import.imported.as_str(), "default" | "*") {
-                name = &import.imported;
-            }
-            self.module(u, &import.source)?
-        } else {
-            let mut candidates = files
+        } else if u.stack == "python" {
+            // Python records imported symbols rather than JS import bindings.
+            let mut candidates = u
+                .referenced_symbols
                 .iter()
-                .copied()
-                .filter(|&j| self.units[j].methods.iter().any(|m| m.name == name));
+                .filter_map(|symbol| self.symbol(u, symbol))
+                .filter(|&j| j != i && self.units[j].methods.iter().any(|m| m.name == name));
             let first = candidates.next()?;
-            if candidates.next().is_some() {
+            if candidates.any(|j| j != first) {
                 return None;
             }
             first
-        };
-        let mut to = to;
-        if u.stack != "java" && !self.units[to].methods.iter().any(|m| m.name == name) {
-            if let Some(real) = self.reexported(to, name) {
-                to = real;
+        } else {
+            let import = u
+                .signals
+                .imports
+                .iter()
+                .find(|v| call.owner.as_deref().unwrap_or(&call.target) == v.local)?;
+            if call.local && !matches!(import.imported.as_str(), "default" | "*") {
+                name = &import.imported;
             }
+            let module = self.module(u, &import.source)?;
+            if call.local && import.imported == "default" {
+                name = self.units[module]
+                    .signals
+                    .frontend
+                    .as_ref()?
+                    .default_export
+                    .as_deref()?;
+            }
+            module
+        };
+        if u.stack != "java" && !self.units[to].methods.iter().any(|m| m.name == name) {
+            return self.reexported(to, name).map(|(j, m)| (j, Some(m)));
         }
         let target = &self.units[to];
         match method(target, name, call) {

@@ -79,6 +79,16 @@ fn generic(unit: &mut CodeUnit) {
         m.requests.clear();
         m.tables.clear();
     }
+    if matches!(unit.stack.as_str(), "vue" | "react") {
+        unit.signals.frontend = None;
+        unit.signals.rendered.clear();
+        unit.signals.setup_calls.clear();
+        if unit.kind != "dto" {
+            unit.kind = "support".into();
+            unit.role = Role::Support;
+        }
+        return;
+    }
     let (kind, role) = generic_role(unit);
     unit.kind = kind.into();
     unit.role = role;
@@ -160,7 +170,12 @@ pub fn scan_selected(
     let mut parsers = Parsers::new()?;
     let mut ids = HashSet::new();
     let mut mappers: HashMap<String, Vec<crate::sql::Statement>> = HashMap::new();
-    let use_react = stacks.iter().any(|s| s == "react") && !stacks.iter().any(|s| s == "vue");
+    let use_react = if stacks.is_empty() {
+        let detected = detect_stacks(root).unwrap_or_default();
+        detected.iter().any(|s| s == "react") && !detected.iter().any(|s| s == "vue")
+    } else {
+        stacks.iter().any(|s| s == "react") && !stacks.iter().any(|s| s == "vue")
+    };
     for entry in source_files(root) {
         let entry = entry?;
         if !entry.file_type().is_file() {
@@ -203,7 +218,7 @@ pub fn scan_selected(
         let source = fs::read_to_string(path).with_context(|| file.clone())?;
         // 解析规则升级时同步增加版本，避免复用旧结构。
         let enhanced = profiles.enhanced(stack);
-        let hash = format!("v7:{enhanced}:{}", blake3::hash(source.as_bytes()).to_hex());
+        let hash = format!("v8:{enhanced}:{}", blake3::hash(source.as_bytes()).to_hex());
         let mut unit = if let Some(hit) = cached
             .remove(&file)
             .filter(|u| u.source_hash == hash && u.stack == stack && u.project_id.0 == id)
@@ -238,7 +253,7 @@ pub fn scan_selected(
             parsers.parse(&source, &mut unit)?;
             if !enhanced {
                 generic(&mut unit);
-            } else if unit.role == Role::Unclassified {
+            } else if !matches!(stack, "vue" | "react") && unit.role == Role::Unclassified {
                 let (kind, role) = generic_role(&unit);
                 if matches!(role, Role::Component { .. } | Role::Data) {
                     unit.kind = kind.into();
@@ -254,10 +269,6 @@ pub fn scan_selected(
                 unit.kind = "support".into();
                 unit.role = Role::Unclassified;
             }
-        } else if unit.kind == "route-view" {
-            // Page membership is derived from the current router, even for cached files.
-            unit.kind = "component".into();
-            unit.role = Role::Support;
         }
         if !ids.insert(unit.id.clone()) {
             unit.id = format!("{}${}", unit.id, unit.file);
@@ -295,7 +306,6 @@ pub fn scan_selected(
         }
         result.units.sort_by(|a, b| a.file.cmp(&b.file));
     }
-    crate::graph::identify_pages(&mut result.units);
     crate::graph::connect(&mut result, &HashMap::new(), true);
     Ok(result)
 }
@@ -311,7 +321,7 @@ pub fn rebuild(units: Vec<CodeUnit>, methods: &HashMap<String, Layer>) -> Analys
 
 pub fn signature(units: &[CodeUnit]) -> String {
     let mut digest = blake3::Hasher::new();
-    digest.update(b"codial-graph-3");
+    digest.update(b"codial-graph-4");
     for unit in units {
         for m in &unit.methods {
             for t in m.tables.iter().filter(|t| t.via == "mybatis") {

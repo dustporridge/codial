@@ -3,6 +3,7 @@ use codial_domain::analysis::*;
 use regex::Regex;
 use std::{collections::HashMap, sync::LazyLock};
 use tree_sitter::{Node, Parser};
+mod frontend;
 mod vue;
 
 fn children(node: Node<'_>) -> Vec<Node<'_>> {
@@ -204,7 +205,7 @@ fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method
         .map(|p| (p.name.as_str(), p.ty.as_str()))
         .collect();
     let mut calls = Vec::new();
-    let mut requests = Vec::new();
+    let requests = Vec::new();
     if let Some(body) = n.child_by_field_name("body") {
         for child in nodes(body) {
             let (owner, target) = match child.kind() {
@@ -222,12 +223,8 @@ fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method
                 }
                 "call_expression" | "call" => {
                     let called = field(child, "function", source);
-                    if child.kind() == "call_expression" {
-                        if let Some(request) = http_request(child, called, source) {
-                            if !requests.contains(&request) {
-                                requests.push(request);
-                            }
-                        }
+                    if child.kind() == "call_expression" && frontend::nested_method(child, n) {
+                        continue;
                     }
                     called.rsplit_once('.').unwrap_or(("", called))
                 }
@@ -512,10 +509,8 @@ fn file_symbol(path: &str) -> &str {
 }
 fn http_request(n: Node<'_>, callee: &str, source: &str) -> Option<HttpRequest> {
     let mut verb = match callee.split_once('.') {
-        Some(("axios" | "http" | "request" | "api" | "client" | "service" | "instance", action)) => {
-            action.to_uppercase()
-        }
-        None if matches!(callee, "fetch" | "axios" | "request" | "useFetch") => "GET".to_string(),
+        Some((_, action)) => action.to_uppercase(),
+        None if matches!(callee, "fetch" | "axios" | "useFetch") => "GET".to_string(),
         _ => return None,
     };
     let mut path: Option<String> = None;
@@ -552,7 +547,7 @@ fn http_request(n: Node<'_>, callee: &str, source: &str) -> Option<HttpRequest> 
         }
     }
     let path = path?;
-    if !path.starts_with('/')
+    if !(path.starts_with('/') || path.starts_with("https://") || path.starts_with("http://"))
         || !matches!(
             verb.as_str(),
             "GET" | "POST" | "DELETE" | "PATCH" | "PUT" | "HEAD" | "OPTIONS"
@@ -600,7 +595,9 @@ fn frontend_reexport(n: Node<'_>, source: &str, u: &mut CodeUnit) {
             imported: imported.into(),
         })
     };
-    let specifiers: Vec<_> = nodes(n).filter(|c| c.kind() == "export_specifier").collect();
+    let specifiers: Vec<_> = nodes(n)
+        .filter(|c| c.kind() == "export_specifier")
+        .collect();
     if specifiers.is_empty() {
         push("*", "*");
     }
@@ -614,7 +611,7 @@ fn frontend_reexport(n: Node<'_>, source: &str, u: &mut CodeUnit) {
 
 fn frontend_import(n: Node<'_>, source: &str, u: &mut CodeUnit) {
     let path = literal(field(n, "source", source));
-    if !path.starts_with(['.', '@', '/', '~']) {
+    if path.is_empty() {
         return;
     }
     let mut add = |local: &str, imported: &str| {
@@ -644,7 +641,9 @@ fn frontend_import(n: Node<'_>, source: &str, u: &mut CodeUnit) {
             _ => (),
         }
     }
-    u.referenced_symbols.push(file_symbol(path).into());
+    if path.starts_with(['.', '@', '/', '~']) {
+        u.referenced_symbols.push(file_symbol(path).into());
+    }
 }
 
 fn route_path<'a>(object: Node<'_>, source: &'a str) -> Option<&'a str> {
@@ -679,42 +678,22 @@ fn nested_route(mut object: Node<'_>, source: &str) -> Option<String> {
 }
 
 fn frontend(root: Node<'_>, source: &str, u: &mut CodeUnit) {
-    let mut is_router = false;
-    let mut store = false;
-    let mut pure_state = false;
-    let mut app = false;
-    let mut mounted = false;
-    let mut request = false;
-    let mut guard = false;
-    let mut http_client = false;
+    let mut facts = FrontendFacts {
+        component: u.file.ends_with(".vue"),
+        unresolved: root.has_error(),
+        ..Default::default()
+    };
     for n in nodes(root) {
         match n.kind() {
             "import_statement" => frontend_import(n, source, u),
             "export_statement" if n.child_by_field_name("source").is_some() => {
                 frontend_reexport(n, source, u)
             }
-            "call_expression" => {
-                let callee = field(n, "function", source);
-                app |= matches!(callee, "createApp" | "createSSRApp");
-                mounted |= callee.ends_with(".mount");
-                pure_state |= callee == "defineStore" && vue::state_only(n, source);
-                is_router |= matches!(
-                    callee,
-                    "createRouter" | "createBrowserRouter" | "createHashRouter"
-                );
-                guard |= [".beforeEach", ".beforeResolve", ".afterEach"]
-                    .iter()
-                    .any(|hook| callee.ends_with(hook));
-                http_client |= matches!(callee, "axios.create" | "ofetch.create" | "ky.create");
-                store |= matches!(callee, "defineStore" | "configureStore" | "createSlice");
-                if let Some(http) = http_request(n, callee, source) {
-                    request = true;
-                    if !u.requests.contains(&http) {
-                        u.requests.push(http);
-                    }
-                }
-                request |= matches!(callee, "fetch" | "axios" | "request" | "useFetch")
-                    || callee.starts_with("axios.");
+            "export_statement"
+                if children(n).iter().any(|v| v.kind() == "identifier")
+                    && text(n, source).trim_start().starts_with("export default ") =>
+            {
+                facts.default_export = n.named_child(0).map(|v| text(v, source).into());
             }
             "function_declaration"
             | "method_definition"
@@ -739,6 +718,13 @@ fn frontend(root: Node<'_>, source: &str, u: &mut CodeUnit) {
                 } else {
                     field(n, "name", source)
                 };
+                if n.parent().is_some_and(|p| {
+                    p.kind() == "export_statement"
+                        && text(p, source).trim_start().starts_with("export default ")
+                }) && !name.is_empty()
+                {
+                    facts.default_export = Some(name.into());
+                }
                 if !name.is_empty() {
                     u.methods.push(method(n, name, source, &[]));
                 }
@@ -782,142 +768,54 @@ fn frontend(root: Node<'_>, source: &str, u: &mut CodeUnit) {
             }
         }
         if let Some(name) = target {
-            let component = u
-                .signals
-                .imports
-                .iter()
-                .find(|i| i.local == name)
-                .map(|i| i.source.as_str())
-                .or_else(|| name.starts_with(['.', '@', '/']).then_some(name));
-            let symbol = component.map(file_symbol).unwrap_or(name);
-            if !u.methods.iter().any(|m| m.name == path) {
-                // Route records are the router's endpoints, like a
-                // controller's @GetMapping methods.
-                u.methods.push(Method {
-                    name: path.clone(),
-                    key: None,
-                    params: vec![],
-                    annotations: vec!["route".into()],
-                    calls: vec![],
-                    visibility: "public".into(),
-                    returns: Some(symbol.into()),
-                    helper: false,
-                    requests: vec![],
-                    tables: vec![],
-                });
-            }
-            u.routes.push(Route {
-                method: "GET".into(),
-                path,
-                handler: symbol.into(),
-                component: component.map(str::to_owned),
-            });
-            u.referenced_symbols.push(symbol.into());
+            frontend_route(u, path, name);
         }
     }
-    if !u.file.ends_with(".vue") && !u.file.ends_with("sx") {
-        u.fields = typescript_fields(root, source);
+    if u.stack == "react" {
+        frontend::jsx_routes(root, source, u);
     }
-    let (kind, role) = frontend_role(
-        u,
-        FrontendSignals {
-            router: is_router,
-            bootstrap: app && mounted,
-            guard,
-            store,
-            pure_state,
-            request: request || http_client,
-        },
-    );
-    u.kind = kind.into();
-    u.role = role;
+    frontend::analyse(root, source, u, &mut facts);
+    u.signals.frontend = Some(facts);
 }
 
-struct FrontendSignals {
-    router: bool,
-    bootstrap: bool,
-    guard: bool,
-    store: bool,
-    pure_state: bool,
-    request: bool,
-}
-
-const API_DIRS: &[&str] = &["api", "apis", "endpoints", "requests", "services", "http"];
-const API_NAMES: &[&str] = &["api", "apis", "request", "requests", "http", "endpoints", "service", "services"];
-const DATA_DIRS: &[&str] = &["types", "typings", "models", "interfaces", "schemas", "dto", "entities"];
-const DATA_NAMES: &[&str] = &[
-    "types", "type", "typings", "models", "model", "interfaces", "schema", "schemas", "dto", "entity",
-    "entities",
-];
-const SUPPORT_DIRS: &[&str] = &[
-    "utils", "util", "helpers", "constants", "config", "configs", "lib", "directives", "plugins",
-    "mock", "mocks", "i18n", "locales", "enums", "styles",
-];
-const SUPPORT_NAMES: &[&str] = &[
-    "utils", "util", "helpers", "helper", "constants", "constant", "const", "config", "mock", "mocks",
-    "enums", "enum", "format", "formatter", "formatters", "meta", "menu", "menus", "theme", "directive",
-    "directives", "plugin", "plugins", "env", "settings", "cron",
-];
-
-/// Front-end layers mirror the back end:
-/// entry = router / bootstrap / navigation guard, function = routed pages,
-/// stores and business composables, foundation = HTTP api modules,
-/// data = types and state-only stores, support = UI components, layouts,
-/// UI composables and utilities.
-fn frontend_role(u: &CodeUnit, s: FrontendSignals) -> (&'static str, Role) {
-    let component = |layer| Role::Component { layer };
-    let parts: Vec<String> = u.file.split('/').map(str::to_lowercase).collect();
-    let dirs = &parts[..parts.len().saturating_sub(1)];
-    let in_dir = |names: &[&str]| dirs.iter().any(|d| names.contains(&d.as_str()));
-    // `user.types.ts`, `collect-log-meta.ts`, `chart_theme.ts` all end in a role word.
-    let stem = file_symbol(&u.file).to_lowercase();
-    let named = |names: &[&str]| {
-        names.iter().any(|n| {
-            stem == *n
-                || [".", "-", "_"]
-                    .iter()
-                    .any(|sep| stem.ends_with(&format!("{sep}{n}")))
-        })
-    };
-    let sfc = u.file.ends_with(".vue") || u.file.ends_with("sx");
-    if s.router || !u.routes.is_empty() {
-        ("router", component(Layer::Entry))
-    } else if s.bootstrap {
-        ("bootstrap", component(Layer::Entry))
-    } else if s.guard {
-        ("guard", component(Layer::Entry))
-    } else if sfc && (in_dir(&["layouts", "layout"]) || stem == "app") {
-        ("layout", Role::Support)
-    } else if sfc
-        && !in_dir(&["components", "widgets"])
-        && in_dir(&["views", "pages", "screens"])
-    {
-        ("view", component(Layer::Function))
-    } else if s.pure_state && !s.request {
-        ("store", Role::Data)
-    } else if s.store {
-        ("store", component(Layer::Function))
-    } else if sfc {
-        ("component", Role::Support)
-    } else if s.request {
-        ("api", component(Layer::Foundation))
-    } else if named(DATA_NAMES) {
-        ("dto", Role::Data)
-    } else if in_dir(API_DIRS) {
-        ("api", component(Layer::Foundation))
-    } else if u.symbol.starts_with("use") {
-        ("composable", Role::Support)
-    } else if in_dir(DATA_DIRS) {
-        ("dto", Role::Data)
-    } else if named(API_NAMES) {
-        ("api", component(Layer::Foundation))
-    } else if in_dir(SUPPORT_DIRS) || named(SUPPORT_NAMES) {
-        ("support", Role::Support)
-    } else if u.methods.is_empty() && !u.signals.reexports.is_empty() {
-        ("barrel", Role::Support)
-    } else {
-        ("support", Role::Unclassified)
+fn frontend_route(u: &mut CodeUnit, path: String, name: &str) {
+    let component = u
+        .signals
+        .imports
+        .iter()
+        .find(|i| i.local == name)
+        .map(|i| i.source.as_str())
+        .or_else(|| name.starts_with(['.', '@', '/']).then_some(name));
+    let symbol = u
+        .signals
+        .imports
+        .iter()
+        .find(|b| b.local == name && b.imported != "default")
+        .map(|b| b.imported.as_str())
+        .unwrap_or_else(|| component.map(file_symbol).unwrap_or(name));
+    if !u.methods.iter().any(|m| m.name == path) {
+        // Route records are the router's endpoints, like a
+        // controller's @GetMapping methods.
+        u.methods.push(Method {
+            name: path.clone(),
+            key: None,
+            params: vec![],
+            annotations: vec!["route".into()],
+            calls: vec![],
+            visibility: "public".into(),
+            returns: Some(symbol.into()),
+            helper: false,
+            requests: vec![],
+            tables: vec![],
+        });
     }
+    u.routes.push(Route {
+        method: "GET".into(),
+        path,
+        handler: symbol.into(),
+        component: component.map(str::to_owned),
+    });
+    u.referenced_symbols.push(symbol.into());
 }
 
 fn typescript_fields(root: Node<'_>, source: &str) -> Vec<Parameter> {
@@ -1109,11 +1007,9 @@ impl Parsers {
             "python" => python(root, source, unit),
             _ => {
                 frontend(root, source, unit);
-                if unit.stack == "vue" && !unit.signals.imports.is_empty() {
-                    vue::setup(root, source, unit);
-                    if unit.file.ends_with(".vue") {
-                        vue::template(src, unit);
-                    }
+                vue::setup(root, source, unit);
+                if unit.file.ends_with(".vue") {
+                    vue::template(src, unit, &mut self.ts, root, source);
                 }
             }
         }

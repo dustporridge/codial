@@ -92,9 +92,55 @@ pub struct Import {
     pub imported: String,
 }
 
+/// Local syntax only. The empty method name denotes module / setup scope.
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FrontendFacts {
+    pub component: bool,
+    pub outlet: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_export: Option<String>,
+    pub contracts: Vec<String>,
+    pub bound_children: Vec<String>,
+    pub event_children: Vec<String>,
+    pub requests: Vec<RequestSite>,
+    pub http_clients: Vec<String>,
+    pub navigation: Vec<String>,
+    pub store_actions: Vec<String>,
+    pub writes: Vec<StoreWrite>,
+    pub unresolved: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RequestSite {
+    pub method: String,
+    pub binding: Option<String>,
+    pub endpoint: Option<HttpRequest>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct StoreWrite {
+    pub binding: String,
+    pub method: String,
+}
+
+/// Recomputed from the current render and call graphs, including on cache hits.
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ComponentInfo {
+    pub evidence: Vec<String>,
+    pub owner_unit_ids: Vec<String>,
+    pub page_unit_ids: Vec<String>,
+    pub review: bool,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Signals {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frontend: Option<FrontendFacts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component: Option<ComponentInfo>,
     pub annotations: Vec<String>,
     pub super_types: Vec<String>,
     #[serde(
@@ -152,7 +198,7 @@ pub struct TableRef {
 
 impl CodeUnit {
     pub fn role_source(&self) -> &'static str {
-        if self.signals.function_method.is_some() {
+        if self.signals.function_method.is_some() || self.signals.component.is_some() {
             return "graph";
         }
         if self.role == Role::Unclassified {

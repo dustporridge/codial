@@ -24,40 +24,31 @@ fn method_edge(u: &[CodeUnit], (a, i): Position, (b, j): Position) -> Option<Met
         via: "resolved".into(),
     })
 }
-pub fn identify_pages(units: &mut [CodeUnit]) {
-    if !units
-        .iter()
-        .any(|u| matches!(u.stack.as_str(), "vue" | "react") && !u.routes.is_empty())
-    {
-        return;
-    }
-    let resolver = crate::resolve::Resolver::new(units);
-    let pages: HashSet<_> = units
-        .iter()
-        .filter(|u| matches!(u.stack.as_str(), "vue" | "react"))
-        .flat_map(|u| u.routes.iter().filter_map(|r| resolver.page(u, r)))
-        .collect();
-    for i in pages {
-        let u = &mut units[i];
-        if u.kind == "component" && u.role == Role::Support {
-            u.kind = "route-view".into();
-            u.role = Role::Component {
-                layer: Layer::Function,
-            };
-        }
-    }
+mod frontend;
+
+#[derive(Clone, Copy)]
+struct Render {
+    target: usize,
+    bound: bool,
+    event: bool,
 }
 
 struct Graph {
     files: Vec<Vec<usize>>,
     edges: Edges,
     pages: HashMap<(usize, usize), usize>,
+    renders: HashMap<usize, Vec<Render>>,
+    writes: HashSet<Position>,
+    client_matches: HashSet<(usize, usize)>,
 }
 fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<MethodEdge>) -> Graph {
     let resolver = crate::resolve::Resolver::new(units);
     let mut files = vec![vec![]; units.len()];
     let mut edges = Edges::new();
     let mut pages = HashMap::new();
+    let mut renders = HashMap::<usize, Vec<Render>>::new();
+    let mut writes = HashSet::new();
+    let mut client_matches = HashSet::new();
     for (i, u) in units.iter().enumerate() {
         let mut seen = HashSet::new();
         let mut link = |j: usize, via: &str| {
@@ -83,13 +74,53 @@ fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<Metho
                     }
                 }
             }
-            for import in u.signals.imports.iter().chain(&u.signals.reexports) {
-                if let Some(j) = resolver.module(u, &import.source) {
-                    if u.signals.rendered.contains(&import.local) {
-                        link(j, "render");
-                        edges.entry((i, None)).or_default().push((j, None));
+            if let Some(f) = &u.signals.frontend {
+                for (site, r) in f.requests.iter().enumerate() {
+                    let Some(binding) = &r.binding else { continue };
+                    let Some(import) = u.signals.imports.iter().find(|b| b.local == *binding)
+                    else {
+                        continue;
+                    };
+                    let Some(j) = resolver.module(u, &import.source) else {
+                        continue;
+                    };
+                    let Some(provider) = units[j].signals.frontend.as_ref() else {
+                        continue;
+                    };
+                    let export = if import.imported == "default" {
+                        provider.default_export.as_deref().unwrap_or("default")
                     } else {
-                        link(j, "import")
+                        &import.imported
+                    };
+                    if provider.http_clients.iter().any(|c| c == export) {
+                        client_matches.insert((i, site));
+                        link(j, "call");
+                    }
+                }
+                for import in &u.signals.imports {
+                    if u.signals.rendered.contains(&import.local) {
+                        let Some(j) = resolver.component(u, &import.source, &import.imported)
+                        else {
+                            continue;
+                        };
+                        link(j, "render");
+                        renders.entry(i).or_default().push(Render {
+                            target: j,
+                            bound: f.bound_children.contains(&import.local),
+                            event: f.event_children.contains(&import.local),
+                        });
+                        edges.entry((i, None)).or_default().push((j, None));
+                    }
+                }
+                for w in &f.writes {
+                    if u.signals
+                        .imports
+                        .iter()
+                        .find(|b| b.local == w.binding)
+                        .and_then(|b| resolver.module(u, &b.source))
+                        .is_some_and(|j| units[j].kind == "store")
+                    {
+                        writes.insert((i, u.methods.iter().position(|m| m.name == w.method)));
                     }
                 }
             }
@@ -101,7 +132,8 @@ fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<Metho
             }
         }
         for call in &u.signals.setup_calls {
-            if let Some(end) = resolver.call(i, call, &files[i]) {
+            if let Some(end) = resolver.call(i, call) {
+                link(end.0, "call");
                 edges.entry((i, None)).or_default().push(end);
             }
         }
@@ -109,15 +141,25 @@ fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<Metho
             let start = (i, Some(m));
             let mut targets = HashSet::new();
             for call in &method.calls {
-                let Some(end) = resolver.call(i, call, &files[i]) else {
+                let Some(end) = resolver.call(i, call) else {
                     continue;
                 };
                 if start == end || !targets.insert(end) {
                     continue;
                 }
+                if u.signals.frontend.is_some() {
+                    link(end.0, "call");
+                }
                 edges.entry(start).or_default().push(end);
                 if let Some(edge) = method_edge(units, start, end) {
                     method_edges.push(edge)
+                }
+            }
+        }
+        if matches!(u.stack.as_str(), "vue" | "react") {
+            for import in u.signals.imports.iter().chain(&u.signals.reexports) {
+                if let Some(j) = resolver.module(u, &import.source) {
+                    link(j, "import")
                 }
             }
         }
@@ -126,6 +168,9 @@ fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<Metho
         files,
         edges,
         pages,
+        renders,
+        writes,
+        client_matches,
     }
 }
 impl Graph {
@@ -206,20 +251,7 @@ impl Graph {
                 .collect();
             next.retain(|(_, (i, method))| method.is_some() || !actions.contains(i));
         }
-        if u.stack == "react" && m.is_none() {
-            for &j in &self.files[k] {
-                if next.iter().any(|(_, (target, _))| *target == j) {
-                    continue;
-                }
-                // Templates and top-level setup expressions may have no enclosing method.
-                if matches!(
-                    units[j].kind.as_str(),
-                    "component" | "composable" | "store" | "api"
-                ) {
-                    next.push_back((pos, (j, None)));
-                }
-            }
-        } else if !frontend
+        if !frontend
             && (m.is_none()
                 || (u.methods.len() == 1 && u.methods[0].calls.is_empty() && u.routes.len() == 1))
         {
@@ -232,6 +264,7 @@ pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>, infer:
     let graph = graph(&result.units, &mut result.links, &mut result.method_edges);
     if infer {
         graph.classify_functions(&mut result.units);
+        frontend::classify(&graph, &mut result.units);
     }
     let units = &result.units;
     let mut ids = HashSet::new();
@@ -331,7 +364,7 @@ pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>, infer:
                     if frontend
                         && units[j].role == Role::Support
                         && layer(end).is_none()
-                        && matches!(units[j].kind.as_str(), "composable" | "component")
+                        && units[j].signals.frontend.is_some()
                     {
                         if through_support.insert(end) {
                             if support_seen.insert(j) {
@@ -340,7 +373,9 @@ pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>, infer:
                             if let Some(edge) = method_edge(units, from, end) {
                                 method_edges.push(edge);
                             }
-                            next.extend(graph.outgoing(units, end, true));
+                            if units[j].kind != "shared-ui" {
+                                next.extend(graph.outgoing(units, end, true));
+                            }
                         }
                         continue;
                     }

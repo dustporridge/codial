@@ -1,4 +1,4 @@
-use super::{children, field, literal, nodes, route_path};
+use super::{children, field, frontend::record, literal, nodes, route_path};
 use codial_domain::analysis::{Call, CodeUnit};
 use regex::Regex;
 use std::{collections::HashSet, sync::LazyLock};
@@ -85,9 +85,7 @@ pub(super) fn setup(root: Node<'_>, source: &str, unit: &mut CodeUnit) {
             .signals
             .imports
             .iter()
-            .find(|b| {
-                b.local == factory && (b.imported.starts_with("use") || b.local.starts_with("use"))
-            })
+            .find(|b| b.local == factory && b.source.starts_with(['.', '@', '/', '~']))
             .map(|b| b.source.clone())
         else {
             continue;
@@ -166,20 +164,120 @@ pub(super) fn setup(root: Node<'_>, source: &str, unit: &mut CodeUnit) {
     }
 }
 
-pub(super) fn template(source: &str, unit: &mut CodeUnit) {
+// Quoted attribute values may contain '>' (arrow functions and comparisons).
+// Parse directive expressions with the same TS grammar as script setup.
+pub(super) fn template(
+    source: &str,
+    unit: &mut CodeUnit,
+    parser: &mut tree_sitter::Parser,
+    script: Node<'_>,
+    script_source: &str,
+) {
     static OMIT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?is)<!--.*?-->|<script\b[^>]*>.*?</script\s*>|<style\b[^>]*>.*?</style\s*>")
             .unwrap()
     });
-    static TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<([a-zA-Z][\w-]*)\b").unwrap());
+    static TAG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"<([a-zA-Z][\w.-]*)\b((?:[^"'>]|"[^"]*"|'[^']*')*)>"#).unwrap()
+    });
+    static ATTR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r#"(?:^|\s)([^\s=/>]+)\s*=\s*(?:"([^"]*)"|'([^']*)')"#).unwrap()
+    });
     let template = OMIT.replace_all(source, "");
-    let tags: HashSet<_> = TAG
-        .captures_iter(&template)
-        .map(|c| c[1].replace('-', "").to_lowercase())
-        .collect();
-    for binding in &unit.signals.imports {
-        if tags.contains(&binding.local.to_lowercase()) {
-            unit.signals.rendered.push(binding.local.clone());
+    let Some(facts) = unit.signals.frontend.as_mut() else {
+        return;
+    };
+    let mut expressions = String::new();
+    for tag in TAG.captures_iter(&template) {
+        let key = tag[1].replace('-', "").to_lowercase();
+        facts.outlet |= key == "routerview";
+        let local = unit
+            .signals
+            .imports
+            .iter()
+            .find(|i| i.local.to_lowercase() == key)
+            .map(|i| i.local.as_str());
+        if let Some(child) = local {
+            record(&mut unit.signals.rendered, child);
         }
+        for attr in ATTR.captures_iter(&tag[2]) {
+            let name = &attr[1];
+            let model = name.starts_with("v-model");
+            let event = name.starts_with('@') || name.starts_with("v-on:");
+            let bound = name.starts_with(':') || name.starts_with("v-bind");
+            if !event && !bound && !model && !name.starts_with("v-") {
+                continue;
+            }
+            if let Some(child) = local {
+                if event || model {
+                    record(&mut facts.event_children, child);
+                }
+                if bound || model {
+                    record(&mut facts.bound_children, child);
+                }
+            }
+            let expr = attr.get(2).or_else(|| attr.get(3)).unwrap().as_str().trim();
+            if name == ":is" && key == "component" {
+                if unit.signals.imports.iter().any(|i| i.local == expr) {
+                    record(&mut unit.signals.rendered, expr);
+                } else {
+                    facts.unresolved = true;
+                }
+            }
+            if expr.contains('(') || event {
+                expressions.push_str(expr);
+                if event
+                    && expr.split('.').all(|s| {
+                        !s.is_empty()
+                            && s.chars()
+                                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+                    })
+                {
+                    expressions.push_str("()");
+                }
+                expressions.push_str(";\n");
+            }
+        }
+    }
+    if expressions.is_empty() {
+        return;
+    }
+    let Some(tree) = parser.parse(&expressions, None) else {
+        return;
+    };
+    super::frontend::directive_effects(
+        script,
+        script_source,
+        &unit.signals.imports,
+        tree.root_node(),
+        &expressions,
+        facts,
+    );
+    for n in nodes(tree.root_node()).filter(|n| n.kind() == "call_expression") {
+        let callee = field(n, "function", &expressions);
+        let (obj, target) = callee.rsplit_once('.').unwrap_or(("", callee));
+        if !unit
+            .signals
+            .imports
+            .iter()
+            .any(|i| i.local == if obj.is_empty() { target } else { obj })
+        {
+            continue;
+        }
+        if unit
+            .signals
+            .setup_calls
+            .iter()
+            .any(|c| c.target == target && c.owner.as_deref().unwrap_or("") == obj)
+        {
+            continue;
+        }
+        unit.signals.setup_calls.push(Call {
+            target: target.into(),
+            owner: (!obj.is_empty()).then(|| obj.into()),
+            local: obj.is_empty(),
+            receiver: None,
+            argument_types: vec![],
+        });
     }
 }

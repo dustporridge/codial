@@ -89,6 +89,31 @@ fn explain(raw: &Value, store: &Reviews, id: &str) -> Result<Value> {
     let u = unit(raw, id)?;
     let fp = fingerprint(u);
     let mut evidence = Vec::new();
+    let component = &u["signals"]["component"];
+    for code in items(component, "evidence")
+        .iter()
+        .filter_map(Value::as_str)
+    {
+        let label = match code {
+            "route" => "路由实际挂载的页面",
+            "request" => "组件内直接发起 HTTP 请求",
+            "api-call" => "调用了发起 HTTP 请求的方法",
+            "navigation" => "执行路由跳转或派发操作",
+            "store-action" => "调用状态管理动作",
+            "store-write" => "写入 Store 状态",
+            "indirect" => "通过已解析的方法调用链驱动数据或导航",
+            "coordination" => "编排多个核心子组件",
+            "multi-page" => "多个独立路由页面复用",
+            "outlet" => "含路由出口",
+            "rendered" => "归属于渲染它的核心组件",
+            "unresolved" => "存在无法静态解析的语法或动态组件",
+            _ => continue,
+        };
+        evidence.push(json!({"kind":"graph","value":label,"file":u["file"]}));
+    }
+    for contract in items(&u["signals"]["frontend"], "contracts") {
+        evidence.push(json!({"kind":"structure","value":contract,"file":u["file"]}));
+    }
     if let Some(method) = u["signals"]["functionMethod"].as_str() {
         evidence.push(json!({"kind":"graph","value":format!("入口调用 {method}，该方法调用基础层"),"file":u["file"]}));
     }
@@ -156,7 +181,7 @@ fn explain(raw: &Value, store: &Reviews, id: &str) -> Result<Value> {
         })
         .collect();
     Ok(
-        json!({"unitId":id,"fingerprint":fp,"decisions":decisions,"methodDecisions":method_decisions,"staleOverride":stale,"finalRole":role}),
+        json!({"unitId":id,"fingerprint":fp,"decisions":decisions,"methodDecisions":method_decisions,"staleOverride":stale,"finalRole":role,"component":component}),
     )
 }
 
@@ -207,10 +232,13 @@ fn queue(data: &Value, store: &Reviews, q: &Filters) -> Value {
             "stale-override"
         } else if u["role"]["category"] == "unclassified" {
             "unclassified"
-        } else if matches!(
-            u["role"]["roleSource"].as_str(),
-            Some("name" | "guess" | "framework-hint")
-        ) {
+        } else if (u["signals"]["component"]["review"] == true
+            && u["role"]["roleSource"] == "graph")
+            || matches!(
+                u["role"]["roleSource"].as_str(),
+                Some("name" | "guess" | "framework-hint")
+            )
+        {
             "low-confidence"
         } else if u["methodRoles"]
             .as_object()

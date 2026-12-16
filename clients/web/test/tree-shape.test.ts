@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { buildProjectTree } from '@/domain/projectTree';
+import { buildProjectTree, categoryLabel, unitKindLabel } from '@/domain/projectTree';
 import type { CodeUnit, Entry } from '../src/api/types';
+
+it('目录和画布沿用核心层协议值并区分前端组件职责', () => {
+  expect(categoryLabel('function')).toBe('核心层');
+  expect(['route-view', 'business-component', 'coordinator', 'presentation', 'shared-ui']
+    .map(unitKindLabel)).toEqual(['页面', '业务组件', '编排组件', '展示子组件', '公共组件']);
+});
 
 /**
  * ★★★ v19 快照 —— 三个链路层的**同构**验证。
