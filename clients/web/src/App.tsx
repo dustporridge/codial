@@ -5,8 +5,6 @@ import type { ProfileMeta } from '@dustporridge/codial-sdk/http/contract';
 import { useAppActions, useAppState } from './state/context';
 import { CombinedView } from '@/features/workbench/CombinedView';
 import { ModalHost } from '@/features/modals/ModalHost';
-import { AcpConfigModal } from '@/features/modals/AcpConfigModal';
-import { buildMcpConfigJson, type McpLaunchMode, type McpScopeMode } from '@/domain/mcpConfig';
 import { ActivityMenu } from '@/features/workbench/ActivityMenu';
 
 /**
@@ -53,49 +51,6 @@ export function App(): React.ReactElement {
     enabled: Record<string, boolean>;
   }>({ genericOnly: false, enabled: {} });
   const profileRef = useRef<HTMLDivElement | null>(null);
-  const [mcpOpen, setMcpOpen] = useState(false);
-  const [mcpMode, setMcpMode] = useState<McpLaunchMode>('npx');
-  const [mcpScope, setMcpScope] = useState<McpScopeMode>('global');
-  const [mcpCopied, setMcpCopied] = useState(false);
-  const [acpOpen, setAcpOpen] = useState(false);
-  const [acpRevision, setAcpRevision] = useState(0);
-  const mcpRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!mcpOpen) return;
-    const onDown = (e: PointerEvent) => {
-      if (mcpRef.current && !mcpRef.current.contains(e.target as Node)) {
-        setMcpOpen(false);
-      }
-    };
-    document.addEventListener('pointerdown', onDown);
-    return () => document.removeEventListener('pointerdown', onDown);
-  }, [mcpOpen]);
-
-  const mcpJson = buildMcpConfigJson(
-    state.current?.root,
-    state.current?.workspace?.name,
-    mcpMode,
-    state.current ? mcpScope : 'global',
-  );
-
-  const copyMcpConfig = async () => {
-    if (!mcpJson) return;
-    try {
-      await navigator.clipboard.writeText(mcpJson);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = mcpJson;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-    }
-    setMcpCopied(true);
-    window.setTimeout(() => setMcpCopied(false), 1800);
-  };
 
   useEffect(() => {
     if (!profileOpen) return;
@@ -159,110 +114,6 @@ export function App(): React.ReactElement {
               {theme === 'light' ? '🌙 夜间' : '☀ 日间'}
             </button>
             <ActivityMenu />
-            <button
-              type="button"
-              className="btn"
-              title="管理本机全局 ACP Agent（跨工作区共用）"
-              onClick={() => setAcpOpen(true)}
-            >
-              ✦ ACP
-            </button>
-            <div className="rp-display-menu" ref={mcpRef}>
-              <button
-                type="button"
-                className="btn"
-                title="生成通用 MCP 配置并一键复制给 Agent"
-                onClick={() => setMcpOpen((v) => !v)}
-              >
-                MCP ▾
-              </button>
-              {mcpOpen && (
-                <div
-                  className="rp-display-popover"
-                  style={{ right: 0, left: 'auto', width: 380, maxWidth: '90vw' }}
-                  role="dialog"
-                  aria-label="MCP 配置"
-                >
-                  <div className="rp-dp-head">
-                    <span className="rp-dp-title">MCP 配置</span>
-                    <span className="rp-dp-note">
-                      {mcpScope === 'workspace' && state.current?.workspace?.name
-                        ? `锁定：${state.current.workspace.name}`
-                        : '全局通用（可在对话中切换工作区）'}
-                    </span>
-                  </div>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: '8px 10px' }}>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      <button
-                        type="button"
-                        className={`btn sm ${mcpScope === 'global' ? 'primary' : ''}`}
-                        onClick={() => {
-                          setMcpScope('global');
-                          setMcpCopied(false);
-                        }}
-                      >
-                        全局通用（推荐）
-                      </button>
-                      <button
-                        type="button"
-                        className={`btn sm ${mcpScope === 'workspace' ? 'primary' : ''}`}
-                        disabled={!state.current}
-                        onClick={() => {
-                          setMcpScope('workspace');
-                          setMcpCopied(false);
-                        }}
-                      >
-                        锁定当前工作区
-                      </button>
-                    </div>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {(
-                        [
-                          { id: 'npx', label: 'npx (通用)' },
-                          { id: 'npx-win', label: 'npx.cmd (Win)' },
-                          { id: 'global', label: 'codial (全局)' },
-                        ] as { id: McpLaunchMode; label: string }[]
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          className={`btn sm ${mcpMode === opt.id ? 'primary' : ''}`}
-                          onClick={() => {
-                            setMcpMode(opt.id);
-                            setMcpCopied(false);
-                          }}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-                    <pre
-                      style={{
-                        margin: 0,
-                        padding: '8px 10px',
-                        borderRadius: 6,
-                        fontSize: 11,
-                        lineHeight: 1.45,
-                        overflowX: 'auto',
-                        background: 'var(--bg-subtle, rgba(127,127,127,0.08))',
-                        border: '1px solid var(--border, rgba(127,127,127,0.2))',
-                        userSelect: 'all',
-                      }}
-                    >
-                      {mcpJson}
-                    </pre>
-                    <button
-                      type="button"
-                      className="btn primary"
-                      style={{ width: '100%' }}
-                      onClick={() => void copyMcpConfig()}
-                    >
-                      {mcpCopied ? '已复制 ✓' : '一键复制 MCP 配置'}
-                    </button>
-                  </div>
-                </div>
-              )}
-            </div>
             <div className="rp-display-menu" ref={profileRef}>
               <button
                 type="button"
@@ -363,11 +214,7 @@ export function App(): React.ReactElement {
         )}
 
         <div className="content">
-          <CombinedView
-            key={state.current?.root}
-            onOpenAcpConfig={() => setAcpOpen(true)}
-            acpConfigRevision={acpRevision}
-          />
+          <CombinedView key={state.current?.root} />
         </div>
 
         {state.status && (
@@ -388,12 +235,6 @@ export function App(): React.ReactElement {
       </main>
 
       <ModalHost />
-      {acpOpen && (
-        <AcpConfigModal
-          onClose={() => setAcpOpen(false)}
-          onChanged={() => setAcpRevision((v) => v + 1)}
-        />
-      )}
     </div>
   );
 }

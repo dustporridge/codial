@@ -23,23 +23,38 @@ import { KnowledgeBindingSection, type BindingTargetKind } from '@/features/insp
 import { WorkspacePicker } from '@/features/workbench/WorkspacePicker';
 import { AddResourceModal } from '@/features/modals/AddResourceModal';
 import { AgentChatPanel } from '@/features/agent/AgentChatPanel';
+import { AgentSettingsPanel } from '@/features/agent/AgentSettingsPanel';
+import { RightPaneHost } from '@/features/workbench/RightPaneHost';
+import {
+  countHorizontalColumns,
+  createDefaultPaneLayout,
+  normalizePaneLayout,
+  openTabInPane,
+  type PaneNode,
+  type PaneTabId,
+} from '@/domain/paneLayout';
 import { type TreeItem } from '@/domain/projectTree';
 
-type RightTab = 'tree' | 'agent' | 'md';
-type AgentScope = 'workspace' | 'project' | 'module';
+const PANE_LAYOUT_KEY = 'codial-right-pane-layout';
 
-interface CombinedViewProps {
-  onOpenAcpConfig?: () => void;
-  acpConfigRevision?: number;
+function loadInitialPaneLayout(): PaneNode {
+  if (typeof window === 'undefined') return createDefaultPaneLayout();
+  try {
+    const raw = window.localStorage.getItem(PANE_LAYOUT_KEY);
+    if (!raw) return createDefaultPaneLayout();
+    return normalizePaneLayout(JSON.parse(raw));
+  } catch {
+    return createDefaultPaneLayout();
+  }
 }
 
+type AgentScope = 'workspace' | 'project' | 'module';
+
 /** 工程分析使用单个主视图。历史只保留定位信息，数据始终取自当前扫描。 */
-export function CombinedView({
-  onOpenAcpConfig,
-  acpConfigRevision = 0,
-}: CombinedViewProps = {}): React.ReactElement {
+export function CombinedView(): React.ReactElement {
   const state = useAppState();
   const actions = useAppActions();
+  const [acpConfigRevision, setAcpConfigRevision] = useState(0);
 
   const [history, setHistory] = useState<Page[]>([]);
   const cache = useRef(new Map<string, BrowseState>());
@@ -47,10 +62,13 @@ export function CombinedView({
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   /** ★ 「添加工程 / 数据库」弹窗是否打开 */
   const [addResourceOpen, setAddResourceOpen] = useState(false);
-  /** ★ 右侧统一功能栏（工程目录 / Agent / MD）是否展开，默认展开工程目录 */
+  /** ★ 右侧统一功能栏（类 Zed 多 Pane 可分屏：工程目录 / Agent / MD） */
   const [rightOpen, setRightOpen] = useState(true);
-  const [rightTab, setRightTab] = useState<RightTab>('tree');
-  const [rightWidth, setRightWidth] = useState(340);
+  const [paneLayout, setPaneLayout] = useState<PaneNode>(loadInitialPaneLayout);
+  const [rightWidth, setRightWidth] = useState(() =>
+    countHorizontalColumns(loadInitialPaneLayout()) > 1 ? 620 : 340,
+  );
+  const singleColWidthRef = useRef(340);
   /** ★ Agent 作用域胶囊：全工作区 / 当前工程 / 当前模块 */
   const [agentScope, setAgentScope] = useState<AgentScope>('workspace');
   /** ★ 画布下方可折叠终端槽位（默认收起） */
@@ -65,14 +83,42 @@ export function CombinedView({
   /** ★ 被双击定位到的树节点 id —— 用于高亮 + 滚动 */
   const [revealed, setRevealed] = useState<string | null>(null);
 
+  const handlePaneLayoutChange = useCallback(
+    (next: PaneNode) => {
+      const prevCols = countHorizontalColumns(paneLayout);
+      const nextCols = countHorizontalColumns(next);
+      setPaneLayout(next);
+      try {
+        window.localStorage.setItem(PANE_LAYOUT_KEY, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      if (prevCols === 1 && nextCols > 1) {
+        singleColWidthRef.current = rightWidth;
+        const maxAllowed =
+          typeof window !== 'undefined' ? Math.max(460, window.innerWidth - 360) : 720;
+        const target = Math.min(maxAllowed, Math.max(rightWidth, nextCols * 310));
+        setRightWidth(target);
+      } else if (prevCols > 1 && nextCols === 1) {
+        setRightWidth(singleColWidthRef.current);
+      }
+    },
+    [paneLayout, rightWidth],
+  );
+
   const startResizeRight = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       e.preventDefault();
       const startX = e.clientX;
       const startW = rightWidth;
+      const maxW =
+        typeof window !== 'undefined' ? Math.max(480, window.innerWidth - 360) : 900;
       const onMove = (ev: PointerEvent) => {
-        const next = Math.min(640, Math.max(260, startW + (startX - ev.clientX)));
+        const next = Math.min(maxW, Math.max(260, startW + (startX - ev.clientX)));
         setRightWidth(next);
+        if (countHorizontalColumns(paneLayout) === 1) {
+          singleColWidthRef.current = next;
+        }
       };
       const onUp = () => {
         window.removeEventListener('pointermove', onMove);
@@ -81,7 +127,7 @@ export function CombinedView({
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
     },
-    [rightWidth],
+    [rightWidth, paneLayout],
   );
 
   const startResizeTerminal = useCallback(
@@ -217,7 +263,7 @@ export function CombinedView({
       setDetailChainId(null);
       setDetailUnitId(null);
       setRightOpen(true);
-      setRightTab('tree');
+      setPaneLayout((prev) => openTabInPane(prev, 'tree'));
       return;
     }
     if (functionalChains.some((fc) => fc.id === id)) {
@@ -225,7 +271,7 @@ export function CombinedView({
       setDetailModuleKey(null);
       setDetailUnitId(null);
       setRightOpen(true);
-      setRightTab('tree');
+      setPaneLayout((prev) => openTabInPane(prev, 'tree'));
       return;
     }
     const unit = id.startsWith('entry:') ? entries.get(id.slice(6))?.ownerUnitId : id.split('#')[0];
@@ -234,7 +280,7 @@ export function CombinedView({
     setDetailModuleKey(null);
     setDetailChainId(null);
     setRightOpen(true);
-    setRightTab('tree');
+    setPaneLayout((prev) => openTabInPane(prev, 'tree'));
   }
   function selectNode(id: string, item: TreeItem) {
     const picked = pickTreeTarget(item);
@@ -327,7 +373,7 @@ export function CombinedView({
   const revealInTree = useCallback(
     (nodeId: string) => {
       setRightOpen(true);
-      setRightTab('tree');
+      setPaneLayout((prev) => openTabInPane(prev, 'tree'));
       setDetailUnitId(null);
       setDetailModuleKey(null);
       setDetailChainId(null);
@@ -442,8 +488,8 @@ function stripArity(name: string): string {
       (detailChainId && functionalChains.some((c) => c.id === detailChainId)),
   );
 
-  const openRightTab = (tab: RightTab): void => {
-    setRightTab(tab);
+  const openRightTab = (tab: PaneTabId): void => {
+    setPaneLayout((prev) => openTabInPane(prev, tab));
     setRightOpen(true);
   };
 
@@ -620,51 +666,14 @@ function stripArity(name: string): string {
           </button>
         </aside>
       ) : (
-        <aside className="cb-right-sidebar" aria-label="功能栏">
-          <div className="cb-right-tabs" role="tablist" aria-label="功能区切换">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={rightTab === 'tree'}
-              className={`cb-right-tab ${rightTab === 'tree' ? 'active' : ''}`}
-              onClick={() => setRightTab('tree')}
-            >
-              工程目录
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={rightTab === 'agent'}
-              className={`cb-right-tab ${rightTab === 'agent' ? 'active' : ''}`}
-              onClick={() => setRightTab('agent')}
-            >
-              Agent
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={rightTab === 'md'}
-              className={`cb-right-tab ${rightTab === 'md' ? 'active' : ''}`}
-              onClick={() => setRightTab('md')}
-            >
-              MD
-            </button>
-            <button
-              type="button"
-              className="btn-icon sm cb-right-collapse"
-              title="收起右侧功能栏"
-              onClick={() => setRightOpen(false)}
-            >
-              »
-            </button>
-          </div>
-
-          {/* ── Tab 1: 工程目录（含临时节点详情视图）── */}
-          <div
-            className="cb-right-pane"
-            style={{ display: rightTab === 'tree' ? 'flex' : 'none' }}
-          >
-            {hasDetail ? (
+        <RightPaneHost
+          layout={paneLayout}
+          onChange={handlePaneLayoutChange}
+          onCollapse={() => setRightOpen(false)}
+          views={{
+            tree: (
+              <div className="cb-right-pane">
+                {hasDetail ? (
               <div className="cb-detail-wrap">
                 <div className="cb-detail-backbar">
                   <button
@@ -894,48 +903,53 @@ function stripArity(name: string): string {
                   </section>
                 )}
               </div>
-            )}
-          </div>
-
-          {/* ── Tab 2: Agent 对话区（三颗粒度作用域）── */}
-          <div
-            className="cb-right-pane"
-            style={{ display: rightTab === 'agent' ? 'flex' : 'none' }}
-          >
-            <AgentChatPanel
-              scope={agentScope}
-              onScopeChange={setAgentScope}
-              projectId={project?.id}
-              projectName={project?.name}
-              moduleId={detail?.item.domain?.id ?? detail?.item.key}
-              moduleTitle={detail?.title}
-              onOpenConfig={() => onOpenAcpConfig?.()}
-              configRevision={acpConfigRevision}
-            />
-          </div>
-
-          {/* ── Tab 3: MD 编辑与知识绑定区 ── */}
-          <div
-            className="cb-right-pane"
-            style={{ display: rightTab === 'md' ? 'flex' : 'none' }}
-          >
-            <div className="cb-right-body">
-              {activeDocTarget ? (
-                <div className="udp-body">
-                  <KnowledgeBindingSection
-                    targetKind={activeDocTarget.kind}
-                    targetId={activeDocTarget.id}
-                  />
+                )}
+              </div>
+            ),
+            agent: (
+              <div className="cb-right-pane">
+                <AgentChatPanel
+                  scope={agentScope}
+                  onScopeChange={setAgentScope}
+                  projectId={project?.id}
+                  projectName={project?.name}
+                  moduleId={detail?.item.domain?.id ?? detail?.item.key}
+                  moduleTitle={detail?.title}
+                  onOpenConfig={() => openRightTab('agent-settings')}
+                  configRevision={acpConfigRevision}
+                />
+              </div>
+            ),
+            'agent-settings': (
+              <div className="cb-right-pane">
+                <AgentSettingsPanel
+                  workspaceRoot={state.current?.root}
+                  workspaceName={state.current?.workspace?.name}
+                  onChanged={() => setAcpConfigRevision((v) => v + 1)}
+                />
+              </div>
+            ),
+            md: (
+              <div className="cb-right-pane">
+                <div className="cb-right-body">
+                  {activeDocTarget ? (
+                    <div className="udp-body">
+                      <KnowledgeBindingSection
+                        targetKind={activeDocTarget.kind}
+                        targetId={activeDocTarget.id}
+                      />
+                    </div>
+                  ) : (
+                    <div className="cb-slot-placeholder">
+                      <span className="cb-slot-badge">Markdown 编辑区</span>
+                      <p>在工程目录或画布中选中业务模块、功能链路或代码单元后，可在此查看与编辑关联文档和 Skill。</p>
+                    </div>
+                  )}
                 </div>
-              ) : (
-                <div className="cb-slot-placeholder">
-                  <span className="cb-slot-badge">Markdown 编辑区</span>
-                  <p>在工程目录或画布中选中业务模块、功能链路或代码单元后，可在此查看与编辑关联文档和 Skill。</p>
-                </div>
-              )}
-            </div>
-          </div>
-        </aside>
+              </div>
+            ),
+          }}
+        />
       )}
       {addResourceOpen && (
         <AddResourceModal onClose={() => setAddResourceOpen(false)} />
