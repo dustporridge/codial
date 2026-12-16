@@ -5,6 +5,7 @@ import { useAppState } from '@/state/context';
 import {
   buildProjectTree,
   CATEGORY_META,
+  unitKindLabel,
   type ProjectTree,
   type TreeGroup,
   type TreeItem,
@@ -346,6 +347,7 @@ function GroupBranch({
   const isOpen = open.has(group.id);
 
   const showSub = Boolean(group.sub && group.sub !== group.file);
+  const kindBadge = group.by !== 'owner' ? unitKindLabel(group.unitKind) : undefined;
   const groupTitle = group.file
     ? (showSub ? `${group.file} —— ${group.sub}` : group.file)
     : (group.sub ? `${group.label} —— ${group.sub}` : group.label);
@@ -361,6 +363,7 @@ function GroupBranch({
       >
         <span className="cb-caret">{isOpen ? '▾' : '▸'}</span>
         <span className="cb-group-name">{group.label}</span>
+        {kindBadge && <span className={`cb-group-kind kind-${group.unitKind}`}>{kindBadge}</span>}
         {/* ★★★ v7：组副标题 —— 「6 个方法」
             ★ 让用户一眼看出这个组有多大；无方法时不再把冗长文件路径直接摊在行内，改为悬浮提示。 */}
         {showSub && <span className="cb-group-sub">{group.sub}</span>}
@@ -430,8 +433,12 @@ function ItemRow({
     >
       <span className="cb-item-label">{item.label}</span>
       {item.kind === 'table' && <span className="cb-item-tag">表</span>}
-      {/* ★★★ v32：**类项标记** —— 告诉用户「点它看类级视图」。 */}
-      {item.kind === 'unit' && <span className="cb-item-tag cb-item-tag-class">类</span>}
+      {/* ★★★ v32：**类项标记** —— 告诉用户「点它看类级视图」（前端节点直接显示细粒度子类型）。 */}
+      {item.kind === 'unit' && (
+        <span className="cb-item-tag cb-item-tag-class">
+          {unitKindLabel(item.unitKind) ?? '类'}
+        </span>
+      )}
       {item.mapsToTable && <span className="cb-item-tag">→ {item.mapsToTable}</span>}
       {/* ★★★ 入口项 —— 显示承载它的方法名。
           ★ 一个 Controller 里有多个接口方法，光看路由串不知道是哪个方法。 */}

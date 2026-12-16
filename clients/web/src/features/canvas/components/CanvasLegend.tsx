@@ -14,7 +14,7 @@ export function CanvasLegend({ umlKinds }: CanvasLegendProps): React.ReactElemen
   return (
     <div className="rc-legend">
       <span className="rc-legend-item rc-layer-entry">入口层</span>
-      <span className="rc-legend-item rc-layer-function">功能层</span>
+      <span className="rc-legend-item rc-layer-function">核心层</span>
       <span className="rc-legend-item rc-layer-foundation">基础层</span>
       <span className="rc-legend-item rc-layer-data">数据体</span>
       <span className="rc-legend-item rc-layer-support">支撑层</span>

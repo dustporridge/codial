@@ -252,12 +252,16 @@ describe('v19 快照 —— 三个链路层同构', () => {
     const entryGroup = tree.categories.find((c) => c.category === 'entry')!.groups[0]!;
     expect(entryGroup.label).toBe('routes.ts');
     expect(entryGroup.file).toBe('src/router/routes.ts');
+    expect(entryGroup.unitKind).toBe('router');
     expect(entryGroup.items[0]!.label).toBe('routes.ts');
     expect(entryGroup.items[0]!.file).toBe('src/router/routes.ts');
+    expect(entryGroup.items[1]!.label).toBe('/account');
+    expect(entryGroup.items[1]!.returns).toBe('AccountPage');
 
     const fnGroup = tree.categories.find((c) => c.category === 'function')!.groups[0]!;
     expect(fnGroup.label).toBe('auth.ts');
     expect(fnGroup.file).toBe('src/app/store/auth.ts');
+    expect(fnGroup.unitKind).toBe('store');
     expect(fnGroup.items[0]!.label).toBe('auth.ts');
     expect(fnGroup.items[0]!.file).toBe('src/app/store/auth.ts');
     expect(fnGroup.items[1]!.file).toBe('src/app/store/auth.ts');

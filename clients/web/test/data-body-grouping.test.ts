@@ -85,7 +85,7 @@ describe('数据体分组 —— 标题自明 + 不撞组', () => {
     // ★ ★ 关键断言：标题自明
     expect(ownerGroup.label).toBe('RoleService 引用');
     // ★ 副标题说明归属者自己是什么层
-    expect(ownerGroup.sub).toBe('功能层');
+    expect(ownerGroup.sub).toBe('核心层');
     // ★ 组里的每一项都是真正的数据体
     expect(ownerGroup.items.map((i) => i.label)).toContain('RoleVO');
   });

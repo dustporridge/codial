@@ -644,6 +644,42 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.rc-node-kind-badge {
+  flex: 0 0 auto;
+  font-size: 9.5px;
+  line-height: 1;
+  padding: 2px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--muted);
+  white-space: nowrap;
+}
+.rc-node-kind-badge.kind-route-view {
+  border-color: rgba(56, 189, 248, 0.35);
+  background: rgba(56, 189, 248, 0.12);
+  color: #7dd3fc;
+}
+.rc-node-kind-badge.kind-component {
+  border-color: rgba(167, 139, 250, 0.35);
+  background: rgba(167, 139, 250, 0.12);
+  color: #c4b5fd;
+}
+.rc-node-kind-badge.kind-composable {
+  border-color: rgba(52, 211, 153, 0.35);
+  background: rgba(52, 211, 153, 0.12);
+  color: #6ee7b7;
+}
+.rc-node-kind-badge.kind-store {
+  border-color: rgba(251, 191, 36, 0.35);
+  background: rgba(251, 191, 36, 0.12);
+  color: #fcd34d;
+}
+.rc-node-kind-badge.kind-api {
+  border-color: rgba(244, 114, 182, 0.35);
+  background: rgba(244, 114, 182, 0.12);
+  color: #f9a8d4;
+}
 .rc-node-expand-btn {
   flex: 0 0 auto;
   display: inline-flex;

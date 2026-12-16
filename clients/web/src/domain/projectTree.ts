@@ -3,6 +3,7 @@ export {
   categoryLabel,
   buildProjectTree,
   displayName,
+  unitKindLabel,
   type TreeCategory,
   type TreeItem,
   type TreeGroup,

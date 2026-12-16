@@ -1,7 +1,45 @@
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use super::query::items as list;
+
+const MAX_FRONTEND_ASSEMBLY_DEPTH: usize = 3;
+const SHARED_UTILITY_IN_DEGREE: usize = 8;
+
+fn is_shared_utility(u: &Value, in_deg: usize) -> bool {
+    let kind = u["kind"].as_str().unwrap_or_default();
+    if !matches!(kind, "component" | "composable" | "support" | "layout") {
+        return false;
+    }
+    if in_deg >= SHARED_UTILITY_IN_DEGREE {
+        return true;
+    }
+    let file = u["file"].as_str().unwrap_or_default().replace('\\', "/");
+    file.contains("/shared/components/")
+        || file.starts_with("shared/components/")
+        || file.contains("/shared/utils/")
+        || file.starts_with("shared/utils/")
+        || file.contains("/components/ui/")
+        || file.starts_with("components/ui/")
+}
+
+fn is_assembly_member(u: &Value) -> bool {
+    matches!(
+        u["kind"].as_str(),
+        Some("component" | "composable" | "store" | "api" | "dto" | "barrel" | "support")
+    ) || u["role"]["category"] == "data"
+        || u["role"]["layer"] == "foundation"
+}
+
+fn should_continue_assembly(u: &Value, in_deg: usize) -> bool {
+    if is_shared_utility(u, in_deg) || u["role"]["category"] == "data" {
+        return false;
+    }
+    matches!(
+        u["kind"].as_str(),
+        Some("component" | "composable" | "store" | "barrel" | "api")
+    )
+}
 
 /// Return the centered class graph; never invent method-to-method edges.
 pub fn project(data: &Value, id: &str) -> Option<Value> {
@@ -104,6 +142,78 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
             }
         }
     }
+
+    // Frontend page assembly expansion: when inspecting a route-view page or a specific
+    // frontend route, traverse downstream component/composable/store/api/data dependencies
+    // up to MAX_FRONTEND_ASSEMBLY_DEPTH while stopping expansion at shared utilities.
+    let page_seeds: Vec<&str> = if center["kind"] == "route-view" && method.is_none() {
+        vec![uid]
+    } else if center["kind"] == "router" && (method.is_some() || entry.is_some()) {
+        selected
+            .iter()
+            .copied()
+            .filter(|id| units.get(id).is_some_and(|u| u["kind"] == "route-view"))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    if !page_seeds.is_empty() {
+        let mut outgoing: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut incoming: HashMap<&str, Vec<&str>> = HashMap::new();
+        for link in links {
+            if let (Some(a), Some(b)) = (link["from"].as_str(), link["to"].as_str()) {
+                outgoing.entry(a).or_default().push(b);
+                incoming.entry(b).or_default().push(a);
+            }
+        }
+
+        let mut visited: HashSet<&str> = HashSet::new();
+        let mut queue: VecDeque<(&str, usize)> = VecDeque::new();
+        for &seed in &page_seeds {
+            selected.insert(seed);
+            visited.insert(seed);
+            queue.push_back((seed, 0));
+
+            if let Some(parents) = incoming.get(seed) {
+                for &parent in parents {
+                    if units
+                        .get(parent)
+                        .is_some_and(|u| matches!(u["kind"].as_str(), Some("router" | "layout")))
+                    {
+                        selected.insert(parent);
+                        if parent != uid {
+                            up.insert(parent);
+                        }
+                    }
+                }
+            }
+        }
+
+        while let Some((cur, depth)) = queue.pop_front() {
+            if depth >= MAX_FRONTEND_ASSEMBLY_DEPTH {
+                continue;
+            }
+            let Some(children) = outgoing.get(cur) else {
+                continue;
+            };
+            for &child in children {
+                let Some(u) = units.get(child) else {
+                    continue;
+                };
+                if !is_assembly_member(u) {
+                    continue;
+                }
+                selected.insert(child);
+                if visited.insert(child) {
+                    let in_deg = incoming.get(child).map_or(0, Vec::len);
+                    if should_continue_assembly(u, in_deg) {
+                        queue.push_back((child, depth + 1));
+                    }
+                }
+            }
+        }
+    }
     let node = |u: &Value| {
         let unit = u["id"].as_str().unwrap_or_default();
         let methods:Vec<_> = list(u,"methods").iter().enumerate().map(|(order,m)|{
@@ -124,7 +234,7 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
                 role = json!({"category":"component","layer":decision["layer"],"roleSource":decision["roleSource"]});
             }
         }
-        let mut n = json!({"id":unit,"kind":"unit","label":label,"fqn":u["fqn"],"file":u["file"],
+        let mut n = json!({"id":unit,"kind":"unit","unitKind":u["kind"],"label":label,"fqn":u["fqn"],"file":u["file"],
             "role":role,"layer":role["layer"],"depth":if unit==uid {0} else {1},
             "fields":list(u,"fields"),"siblings":methods});
         if let Some(active) = list(&n, "siblings")
@@ -152,4 +262,138 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
     Some(
         json!({"center":node(center),"nodes":nodes,"edges":edges,"groups":[],"entries":entries,"tables":[],"relatedChains":related}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn unit(id: &str, kind: &str, file: &str, category: &str, layer: Option<&str>) -> Value {
+        let mut role = json!({"category": category, "roleSource": "fact"});
+        if let Some(l) = layer {
+            role["layer"] = json!(l);
+        }
+        json!({
+            "id": id,
+            "stack": "vue",
+            "kind": kind,
+            "fqn": file,
+            "file": file,
+            "role": role,
+            "methods": [],
+            "fields": []
+        })
+    }
+
+    #[test]
+    fn vue_page_expands_assembly_and_stops_at_shared_utilities() {
+        let data = json!({
+            "units": [
+                unit("fe:router", "router", "src/router/routes.ts", "component", Some("entry")),
+                unit("fe:layout", "layout", "src/layouts/Shell.vue", "support", None),
+                unit("fe:page", "route-view", "src/features/account/AccountPage.vue", "component", Some("function")),
+                unit("fe:sub", "component", "src/features/account/AccountCard.vue", "support", None),
+                unit("fe:hook", "composable", "src/features/account/useAccountDensity.ts", "support", None),
+                unit("fe:api", "api", "src/features/account/api.ts", "component", Some("foundation")),
+                unit("fe:shared", "component", "src/shared/components/BaseButton.vue", "support", None),
+                unit("fe:shared-inner", "component", "src/shared/components/IconSvg.vue", "support", None)
+            ],
+            "entries": [],
+            "chains": [],
+            "functionalChains": [],
+            "links": [
+                {"from": "fe:router", "to": "fe:page", "kind": "code"},
+                {"from": "fe:layout", "to": "fe:page", "kind": "code"},
+                {"from": "fe:page", "to": "fe:sub", "kind": "code"},
+                {"from": "fe:sub", "to": "fe:hook", "kind": "code"},
+                {"from": "fe:hook", "to": "fe:api", "kind": "code"},
+                {"from": "fe:page", "to": "fe:shared", "kind": "code"},
+                {"from": "fe:shared", "to": "fe:shared-inner", "kind": "code"}
+            ]
+        });
+
+        let view = project(&data, "fe:page").expect("page view");
+        let ids: HashSet<&str> = view["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|n| n["id"].as_str())
+            .collect();
+
+        assert!(ids.contains("fe:router"));
+        assert!(ids.contains("fe:layout"));
+        assert!(ids.contains("fe:page"));
+        assert!(ids.contains("fe:sub"));
+        assert!(ids.contains("fe:hook"));
+        assert!(ids.contains("fe:api"));
+        assert!(ids.contains("fe:shared"));
+        assert!(!ids.contains("fe:shared-inner"));
+
+        let hook_node = view["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "fe:hook")
+            .unwrap();
+        assert_eq!(hook_node["unitKind"], "composable");
+    }
+
+    #[test]
+    fn vue_router_class_view_stays_overview_while_route_method_expands_page() {
+        let data = json!({
+            "units": [
+                unit("fe:router", "router", "src/router/routes.ts", "component", Some("entry")),
+                unit("fe:page", "route-view", "src/features/account/AccountPage.vue", "component", Some("function")),
+                unit("fe:sub", "component", "src/features/account/AccountCard.vue", "support", None),
+                unit("fe:hook", "composable", "src/features/account/useAccountDensity.ts", "support", None)
+            ],
+            "entries": [{
+                "id": "fe:route:/account",
+                "kind": "frontend-route",
+                "ownerUnitId": "fe:router",
+                "path": "/account"
+            }],
+            "chains": [{
+                "id": "chain:1",
+                "label": "/account",
+                "entryId": "fe:route:/account",
+                "trigger": {"ownerUnitId": "fe:router", "path": "/account"},
+                "layers": [
+                    {"unitId": "fe:router", "method": {"name": "/account"}},
+                    {"unitId": "fe:page"}
+                ],
+                "supportUnitIds": [],
+                "methodEdges": []
+            }],
+            "functionalChains": [],
+            "links": [
+                {"from": "fe:router", "to": "fe:page", "kind": "code"},
+                {"from": "fe:page", "to": "fe:sub", "kind": "code"},
+                {"from": "fe:sub", "to": "fe:hook", "kind": "code"}
+            ]
+        });
+
+        let overview = project(&data, "fe:router").expect("router overview");
+        let overview_ids: HashSet<&str> = overview["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|n| n["id"].as_str())
+            .collect();
+        assert!(overview_ids.contains("fe:router"));
+        assert!(overview_ids.contains("fe:page"));
+        assert!(!overview_ids.contains("fe:sub"));
+
+        let route_view = project(&data, "fe:router#/account").expect("route view");
+        let route_ids: HashSet<&str> = route_view["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|n| n["id"].as_str())
+            .collect();
+        assert!(route_ids.contains("fe:router"));
+        assert!(route_ids.contains("fe:page"));
+        assert!(route_ids.contains("fe:sub"));
+        assert!(route_ids.contains("fe:hook"));
+    }
 }

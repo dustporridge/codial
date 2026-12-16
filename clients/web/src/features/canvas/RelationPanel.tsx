@@ -388,6 +388,7 @@ export function RelationPanel({
       label: n.label,
       layer: canvasLayerOf(n),
       kind: n.kind,
+      unitKind: n.unitKind,
       sub: n.sub ?? n.file ?? (n.kind === 'table' ? `${n.columnCount ?? 0} 列` : undefined),
       fields: n.fields?.map((f) => ({
         name: f.name,
@@ -448,8 +449,8 @@ export function RelationPanel({
         <div className="cb-board-empty-icon">◫</div>
         <p>在左边选一个东西</p>
         <p className="dim-hint">
-          选<strong>入口</strong>看它的功能层和基础层；
-          选<strong>功能</strong>看它的入口和基础层；
+          选<strong>入口</strong>看它的核心层和基础层；
+          选<strong>核心</strong>看它的入口和基础层；
           选<strong>基础设施</strong>看它的上层链路；
           选<strong>数据体</strong>看用到它的整条链路。
         </p>

@@ -21,6 +21,8 @@ export interface CanvasNode {
   layer: string;
   /** 节点种类 */
   kind: 'entry' | 'unit' | 'table' | 'method';
+  /** 单元细粒度类型（如 route-view / store / component / composable / layout / router / guard / api） */
+  unitKind?: string;
   /** 是否是当前焦点 */
   focus?: boolean;
   /** 副标题 */
@@ -334,6 +336,16 @@ export function umlKindsOf(edges: CanvasEdge[]): CanvasEdgeKind[] {
   const present = new Set(edges.map((e) => e.kind));
   return ORDER.filter((k) => present.has(k));
 }
+
+/** 挂载区节点按 unitKind 的聚类排序权重（子组件 → Hook → 布局 → 其它支撑 → 数据体）。 */
+export const MOUNT_UNIT_KIND_ORDER: Record<string, number> = {
+  component: 0,
+  composable: 1,
+  layout: 2,
+  barrel: 3,
+  support: 4,
+  dto: 5,
+};
 
 const SOURCE_FILE_EXT_RE = /\.(vue|ts|tsx|js|jsx|mjs|cjs|py|java|kt|rs|go|css|scss|less|html|json|yaml|yml|xml|sql)$/i;
 

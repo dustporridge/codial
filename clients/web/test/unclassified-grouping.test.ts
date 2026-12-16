@@ -95,6 +95,6 @@ describe('v25 未分类目录', () => {
   it('其它分类的显示名不受影响', () => {
     expect(roleLabel({ category: 'data' })).toBe('数据结构');
     expect(roleLabel({ category: 'support', supportKind: 'util' })).toBe('工具');
-    expect(roleLabel({ category: 'component', layer: 'function' })).toBe('功能层');
+    expect(roleLabel({ category: 'component', layer: 'function' })).toBe('核心层');
   });
 });

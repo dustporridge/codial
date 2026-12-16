@@ -13,6 +13,7 @@ import {
   HELPER_SECTION_HEAD_H,
   METHOD_CONTAINER_MAX_H,
   METHOD_ROW_H,
+  MOUNT_UNIT_KIND_ORDER,
   NODE_H,
   NODE_W,
   partitionNodeMethods,
@@ -202,6 +203,7 @@ export function layoutCanvas(
     label: string;
     layer: string;
     kind: 'entry' | 'unit' | 'table' | 'method';
+    unitKind?: string;
     sub?: string;
     focus?: boolean;
     methods?: CanvasMethod[];
@@ -420,7 +422,7 @@ export function layoutCanvas(
   const CORE_TRUNK_SLOTS = ['entry', 'function', 'foundation'] as const;
   const LANE_LABELS: Record<string, string> = {
     entry: '入口层',
-    function: '功能层',
+    function: '核心层',
     foundation: '基础层',
     table: '数据表',
   };
@@ -449,7 +451,14 @@ export function layoutCanvas(
         const ma = metaById.get(a);
         const mb = metaById.get(b);
         if (ma?.focus !== mb?.focus) return ma?.focus ? -1 : 1;
-        return (MOUNT_LAYER_ORDER[ma?.layer ?? ''] ?? 9) - (MOUNT_LAYER_ORDER[mb?.layer ?? ''] ?? 9);
+        const layerDiff =
+          (MOUNT_LAYER_ORDER[ma?.layer ?? ''] ?? 9) - (MOUNT_LAYER_ORDER[mb?.layer ?? ''] ?? 9);
+        if (layerDiff !== 0) return layerDiff;
+        const kindDiff =
+          (MOUNT_UNIT_KIND_ORDER[ma?.unitKind ?? ''] ?? 9) -
+          (MOUNT_UNIT_KIND_ORDER[mb?.unitKind ?? ''] ?? 9);
+        if (kindDiff !== 0) return kindDiff;
+        return (ma?.label ?? a).localeCompare(mb?.label ?? b);
       });
     (Object.keys(slotBuckets) as MountSlotKey[]).forEach((k) => sortMountIds(slotBuckets[k]));
 

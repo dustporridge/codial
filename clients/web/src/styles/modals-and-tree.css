@@ -454,6 +454,16 @@
   white-space: nowrap;
   max-width: 45%;
 }
+.cb-group-kind {
+  flex: none;
+  font-size: 9px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 3px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(148, 163, 184, 0.1);
+  color: var(--muted);
+}
 /* ? ???????????????? */
 .cb-group-sub + .cb-group-count { margin-left: 4px; }
 .cb-group-body { padding: 1px 0 3px 14px; border-left: 1px solid var(--border); margin-left: 4px; }

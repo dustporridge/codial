@@ -708,6 +708,8 @@ export interface RelationNode {
   /** 全局唯一 id —— 与 unitId / entryId / 表 key 同构 */
   id: string;
   kind: 'entry' | 'unit' | 'method' | 'table';
+  /** 单元细粒度类型（如 route-view / store / component / composable / layout / router / guard / api） */
+  unitKind?: string;
   label: string;
   file?: string;
   /**
@@ -1950,6 +1952,7 @@ export {
   categoryLabel,
   buildProjectTree,
   displayName,
+  unitKindLabel,
   type TreeCategory,
   type TreeItem,
   type TreeGroup,

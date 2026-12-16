@@ -11,6 +11,7 @@ export { routeIntraLaneEdges, routeMountGroupBus, routeTrunkToMountBus };
 import { useCanvasEdgeRouting } from '@/features/canvas/hooks/useCanvasEdgeRouting';
 import { CanvasToolbar } from '@/features/canvas/components/CanvasToolbar';
 import { CanvasLaneLayer } from '@/features/canvas/components/CanvasLaneLayer';
+import { unitKindLabel } from '@/domain/projectTree';
 import { CanvasEdgeLayer, CanvasMarkerDefs } from '@/features/canvas/components/CanvasEdgeLayer';
 import { CanvasLegend } from '@/features/canvas/components/CanvasLegend';
 import type { FunctionalChain } from '@/api/types';
@@ -137,6 +138,7 @@ export interface RelationCanvasProps {
     label: string;
     layer: string;
     kind: 'entry' | 'unit' | 'table' | 'method';
+    unitKind?: string;
     sub?: string;
     focus?: boolean;
     /** ★ 类框里的方法槽位 */
@@ -1364,8 +1366,11 @@ export function RelationCanvas({
             const hiddenSelfRefs = allSelfRefs.length - shownSelfRefs.length;
 
             const displayLabel = nodeDisplayLabels.get(n.id) ?? n.label;
+            const kindBadge = unitKindLabel(n.unitKind);
             const tooltipLines = [
-              n.label !== displayLabel ? n.label : displayLabel,
+              kindBadge
+                ? `${n.label !== displayLabel ? n.label : displayLabel} [${kindBadge}]`
+                : (n.label !== displayLabel ? n.label : displayLabel),
               ...(n.sub ? [n.sub] : []),
               '（单击高亮，双击在左侧树中定位）',
             ];
@@ -1400,6 +1405,11 @@ export function RelationCanvas({
                 <div className="rc-node-head">
                   <span className="rc-node-role-dot" aria-hidden="true" />
                   <span className="rc-node-label">{displayLabel}</span>
+                  {kindBadge && (
+                    <span className={`rc-node-kind-badge kind-${n.unitKind}`}>
+                      {kindBadge}
+                    </span>
+                  )}
                   {showExpandBtn && (
                     <button
                       type="button"

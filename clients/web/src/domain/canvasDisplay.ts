@@ -46,8 +46,8 @@ export const CANVAS_DISPLAY_CATEGORIES: {
   },
   {
     key: 'function',
-    label: '功能层',
-    hint: 'Service / UseCase / Handler / 前端页面组件等（主干层默认保留）',
+    label: '核心层',
+    hint: 'Service / 页面 / Store / UseCase / Handler 等（主干层默认保留）',
     trunk: true,
   },
   {
@@ -215,6 +215,7 @@ export interface RawCanvasNodeItem {
   label: string;
   layer: string;
   kind: 'entry' | 'unit' | 'table' | 'method';
+  unitKind?: string;
   sub?: string;
   fields?: CanvasField[];
   selfRefs?: CanvasSelfRef[];
@@ -227,6 +228,7 @@ export interface FilteredCanvasNode {
   label: string;
   layer: string;
   kind: 'entry' | 'unit' | 'table' | 'method';
+  unitKind?: string;
   sub?: string;
   methods?: CanvasMethod[];
   /** 折叠待按需展开的辅助方法（点击节点右上角展开按钮后在独立辅助容器内展示） */
@@ -320,6 +322,7 @@ export function filterCanvasByDisplay(args: {
       label: n.label,
       layer: n.layer,
       kind: n.kind,
+      ...(n.unitKind ? { unitKind: n.unitKind } : {}),
       sub: n.sub,
       methods,
       ...(helperMethods && helperMethods.length > 0 ? { helperMethods } : {}),

@@ -145,8 +145,8 @@ export const CATEGORY_META: {
   },
   {
     category: 'function',
-    label: '功能',
-    hint: '业务实现 —— Service / UseCase / Handler',
+    label: '核心',
+    hint: '核心实现 —— Service / 页面 / Store / UseCase / Handler',
     icon: '◆',
   },
   {
@@ -198,6 +198,8 @@ export interface TreeItem {
   category: TreeCategory;
   /** 源文件的工程内相对路径（用于悬浮提示完整路径） */
   file?: string;
+  /** 单元细粒度类型（如 route-view / store / component / composable / layout / router / guard / api） */
+  unitKind?: string;
   /** 表 key（表节点） */
   tableKey?: string;
   /** 该节点关联的表 key（PO 节点用） */
@@ -274,6 +276,8 @@ export interface TreeGroup {
   sub?: string;
   /** 源文件的工程内相对路径（用于悬浮提示完整路径） */
   file?: string;
+  /** 单元细粒度类型（如 route-view / store / component / composable / layout / router / guard / api） */
+  unitKind?: string;
 }
 
 /** 一个分类的完整内容。 */
@@ -610,7 +614,7 @@ export function buildProjectTree(options: BuildTreeOptions): ProjectTree {
           const id = `review:${decision.layer}:${owner.id}`;
           if (!moved.has(id)) moved.set(id, {
             category: decision.layer,
-            group: {id, label:displayName(owner), file:owner.file, items:[], children:[], by:'unit'},
+            group: {id, label:displayName(owner), file:owner.file, unitKind:owner.kind, items:[], children:[], by:'unit'},
           });
           moved.get(id)!.group.items.push(item);
           return false;
@@ -740,10 +744,13 @@ function groupEntryUnits(
   //     所以路由可能是**多条**。
   const routesOf = new Map<string, string[]>();
   for (const e of entries) {
-    if (!e.ownerUnitId || !e.handler) continue;
-    const key = `${e.ownerUnitId}#${e.handler}`;
+    if (!e.ownerUnitId) continue;
+    const handlerKey = e.handler ?? (e.kind === 'frontend-route' ? e.path : undefined);
+    if (!handlerKey) continue;
+    const key = `${e.ownerUnitId}#${handlerKey}`;
     const arr = routesOf.get(key) ?? [];
-    arr.push(e.label);
+    const title = typeof e.meta?.title === 'string' && e.meta.title ? e.meta.title : undefined;
+    arr.push(title ? `${e.label} · ${title}` : e.label);
     routesOf.set(key, arr);
   }
 
@@ -754,7 +761,8 @@ function groupEntryUnits(
     const methodItems: TreeItem[] = methods.map((m) => {
       // ★ 路由串 —— 有几个就都列出来
       const routes = routesOf.get(`${owner.id}#${m.key ?? m.name}`) ?? [];
-      const sig = signatureOf(m);
+      const isRouteMethod = m.name.startsWith('/') || m.annotations?.includes('route') === true;
+      const sig = isRouteMethod ? (m.returns ? `${m.name} → ${m.returns}` : m.name) : signatureOf(m);
 
       return {
         // ★★★ v17：方法 id 用**可读形式**（`<unitId>#<name>`）
@@ -762,19 +770,20 @@ function groupEntryUnits(
         //   带 `#` → 方法级（精准），不带 → 类级（整个类的引用）。
         id: `${owner.id}#${m.key ?? m.name}`,
         kind: 'method' as const,
-        label: m.key ?? `${m.name}()`,
+        label: m.key ?? (isRouteMethod ? m.name : `${m.name}()`),
         // ★★★ v19：副标题 = **路由串**（有的话），否则用签名
         //
         //   ★ 路由信息没丢 —— 只是从「独立的项」变成「方法的注解」。
         //   ★ 没有路由的方法（比如私有的辅助方法）用签名，
         //     和功能层 / 基础层的口径保持一致。
         sub: routes.length ? routes.join('  ·  ') : sig,
-        signature: sig,
+        signature: isRouteMethod ? undefined : sig,
         returns: m.returns,
         layer: owner.role.layer,
         role: owner.role,
         category: 'entry',
         file: owner.file,
+        unitKind: owner.kind,
         // ★★★ v26：辅助方法标记（和功能层 / 基础层同口径）
         helper: m.visibility === 'private' || m.internal === true ? true : undefined,
         unitId: owner.id,
@@ -787,6 +796,7 @@ function groupEntryUnits(
       // ★ 组副标题 —— 「6 个方法」/ 文件路径（与功能层、基础层同口径）
       sub: methods.length ? `${methods.length} 个方法` : owner.file,
       file: owner.file,
+      unitKind: owner.kind,
       // ★★★ v32：**类项排第一** —— 它的 id 不带 `#`，
       //   内核会走**类级** BFS，能画出 UML 的类关系。
       //   （方法项带 `#`，走方法级。）
@@ -800,6 +810,7 @@ function groupEntryUnits(
           role: owner.role,
           category: 'entry' as const,
           file: owner.file,
+          unitKind: owner.kind,
           unitId: owner.id,
         },
         ...methodItems,
@@ -917,6 +928,7 @@ function groupByUnit(units: CodeUnit[], category: TreeCategory = 'function'): Tr
         role: u.role,
         category,
         file: u.file,
+        unitKind: u.kind,
         unitId: u.id,
         // ★★★ v26：**辅助方法标记** —— 「它是内部细节，不是对外契约」
         //
@@ -959,6 +971,7 @@ function groupByUnit(units: CodeUnit[], category: TreeCategory = 'function'): Tr
       role: u.role,
       category,
       file: u.file,
+      unitKind: u.kind,
       unitId: u.id,
     };
 
@@ -968,6 +981,7 @@ function groupByUnit(units: CodeUnit[], category: TreeCategory = 'function'): Tr
       // ★ 组副标题 —— 「6 个方法」/ 文件路径
       sub: methods.length ? `${methods.length} 个方法` : u.file,
       file: u.file,
+      unitKind: u.kind,
       // ★★★ v32：**类项排第一** —— 它是这一组的「本体」，
       //   方法是它的细节。UML 类图就是从类出发的。
       items: [classItem, ...methodItems],
@@ -1111,7 +1125,7 @@ function groupByOwner(
    */
   const layerLabelOf = (u: CodeUnit): string => {
     if (u.role.layer === 'entry') return '入口层';
-    if (u.role.layer === 'function') return '功能层';
+    if (u.role.layer === 'function') return '核心层';
     if (u.role.layer === 'foundation') return '基础层';
     if (u.role.category === 'support') return '支撑层';
     // ★★★ v25：未分类 —— 明确标注，不含糊
@@ -1142,6 +1156,7 @@ function groupByOwner(
         // ★ 副标题说明归属者的层
         sub: ownerUnit ? layerLabelOf(ownerUnit) : undefined,
         file: ownerUnit?.file,
+        unitKind: ownerUnit?.kind,
         items: [],
         children: [],
         by: 'owner',
@@ -1157,6 +1172,7 @@ function groupByOwner(
       label: displayName(u),
       sub: u.file,
       file: u.file,
+      unitKind: u.kind,
       role: u.role,
       category: 'data',
       mapsToTable: table,
@@ -1263,4 +1279,20 @@ export function displayName(unit: CodeUnit): string {
   const fileName = unit.file?.split(/[/\\]/).filter(Boolean).pop();
   if (fileName) return fileName;
   return unit.fqn.split(/[/\\]/).filter(Boolean).pop() ?? unit.fqn;
+}
+
+const UNIT_KIND_LABELS: Record<string, string> = {
+  router: '路由',
+  guard: '守卫',
+  'route-view': '页面',
+  store: 'Store',
+  component: '组件',
+  composable: 'Hook',
+  layout: '布局',
+  api: 'API',
+};
+
+/** 返回单元细粒度类型的轻量中文标签（仅对前端/细粒度角色展示，保持后端类图简洁）。 */
+export function unitKindLabel(kind?: string): string | undefined {
+  return kind ? UNIT_KIND_LABELS[kind] : undefined;
 }

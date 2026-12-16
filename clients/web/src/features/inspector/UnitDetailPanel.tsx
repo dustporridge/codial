@@ -145,7 +145,7 @@ export function UnitDetailPanel({
             title="人工覆写该单元的层级分类（写入 codial/overrides.json）"
           >
             <option value="entry">入口层 (entry)</option>
-            <option value="function">功能层 (function)</option>
+            <option value="function">核心层 (function)</option>
             <option value="foundation">基础层 (foundation)</option>
             <option value="data">数据体 (data)</option>
             <option value="support">支撑层 (support)</option>
