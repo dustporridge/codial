@@ -1,4 +1,4 @@
-use crate::{Repository, Workspace};
+use crate::{RegistryRepo, Repository, Workspace};
 use anyhow::{anyhow, ensure, Context, Result};
 use codial_domain::registry::{Index, Record};
 use serde_json::{json, Value};
@@ -29,7 +29,7 @@ fn required<'a>(body: &'a Value, key: &str) -> Result<&'a str> {
         .ok_or_else(|| anyhow!("缺少 {key}"))
 }
 
-pub fn recent(repo: &dyn Repository) -> Result<Option<PathBuf>> {
+pub fn recent(repo: &dyn RegistryRepo) -> Result<Option<PathBuf>> {
     let index = repo.index()?;
     Ok(index
         .workspaces

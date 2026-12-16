@@ -1,6 +1,6 @@
-use crate::Repository;
+use crate::{Repository, WorkspaceRepo};
 use anyhow::{bail, ensure, Result};
-use codial_domain::workspace::WorkspaceConfig;
+use codial_domain::workspace::{ProjectStatusSummary, ProjectSummary, WorkspaceConfig};
 use codial_engine::scan;
 use serde_json::{json, Value};
 use std::{
@@ -13,11 +13,11 @@ pub struct Workspace {
     pub config: WorkspaceConfig,
     pub root: PathBuf,
     pub name: String,
-    pub projects: Vec<Value>,
+    pub projects: Vec<ProjectSummary>,
     pub(crate) repo: Arc<dyn Repository>,
 }
 
-pub fn init(repo: &dyn Repository, root: &Path, projects: &[PathBuf]) -> Result<()> {
+pub fn init(repo: &dyn WorkspaceRepo, root: &Path, projects: &[PathBuf]) -> Result<()> {
     let mut rows = Vec::new();
     for (i, dir) in projects.iter().enumerate() {
         ensure!(dir.is_dir(), "Not a project directory: {}", dir.display());
@@ -46,15 +46,23 @@ impl Workspace {
         config.validate()?;
         let mut projects = Vec::new();
         for p in &config.projects {
-            let absolute = root.join(&p.path);
+            let absolute_path = root.join(&p.path);
             let stacks = match p.scan.as_ref().and_then(|scan| scan.stacks.as_ref()) {
-                Some(values) => json!(values),
-                None => p.extra.get("stacks").cloned().unwrap_or(json!([])),
+                Some(values) => values.clone(),
+                None => p
+                    .extra
+                    .get("stacks")
+                    .and_then(|v| serde_json::from_value::<Vec<String>>(v.clone()).ok())
+                    .unwrap_or_default(),
             };
-            projects.push(
-                json!({"id":p.id,"name":p.name,"path":p.path,"absolutePath":absolute,
-                "exists":absolute.is_dir(),"stacks":stacks}),
-            );
+            projects.push(ProjectSummary {
+                id: p.id.clone(),
+                name: p.name.clone(),
+                path: p.path.clone(),
+                exists: absolute_path.is_dir(),
+                absolute_path,
+                stacks,
+            });
         }
         Ok(Self {
             name: config.name.clone(),
@@ -70,11 +78,7 @@ impl Workspace {
     }
 
     pub fn reconcile(&self, facts: &mut Value) {
-        let ids: HashSet<&str> = self
-            .projects
-            .iter()
-            .filter_map(|p| p["id"].as_str())
-            .collect();
+        let ids: HashSet<&str> = self.projects.iter().map(|p| p.id.0.as_str()).collect();
         for key in ["units", "entries", "chains"] {
             if let Some(rows) = facts[key].as_array_mut() {
                 rows.retain(|item| {
@@ -266,27 +270,44 @@ impl Workspace {
     }
     pub fn status(&self, data: &Value) -> Value {
         let count = |key: &str| data[key].as_array().map_or(0, Vec::len);
-        let mut projects = self.projects.clone();
-        for (key, field) in [("units", "unitCount"), ("entries", "entryCount")] {
-            let mut counts = std::collections::HashMap::new();
-            for item in data[key].as_array().into_iter().flatten() {
-                if let Some(id) = item["projectId"].as_str() {
-                    *counts.entry(id).or_insert(0usize) += 1;
+        let mut unit_counts = std::collections::HashMap::<&str, usize>::new();
+        let mut entry_counts = std::collections::HashMap::<&str, usize>::new();
+        for item in data["units"].as_array().into_iter().flatten() {
+            if let Some(id) = item["projectId"].as_str() {
+                *unit_counts.entry(id).or_insert(0) += 1;
+            }
+        }
+        for item in data["entries"].as_array().into_iter().flatten() {
+            if let Some(id) = item["projectId"].as_str() {
+                *entry_counts.entry(id).or_insert(0) += 1;
+            }
+        }
+        let projects: Vec<ProjectStatusSummary> = self
+            .projects
+            .iter()
+            .map(|summary| {
+                let id = summary.id.0.as_str();
+                let entry_count = entry_counts.get(id).copied().unwrap_or_default();
+                ProjectStatusSummary {
+                    summary: summary.clone(),
+                    unit_count: unit_counts.get(id).copied().unwrap_or_default(),
+                    entry_count,
+                    route_count: entry_count,
+                    table_count: 0,
                 }
+            })
+            .collect();
+        json!({
+            "project": self.name,
+            "projects": projects,
+            "modules": data["modules"],
+            "totals": {
+                "projects": self.projects.len(),
+                "units": count("units"),
+                "routes": count("entries"),
+                "tables": count("tables"),
+                "modules": count("modules")
             }
-            for p in &mut projects {
-                p[field] = json!(counts
-                    .get(p["id"].as_str().unwrap_or_default())
-                    .copied()
-                    .unwrap_or_default());
-            }
-        }
-        for p in &mut projects {
-            p["routeCount"] = p["entryCount"].clone();
-            p["tableCount"] = json!(0);
-        }
-        json!({"project":self.name,"projects":projects,"modules":data["modules"],"totals":{
-            "projects":self.projects.len(),"units":count("units"),"routes":count("entries"),
-            "tables":count("tables"),"modules":count("modules")}})
+        })
     }
 }

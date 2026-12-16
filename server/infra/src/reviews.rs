@@ -1,6 +1,6 @@
 use anyhow::{ensure, Result};
 use codial_domain::review::{note_key, Decision, Reviews};
-use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
+use rusqlite::{params, Connection, TransactionBehavior};
 use serde_json::Value;
 use std::path::Path;
 
@@ -21,7 +21,7 @@ pub fn load(root: &Path) -> Result<Reviews> {
     if !path.try_exists()? {
         return Ok(store);
     }
-    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut db = super::open_sqlite_readonly(&path)?;
     let tx = db.transaction()?;
     if !has(&tx, "review_state")? {
         return Ok(store);
@@ -51,7 +51,7 @@ pub fn load(root: &Path) -> Result<Reviews> {
 }
 
 pub fn save(root: &Path, store: &Reviews) -> Result<()> {
-    let mut db = Connection::open(root.join("codial/analysis.sqlite3"))?;
+    let mut db = super::open_sqlite_rw(&root.join("codial/analysis.sqlite3"))?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS review_state(id INTEGER PRIMARY KEY,revision INTEGER NOT NULL);

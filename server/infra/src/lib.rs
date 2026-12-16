@@ -1,5 +1,5 @@
 use anyhow::{ensure, Context, Result};
-use codial_application::Repository;
+use codial_application::{AnalysisStore, DatabaseRepo, RegistryRepo, ReviewRepo, WorkspaceRepo};
 use codial_domain::workspace::WorkspaceConfig;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
@@ -21,7 +21,7 @@ mod registry;
 mod reviews;
 use codial_domain::registry::Index;
 use codial_domain::review::Reviews;
-impl Repository for LocalStore {
+impl DatabaseRepo for LocalStore {
     fn database_read(&self, root: &Path, key: &str, id: &str) -> Result<Value> {
         database::read(root, key, id)
     }
@@ -31,37 +31,11 @@ impl Repository for LocalStore {
     fn inspect_tables(&self, root: &Path, profile: &Value, options: &Value) -> Result<Value> {
         database::inspect(root, profile, options)
     }
+}
+
+impl ReviewRepo for LocalStore {
     fn create_asset(&self, root: &Path, folder: &str, stem: &str, content: &str) -> Result<String> {
         files::create_asset(root, folder, stem, content)
-    }
-    fn cached_units(
-        &self,
-        root: &Path,
-        project: &codial_domain::workspace::ProjectConfig,
-    ) -> Result<std::collections::HashMap<String, codial_domain::analysis::CodeUnit>> {
-        let mut cache = std::collections::HashMap::new();
-        let path = root.join("codial/analysis.sqlite3");
-        if !path.try_exists()? {
-            return Ok(cache);
-        }
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        if snapshot::has_sources(&db)? {
-            let mut query = db.prepare(
-                "SELECT body FROM analysis_rows JOIN project_signatures USING (project_id)
-                          WHERE project_id=? AND section='units' AND source=?",
-            )?;
-            let mut rows =
-                query.query(rusqlite::params![project.id.0, snapshot::source(project)?])?;
-            while let Some(row) = rows.next()? {
-                // 跳过不兼容的历史解析缓存，下一次扫描会重新生成。
-                if let Ok(unit) = serde_json::from_str::<codial_domain::analysis::CodeUnit>(
-                    &row.get::<_, String>(0)?,
-                ) {
-                    cache.insert(unit.file.clone(), unit);
-                }
-            }
-        }
-        Ok(cache)
     }
     fn reviews(&self, root: &Path) -> Result<Reviews> {
         reviews::load(root)
@@ -69,6 +43,9 @@ impl Repository for LocalStore {
     fn save_reviews(&self, root: &Path, store: &Reviews) -> Result<()> {
         reviews::save(root, store)
     }
+}
+
+impl RegistryRepo for LocalStore {
     fn index(&self) -> Result<Index> {
         registry::load()
     }
@@ -78,6 +55,9 @@ impl Repository for LocalStore {
     fn workspace_base(&self) -> Result<std::path::PathBuf> {
         registry::base()
     }
+}
+
+impl WorkspaceRepo for LocalStore {
     fn create(&self, root: &Path, config: &WorkspaceConfig) -> Result<()> {
         let folder = root.join("codial");
         fs::create_dir_all(&folder)?;
@@ -109,11 +89,43 @@ impl Repository for LocalStore {
         tmp.persist(path)?;
         Ok(())
     }
+}
+
+impl AnalysisStore for LocalStore {
+    fn cached_units(
+        &self,
+        root: &Path,
+        project: &codial_domain::workspace::ProjectConfig,
+    ) -> Result<std::collections::HashMap<String, codial_domain::analysis::CodeUnit>> {
+        let mut cache = std::collections::HashMap::new();
+        let path = root.join("codial/analysis.sqlite3");
+        if !path.try_exists()? {
+            return Ok(cache);
+        }
+        let db = open_sqlite_readonly(&path)?;
+        if snapshot::has_sources(&db)? {
+            let mut query = db.prepare(
+                "SELECT body FROM analysis_rows JOIN project_signatures USING (project_id)
+                          WHERE project_id=? AND section='units' AND source=?",
+            )?;
+            let mut rows =
+                query.query(rusqlite::params![project.id.0, snapshot::source(project)?])?;
+            while let Some(row) = rows.next()? {
+                // 跳过不兼容的历史解析缓存，下一次扫描会重新生成。
+                if let Ok(unit) = serde_json::from_str::<codial_domain::analysis::CodeUnit>(
+                    &row.get::<_, String>(0)?,
+                ) {
+                    cache.insert(unit.file.clone(), unit);
+                }
+            }
+        }
+        Ok(cache)
+    }
 
     fn load(&self, root: &Path, empty: Value) -> Result<Value> {
         let path = root.join("codial/analysis.sqlite3");
         if path.try_exists()? {
-            let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let db = open_sqlite_readonly(&path)?;
             if reviews::has(&db, "snapshot_meta")? {
                 return snapshot::load(db);
             }
@@ -128,12 +140,26 @@ impl Repository for LocalStore {
         signatures: &std::collections::BTreeMap<String, String>,
     ) -> Result<()> {
         snapshot::commit(
-            Connection::open(root.join("codial/analysis.sqlite3"))?,
+            open_sqlite_rw(&root.join("codial/analysis.sqlite3"))?,
             data,
             config,
             signatures,
         )
     }
+}
+
+pub(crate) fn open_sqlite_readonly(path: &Path) -> Result<Connection> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(db)
+}
+
+pub(crate) fn open_sqlite_rw(path: &Path) -> Result<Connection> {
+    let db = Connection::open(path)?;
+    db.busy_timeout(std::time::Duration::from_secs(5))?;
+    let _ = db.pragma_update(None, "journal_mode", "WAL");
+    let _ = db.pragma_update(None, "synchronous", "NORMAL");
+    Ok(db)
 }
 mod snapshot;
 fn read_rows(db: &Connection, table: &str) -> Result<Vec<Value>> {
@@ -259,8 +285,8 @@ mod tests {
         }
         let reopened = Workspace::open(tmp.path().to_owned(), Arc::new(LocalStore))?;
         assert_eq!(reopened.config.extra["profiles"]["custom"], true);
-        assert_eq!(reopened.projects[1]["id"], "订单-api-2");
-        assert_eq!(reopened.projects[1]["stacks"], json!(["java"]));
+        assert_eq!(reopened.projects[1].id.0, "订单-api-2");
+        assert_eq!(reopened.projects[1].stacks, vec!["java"]);
         Ok(())
     }
 }

@@ -128,6 +128,12 @@ impl AcpManager {
         )
         .await?;
         let info = SessionInfo::from(session.as_ref());
+        tracing::info!(
+            session_id = %info.session_id,
+            agent_id = %info.agent_id,
+            cwd = %info.cwd,
+            "ACP session created"
+        );
         self.sessions.write().await.insert(session_id, session);
         Ok(info)
     }
@@ -152,10 +158,25 @@ impl AcpManager {
 
     pub async fn close_session(&self, id: &str) -> bool {
         if let Some(session) = self.sessions.write().await.remove(id) {
+            tracing::info!(session_id = %id, "ACP session closed");
             session.close();
             true
         } else {
             false
+        }
+    }
+
+    /// 进程退出时清理全部活跃 ACP 会话，避免孤儿 Agent 子进程残留。
+    pub async fn shutdown_all(&self) {
+        let sessions: Vec<Arc<AcpSession>> = {
+            let mut guard = self.sessions.write().await;
+            guard.drain().map(|(_, s)| s).collect()
+        };
+        if !sessions.is_empty() {
+            tracing::info!(count = sessions.len(), "shutting down active ACP sessions");
+            for session in sessions {
+                session.close();
+            }
         }
     }
 }

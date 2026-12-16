@@ -8,3 +8,6 @@ publish = false
 serde.workspace = true
 serde_json.workspace = true
 blake3 = "1"
+
+[lints]
+workspace = true

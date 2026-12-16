@@ -291,10 +291,8 @@ async fn respond_permission(
 async fn session_events(
     State(app): State<App>,
     Path(id): Path<String>,
-) -> Result<
-    Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>>,
-    (StatusCode, Json<Value>),
-> {
+) -> Result<Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>>, crate::http::ApiError>
+{
     let session = app
         .acp
         .get_session(&id)

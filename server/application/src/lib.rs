@@ -4,43 +4,74 @@ pub mod navigation;
 pub mod projects;
 pub mod query;
 pub mod registry;
+pub mod relations;
 pub mod review;
 pub mod settings;
 pub mod views;
-use codial_domain::review::Reviews;
-pub mod relations;
 pub mod workspace;
+
 use anyhow::Result;
 use codial_domain::registry::Index;
-use codial_domain::workspace::WorkspaceConfig;
+use codial_domain::review::Reviews;
+use codial_domain::workspace::{ProjectConfig, WorkspaceConfig};
 use serde_json::Value;
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
 pub use workspace::Workspace;
 
-pub trait Repository: Send + Sync {
-    fn database_read(&self, root: &Path, key: &str, id: &str) -> Result<Value>;
-    fn database_write(&self, root: &Path, action: &str, id: &str, data: &Value) -> Result<()>;
-    fn inspect_tables(&self, root: &Path, profile: &Value, options: &Value) -> Result<Value>;
-    fn create_asset(&self, root: &Path, folder: &str, stem: &str, content: &str) -> Result<String>;
-    fn cached_units(
-        &self,
-        root: &Path,
-        project: &codial_domain::workspace::ProjectConfig,
-    ) -> Result<codial_engine::scan::UnitCache>;
-    fn reviews(&self, root: &Path) -> Result<Reviews>;
-    fn save_reviews(&self, root: &Path, store: &Reviews) -> Result<()>;
-    fn index(&self) -> Result<Index>;
-    fn save_index(&self, previous: &Index, next: &Index) -> Result<()>;
-    fn workspace_base(&self) -> Result<std::path::PathBuf>;
+/// 工作区配置文件读写端口。
+pub trait WorkspaceRepo: Send + Sync {
     fn create(&self, root: &Path, config: &WorkspaceConfig) -> Result<()>;
     fn read(&self, root: &Path) -> Result<WorkspaceConfig>;
     fn save(&self, root: &Path, previous: &WorkspaceConfig, next: &WorkspaceConfig) -> Result<()>;
+}
+
+/// 静态分析快照与增量缓存端口。
+pub trait AnalysisStore: Send + Sync {
+    fn cached_units(
+        &self,
+        root: &Path,
+        project: &ProjectConfig,
+    ) -> Result<codial_engine::scan::UnitCache>;
     fn load(&self, root: &Path, empty: Value) -> Result<Value>;
     fn commit(
         &self,
         root: &Path,
         data: &Value,
         config: &WorkspaceConfig,
-        signatures: &std::collections::BTreeMap<String, String>,
+        signatures: &BTreeMap<String, String>,
     ) -> Result<()>;
+}
+
+/// 分类复核、标注与知识资产持久化端口。
+pub trait ReviewRepo: Send + Sync {
+    fn reviews(&self, root: &Path) -> Result<Reviews>;
+    fn save_reviews(&self, root: &Path, store: &Reviews) -> Result<()>;
+    fn create_asset(&self, root: &Path, folder: &str, stem: &str, content: &str) -> Result<String>;
+}
+
+/// 数据库连接与表结构快照端口。
+pub trait DatabaseRepo: Send + Sync {
+    fn database_read(&self, root: &Path, key: &str, id: &str) -> Result<Value>;
+    fn database_write(&self, root: &Path, action: &str, id: &str, data: &Value) -> Result<()>;
+    fn inspect_tables(&self, root: &Path, profile: &Value, options: &Value) -> Result<Value>;
+}
+
+/// 本机工作区注册表端口。
+pub trait RegistryRepo: Send + Sync {
+    fn index(&self) -> Result<Index>;
+    fn save_index(&self, previous: &Index, next: &Index) -> Result<()>;
+    fn workspace_base(&self) -> Result<PathBuf>;
+}
+
+/// 组合持久化门面：任何实现上述五个聚合端口的类型自动实现 `Repository`。
+pub trait Repository:
+    WorkspaceRepo + AnalysisStore + ReviewRepo + DatabaseRepo + RegistryRepo + Send + Sync
+{
+}
+
+impl<T> Repository for T where
+    T: WorkspaceRepo + AnalysisStore + ReviewRepo + DatabaseRepo + RegistryRepo + Send + Sync
+{
 }

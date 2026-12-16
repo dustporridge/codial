@@ -83,7 +83,13 @@ impl Workspace {
             "domains"=>facts["domains"].clone(),
             "databases"=>self.databases()?,
             "graph"=>json!({"nodes":facts["units"],"edges":facts["links"]}),
-            "drift"=>Value::Array(self.projects.iter().filter(|p|p["exists"]==false).map(|p|json!({"kind":"missing-project","projectId":p["id"],"message":"工程目录不可用"})).collect()),
+            "drift" => Value::Array(
+                self.projects
+                    .iter()
+                    .filter(|p| !p.exists)
+                    .map(|p| json!({"kind":"missing-project","projectId":p.id,"message":"工程目录不可用"}))
+                    .collect(),
+            ),
             _=>bail!("未知查询")
         })
     }

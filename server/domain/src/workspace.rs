@@ -38,6 +38,30 @@ pub struct WorkspaceConfig {
     pub extra: BTreeMap<String, Value>,
 }
 
+/// 面向应用层与 HTTP API 的强类型工程摘要视图。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSummary {
+    pub id: ProjectId,
+    pub name: Option<String>,
+    pub path: PathBuf,
+    pub absolute_path: PathBuf,
+    pub exists: bool,
+    pub stacks: Vec<String>,
+}
+
+/// 附带统计计数的工程状态摘要。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectStatusSummary {
+    #[serde(flatten)]
+    pub summary: ProjectSummary,
+    pub unit_count: usize,
+    pub entry_count: usize,
+    pub route_count: usize,
+    pub table_count: usize,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum ProjectError {
     EmptyId,

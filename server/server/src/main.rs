@@ -1,6 +1,7 @@
 mod acp;
 mod contract;
 mod http;
+mod logging;
 mod mcp;
 use codial_application::{projects, query, relations, workspace};
 use codial_infra::LocalStore;
@@ -73,6 +74,7 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    logging::init();
     let cli = Cli::parse();
     let command = cli.command.unwrap_or(Command::Serve {
         port: 3780,

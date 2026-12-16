@@ -274,3 +274,73 @@ pub fn run(ws: &Workspace, read_only: bool) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codial_application::workspace::init;
+    use codial_infra::LocalStore;
+    use std::sync::Arc;
+
+    fn test_workspace() -> (tempfile::TempDir, Workspace) {
+        let tmp = tempfile::tempdir().expect("create tempdir");
+        init(&LocalStore, tmp.path(), &[]).expect("init workspace");
+        let ws = Workspace::open(tmp.path().to_owned(), Arc::new(LocalStore)).expect("open ws");
+        (tmp, ws)
+    }
+
+    #[test]
+    fn mcp_initialize_and_ping_succeed() {
+        let (_tmp, ws) = test_workspace();
+        let init_res = execute(&ws, &json!({"method": "initialize"}), true).unwrap();
+        assert_eq!(init_res["serverInfo"]["name"], "codial");
+        assert!(execute(&ws, &json!({"method": "ping"}), true).is_ok());
+    }
+
+    #[test]
+    fn mcp_tools_list_respects_read_only_mode() {
+        let (_tmp, ws) = test_workspace();
+        let ro = execute(&ws, &json!({"method": "tools/list"}), true).unwrap();
+        let rw = execute(&ws, &json!({"method": "tools/list"}), false).unwrap();
+
+        let ro_names: Vec<&str> = ro["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        let rw_names: Vec<&str> = rw["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+
+        assert_eq!(ro_names.len(), READ.len());
+        assert_eq!(rw_names.len(), READ.len() + WRITE.len());
+        assert!(!ro_names.contains(&"codial_scan"));
+        assert!(rw_names.contains(&"codial_scan"));
+    }
+
+    #[test]
+    fn mcp_tools_call_rejects_write_in_readonly_and_runs_read() {
+        let (_tmp, ws) = test_workspace();
+        let blocked = execute(
+            &ws,
+            &json!({"method": "tools/call", "params": {"name": "codial_scan", "arguments": {}}}),
+            true,
+        );
+        assert!(blocked.is_err());
+
+        let status = execute(
+            &ws,
+            &json!({"method": "tools/call", "params": {"name": "codial_status", "arguments": {}}}),
+            true,
+        )
+        .unwrap();
+        assert!(status.get("isError").is_none());
+        let text = status["content"][0]["text"].as_str().unwrap();
+        let parsed: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(parsed["totals"]["projects"], 0);
+    }
+}
