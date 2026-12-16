@@ -18,17 +18,18 @@ use tokio_stream::{wrappers::WatchStream, Stream, StreamExt};
 use tower_http::services::ServeDir;
 
 type Failure = (StatusCode, Json<Value>);
-type Response = Result<Json<Value>, Failure>;
-type App = Arc<Service>;
+pub(crate) type Response = Result<Json<Value>, Failure>;
+pub(crate) type App = Arc<Service>;
 
 pub(crate) struct Service {
-    current: RwLock<(Arc<Workspace>, Arc<Value>)>,
-    read_only: bool,
+    pub(crate) current: RwLock<(Arc<Workspace>, Arc<Value>)>,
+    pub(crate) read_only: bool,
     changes: tokio::sync::watch::Sender<()>,
     scanning: Arc<Mutex<()>>,
+    pub(crate) acp: Arc<crate::acp::AcpManager>,
 }
 
-fn error(code: StatusCode, message: &str) -> Failure {
+pub(crate) fn error(code: StatusCode, message: &str) -> Failure {
     (code, Json(json!({"error":message})))
 }
 
@@ -526,6 +527,7 @@ pub async fn serve(
         read_only,
         scanning: Arc::default(),
         changes: tokio::sync::watch::channel(()).0,
+        acp: Arc::default(),
     });
     tokio::spawn(watch_workspace(state.clone()));
     let mut router = Router::new()
@@ -591,6 +593,7 @@ pub async fn serve(
         .route("/api/relations/{id}", get(relations))
         .route("/api/projects/{id}/units", get(project_units))
         .route("/api/scan", post(scan))
+        .merge(crate::acp::http::router())
         .with_state(state);
     if let Some(dir) = web {
         anyhow::ensure!(dir.join("index.html").is_file(), "Missing web index.html");

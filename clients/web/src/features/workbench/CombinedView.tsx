@@ -22,13 +22,22 @@ import { UnitDetailPanel } from '@/features/inspector/UnitDetailPanel';
 import { KnowledgeBindingSection, type BindingTargetKind } from '@/features/inspector/KnowledgeBindingSection';
 import { WorkspacePicker } from '@/features/workbench/WorkspacePicker';
 import { AddResourceModal } from '@/features/modals/AddResourceModal';
+import { AgentChatPanel } from '@/features/agent/AgentChatPanel';
 import { type TreeItem } from '@/domain/projectTree';
 
 type RightTab = 'tree' | 'agent' | 'md';
 type AgentScope = 'workspace' | 'project' | 'module';
 
+interface CombinedViewProps {
+  onOpenAcpConfig?: () => void;
+  acpConfigRevision?: number;
+}
+
 /** 工程分析使用单个主视图。历史只保留定位信息，数据始终取自当前扫描。 */
-export function CombinedView(): React.ReactElement {
+export function CombinedView({
+  onOpenAcpConfig,
+  acpConfigRevision = 0,
+}: CombinedViewProps = {}): React.ReactElement {
   const state = useAppState();
   const actions = useAppActions();
 
@@ -893,47 +902,16 @@ function stripArity(name: string): string {
             className="cb-right-pane"
             style={{ display: rightTab === 'agent' ? 'flex' : 'none' }}
           >
-            <div className="cb-agent-scope-bar">
-              <button
-                type="button"
-                className={`cb-scope-pill ${agentScope === 'workspace' ? 'active' : ''}`}
-                onClick={() => setAgentScope('workspace')}
-              >
-                全工作区
-              </button>
-              <button
-                type="button"
-                className={`cb-scope-pill ${agentScope === 'project' ? 'active' : ''}`}
-                disabled={!project}
-                onClick={() => setAgentScope('project')}
-              >
-                {project ? `工程 · ${project.name}` : '单工程'}
-              </button>
-              <button
-                type="button"
-                className={`cb-scope-pill ${agentScope === 'module' ? 'active' : ''}`}
-                disabled={!detail}
-                onClick={() => setAgentScope('module')}
-              >
-                {detail ? `模块 · ${detail.title}` : '单模块'}
-              </button>
-            </div>
-            <div className="cb-right-body">
-              <div className="cb-slot-placeholder">
-                <span className="cb-slot-badge">Agent (ACP) 对话槽位</span>
-                <p>
-                  当前作用域：
-                  <strong>
-                    {agentScope === 'workspace'
-                      ? '全工作区（跨工程关联编排）'
-                      : agentScope === 'project'
-                        ? `单工程 · ${project?.name ?? '未选择'}（分类整理与模块优化）`
-                        : `单模块 · ${detail?.title ?? '未选择'}（文档与代码创作）`}
-                  </strong>
-                </p>
-                <p className="cb-slot-sub">后续接入全局 ACP Agent 配置后，将自动注入当前工作区 MCP 工具并在此流式对话。</p>
-              </div>
-            </div>
+            <AgentChatPanel
+              scope={agentScope}
+              onScopeChange={setAgentScope}
+              projectId={project?.id}
+              projectName={project?.name}
+              moduleId={detail?.item.domain?.id ?? detail?.item.key}
+              moduleTitle={detail?.title}
+              onOpenConfig={() => onOpenAcpConfig?.()}
+              configRevision={acpConfigRevision}
+            />
           </div>
 
           {/* ── Tab 3: MD 编辑与知识绑定区 ── */}

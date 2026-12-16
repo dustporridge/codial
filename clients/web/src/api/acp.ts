@@ -1,0 +1,179 @@
+/**
+ * ACP（Agent Client Protocol）HTTP + SSE 客户端封装。
+ * 对应 Rust 服务端 /api/acp/* 路由。
+ */
+
+export type AcpPermissionPolicy = 'ask-writes' | 'auto-codial' | 'ask-all';
+export type AcpScope = 'workspace' | 'project' | 'module';
+
+export interface AcpAgentConfig {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  env: Record<string, string>;
+  permissionPolicy: AcpPermissionPolicy;
+}
+
+export interface AcpAgentsPayload {
+  version: number;
+  defaultAgentId?: string | null;
+  agents: AcpAgentConfig[];
+  presets: AcpAgentConfig[];
+}
+
+export interface AcpTestResult {
+  ok: boolean;
+  protocolVersion?: string;
+  agentName?: string;
+  agentVersion?: string;
+  error?: string;
+}
+
+export interface AcpSessionInfo {
+  sessionId: string;
+  agentId: string;
+  agentName: string;
+  scope: AcpScope;
+  projectId?: string | null;
+  moduleId?: string | null;
+  cwd: string;
+  busy: boolean;
+}
+
+export interface AcpPermissionOption {
+  optionId: string;
+  name: string;
+  kind: string;
+}
+
+export type AcpStreamEvent =
+  | { type: 'thought'; text: string }
+  | { type: 'message'; text: string }
+  | {
+      type: 'tool_call';
+      toolCallId: string;
+      title: string;
+      status: string;
+      kind?: string;
+    }
+  | {
+      type: 'permission_request';
+      requestId: string;
+      title: string;
+      toolCallId?: string;
+      options: AcpPermissionOption[];
+    }
+  | { type: 'done'; stopReason?: string }
+  | { type: 'error'; message: string };
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    ...init,
+  });
+  const text = await res.text();
+  let data: unknown = {};
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { error: text };
+    }
+  }
+  if (!res.ok) {
+    const msg =
+      typeof data === 'object' && data && 'error' in data && typeof (data as { error?: unknown }).error === 'string'
+        ? (data as { error: string }).error
+        : `HTTP ${res.status}`;
+    throw new Error(msg);
+  }
+  return data as T;
+}
+
+export const acpApi = {
+  listAgents: (): Promise<AcpAgentsPayload> =>
+    requestJson<AcpAgentsPayload>('/api/acp/agents'),
+
+  saveAgent: (agent: AcpAgentConfig): Promise<AcpAgentsPayload> =>
+    requestJson<AcpAgentsPayload>(`/api/acp/agents/${encodeURIComponent(agent.id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(agent),
+    }),
+
+  deleteAgent: (id: string): Promise<AcpAgentsPayload> =>
+    requestJson<AcpAgentsPayload>(`/api/acp/agents/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  setDefaultAgent: (id: string): Promise<AcpAgentsPayload> =>
+    requestJson<AcpAgentsPayload>(`/api/acp/agents/${encodeURIComponent(id)}/default`, {
+      method: 'POST',
+    }),
+
+  testAgent: (id: string): Promise<AcpTestResult> =>
+    requestJson<AcpTestResult>(`/api/acp/agents/${encodeURIComponent(id)}/test`, {
+      method: 'POST',
+    }),
+
+  listSessions: (): Promise<{ sessions: AcpSessionInfo[] }> =>
+    requestJson<{ sessions: AcpSessionInfo[] }>('/api/acp/sessions'),
+
+  createSession: (body: {
+    agentId?: string;
+    scope: AcpScope;
+    projectId?: string;
+    moduleId?: string;
+  }): Promise<AcpSessionInfo> =>
+    requestJson<AcpSessionInfo>('/api/acp/sessions', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  closeSession: (sessionId: string): Promise<{ ok: boolean }> =>
+    requestJson<{ ok: boolean }>(`/api/acp/sessions/${encodeURIComponent(sessionId)}`, {
+      method: 'DELETE',
+    }),
+
+  sendPrompt: (sessionId: string, content: string): Promise<{ ok: boolean }> =>
+    requestJson<{ ok: boolean }>(`/api/acp/sessions/${encodeURIComponent(sessionId)}/prompt`, {
+      method: 'POST',
+      body: JSON.stringify({ content }),
+    }),
+
+  cancelPrompt: (sessionId: string): Promise<{ ok: boolean }> =>
+    requestJson<{ ok: boolean }>(`/api/acp/sessions/${encodeURIComponent(sessionId)}/cancel`, {
+      method: 'POST',
+    }),
+
+  respondPermission: (
+    sessionId: string,
+    body: { requestId: string; optionId?: string; cancelled?: boolean },
+  ): Promise<{ ok: boolean }> =>
+    requestJson<{ ok: boolean }>(`/api/acp/sessions/${encodeURIComponent(sessionId)}/permission`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  subscribeEvents: (
+    sessionId: string,
+    onEvent: (ev: AcpStreamEvent) => void,
+    onError?: () => void,
+  ): (() => void) => {
+    const es = new EventSource(`/api/acp/sessions/${encodeURIComponent(sessionId)}/events`);
+    es.onmessage = (msg) => {
+      try {
+        const parsed = JSON.parse(msg.data) as AcpStreamEvent;
+        onEvent(parsed);
+      } catch {
+        // ignore malformed chunk
+      }
+    };
+    es.onerror = () => {
+      onError?.();
+    };
+    return () => {
+      es.close();
+    };
+  },
+};

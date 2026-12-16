@@ -5,6 +5,7 @@ import type { ProfileMeta } from '@dustporridge/codial-sdk/http/contract';
 import { useAppActions, useAppState } from './state/context';
 import { CombinedView } from '@/features/workbench/CombinedView';
 import { ModalHost } from '@/features/modals/ModalHost';
+import { AcpConfigModal } from '@/features/modals/AcpConfigModal';
 import { buildMcpConfigJson, type McpLaunchMode, type McpScopeMode } from '@/domain/mcpConfig';
 import { ActivityMenu } from '@/features/workbench/ActivityMenu';
 
@@ -56,6 +57,8 @@ export function App(): React.ReactElement {
   const [mcpMode, setMcpMode] = useState<McpLaunchMode>('npx');
   const [mcpScope, setMcpScope] = useState<McpScopeMode>('global');
   const [mcpCopied, setMcpCopied] = useState(false);
+  const [acpOpen, setAcpOpen] = useState(false);
+  const [acpRevision, setAcpRevision] = useState(0);
   const mcpRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -156,6 +159,14 @@ export function App(): React.ReactElement {
               {theme === 'light' ? '🌙 夜间' : '☀ 日间'}
             </button>
             <ActivityMenu />
+            <button
+              type="button"
+              className="btn"
+              title="管理本机全局 ACP Agent（跨工作区共用）"
+              onClick={() => setAcpOpen(true)}
+            >
+              ✦ ACP
+            </button>
             <div className="rp-display-menu" ref={mcpRef}>
               <button
                 type="button"
@@ -352,7 +363,11 @@ export function App(): React.ReactElement {
         )}
 
         <div className="content">
-          <CombinedView key={state.current?.root} />
+          <CombinedView
+            key={state.current?.root}
+            onOpenAcpConfig={() => setAcpOpen(true)}
+            acpConfigRevision={acpRevision}
+          />
         </div>
 
         {state.status && (
@@ -373,6 +388,12 @@ export function App(): React.ReactElement {
       </main>
 
       <ModalHost />
+      {acpOpen && (
+        <AcpConfigModal
+          onClose={() => setAcpOpen(false)}
+          onChanged={() => setAcpRevision((v) => v + 1)}
+        />
+      )}
     </div>
   );
 }

@@ -1,3 +1,4 @@
+mod acp;
 mod contract;
 mod http;
 mod mcp;

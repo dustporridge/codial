@@ -12,6 +12,7 @@ pub fn default_workspace() -> Result<std::path::PathBuf> {
     Ok(registry::home()?.join("default"))
 }
 
+pub mod acp_config;
 mod credentials;
 mod database;
 pub mod files;
