@@ -14,10 +14,19 @@ import {
 } from '@/features/workbench/ProjectTreeSidebar';
 
 export { pickTreeTarget };
-import { ModuleBoard, ModuleReview } from '@/features/explorer/ModuleBoard';
-import { ModuleExplorer, type BrowseState } from '@/features/explorer/ModuleExplorer';
+import { type BrowseState } from '@/features/explorer/ModuleExplorer';
 import { buildCatalog, pageKey, type Page } from '@/domain/moduleCatalog';
-import { RelationPanel } from '@/features/canvas/RelationPanel';
+import { CanvasPaneHost } from '@/features/workbench/CanvasPaneHost';
+import { CanvasPageView, resolveCanvasTabTitle } from '@/features/workbench/CanvasPageView';
+import {
+  addCanvasTab,
+  createCanvasWorkspace,
+  focusCanvasPane,
+  getActiveCanvasTab,
+  updateActiveCanvasPage,
+  updateCanvasTabPage,
+  type CanvasWorkspace,
+} from '@/domain/canvasPaneLayout';
 import { UnitDetailPanel } from '@/features/inspector/UnitDetailPanel';
 import { KnowledgeBindingSection, type BindingTargetKind } from '@/features/inspector/KnowledgeBindingSection';
 import { WorkspacePicker } from '@/features/workbench/WorkspacePicker';
@@ -56,7 +65,9 @@ export function CombinedView(): React.ReactElement {
   const actions = useAppActions();
   const [acpConfigRevision, setAcpConfigRevision] = useState(0);
 
-  const [history, setHistory] = useState<Page[]>([]);
+  const [canvasWs, setCanvasWs] = useState<CanvasWorkspace>(() =>
+    createCanvasWorkspace({ kind: 'overview', projectId: '' }),
+  );
   const cache = useRef(new Map<string, BrowseState>());
   const [pinOnOpen, setPinOnOpen] = useState<ProjectModule>();
   const [open, setOpen] = useState<Set<string>>(() => new Set());
@@ -192,28 +203,30 @@ export function CombinedView(): React.ReactElement {
   const entries = useMemo(() => new Map(state.entries?.map(e => [e.id, e])), [state.entries]);
   const unitIds = useMemo(() => new Set(state.units?.map(u => u.id)), [state.units]);
   const first = projects.find(p => modules.get(p.id)?.some(m => m.domain)) ?? projects[0];
-  const last = history.at(-1);
-  const project = projects.find(p => p.id === last?.projectId) ?? first;
+  const activeCanvasTab = getActiveCanvasTab(canvasWs);
+  const rawPage = activeCanvasTab?.page;
+  const project = projects.find(p => p.id === rawPage?.projectId) ?? first;
   const projectId = project?.id ?? '';
   const overview: Page = { kind: 'overview', projectId };
-  const page = last?.projectId === projectId ? last : overview;
+  const page =
+    rawPage &&
+    (rawPage.kind === 'board' || rawPage.kind === 'review' || rawPage.projectId === projectId)
+      ? rawPage
+      : overview;
   const identity = pageKey(page);
-  const memory = useMemo(() => {
-    const saved = cache.current.get(identity) ?? {};
-    if (cache.current.size > 80) cache.current.delete(cache.current.keys().next().value!);
-    cache.current.set(identity, saved);
+  const getMemory = useCallback((cacheKey: string): BrowseState => {
+    const saved = cache.current.get(cacheKey) ?? {};
+    if (cache.current.size > 120) cache.current.delete(cache.current.keys().next().value!);
+    cache.current.set(cacheKey, saved);
     return saved;
-  }, [identity]);
+  }, []);
   const catalog = useMemo(() => buildCatalog(modules.get(projectId) ?? [], entries, state.domains),
     [modules, entries, projectId, state.domains]);
-  const mode = page.kind === 'review' || page.kind === 'board' ? page.kind : 'project';
   const activeModuleKey = page.moduleKey ?? null;
   const highlightedChainId = page.kind === 'chain' ? page.center ?? null : null;
   const detail = page.moduleKey ? catalog.byKey.get(page.moduleKey) : undefined;
   const activeModule = detail?.item.domain;
   const selected = page.center ?? null;
-  const selectedFeature = detail?.features.find(f => f.chain.id === selected);
-  const decision = selected ? state.domains?.decisions?.[selected] : undefined;
   const initialized = useRef(false);
   useEffect(() => {
     if (loaded && projectId && !initialized.current) {
@@ -229,21 +242,14 @@ export function CombinedView(): React.ReactElement {
     setRevealed(null);
     setPinOnOpen(undefined);
   }
-  function navigate(next: Page, ancestor = false) {
+  function navigate(next: Page) {
     if (pageKey(next) === identity) return;
     clearSelection();
-    const previous = history.length && last === page ? history : [page];
-    const pos = ancestor ? previous.map(pageKey).lastIndexOf(pageKey(next)) : -1;
-    setHistory(pos >= 0 ? previous.slice(0, pos + 1) : [...previous.slice(-49), next]);
-  }
-  function back() {
-    if (history.length < 2) return;
-    clearSelection();
-    setHistory(history.slice(0, -1));
+    setCanvasWs((prev) => updateActiveCanvasPage(prev, next));
   }
   function projectHome(id: string) {
     setOpen(prev => new Set([...prev, id, id + ':modules']));
-    navigate({ kind: 'overview', projectId: id }, true);
+    navigate({ kind: 'overview', projectId: id });
   }
   function openModule(item: ProjectModule, fc?: FunctionalChain) {
     setOpen(prev => new Set([...prev, item.projectId, item.projectId + ':modules', item.key]));
@@ -520,66 +526,70 @@ function stripArity(name: string): string {
                 </button>
               )}
             </div>
-          ) : (() => {
-            const crumbs = (
-              <nav className="mx-crumbs" aria-label="浏览路径">
-                <button onClick={back} disabled={history.length < 2} title="返回上一视图">← 返回</button>
-                {mode === 'project' ? <>
-                  <button onClick={() => projectHome(projectId)}>{project.name}</button>
-                  <span>/</span>
-                  {page.kind === 'code' ? <b>基础分类</b> :
-                    <button onClick={() => projectHome(projectId)}>业务模块</button>}
-                  {detail && <><span>/</span><button onClick={() => navigate({
-                    kind: 'module', projectId, moduleKey: detail.item.key,
-                  }, true)}>{detail.title}</button></>}
-                  {page.label && <><span>/</span><b title={page.label}>{selectedFeature?.name ?? page.label}</b></>}
-                  {selectedFeature && <button className="mx-locate" onClick={() => {
-                    const fc = selectedFeature.chain;
-                    const target = fc.anchorMethod ? fc.anchorUnitId + '#' + fc.anchorMethod : fc.anchorUnitId;
-                    navigate({ kind: 'code', projectId, center: target, label: fc.label });
-                    revealInTree(target);
-                  }}>定位基础分类 ↗</button>}
-                </> : <b>{mode === 'board' ? '跨工程画布' : '复核'}</b>}
-              </nav>
-            );
-            if (chainError) {
-              return <>{crumbs}<div className="error-bar">功能链路加载失败　{chainError}</div></>;
-            }
-            if (page.kind === 'board' && state.current) {
-              return <>{crumbs}<ModuleBoard workspace={state.current.root}
-                key={state.current.root} items={items} index={state.domains} open={openModule} start={pinOnOpen} /></>;
-            }
-            if (page.kind === 'review') {
-              return <>{crumbs}<ModuleReview key={state.current?.root} items={items} index={state.domains} open={openModule}
-                apply={actions.applyDomains} discard={() => actions.proposeDomains([])} /></>;
-            }
-            if (!loaded && page.kind !== 'code') {
-              return <>{crumbs}<div className="empty">正在加载工程功能…</div></>;
-            }
-            if ((page.moduleKey && !detail) || (page.kind === 'chain' && !selectedFeature)) {
-              return <>{crumbs}<div className="empty">该归属已变更。<button className="btn" onClick={() => projectHome(projectId)}>返回业务模块</button></div></>;
-            }
-            if (page.kind === 'overview' || page.kind === 'module') {
-              return (
-                <div className="cb-main-canvas">
-                  {crumbs}
-                  <ModuleExplorer key={identity} project={project.name} catalog={catalog}
-                    current={detail} memory={memory} go={openModule} onSelectNode={showNode} />
-                </div>
-              );
-            }
-            return (
-              <div className="cb-main-canvas">
-                {crumbs}
-                {page.kind === 'chain' && decision && <div className="wb-evidence">
-                  <strong>{activeModule?.status === 'automatic' ? '自动归纳' : activeModule ? '已确认' : '未归类'}</strong>
-                  {decision.reason} {decision.evidence.join('　')}
-                </div>}
-                <RelationPanel key={identity} centerId={selected} centerLabel={page.label} memory={memory}
-                  onSelectNode={showNode} onRevealInTree={revealInTree} />
-              </div>
-            );
-          })()}
+          ) : (
+            <CanvasPaneHost
+              workspace={canvasWs}
+              onChange={setCanvasWs}
+              onAddTab={(paneId) =>
+                setCanvasWs((prev) =>
+                  addCanvasTab(prev, paneId, { kind: 'overview', projectId }),
+                )
+              }
+              getTabTitle={(tab) =>
+                resolveCanvasTabTitle(tab.page, projects, modules, entries, state.domains)
+              }
+              renderTab={(tab, paneId) => (
+                <CanvasPageView
+                  tabId={tab.id}
+                  page={tab.page}
+                  workspaceRoot={state.current?.root}
+                  projects={projects}
+                  modules={modules}
+                  items={items}
+                  entries={entries}
+                  domains={state.domains}
+                  loaded={loaded}
+                  chainError={chainError}
+                  pinOnOpen={pinOnOpen}
+                  getMemory={getMemory}
+                  onOpenModule={(item, fc) => {
+                    setOpen(
+                      (prev) =>
+                        new Set([...prev, item.projectId, `${item.projectId}:modules`, item.key]),
+                    );
+                    clearSelection();
+                    setCanvasWs((prev) =>
+                      focusCanvasPane(
+                        updateCanvasTabPage(prev, tab.id, {
+                          projectId: item.projectId,
+                          moduleKey: item.key,
+                          kind: fc ? 'chain' : 'module',
+                          center: fc?.id,
+                          label: fc?.label,
+                        }),
+                        paneId,
+                      ),
+                    );
+                    if (item.domain) actions.selectDomain(item.domain.id);
+                  }}
+                  onProjectHome={(id) => {
+                    setOpen((prev) => new Set([...prev, id, `${id}:modules`]));
+                    clearSelection();
+                    setCanvasWs((prev) =>
+                      focusCanvasPane(
+                        updateCanvasTabPage(prev, tab.id, { kind: 'overview', projectId: id }),
+                        paneId,
+                      ),
+                    );
+                  }}
+                  onSelectNode={showNode}
+                  onRevealInTree={revealInTree}
+                  onApplyDomains={actions.applyDomains}
+                  onDiscardDomains={() => actions.proposeDomains([])}
+                />
+              )}
+            />
+          )}
         </div>
 
         {/* ── 画布下方：可折叠终端槽位 ── */}

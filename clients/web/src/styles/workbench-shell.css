@@ -1,12 +1,17 @@
 .topbar {
   display: flex;
   align-items: center;
-  gap: 20px;
-  padding: 14px 24px;
+  gap: 12px;
+  padding: 4px 10px;
+  min-height: 34px;
   border-bottom: 1px solid var(--border);
   background: var(--surface-bar);
-  /* ? v12???????? ?? ????? */
   flex: none;
+}
+.topbar .btn {
+  padding: 3px 8px;
+  font-size: 11.5px;
+  border-radius: 4px;
 }
 
 .topbar-left { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -49,7 +54,7 @@
 .tab:hover { color: var(--text); background: var(--panel2); }
 .tab.active { color: var(--text); background: var(--panel2); box-shadow: inset 0 0 0 1px var(--accent); }
 
-.topbar-right { display: flex; align-items: center; gap: 10px; }
+.topbar-right { display: flex; align-items: center; gap: 6px; margin-left: auto; }
 .loading { color: var(--muted); font-size: 12px; }
 
 /* ??????????????????????????????????????????????????????????
@@ -113,19 +118,21 @@
    ═══════════════════════════════════════════════════════════════════════ */
 .content:has(> .combined) {
   overflow: hidden;
+  padding: 0;
   /* ★ 高度由 flex 分配 —— 不再被内容撑开 */
   height: 0;
 }
 
 .statusbar {
   display: flex;
-  gap: 18px;
-  padding: 9px 24px;
+  align-items: center;
+  gap: 14px;
+  padding: 3px 10px;
+  min-height: 22px;
   border-top: 1px solid var(--border);
   color: var(--muted);
   font-size: 11px;
   background: var(--bg-elevated);
-  /* ? v12????????? */
   flex: none;
 }
 .statusbar .warn { color: var(--warn); }
