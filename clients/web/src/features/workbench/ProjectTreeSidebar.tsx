@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type React from 'react';
 import type { FunctionalChain } from '@/api/types';
 import type { ProjectModule } from '@/domain/projectModules';
@@ -8,8 +9,14 @@ import {
   unitKindLabel,
   type ProjectTree,
   type TreeGroup,
+  type TreeInterfaceImplRef,
+  type TreeInterfaceRef,
   type TreeItem,
 } from '@/domain/projectTree';
+import {
+  InterfaceNavPopover,
+  type InterfacePopoverState,
+} from './InterfaceNavPopover';
 
 /**
  * ★★★ v18：选中树节点时，**传什么 id 给内核**。
@@ -152,6 +159,7 @@ interface ProjectBranchProps {
   /** ★ 被双击定位到的节点 —— 临时高亮 */
   revealed: string | null;
   onSelect: (item: TreeItem) => void;
+  onRevealUnit?: (nodeId: string) => void;
   onRemove?: (id: string, name: string) => void;
 }
 
@@ -163,8 +171,10 @@ export function ProjectBranch({
   selected,
   revealed,
   onSelect,
+  onRevealUnit,
   onRemove,
 }: ProjectBranchProps): React.ReactElement {
+  const [ifacePopover, setIfacePopover] = useState<InterfacePopoverState | null>(null);
   const p = project;
   const isOpen = open.has(p.id);
   const baseKey = `${p.id}:base`;
@@ -264,6 +274,7 @@ export function ProjectBranch({
                     selected={selected}
                     revealed={revealed}
                     onSelect={onSelect}
+                    onOpenInterfacePopover={setIfacePopover}
                   />
                 ))}
                 {p.errors && p.errors.length > 0 && (
@@ -292,6 +303,18 @@ export function ProjectBranch({
 
         </div>
       )}
+      {ifacePopover && (
+        <InterfaceNavPopover
+          state={ifacePopover}
+          onClose={() => setIfacePopover(null)}
+          onSelectInterfaceGraph={(unitItem) => onSelect(unitItem)}
+          onSelectMethod={(methodItem) => onSelect(methodItem)}
+          onLocateImpl={(impl: TreeInterfaceImplRef) => {
+            onSelect(impl.unitItem);
+            onRevealUnit?.(impl.id);
+          }}
+        />
+      )}
     </section>
   );
 }
@@ -307,6 +330,7 @@ function CategoryBranch({
   selected,
   revealed,
   onSelect,
+  onOpenInterfacePopover,
 }: {
   projectId: string;
   category: ProjectTree['categories'][number];
@@ -315,6 +339,7 @@ function CategoryBranch({
   selected: string | null;
   revealed: string | null;
   onSelect: (item: TreeItem) => void;
+  onOpenInterfacePopover: (state: InterfacePopoverState) => void;
 }): React.ReactElement {
   const id = `${projectId}:cat:${category.category}`;
   const isOpen = open.has(id);
@@ -347,6 +372,7 @@ function CategoryBranch({
               selected={selected}
               revealed={revealed}
               onSelect={onSelect}
+              onOpenInterfacePopover={onOpenInterfacePopover}
             />
           ))}
         </div>
@@ -356,7 +382,7 @@ function CategoryBranch({
 }
 
 /**
- * ★ 分组分支 —— 路径组 / 包组 / 归属组。
+ * ★ 分组分支 —— 实现类为主体，方法为核心内容，接口为关联导航。
  */
 function GroupBranch({
   group,
@@ -365,6 +391,7 @@ function GroupBranch({
   selected,
   revealed,
   onSelect,
+  onOpenInterfacePopover,
 }: {
   group: TreeGroup;
   open: Set<string>;
@@ -372,64 +399,173 @@ function GroupBranch({
   selected: string | null;
   revealed: string | null;
   onSelect: (item: TreeItem) => void;
+  onOpenInterfacePopover: (state: InterfacePopoverState) => void;
 }): React.ReactElement {
   const isOpen = open.has(group.id);
+  const helperKey = `${group.id}:helpers`;
+  const helpersOpen = open.has(helperKey);
 
-  function renderItem(item: TreeItem, owner: TreeGroup) {
-    const declaration = owner.contractMethods?.[item.id];
-    const row = <ItemRow key={item.id} item={item} selected={selected === item.id}
-      revealed={revealed === item.id} onSelect={() => onSelect(item)} />;
+  function renderMethodRow(item: TreeItem) {
+    const declaration = group.contractMethods?.[item.id];
+    const row = (
+      <ItemRow
+        key={item.id}
+        item={item}
+        selected={selected === item.id}
+        revealed={revealed === item.id}
+        onSelect={() => onSelect(item)}
+      />
+    );
     if (!declaration) return row;
+    const matches = group.interfaces?.filter(i => i.declarations[item.id]) ?? [];
     return (
       <div key={item.id} className="cb-contract-method">
         {row}
-        <button type="button" className={'cb-contract-link' + (selected === declaration.id ? ' selected' : '')}
-          title={`查看接口方法及各实现 · ${declaration.label}`}
-          aria-label={`查看 ${declaration.label} 的接口和实现`} onClick={() => onSelect(declaration)}>
-          I
+        <button
+          type="button"
+          className={'cb-contract-link cb-hover-action' + (selected === declaration.id ? ' selected' : '')}
+          title={`查看接口声明 · ${matches.map(i => i.label).join('、')}`}
+          aria-label={`查看 ${declaration.label} 的接口声明`}
+          onClick={e => {
+            if (matches.length < 2) return onSelect(declaration);
+            onOpenInterfacePopover({
+              interfaces: matches.map(i => ({ ...i, methods: [i.declarations[item.id]!] })),
+              activeIndex: 0,
+              currentUnitId: item.unitId!,
+              anchorRect: e.currentTarget.getBoundingClientRect(),
+            });
+          }}
+        >
+          I↗
         </button>
       </div>
     );
   }
 
-  if (group.contract || group.children.length) {
-    const single = group.children.length === 1 ? group.children[0] : undefined;
-    const rows = single?.items ?? (group.children.length ? [] : group.items);
-    const classButton = (g: TreeGroup, badge: string) => {
-      const item = g.items.find(it => it.kind === 'unit');
-      if (!item) return null;
-      return (
-        <button type="button" data-node-id={item.id} title={g.file}
-          className={'cb-contract-class' + (selected === item.id || revealed === item.id ? ' selected' : '')}
-          onClick={() => onSelect(item)}>
-          <span>{badge}</span><span className="cb-group-name">{g.label}</span>
-        </button>
-      );
+  // ── 单元类 / 独立接口分组（入口 / 核心 / 出口 / 支撑 / 未分类）──
+  const unitItem = group.by !== 'owner' ? group.items.find((it) => it.kind === 'unit') : undefined;
+  if (unitItem && (group.contract || group.interfaces?.length || !unitKindLabel(group.unitKind))) {
+    const interfaces: TreeInterfaceRef[] = group.interfaces ?? [];
+    const childItems = group.items.filter((it) => it.kind !== 'unit');
+    const primaryMethods = childItems.filter((it) => !it.helper);
+    const helperMethods = childItems.filter((it) => Boolean(it.helper));
+    const isInterface = Boolean(group.contract);
+    const isSelected = selected === unitItem.id || revealed === unitItem.id;
+    const showSub = Boolean(group.sub && group.sub !== group.file);
+    const groupTitle = group.file
+      ? (showSub ? `${group.file} —— ${group.sub}` : group.file)
+      : (group.sub ? `${group.label} —— ${group.sub}` : group.label);
+
+    const openPopoverAt = (el: HTMLElement, activeIndex: number) => {
+      const rect = el.getBoundingClientRect();
+      onOpenInterfacePopover({
+        interfaces,
+        activeIndex,
+        currentUnitId: unitItem.id,
+        anchorRect: { top: rect.top, left: rect.left, right: rect.right, bottom: rect.bottom },
+      });
     };
+
     return (
-      <div className="cb-group cb-contract-group">
-        <div className="cb-contract-head">
-          <button type="button" className="cb-caret cb-module-toggle" aria-expanded={isOpen}
-            aria-label={`展开或收起${group.label}`} onClick={() => toggle(group.id)}>
+      <div className={`cb-group cb-unit-group ${isInterface ? 'is-interface' : 'is-class'}`}>
+        <div className={`cb-unit-head ${isSelected ? 'selected' : ''} ${revealed === unitItem.id ? 'revealed' : ''}`}>
+          <button
+            type="button"
+            className="cb-caret cb-module-toggle"
+            aria-expanded={isOpen}
+            aria-label={`展开或收起${group.label}`}
+            onClick={() => toggle(group.id)}
+          >
             {isOpen ? '▾' : '▸'}
           </button>
-          {classButton(group, '«interface»')}
-          {group.children.length > 0 && <span className="cb-group-count">{group.children.length} 实现</span>}
+          <button
+            type="button"
+            data-node-id={unitItem.id}
+            className="cb-unit-main"
+            title={groupTitle}
+            onClick={() => {
+              onSelect(unitItem);
+              if (!isOpen) toggle(group.id);
+            }}
+          >
+            <span className={`cb-sym-icon ${isInterface ? 'is-interface' : 'is-class'}`}>
+              {isInterface ? 'I' : 'C'}
+            </span>
+            <span className="cb-group-name">{group.label}</span>
+          </button>
+          {group.unimplemented && (
+            <span className="cb-unimpl-tag" title="未发现本地实现类">
+              无实现
+            </span>
+          )}
+          {interfaces.length > 0 && (
+            <button
+              type="button"
+              className="cb-iface-badge"
+              title={`查看关联接口：${interfaces.map((i) => i.label).join('、')}`}
+              aria-label={`查看 ${group.label} 关联的接口`}
+              onClick={(e) => {
+                e.stopPropagation();
+                openPopoverAt(e.currentTarget, 0);
+              }}
+            >
+              I{interfaces.length > 1 ? ` ${interfaces.length}` : ''}
+            </button>
+          )}
         </div>
-        {single && <div className="cb-contract-impl">{classButton(single, '↳')}</div>}
+
         {isOpen && (
-          <div className="cb-group-body">
-            {rows.filter(it => it.kind !== 'unit').map(item => renderItem(item, single ?? group))}
-            {!single && group.children.map(child => (
-              <GroupBranch key={child.id} group={child} open={open} toggle={toggle}
-                selected={selected} revealed={revealed} onSelect={onSelect} />
+          <div className="cb-group-body cb-unit-body">
+            {interfaces.map((iface, idx) => (
+              <button
+                key={iface.id}
+                type="button"
+                data-node-id={JSON.stringify([group.id, iface.id])}
+                className={`cb-iface-inline ${selected === iface.id || selected?.startsWith(iface.id + '#') ||
+                  revealed === JSON.stringify([group.id, iface.id]) ? 'selected' : ''}`}
+                title={`点击查看接口 ${iface.label} 的全部实现（${iface.implementations.length}）`}
+                onClick={(e) => openPopoverAt(e.currentTarget, idx)}
+              >
+                <span className="cb-iface-diamond">◇</span>
+                <span className="cb-iface-inline-name">{iface.label}</span>
+                {iface.implementations.length > 1 && (
+                  <span className="cb-iface-inline-count">{iface.implementations.length} 实现</span>
+                )}
+              </button>
             ))}
+
+            {primaryMethods.map((item) => renderMethodRow(item))}
+
+            {helperMethods.length > 0 && (
+              <div className="cb-helpers-section">
+                <button
+                  type="button"
+                  className="cb-helpers-toggle"
+                  aria-expanded={helpersOpen}
+                  onClick={() => toggle(helperKey)}
+                >
+                  <span className="cb-caret">{helpersOpen ? '▾' : '▸'}</span>
+                  <span>内部方法</span>
+                  <span className="cb-group-count">{helperMethods.length}</span>
+                </button>
+                {helpersOpen && (
+                  <div className="cb-helpers-body">
+                    {helperMethods.map((item) => renderMethodRow(item))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {childItems.length === 0 && interfaces.length === 0 && (
+              <div className="ov-none">无公开方法</div>
+            )}
           </div>
         )}
       </div>
     );
   }
 
+  // ── 归属分组（数据体 / 数据库表等）──
   const showSub = Boolean(group.sub && group.sub !== group.file);
   const kindBadge = group.by !== 'owner' ? unitKindLabel(group.unitKind) : undefined;
   const groupTitle = group.file
@@ -448,8 +584,6 @@ function GroupBranch({
         <span className="cb-caret">{isOpen ? '▾' : '▸'}</span>
         <span className="cb-group-name">{group.label}</span>
         {kindBadge && <span className={`cb-group-kind kind-${group.unitKind}`}>{kindBadge}</span>}
-        {/* ★★★ v7：组副标题 —— 「6 个方法」
-            ★ 让用户一眼看出这个组有多大；无方法时不再把冗长文件路径直接摊在行内，改为悬浮提示。 */}
         {showSub && <span className="cb-group-sub">{group.sub}</span>}
         <span className="cb-group-count">{group.items.length}</span>
       </button>
@@ -457,7 +591,7 @@ function GroupBranch({
       {isOpen && (
         <div className="cb-group-body">
           {group.items.length === 0 && <div className="ov-none">这一组没有内容</div>}
-          {group.items.map(item => renderItem(item, group))}
+          {group.items.map((item) => renderMethodRow(item))}
         </div>
       )}
     </div>
@@ -507,7 +641,10 @@ function ItemRow({
               : (item.sub ?? item.label)
       }
     >
-      <span className="cb-item-label">{item.label}</span>
+      <span className="cb-item-label">
+        {item.kind === 'method' && <span className="cb-sym-icon is-method">ƒ</span>}
+        {item.label}
+      </span>
       {item.kind === 'table' && <span className="cb-item-tag">表</span>}
       {/* ★★★ v32：**类项标记** —— 告诉用户「点它看类级视图」（前端节点直接显示细粒度子类型）。 */}
       {item.kind === 'unit' && (

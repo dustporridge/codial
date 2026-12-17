@@ -401,7 +401,9 @@ export function CombinedView(): React.ReactElement {
             // ★★★ v11：两种匹配方式
             //   ① 精确 id 匹配（方法项 / 单元项 / 入口项）
             //   ② 「同单元 + 同方法名」—— 入口项用它反查
-            const hit = g.items.find(it => it.id === nodeId) ?? g.items.find((it) => {
+            // 有实现类的接口只存在于类下的关联行，声明方法也定位到该行。
+            const relation = g.interfaces?.find(i => i.id === (methodUnitId ?? nodeId));
+            const hit = relation?.unitItem ?? g.items.find(it => it.id === nodeId) ?? g.items.find((it) => {
               if (it.kind === 'method' && stripArity(it.id) === stripArity(nodeId)) return true;
               if (!methodUnitId || !methodName) return false;
               if (it.kind !== 'entry') return false;
@@ -421,13 +423,15 @@ export function CombinedView(): React.ReactElement {
               next.add(catId);
               next.add(parent.id);
               next.add(groupId);
+              if (hit.helper) {
+                next.add(`${groupId}:helpers`);
+              }
               return next;
             });
 
             // ② 高亮 —— 用**实际找到的**那个 id
             //   （入口反查时，找到的是 `entry:<id>`，不是 `<unitId>#<method>`）
-            const visibleId = g.contract && g.children.length && hit.kind === 'method'
-              ? hit.unitId ?? hit.id : hit.id;
+            const visibleId = relation ? JSON.stringify([g.id, relation.id]) : hit.id;
             setRevealed(visibleId);
 
             // ③ 滚动到它 —— 等 DOM 渲染出来再滚
@@ -879,6 +883,7 @@ function stripArity(name: string): string {
                       selected={selected}
                       revealed={revealed}
                       onSelect={item => selectNode(p.id, item)}
+                      onRevealUnit={revealInTree}
                       onRemove={(id, name) => void removeProject(id, name)}
                     />
                   ))

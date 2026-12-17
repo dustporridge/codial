@@ -249,9 +249,45 @@ export interface TreeItem {
   helper?: boolean;
 }
 
+/** 接口的一个本地实现类引用（供接口关联浮层跳转）。 */
+export interface TreeInterfaceImplRef {
+  /** 实现类 unitId */
+  id: string;
+  /** 实现类在树中的分组 id */
+  groupId: string;
+  /** 实现类显示名 */
+  label: string;
+  /** 源文件相对路径 */
+  file?: string;
+  /** 实现类节点（点击后更新画布） */
+  unitItem: TreeItem;
+}
+
+/** 挂载在实现类上的关联接口信息。 */
+export interface TreeInterfaceRef {
+  /** 接口 unitId */
+  id: string;
+  /** 接口显示名 */
+  label: string;
+  /** 接口源文件相对路径 */
+  file?: string;
+  /** 接口类节点（点击「查看接口关系图」时选中） */
+  unitItem: TreeItem;
+  /** 接口声明的方法列表 */
+  methods: TreeItem[];
+  /** 实现方法 ID 到本接口声明的映射，允许一个方法同时实现多个接口。 */
+  declarations: Record<string, TreeItem>;
+  /** 该接口的全部本地实现类 */
+  implementations: TreeInterfaceImplRef[];
+}
+
 /** 树里的一个分组（可折叠）。 */
 export interface TreeGroup {
   contract?: boolean;
+  /** 无本地实现类的接口标记（Mapper / FeignClient 除外） */
+  unimplemented?: boolean;
+  /** 该实现类所实现的关联接口列表（默认以实现类为主体，接口作为关联导航） */
+  interfaces?: TreeInterfaceRef[];
   contractMethods?: Record<string, TreeItem>;
   /** 分组 id —— 用于折叠状态 */
   id: string;
@@ -636,42 +672,135 @@ export function buildProjectTree(options: BuildTreeOptions): ProjectTree {
     }
   }
 
-  // Group by declared implementation in every category. A shared interface
-  // can appear in multiple categories without duplicating a concrete method.
+  // Implementation-class-first indexing:
+  // - Concrete implementation classes stay at top level and carry `interfaces[]` + `contractMethods`.
+  // - Interfaces with >= 1 local implementation are navigated from their implementation classes
+  //   (via the purple `I` badge / `◇ Interface` row popover) instead of wrapping impls as a parent folder.
+  // - Interfaces without local implementations (Mapper, FeignClient, or unimplemented contracts)
+  //   remain directly visible at top level with `contract = true`.
+  const allGroupsByUnitId = new Map<string, { category: TreeCategory; group: TreeGroup }>();
   for (const [category, groups] of groupsOf) {
-    const byUnit = new Map<string, TreeGroup>();
     for (const group of groups) {
-      const id = group.items.find(it => it.kind === 'unit')?.id;
+      const id = group.items.find((it) => it.kind === 'unit')?.id;
       if (!id || group.by === 'owner') continue;
-      byUnit.set(id, group);
-      if (unitById.get(id)?.signals?.interface) group.contract = true;
-    }
-    const nested = new Set<string>();
-    for (const [id, group] of byUnit) {
-      const u = unitById.get(id);
-      if (u?.stack !== 'java' || u.signals?.interface) continue;
-      for (const binding of u.signals?.serviceContracts ?? []) {
-        const declaration = unitById.get(binding.unitId);
-        if (!declaration?.signals?.interface) continue;
-        let parent = byUnit.get(binding.unitId);
-        if (!parent) {
-          parent = groupByUnit([declaration], category)[0]!;
-          parent.contract = true;
-          parent.id = category + ':' + parent.id;
-          groups.push(parent);
-          byUnit.set(binding.unitId, parent);
-        }
-        if (parent.children.some(g => g.id === group.id)) continue;
-        const contractMethods: Record<string, TreeItem> = {};
-        for (const [key, method] of Object.entries(binding.methods)) {
-          const item = parent.items.find(it => it.id === binding.unitId + '#' + method);
-          if (item) contractMethods[u.id + '#' + key] = item;
-        }
-        parent.children.push({ ...group, contractMethods });
-        nested.add(group.id);
+      if (!allGroupsByUnitId.has(id)) {
+        allGroupsByUnitId.set(id, { category, group });
+      }
+      if (unitById.get(id)?.signals?.interface) {
+        group.contract = true;
       }
     }
-    groupsOf.set(category, groups.filter(g => !nested.has(g.id)));
+  }
+
+  const implsByInterfaceId = new Map<string, TreeInterfaceImplRef[]>();
+  for (const [id, { group }] of allGroupsByUnitId) {
+    const u = unitById.get(id);
+    if (u?.stack !== 'java' || u.signals?.interface) continue;
+    const unitItem = group.items.find((it) => it.kind === 'unit');
+    if (!unitItem) continue;
+    for (const binding of u.signals?.serviceContracts ?? []) {
+      const declaration = unitById.get(binding.unitId);
+      if (!declaration?.signals?.interface) continue;
+      const list = implsByInterfaceId.get(binding.unitId) ?? [];
+      if (!list.some((x) => x.id === id)) {
+        list.push({
+          id,
+          groupId: group.id,
+          label: group.label,
+          file: group.file,
+          unitItem,
+        });
+      }
+      implsByInterfaceId.set(binding.unitId, list);
+    }
+  }
+
+  const interfaceGroupCache = new Map<string, TreeGroup>();
+  const getInterfaceGroup = (ifaceId: string, fallbackCategory: TreeCategory): TreeGroup | undefined => {
+    const existing = allGroupsByUnitId.get(ifaceId)?.group ?? interfaceGroupCache.get(ifaceId);
+    if (existing) return existing;
+    const decl = unitById.get(ifaceId);
+    if (!decl?.signals?.interface) return undefined;
+    const built = groupByUnit([decl], fallbackCategory)[0];
+    if (built) {
+      built.contract = true;
+      interfaceGroupCache.set(ifaceId, built);
+    }
+    return built;
+  };
+
+  for (const [category, groups] of groupsOf) {
+    const hiddenInterfaceGroupIds = new Set<string>();
+    for (const group of groups) {
+      const id = group.items.find((it) => it.kind === 'unit')?.id;
+      if (!id || group.by === 'owner') continue;
+      const u = unitById.get(id);
+      if (!u) continue;
+
+      if (u.signals?.interface) {
+        group.contract = true;
+        const impls = implsByInterfaceId.get(id) ?? [];
+        if (impls.length > 0) {
+          hiddenInterfaceGroupIds.add(group.id);
+        } else {
+          const isExternalContract =
+            u.role.layer === 'foundation' ||
+            u.kind === 'repository' ||
+            u.kind === 'client' ||
+            u.role.foundationKind === 'storage' ||
+            u.role.foundationKind === 'remote';
+          if (!isExternalContract) {
+            group.unimplemented = true;
+          }
+        }
+        continue;
+      }
+
+      if (u.stack !== 'java' || !u.signals?.serviceContracts?.length) continue;
+
+      const refs: TreeInterfaceRef[] = [];
+      const contractMethods: Record<string, TreeItem> = { ...(group.contractMethods ?? {}) };
+      for (const binding of u.signals.serviceContracts) {
+        const decl = unitById.get(binding.unitId);
+        if (!decl?.signals?.interface) continue;
+        const ifaceGroup = getInterfaceGroup(binding.unitId, category);
+        const ifaceUnitItem = ifaceGroup?.items.find((it) => it.kind === 'unit');
+        if (!ifaceGroup || !ifaceUnitItem) continue;
+
+        let ref = refs.find(r => r.id === binding.unitId);
+        if (!ref) {
+          ref = {
+            id: binding.unitId,
+            label: ifaceGroup.label,
+            file: ifaceGroup.file,
+            unitItem: ifaceUnitItem,
+            methods: ifaceGroup.items.filter((it) => it.kind === 'method'),
+            declarations: {},
+            implementations: implsByInterfaceId.get(binding.unitId) ?? [],
+          };
+          refs.push(ref);
+        }
+        for (const [key, method] of Object.entries(binding.methods)) {
+          const item = ifaceGroup.items.find((it) => it.id === binding.unitId + '#' + method);
+          if (item) {
+            const methodId = u.id + '#' + key;
+            ref.declarations[methodId] = item;
+            contractMethods[methodId] ??= item;
+          }
+        }
+      }
+      if (refs.length > 0) {
+        group.interfaces = refs;
+        group.contractMethods = contractMethods;
+      }
+    }
+    if (hiddenInterfaceGroupIds.size > 0) {
+      countOf.set(category, (countOf.get(category) ?? groups.length) - hiddenInterfaceGroupIds.size);
+      groupsOf.set(
+        category,
+        groups.filter((g) => !hiddenInterfaceGroupIds.has(g.id)),
+      );
+    }
   }
 
   return {

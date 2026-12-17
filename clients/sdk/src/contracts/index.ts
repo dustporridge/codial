@@ -1992,6 +1992,8 @@ export {
   type TreeCategory,
   type TreeItem,
   type TreeGroup,
+  type TreeInterfaceRef,
+  type TreeInterfaceImplRef,
   type TreeCategoryNode,
   type ProjectTree,
   type BuildTreeOptions,

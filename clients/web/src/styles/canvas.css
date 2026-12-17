@@ -4228,6 +4228,322 @@
   border-color: var(--accent);
 }
 
+/* ── 工程目录：实现类优先、方法为核心、接口为关联导航 ── */
+.cb-unit-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px 2px 2px;
+  border-radius: 5px;
+}
+.cb-unit-head:hover {
+  background: var(--panel2);
+}
+.cb-unit-head.selected {
+  background: rgba(91, 140, 255, 0.16);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.cb-unit-head.revealed {
+  background: rgba(91, 140, 255, 0.24);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.cb-unit-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 2px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.cb-sym-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+.cb-sym-icon.is-class {
+  color: #7ac8fd;
+  background: rgba(122, 200, 253, 0.16);
+}
+.cb-sym-icon.is-interface {
+  color: #c3adfa;
+  background: rgba(195, 173, 250, 0.18);
+}
+.cb-sym-icon.is-method {
+  width: auto;
+  height: auto;
+  margin-right: 5px;
+  color: #74d6b9;
+  background: transparent;
+  font-weight: 600;
+}
+.cb-iface-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border: 1px solid rgba(195, 173, 250, 0.35);
+  border-radius: 4px;
+  background: rgba(195, 173, 250, 0.16);
+  color: #c3adfa;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.cb-iface-badge:hover {
+  background: rgba(195, 173, 250, 0.28);
+  border-color: #c3adfa;
+}
+.cb-unimpl-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--panel2);
+  color: var(--muted);
+}
+
+.cb-unit-body {
+  margin-left: 10px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+}
+
+.cb-iface-inline {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 6px;
+  margin-bottom: 2px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #b79ff6;
+  font-size: 11.5px;
+  font-family: var(--mono);
+  text-align: left;
+  cursor: pointer;
+}
+.cb-iface-inline:hover,
+.cb-iface-inline.selected {
+  background: rgba(195, 173, 250, 0.14);
+}
+.cb-iface-diamond {
+  font-size: 11px;
+  opacity: 0.85;
+  flex-shrink: 0;
+}
+.cb-iface-inline-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+.cb-iface-inline-count {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+/* 悬浮/聚焦时才显示接口方法跳转按钮，减少方法行视觉噪音 */
+.cb-contract-method .cb-hover-action {
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.cb-contract-method:hover .cb-hover-action,
+.cb-contract-method:focus-within .cb-hover-action,
+.cb-contract-method .cb-hover-action.selected {
+  opacity: 1;
+}
+
+/* 内部辅助方法折叠区 */
+.cb-helpers-section {
+  margin-top: 3px;
+}
+.cb-helpers-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.cb-helpers-toggle:hover {
+  background: var(--panel2);
+  color: var(--text);
+}
+.cb-helpers-toggle .cb-group-count {
+  margin-left: auto;
+}
+.cb-helpers-body {
+  padding-left: 8px;
+}
+
+/* 接口关联浮层 */
+.cb-iface-popover {
+  position: fixed;
+  z-index: 120;
+  box-sizing: border-box;
+  max-height: min(360px, 100vh - 24px);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.42);
+  overflow: auto;
+}
+.cb-iface-popover > *, .cb-iface-row { flex-shrink: 0; }
+.cb-iface-tabs {
+  display: flex;
+  gap: 4px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+  overflow-x: auto;
+}
+.cb-iface-tab {
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel2);
+  color: var(--muted);
+  font-size: 11px;
+  font-family: var(--mono);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cb-iface-tab.active {
+  border-color: #c3adfa;
+  color: #c3adfa;
+  background: rgba(195, 173, 250, 0.16);
+}
+.cb-iface-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.cb-iface-stereo {
+  font-size: 11px;
+  font-family: var(--mono);
+  color: #c3adfa;
+}
+.cb-iface-name {
+  font-size: 13.5px;
+  font-family: var(--mono);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cb-iface-section {
+  padding: 8px 10px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-height: 0;
+}
+.cb-iface-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  padding: 0 2px;
+}
+.cb-iface-sec-count {
+  font-family: var(--mono);
+}
+.cb-iface-list {
+  max-height: 120px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.cb-iface-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-family: var(--mono);
+  text-align: left;
+  cursor: pointer;
+}
+.cb-iface-row:hover {
+  background: var(--panel2);
+}
+.cb-iface-row.is-current {
+  background: rgba(91, 140, 255, 0.12);
+}
+.cb-iface-dot {
+  width: 10px;
+  text-align: center;
+  font-size: 9px;
+  color: var(--accent);
+  flex-shrink: 0;
+}
+.cb-iface-row-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cb-iface-current-tag {
+  flex-shrink: 0;
+  font-size: 10px;
+  color: var(--accent);
+  font-family: inherit;
+}
+.cb-iface-foot {
+  padding: 8px 10px;
+  border-top: 1px solid var(--border);
+  margin-top: 4px;
+  display: flex;
+  justify-content: flex-end;
+}
+.cb-iface-graph-btn {
+  padding: 4px 8px;
+  border: 1px solid rgba(195, 173, 250, 0.35);
+  border-radius: 6px;
+  background: rgba(195, 173, 250, 0.12);
+  color: #c3adfa;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.cb-iface-graph-btn:hover {
+  background: rgba(195, 173, 250, 0.24);
+  border-color: #c3adfa;
+}
+
 .rc-method.rc-module-method {
   color: var(--method-active-text);
   background: rgba(var(--layer-foundation-rgb), .13);

@@ -8,7 +8,7 @@ import { RelationCanvas } from '@/features/canvas/RelationCanvas';
 import { layoutCanvas } from '@/features/canvas/layout/relationLayout';
 import { sliceTrunkSwimlanes } from '@/features/canvas/layout/swimlaneWindow';
 
-function tree(impls: string[]) {
+function tree(impls: string[], openIds: string[] = []) {
   const units = ['KlineService', ...impls, 'Standalone'].map(id => ({
     id, symbol: id, projectId: 'app', stack: 'java', kind: 'service',
     fqn: 'test.' + id, file: id + '.java', belong: 'primary',
@@ -17,26 +17,49 @@ function tree(impls: string[]) {
     signals: id === 'KlineService' ? { interface: true }
       : impls.includes(id) ? { serviceContracts: [{ unitId: 'KlineService', methods: { list: 'list' } }] } : {},
   })) as CodeUnit[];
-  const tree = buildProjectTree({ projectId: 'app', units, entries: [] });
-  const groups = tree.categories.find(c => c.category === 'function')!.groups;
-  expect(groups.map(g => g.label)).toEqual(['KlineService', 'Standalone']);
-  expect(groups[0]!.children.map(g => g.label)).toEqual(impls);
+  const built = buildProjectTree({ projectId: 'app', units, entries: [] });
+  const groups = built.categories.find(c => c.category === 'function')!.groups;
+  expect(groups.map(g => g.label).sort()).toEqual([...impls, 'Standalone'].sort());
+  for (const impl of impls) {
+    const g = groups.find(x => x.label === impl)!;
+    expect(g.interfaces?.map(i => i.label)).toEqual(['KlineService']);
+    expect(g.interfaces?.[0]!.implementations.map(i => i.label).sort()).toEqual([...impls].sort());
+  }
   return renderToStaticMarkup(createElement(ProjectBranch, {
-    project: { id: 'app', name: 'app', stacks: ['java'], unitCount: units.length, tree },
-    modules: [], open: new Set(['app', 'app:base', 'app:cat:function', 'unit:KlineService']),
+    project: { id: 'app', name: 'app', stacks: ['java'], unitCount: units.length, tree: built },
+    modules: [], open: new Set(['app', 'app:base', 'app:cat:function', ...openIds]),
     activeModuleKey: null, selected: null, revealed: null, overviewActive: false,
     toggle() {}, onModule() {}, onOverview() {}, onSelect() {},
   }));
 }
 
-it('compresses one implementation and keeps its method identity', () => {
-  const html = tree(['KlineServiceImpl']);
+it('shows implementation class first with associated interface and method identity', () => {
+  const html = tree(['KlineServiceImpl'], ['unit:KlineServiceImpl']);
+  expect(html).toContain('data-node-id="KlineServiceImpl"');
   expect(html).toContain('data-node-id="KlineServiceImpl#list"');
   expect(html).not.toContain('data-node-id="KlineService#list"');
-  expect(html).toContain('cb-contract-link');
-  expect(html).toContain('«interface»');
+  expect(html).toContain('cb-iface-badge');
+  expect(html).toContain('cb-iface-inline');
+  expect(html).toContain('cb-hover-action');
 });
-it('keeps multiple implementations as separate collapsible groups', () => {
+it('preserves both declarations of a shared method without duplicating its implementation', () => {
+  const units = ['QuoteReader', 'PriceReader', 'ReaderImpl'].map(id => ({
+    id, symbol: id, projectId: 'app', stack: 'java', kind: 'service',
+    fqn: 'test.' + id, file: id + '.java', belong: 'primary',
+    role: { category: 'component', layer: 'function', roleSource: 'fact' },
+    methods: [{ name: 'list', params: [] }],
+    signals: id !== 'ReaderImpl' ? { interface: true } : {
+      serviceContracts: ['QuoteReader', 'PriceReader'].map(unitId => ({ unitId, methods: { list: 'list' } })),
+    },
+  })) as CodeUnit[];
+  const category = buildProjectTree({ projectId: 'app', units, entries: [] })
+    .categories.find(c => c.category === 'function')!;
+  expect(category.count).toBe(1);
+  expect(category.groups.map(g => g.label)).toEqual(['ReaderImpl']);
+  expect(category.groups[0]!.interfaces?.map(i => i.declarations['ReaderImpl#list']?.id))
+    .toEqual(['QuoteReader#list', 'PriceReader#list']);
+});
+it('keeps multiple implementations as independent top-level classes linked via interface', () => {
   const html = tree(['FastImpl', 'SlowImpl']);
   expect(html).toContain('FastImpl');
   expect(html).toContain('SlowImpl');
@@ -106,18 +129,45 @@ it('renders UML stereotypes on both a local contract and a standalone mapper', (
   expect(html).not.toContain('rc-contract-divider');
 });
 
-it('groups a shared declaration under each implementation role', () => {
-  const units = ['Port', 'Store', 'Service'].map((id, i) => ({
-    id, symbol: id, projectId: 'app', stack: 'java', kind: 'service',
-    fqn: 'test.' + id, file: id + '.java', belong: 'primary',
-    role: { category: 'component', layer: i === 1 ? 'foundation' : 'function', roleSource: 'fact' },
-    methods: [{ name: 'save', params: [] }],
-    signals: i === 0 ? { interface: true } : { serviceContracts: [{ unitId: 'Port', methods: { save: 'save' } }] },
-  })) as CodeUnit[];
-  const tree = buildProjectTree({ projectId: 'app', units, entries: [] });
-  for (const [layer, name] of [['function', 'Service'], ['foundation', 'Store']]) {
-    const groups = tree.categories.find(c => c.category === layer)!.groups;
-    expect(groups.map(g => g.label)).toEqual(['Port']);
-    expect(groups[0]!.children.map(g => g.label)).toEqual([name]);
-  }
+it('attaches shared interface navigation to implementations across categories and keeps standalone mappers', () => {
+  const units = [
+    {
+      id: 'Port', symbol: 'Port', projectId: 'app', stack: 'java', kind: 'service',
+      fqn: 'test.Port', file: 'Port.java', belong: 'primary',
+      role: { category: 'component', layer: 'function', roleSource: 'fact' },
+      methods: [{ name: 'save', params: [] }],
+      signals: { interface: true },
+    },
+    {
+      id: 'Store', symbol: 'Store', projectId: 'app', stack: 'java', kind: 'service',
+      fqn: 'test.Store', file: 'Store.java', belong: 'primary',
+      role: { category: 'component', layer: 'foundation', roleSource: 'fact' },
+      methods: [{ name: 'save', params: [] }],
+      signals: { serviceContracts: [{ unitId: 'Port', methods: { save: 'save' } }] },
+    },
+    {
+      id: 'Service', symbol: 'Service', projectId: 'app', stack: 'java', kind: 'service',
+      fqn: 'test.Service', file: 'Service.java', belong: 'primary',
+      role: { category: 'component', layer: 'function', roleSource: 'fact' },
+      methods: [{ name: 'save', params: [] }],
+      signals: { serviceContracts: [{ unitId: 'Port', methods: { save: 'save' } }] },
+    },
+    {
+      id: 'KlineMapper', symbol: 'KlineMapper', projectId: 'app', stack: 'java', kind: 'repository',
+      fqn: 'test.KlineMapper', file: 'KlineMapper.java', belong: 'primary',
+      role: { category: 'component', layer: 'foundation', foundationKind: 'storage', roleSource: 'fact' },
+      methods: [{ name: 'selectList', params: [] }],
+      signals: { interface: true },
+    },
+  ] as CodeUnit[];
+  const built = buildProjectTree({ projectId: 'app', units, entries: [] });
+  const fnGroups = built.categories.find(c => c.category === 'function')!.groups;
+  expect(fnGroups.map(g => g.label)).toEqual(['Service']);
+  expect(fnGroups[0]!.interfaces?.[0]!.implementations.map(i => i.label).sort()).toEqual(['Service', 'Store']);
+
+  const fdnGroups = built.categories.find(c => c.category === 'foundation')!.groups;
+  expect(fdnGroups.map(g => g.label).sort()).toEqual(['KlineMapper', 'Store']);
+  const mapper = fdnGroups.find(g => g.label === 'KlineMapper')!;
+  expect(mapper.contract).toBe(true);
+  expect(mapper.unimplemented).toBeFalsy();
 });
