@@ -127,13 +127,19 @@ export interface CodialClientOptions {
 }
 
 export interface CodialClientRequestOptions {
-  method?: 'GET' | 'POST';
+  method?: 'GET' | 'POST' | 'PUT';
   body?: unknown;
   signal?: AbortSignal;
   timeout?: number;
 }
 
 /** 客户端 —— 所有客户端（Web / Cursor / VSCode / Electron / CLI）都用这一个门面。 */
+export interface AcpCatalog {
+  revision: number;
+  servers: { name: string; enabled: boolean; agents: string[]; transport: 'stdio'|'http'; command: string; args: string[]; env?: Record<string,string> }[];
+  skills: { name: string; enabled: boolean; agents: string[]; content: string }[];
+}
+
 export class CodialClient {
   /** 内核服务地址（去掉末尾斜杠）。空串表示「相对路径」。 */
   readonly url: string;
@@ -198,7 +204,31 @@ export class CodialClient {
     return results;
   }
 
-  /** 探活。 */
+  checkAgentUpdates(force = false): Promise<{discovered:unknown[]}> {
+    return this.post('/api/acp/updates',{force});
+  }
+  startAcpSetup(id: string, options: {install?: boolean; methodId?: string; targetVersion?:string; methodsOnly?:boolean} = {}): Promise<{id:number}> {
+    return this.post(`/api/acp/agents/${encodeURIComponent(id)}/tasks`,options);
+  }
+  acpSetupTasks(): Promise<Record<string,{id:number;agentId:string;status:string;stage:string;message:string;log:string[]}>> {
+    return this.get('/api/acp/tasks');
+  }
+  cancelAcpSetup(id: number): Promise<{cancelled:boolean}> {
+    return this.post(`/api/acp/tasks/${id}/cancel`,{});
+  }
+  acpCapabilities(): Promise<AcpCatalog> {
+    return this.get('/api/acp/capabilities');
+  }
+  async saveAcpCapabilities(body: AcpCatalog): Promise<AcpCatalog> {
+    return this.unwrap(await this.request('/api/acp/capabilities',{method:'PUT',body}));
+  }
+  testAcpMcp(name:string): Promise<{tools:string[]}> {
+    return this.post(`/api/acp/mcp/${encodeURIComponent(name)}/test`,{},{timeout:25000});
+  }
+  configureAcpSession(id:string,key:string,value:string|boolean): Promise<Record<string,unknown>> {
+    return this.post(`/api/acp/sessions/${encodeURIComponent(id)}/config`,{key,value});
+  }
+
   async health(): Promise<components['schemas']['Health']> { return this.get('/api/health'); }
 
   async ping(): Promise<boolean> {

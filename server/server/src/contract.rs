@@ -196,5 +196,54 @@ pub fn describe() -> Value {
             "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object"}}}},
             "responses":{"200":{"description":"OK","content":{"application/json":{"schema":output}}}}});
     }
+    for (op, verb, path) in [
+        ("checkAgentUpdates", "post", "updates"),
+        ("acpCapabilities", "get", "capabilities"),
+        ("saveAcpCapabilities", "put", "capabilities"),
+        ("testAcpMcp", "post", "mcp/{name}/test"),
+        ("startAcpSetup", "post", "agents/{id}/tasks"),
+        ("acpSetupTasks", "get", "tasks"),
+        ("cancelAcpSetup", "post", "tasks/{id}/cancel"),
+        ("acpSetupEvents", "get", "tasks/events"),
+        ("configureAcpSession", "post", "sessions/{id}/config"),
+        ("acpAgents", "get", "agents"),
+        ("acpDiscover", "get", "discover"),
+        ("acpSessions", "get", "sessions"),
+        ("createAcpSession", "post", "sessions"),
+        ("closeAcpSession", "delete", "sessions/{id}"),
+        ("acpSessionEvents", "get", "sessions/{id}/events"),
+        ("acpPrompt", "post", "sessions/{id}/prompt"),
+        ("cancelAcpPrompt", "post", "sessions/{id}/cancel"),
+        ("acpPermission", "post", "sessions/{id}/permission"),
+        ("saveAcpAgent", "put", "agents/{id}"),
+        ("deleteAcpAgent", "delete", "agents/{id}"),
+        ("setDefaultAcpAgent", "post", "agents/{id}/default"),
+        ("testAcpAgent", "post", "agents/{id}/test"),
+        ("setupAcpAgent", "post", "agents/{id}/setup"),
+    ] {
+        let content = if path.ends_with("/events") {
+            json!({"text/event-stream":{"schema":{"type":"string"}}})
+        } else {
+            json!({"application/json":{"schema":{"type":"object","additionalProperties":true}}})
+        };
+        let mut operation =
+            json!({"operationId":op,"responses":{"200":{"description":"OK","content":content}}});
+        if let Some(name) = path
+            .split('/')
+            .find_map(|s| s.strip_prefix('{')?.strip_suffix('}'))
+        {
+            operation["parameters"] =
+                json!([{"name":name,"in":"path","required":true,"schema":{"type":"string"}}]);
+        }
+        if matches!(verb, "put" | "post")
+            && !matches!(
+                op,
+                "setDefaultAcpAgent" | "testAcpAgent" | "cancelAcpPrompt"
+            )
+        {
+            operation["requestBody"] = json!({"required":true,"content":{"application/json":{"schema":{"type":"object","additionalProperties":true}}}});
+        }
+        spec["paths"][format!("/api/acp/{path}")][verb] = operation;
+    }
     spec
 }

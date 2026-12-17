@@ -36,6 +36,7 @@ import { AgentSettingsPanel } from '@/features/agent/AgentSettingsPanel';
 import { RightPaneHost } from '@/features/workbench/RightPaneHost';
 import {
   countHorizontalColumns,
+  listLeaves,
   createDefaultPaneLayout,
   normalizePaneLayout,
   openTabInPane,
@@ -63,6 +64,7 @@ type AgentScope = 'workspace' | 'project' | 'module';
 export function CombinedView(): React.ReactElement {
   const state = useAppState();
   const actions = useAppActions();
+  const [loginTarget,setLoginTarget] = useState<string>();
   const [acpConfigRevision, setAcpConfigRevision] = useState(0);
 
   const [canvasWs, setCanvasWs] = useState<CanvasWorkspace>(() =>
@@ -925,7 +927,8 @@ function stripArity(name: string): string {
                   projectName={project?.name}
                   moduleId={detail?.item.domain?.id ?? detail?.item.key}
                   moduleTitle={detail?.title}
-                  onOpenConfig={() => openRightTab('agent-settings')}
+                  visible={rightOpen && listLeaves(paneLayout).some(p=>p.activeTab==='agent')}
+                  onOpenConfig={(id) => {setLoginTarget(id);openRightTab('agent-settings')}}
                   configRevision={acpConfigRevision}
                 />
               </div>
@@ -933,6 +936,9 @@ function stripArity(name: string): string {
             'agent-settings': (
               <div className="cb-right-pane">
                 <AgentSettingsPanel
+                  visible={rightOpen && listLeaves(paneLayout).some(p=>p.activeTab==='agent-settings')}
+                  loginTarget={loginTarget}
+                  onLoggedIn={()=>{setLoginTarget(undefined);openRightTab('agent')}}
                   workspaceRoot={state.current?.root}
                   workspaceName={state.current?.workspace?.name}
                   onChanged={() => setAcpConfigRevision((v) => v + 1)}

@@ -73,12 +73,65 @@ test('ACP managed setup saves only verified agents and reuses installations', {t
       return data;
     };
     const agents=async()=> (await fetch(base+'agents')).json();
+    const runSetupTask=async body=>{
+      const res=await fetch(base+'agents/codex/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      assert.ok(res.ok);
+      const {id}=await res.json();
+      for(let i=0;i<150;i++){
+        const t=(await (await fetch(base+'tasks')).json()).codex;
+        if(t.id===id && !['running','saving'].includes(t.status)) return t;
+        await new Promise(resolve=>setTimeout(resolve,50));
+      }
+      assert.fail('setup timeout');
+    };
+    const installed=await runSetupTask({install:true});
+    assert.equal(installed.stage,'installed');
+    assert.equal(installed.status,'completed');
+    assert.equal(installed.result,null);
+    assert.equal((await agents()).agents.length,0);
     assert.equal((await setup({install:true})).installed,true);
     assert.equal((await setup({})).authRequired,true);
     assert.equal((await agents()).agents.length,0);
     assert.equal((await setup({methodId:'browser'})).ok,true);
     assert.equal((await agents()).defaultAgentId,'codex');
+    const methods=await runSetupTask({methodsOnly:true});
+    assert.equal(methods.status,'waiting');
+    assert.ok(methods.result.authMethods.some(m=>m.id==='browser'));
+    assert.equal((await runSetupTask({})).result.ok,true);
     assert.equal((await setup({})).ok,true);
+    const initial=(await agents()).agents[0];
+    const legacy={...initial,name:'My Codex',command:'npx',args:['-y','@zed-industries/codex-acp']};
+    const saved=await fetch(base+'agents/codex',{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(legacy)});
+    assert.ok(saved.ok);
+    const discover=async()=> (await (await fetch(base+'discover')).json()).discovered.find(d=>d.id==='codex');
+    assert.equal((await discover()).upgradeAvailable,true);
+    const task=await fetch(base+'agents/codex/tasks',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({install:true})});
+    assert.ok(task.ok);
+    for(let i=0;i<100;i++){
+      const t=(await (await fetch(base+'tasks')).json()).codex;
+      if(t.status==='completed')break;
+      assert.ok(['running','saving'].includes(t.status),t.message);
+      await new Promise(resolve=>setTimeout(resolve,50));
+    }
+    assert.equal((await discover()).upgradeAvailable,false);
+    assert.deepEqual((await agents()).agents[0],{...initial,name:'My Codex'});
+    const original=(await discover()).activeVersion;
+    assert.ok(original);
+    await writeFile(join(env.CODIAL_HOME,'acp-registry-v1.json'),JSON.stringify({
+      agents:[{version:'99.0.1',distribution:{npx:{package:'@agentclientprotocol/codex-acp@99.0.1'}}}]
+    }));
+    const updates=await fetch(base+'updates',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"force":false}'});
+    assert.equal((await updates.json()).discovered.find(d=>d.id==='codex').latestVersion,'99.0.1');
+    const switchVersion=async(targetVersion,status)=>{
+      const t=await runSetupTask({targetVersion});
+      assert.equal(t.status,status,t.message);
+    };
+    await switchVersion('99.0.1','completed');
+    assert.equal((await discover()).activeVersion,'99.0.1');
+    await switchVersion('99.0.8','failed');
+    assert.equal((await discover()).activeVersion,'99.0.1');
+    await switchVersion(original,'completed');
+    assert.deepEqual((await agents()).agents[0],{...initial,name:'My Codex'});
   } finally {
     await stop(child);
     await rm(dir,{recursive:true,force:true,maxRetries:5});
@@ -104,19 +157,65 @@ test('ACP connection verifies auth, masks secrets and cancels an active prompt',
     const saved = await api('agents/mock',{id:'mock',name:'Mock',command:process.execPath,
       args:[fixture,join(dir,'authorized')],env:{MOCK_TOKEN:'secret-value'},permissionPolicy:'auto-codial'},'PUT');
     assert.ok(!JSON.stringify(saved).includes('secret-value'));
+    const waitFor=async(id,status)=>{
+      const events = await fetch(base+'tasks/events',{signal:AbortSignal.timeout(8000)});
+      const reader = events.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buf='';
+      try {
+        for (;;) {
+          const {value,done}=await reader.read();
+          assert.ok(!done);
+          buf+=value;
+          const lines=buf.split('\n');buf=lines.pop();
+          for (const line of lines) {
+            if (!line.startsWith('data:')) continue;
+            const t=Object.values(JSON.parse(line.slice(5))).find(t=>t.id===id);
+            if(!t)continue;
+            assert.notEqual(t.status,'failed',t.message);
+            if(t.status===status)return t;
+          }
+        }
+      } finally { await reader.cancel(); }
+    };
+    const slow = await api('agents/slow',{id:'slow',name:'slow',command:process.execPath,args:['-e','setTimeout(()=>{},10000)']},'PUT');
+    assert.ok(slow.agents.some(a=>a.id==='slow'));
+    const pending = await api('agents/slow/tasks',{});
+    const t=await api('agents/mock/tasks',{});
+    const waiting=await waitFor(t.id,'waiting');
+    assert.equal((await api('tasks')).mock.status,'waiting');
+    assert.equal(waiting.result.authRequired,true);
+    assert.equal((await api('tasks/'+pending.id+'/cancel',{})).cancelled,true);
+    await waitFor(pending.id,'cancelled');
     const result = await api('agents/mock/setup',{});
     assert.equal(result.authRequired,true,JSON.stringify(result));
     assert.equal(result.authMethods[0].id,'browser');
     assert.equal((await api('agents/mock/setup',{methodId:'unknown'})).ok,false);
-    assert.equal((await api('agents/mock/setup',{methodId:'browser'})).ok,true);
+    const login=await api('agents/mock/tasks',{methodId:'browser'});
+    assert.equal((await waitFor(login.id,'completed')).result.ok,true);
     assert.equal((await api('agents/mock/test',{})).ok,true);
+    const shared={name:'example',enabled:true,agents:[],transport:'stdio',command:process.execPath,args:[fixture]};
+    const caps = await api('capabilities',{revision:0,servers:[shared,{...shared,name:'other',agents:['other']},
+      {...shared,name:'disabled',enabled:false},{...shared,name:'remote',transport:'http',command:'https://example.org/mcp'}],
+      skills:[{name:'review',enabled:true,content:'fixture-instructions',agents:['mock']}]},'PUT');
+    assert.equal(caps.revision,1);
+    assert.deepEqual((await api('mcp/example/test',{})).tools,['fixture_read']);
     const session = await api('sessions',{agentId:'mock',scope:'workspace'});
+    assert.deepEqual(session.capabilities.servers,['codial','example']);
+    assert.deepEqual(session.capabilities.skipped,['remote']);
+    const injected=JSON.parse(await readFile(join(dir,'authorized.servers'),'utf8'));
+    assert.deepEqual(injected.map(i=>i.name),['codial','example']);
     const path='sessions/'+session.sessionId;
     const events=await fetch(base+path+'/events',{signal:AbortSignal.timeout(8000)});
     const reader=events.body.pipeThrough(new TextDecoderStream()).getReader();
-    await api(path+'/prompt',{content:'test'});
+    assert.equal((await api(path+'/config',{key:'$mode',value:'code'})).mode,'code');
+    await api(path+'/prompt',{content:'say-hello'});
     let output='';
+    while(!output.includes('"done"')) output+=(await reader.read()).value;
+    assert.match(output,/hello-codial/);
+    output='';
+    await api(path+'/prompt',{content:'test',skill:'review'});
     while(!output.includes('permission_request')) output+=(await reader.read()).value;
+    assert.match(await readFile(join(dir,'authorized.prompt'),'utf8'),/fixture-instructions/);
     await api(path+'/cancel',{});
     while(!output.includes('"done"')) output+=(await reader.read()).value;
     assert.match(output,/cancelled/i);

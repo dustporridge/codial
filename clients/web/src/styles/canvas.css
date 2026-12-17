@@ -2566,6 +2566,7 @@
   overflow: hidden;
 }
 .agent-settings-nav {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -2585,6 +2586,51 @@
 .acp-discover-grid.is-panel {
   grid-template-columns: 1fr;
 }
+.cap-editor, .cap-editor form, .setup-feedback {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.cap-editor form, .setup-feedback {
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--surface-subtle);
+}
+.cap-editor input:not([type=checkbox]), .cap-editor textarea, .cap-editor select, .cap-actions select {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: inherit;
+  background: var(--panel);
+  font: inherit;
+}
+.cap-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+.cap-actions select {
+  width: auto;
+  max-width: 100%;
+  font-size: 12px;
+}
+.setup-feedback { width: 100%; box-sizing: border-box; }
+.setup-feedback progress { width: 100%; height: 5px; accent-color: var(--accent); }
+.setup-feedback[data-status=completed] { color: var(--ok); }
+.setup-feedback[data-status=failed] { color: var(--danger, #cc655b); }
+.setup-feedback details, .session-info {
+  max-height: 145px;
+  overflow: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+.setup-feedback summary, .session-info summary, .agent-settings-body summary {cursor: pointer;}
 .form-grid.is-panel-grid {
   grid-template-columns: 1fr;
 }

@@ -7,14 +7,83 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn run(cmd: &mut Command) -> Result<()> {
+pub trait Monitor: Sync {
+    fn report(&self, stage: &str, message: &str, bytes: u64, total: Option<u64>);
+    fn cancelled(&self) -> bool;
+}
+impl Monitor for () {
+    fn report(&self, _: &str, _: &str, _: u64, _: Option<u64>) {}
+    fn cancelled(&self) -> bool {
+        false
+    }
+}
+fn terminate(child: &mut std::process::Child) {
+    #[cfg(windows)]
+    let _ = Command::new("taskkill.exe")
+        .args(["/PID", &child.id().to_string(), "/T", "/F"])
+        .output();
+    #[cfg(unix)]
+    let _ = Command::new("kill")
+        .args(["-TERM", "--", &format!("-{}", child.id())])
+        .output();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(windows)]
+fn find_npm(dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    // Resolve before changing to the staging directory. NVM may provide only npm.exe.
+    dirs.into_iter()
+        .filter(|dir| dir.is_absolute())
+        .find_map(|dir| {
+            ["npm.exe", "npm.cmd", "npm.bat"]
+                .iter()
+                .map(|name| dir.join(name))
+                .find(|path| path.is_file())
+        })
+}
+
+fn npm_command() -> Result<Command> {
+    #[cfg(windows)]
+    {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let executable = find_npm(std::env::split_paths(&path))
+            .context("Codial 服务端 PATH 中未找到 npm.exe、npm.cmd 或 npm.bat，请检查 Node.js 环境后重启服务端")?;
+        Ok(Command::new(executable))
+    }
+    #[cfg(not(windows))]
+    Ok(Command::new("npm"))
+}
+
+fn run(cmd: &mut Command, monitor: &dyn Monitor, archive: Option<&Path>) -> Result<()> {
+    ensure!(!monitor.cancelled(), "已取消");
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let npm = Path::new(cmd.get_program())
+        .file_stem()
+        .is_some_and(|s| s == "npm");
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .with_context(|| format!("无法启动 {}", cmd.get_program().to_string_lossy()))?;
+    let stderr = child.stderr.take().unwrap();
+    let lines = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = lines.clone();
+    // Keep remote URLs, credentials and package-controlled terminal escapes out of the event stream.
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        let mut input = std::io::BufReader::new(stderr);
+        while let Ok(1..) = input.skip_until(b'\n') {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
     let start = Instant::now();
+    let mut previous = 0;
     loop {
         if let Some(status) = child.try_wait()? {
             ensure!(
@@ -24,9 +93,36 @@ fn run(cmd: &mut Command) -> Result<()> {
             );
             return Ok(());
         }
-        if start.elapsed() > Duration::from_secs(240) {
-            let _ = child.kill();
-            let _ = child.wait();
+        if let Some(path) = archive {
+            let size = path.metadata().map(|m| m.len()).unwrap_or(0);
+            let total = fs::read_to_string(path.with_extension("headers"))
+                .ok()
+                .and_then(|h| {
+                    h.lines().rev().find_map(|l| {
+                        let (k, v) = l.split_once(':')?;
+                        if k.eq_ignore_ascii_case("content-length") {
+                            v.trim().parse().ok()
+                        } else {
+                            None
+                        }
+                    })
+                });
+            monitor.report("download", "下载程序", size, total);
+        } else if npm {
+            let n = lines.load(std::sync::atomic::Ordering::Relaxed);
+            if n != previous {
+                previous = n;
+                monitor.report(
+                    "install",
+                    &format!("npm 正在处理依赖 · 已收到 {n} 条输出"),
+                    0,
+                    None,
+                );
+            }
+        }
+        if monitor.cancelled() || start.elapsed() > Duration::from_secs(240) {
+            terminate(&mut child);
+            ensure!(!monitor.cancelled(), "已取消");
             anyhow::bail!("安装超时")
         }
         std::thread::sleep(Duration::from_millis(100));
@@ -34,8 +130,7 @@ fn run(cmd: &mut Command) -> Result<()> {
 }
 
 // Pinned binary metadata from https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json
-fn install_agy(dir: &Path) -> Result<()> {
-    let platforms: serde_json::Value = serde_json::from_str(include_str!("antigravity.json"))?;
+fn install_agy(dir: &Path, monitor: &dyn Monitor, platforms: &serde_json::Value) -> Result<()> {
     let os = if cfg!(target_os = "macos") {
         "darwin"
     } else {
@@ -45,13 +140,29 @@ fn install_agy(dir: &Path) -> Result<()> {
     let url = spec["archive"]
         .as_str()
         .context("当前平台没有 Antigravity 安装包")?;
+    ensure!(
+        url.starts_with("https://storage.googleapis.com/antigravity-public/antigravity-cli/")
+            && !url.contains("..")
+            && !url.contains(['%', '?', '#', '{', '[', '\\'])
+            && spec["sha256"]
+                .as_str()
+                .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())),
+        "安装包来源或摘要不符合要求"
+    );
     let archive = dir.join("download");
+    monitor.report("download", "下载程序", 0, None);
     run(
         Command::new(if cfg!(windows) { "curl.exe" } else { "curl" })
             .args(["-q", "--fail", "--max-time", "220", "--output"])
             .arg(&archive)
+            .arg("--dump-header")
+            .arg(archive.with_extension("headers"))
             .arg(url),
+        monitor,
+        Some(&archive),
     )?;
+    monitor.report("verify", "校验 SHA-256", 0, None);
+    fs::remove_file(archive.with_extension("headers"))?;
     let digest = if cfg!(windows) {
         Command::new("powershell.exe")
             .args([
@@ -82,9 +193,13 @@ fn install_agy(dir: &Path) -> Result<()> {
     if cfg!(windows) {
         fs::rename(archive, dir.join("agy.exe"))?;
     } else {
-        run(Command::new("tar")
-            .current_dir(dir)
-            .args(["-xzf", "download"]))?;
+        run(
+            Command::new("tar")
+                .current_dir(dir)
+                .args(["-xzf", "download"]),
+            monitor,
+            None,
+        )?;
         fs::rename(dir.join("antigravity"), dir.join("agy"))?;
         fs::remove_file(archive)?;
     }
@@ -198,7 +313,7 @@ pub static PACKAGES: &[Package] = &[
 ];
 
 impl Package {
-    fn executable(&self, dir: &Path) -> PathBuf {
+    pub(crate) fn executable(&self, dir: &Path) -> PathBuf {
         if self.npm.is_some() {
             dir.join("node_modules/.bin").join(format!(
                 "{}{}",
@@ -209,16 +324,28 @@ impl Package {
             dir.join(format!("{}{}", self.bin, std::env::consts::EXE_SUFFIX))
         }
     }
-    fn root(&self) -> Result<PathBuf> {
+    pub(crate) fn root(&self) -> Result<PathBuf> {
         Ok(registry::home()?.join("agents").join(self.id))
     }
     pub fn managed(&self) -> Result<PathBuf> {
         Ok(self.executable(&self.root()?.join(self.version)))
     }
-    pub fn install(&self) -> Result<PathBuf> {
+    pub fn install(&self, monitor: &dyn Monitor) -> Result<PathBuf> {
+        self.install_version(self.version, monitor)
+    }
+    pub fn install_version(&self, target: &str, monitor: &dyn Monitor) -> Result<PathBuf> {
+        use crate::agent_versions::{cached, version};
+        ensure!(version(target).is_some(), "版本无效");
         let base = self.root()?;
         fs::create_dir_all(&base)?;
-        let dest = base.join(self.version);
+        let dest = base.join(target);
+        let registry = cached();
+        ensure!(
+            target == self.version
+                || self.installed().iter().any(|v| v == target)
+                || target == self.newest(registry.as_ref()),
+            "请重新检查可用版本"
+        );
         if self.executable(&dest).is_file() {
             return Ok(self.executable(&dest));
         }
@@ -230,29 +357,81 @@ impl Package {
         let stage = tempfile::tempdir_in(&base)?;
         if let Some(name) = self.npm {
             fs::write(stage.path().join("package.json"), r#"{"private":true}"#)?;
-            run(Command::new(if cfg!(windows) { "npm.cmd" } else { "npm" })
-                .current_dir(stage.path())
-                .args([
-                    "install",
-                    "--prefix",
-                    ".",
-                    "--no-audit",
-                    "--no-fund",
-                    "--no-save",
-                    "--registry=https://registry.npmjs.org",
-                ])
-                .arg(format!("{name}@{}", self.version)))?;
+            monitor.report("install", &format!("npm 安装 {name}@{target}"), 0, None);
+            run(
+                npm_command()?
+                    .current_dir(stage.path())
+                    .args([
+                        "install",
+                        "--prefix",
+                        ".",
+                        "--no-audit",
+                        "--no-fund",
+                        "--loglevel=http",
+                        "--no-save",
+                        "--registry=https://registry.npmjs.org",
+                    ])
+                    .arg(format!("{name}@{target}")),
+                monitor,
+                None,
+            )?;
         } else {
-            install_agy(stage.path())?;
+            let data = if target == self.version {
+                serde_json::from_str(include_str!("antigravity.json"))?
+            } else {
+                registry
+                    .as_ref()
+                    .and_then(|r| self.release(r))
+                    .context("无有效的版本信息")?["distribution"]["binary"]
+                    .clone()
+            };
+            install_agy(stage.path(), monitor, &data)?;
         }
         ensure!(
             self.executable(stage.path()).is_file(),
             "安装包缺少启动程序 {}",
             self.bin
         );
+        ensure!(!monitor.cancelled(), "已取消");
+        monitor.report("verify", "检查启动程序", 0, None);
         fs::rename(stage.path(), &dest)?;
         Ok(self.executable(&dest))
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn npm_resolution_respects_path_order_and_windows_shims() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("node with spaces");
+    fs::create_dir(&first).unwrap();
+    let dirs = [first.clone(), root.path().to_owned()];
+    assert!(find_npm(dirs.clone()).is_none());
+    fs::write(root.path().join("npm.exe"), []).unwrap();
+    assert_eq!(find_npm(dirs.clone()), Some(root.path().join("npm.exe")));
+    fs::write(first.join("npm.cmd"), []).unwrap();
+    assert_eq!(find_npm(dirs.clone()), Some(first.join("npm.cmd")));
+    fs::write(first.join("npm.exe"), []).unwrap();
+    assert_eq!(find_npm(dirs), Some(first.join("npm.exe")));
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires npm on the host"]
+fn host_npm_runs_in_staging_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut cmd = npm_command().unwrap();
+    let output = cmd
+        .current_dir(dir.path())
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    println!(
+        "{:?} {}",
+        cmd.get_program(),
+        String::from_utf8_lossy(&output.stdout)
+    );
 }
 
 #[test]

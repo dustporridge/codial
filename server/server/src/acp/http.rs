@@ -27,6 +27,7 @@ struct CreateSessionBody {
 #[derive(Deserialize)]
 struct PromptBody {
     content: String,
+    skill: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -155,7 +156,10 @@ async fn test_agent(State(app): State<App>, Path(id): Path<String>) -> Response 
 struct SetupBody {
     #[serde(default)]
     install: bool,
+    #[serde(default)]
+    methods_only: bool,
     method_id: Option<String>,
+    target_version: Option<String>,
 }
 
 async fn setup_agent(
@@ -177,6 +181,9 @@ async fn setup_agent(
         .agents
         .into_iter()
         .find(|a| a.id == id);
+    if body.methods_only || body.target_version.is_some() {
+        return Err(error(StatusCode::BAD_REQUEST, "版本切换请使用任务接口"));
+    }
     if body.install {
         if existing.is_some() || body.method_id.is_some() {
             return Err(error(StatusCode::CONFLICT, "请先核对现有配置"));
@@ -253,8 +260,24 @@ async fn send_prompt(
         .get_session(&id)
         .await
         .map_err(|e| error(StatusCode::NOT_FOUND, &e.to_string()))?;
+    let content = if let Some(name) = body.skill {
+        let catalog = codial_infra::capabilities::load()
+            .map_err(bad_request)?
+            .resolve(&session.agent_id);
+        let skill = catalog
+            .skills
+            .iter()
+            .find(|s| s.name == name)
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, "技能不存在或未启用"))?;
+        format!(
+            "[User selected skill: {}]\n{}\n\n[User request]\n{}",
+            skill.name, skill.content, body.content
+        )
+    } else {
+        body.content
+    };
     session
-        .send_prompt(body.content)
+        .send_prompt(content)
         .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
     Ok(Json(json!({ "ok": true })))
 }
@@ -299,16 +322,135 @@ async fn session_events(
         .await
         .map_err(|e| error(StatusCode::NOT_FOUND, &e.to_string()))?;
     let rx = session.subscribe();
-    let stream = BroadcastStream::new(rx).filter_map(|item| {
+    let initial = session
+        .latest
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .values()
+        .map(|u| Ok(Event::default().data(json!({"type":"update","update":u}).to_string())))
+        .collect::<Vec<Result<Event, std::convert::Infallible>>>();
+    let stream = tokio_stream::iter(initial).chain(BroadcastStream::new(rx).filter_map(|item| {
         let ev = item.ok()?;
         let data = serde_json::to_string(&ev).ok()?;
         Some(Ok(Event::default().data(data)))
-    });
+    }));
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
 
+async fn start_task(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(body): Json<SetupBody>,
+) -> Response {
+    let task = super::tasks::start(
+        app.acp.clone(),
+        id,
+        body.install,
+        body.method_id,
+        body.target_version,
+        body.methods_only,
+    )
+    .map_err(|e| error(StatusCode::CONFLICT, &e.to_string()))?;
+    Ok(Json(json!({"id":task})))
+}
+async fn cancel_task(
+    State(app): State<App>,
+    Path(id): Path<u64>,
+    Json(_): Json<Value>,
+) -> Response {
+    Ok(Json(json!({"cancelled":app.acp.tasks.cancel(id)})))
+}
+async fn task_snapshot(State(app): State<App>) -> Response {
+    Ok(Json(json!(*app.acp.tasks.subscribe().borrow())))
+}
+async fn task_events(
+    State(app): State<App>,
+) -> Sse<impl Stream<Item = Result<Event, std::convert::Infallible>>> {
+    let stream = tokio_stream::wrappers::WatchStream::new(app.acp.tasks.subscribe())
+        .map(|map| Ok(Event::default().data(json!(map).to_string())));
+    Sse::new(stream).keep_alive(KeepAlive::default())
+}
+fn bad_request(e: anyhow::Error) -> crate::http::ApiError {
+    error(StatusCode::BAD_REQUEST, &e.to_string())
+}
+async fn test_mcp(
+    State(app): State<App>,
+    Path(name): Path<String>,
+    Json(_): Json<Value>,
+) -> Response {
+    if app.read_only {
+        return Err(error(StatusCode::FORBIDDEN, "只读模式"));
+    }
+    let config = codial_infra::capabilities::load().map_err(bad_request)?;
+    let server = config
+        .servers
+        .iter()
+        .find(|s| s.name == name)
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "找不到 MCP 配置"))?;
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        super::mcp_probe::tools(server),
+    )
+    .await
+    .map_err(|_| error(StatusCode::REQUEST_TIMEOUT, "MCP 连接超时"))?
+    .map_err(bad_request)?;
+    Ok(Json(result))
+}
+async fn capabilities() -> Response {
+    Ok(Json(json!(
+        codial_infra::capabilities::load().map_err(bad_request)?
+    )))
+}
+async fn save_capabilities(
+    State(app): State<App>,
+    Json(body): Json<codial_infra::capabilities::Catalog>,
+) -> Response {
+    if app.read_only {
+        return Err(error(StatusCode::FORBIDDEN, "只读模式"));
+    }
+    Ok(Json(json!(body.save().map_err(bad_request)?)))
+}
+#[derive(Deserialize)]
+struct ConfigBody {
+    key: String,
+    value: Value,
+}
+async fn configure(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(body): Json<ConfigBody>,
+) -> Response {
+    let s = app.acp.get_session(&id).await.map_err(bad_request)?;
+    Ok(Json(
+        s.configure(body.key, body.value)
+            .await
+            .map_err(bad_request)?,
+    ))
+}
+#[derive(Deserialize)]
+struct UpdateCheck {
+    force: bool,
+}
+async fn check_updates(State(app): State<App>, Json(body): Json<UpdateCheck>) -> Response {
+    tokio::task::spawn_blocking(move || codial_infra::agent_versions::refresh(body.force))
+        .await
+        .map_err(|_| error(StatusCode::INTERNAL_SERVER_ERROR, "检查更新任务失败"))?
+        .map_err(bad_request)?;
+    discover_agents(State(app)).await
+}
 pub fn router() -> Router<App> {
     Router::new()
+        .route("/api/acp/updates", post(check_updates))
+        .route("/api/acp/mcp/{name}/test", post(test_mcp))
+        .route(
+            "/api/acp/capabilities",
+            get(capabilities).put(save_capabilities),
+        )
+        .route("/api/acp/sessions/{id}/config", post(configure))
+        .route("/api/acp/agents/{id}/tasks", post(start_task))
+        .route("/api/acp/tasks/{id}/cancel", post(cancel_task))
+        .route("/api/acp/tasks", get(task_snapshot))
+        .route("/api/acp/tasks/events", get(task_events))
         .route("/api/acp/agents/{id}/setup", post(setup_agent))
         .route("/api/acp/discover", get(discover_agents))
         .route("/api/acp/agents", get(list_agents))

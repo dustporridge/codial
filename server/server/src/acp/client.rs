@@ -2,10 +2,11 @@ use agent_client_protocol::{
     schema::ProtocolVersion,
     v1::{
         schema::{
-            AuthMethod, AuthenticateRequest, CancelNotification, ContentBlock, InitializeRequest,
-            McpServer, McpServerStdio, NewSessionRequest, PromptRequest, RequestPermissionOutcome,
-            RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
-            SessionId, SessionNotification, SessionUpdate, TextContent,
+            AuthMethod, AuthenticateRequest, CancelNotification, ContentBlock, EnvVariable,
+            InitializeRequest, McpServer, McpServerHttp, McpServerStdio, NewSessionRequest,
+            PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
+            RequestPermissionResponse, SelectedPermissionOutcome, SessionId, SessionNotification,
+            SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest, TextContent,
         },
         ConnectionTo, Responder,
     },
@@ -31,6 +32,7 @@ static REQ_SEQ: AtomicU64 = AtomicU64::new(1);
 #[serde(rename_all = "camelCase")]
 pub struct HandshakeInfo {
     pub ok: bool,
+    pub runtime: Option<super::discover::Runtime>,
     pub auth_methods: Vec<serde_json::Value>,
     pub auth_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -54,6 +56,9 @@ pub struct PermissionOptionDto {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum StreamEvent {
+    Update {
+        update: serde_json::Value,
+    },
     Thought {
         text: String,
     },
@@ -86,7 +91,14 @@ pub enum StreamEvent {
 }
 
 enum SessionCommand {
-    Prompt { content: String },
+    Configure {
+        key: String,
+        value: serde_json::Value,
+        reply: oneshot::Sender<Result<serde_json::Value>>,
+    },
+    Prompt {
+        content: String,
+    },
     Cancel,
     Close,
 }
@@ -94,6 +106,8 @@ enum SessionCommand {
 type PendingPermissions = Arc<Mutex<HashMap<String, oneshot::Sender<RequestPermissionOutcome>>>>;
 
 pub struct AcpSession {
+    pub capabilities: serde_json::Value,
+    pub latest: Arc<std::sync::Mutex<std::collections::BTreeMap<String, serde_json::Value>>>,
     pub session_id: String,
     pub agent_id: String,
     pub agent_name: String,
@@ -114,6 +128,19 @@ impl AcpSession {
 
     pub fn subscribe(&self) -> broadcast::Receiver<StreamEvent> {
         self.events.subscribe()
+    }
+
+    pub async fn configure(
+        &self,
+        key: String,
+        value: serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        anyhow::ensure!(!self.is_busy(), "请等待本轮对话完成");
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(SessionCommand::Configure { key, value, reply })
+            .map_err(|_| anyhow!("会话已结束"))?;
+        tokio::time::timeout(Duration::from_secs(15), rx).await??
     }
 
     pub fn send_prompt(&self, content: String) -> Result<()> {
@@ -158,15 +185,22 @@ impl AcpSession {
     }
 }
 
-fn build_sdk_agent(cfg: &AcpAgentConfig) -> AcpAgent {
+fn build_sdk_agent(cfg: &AcpAgentConfig, runtime: &super::discover::Runtime) -> AcpAgent {
     let mut sdk = SdkAgentConfig::new(&cfg.command).args(cfg.args.clone());
+    if let (Some(key), Some(path)) = (runtime.variable, runtime.path.as_ref()) {
+        sdk = sdk.env(key.to_string(), path.to_string_lossy().into_owned());
+    }
     for (k, v) in &cfg.env {
         sdk = sdk.env(k.clone(), v.clone());
     }
     AcpAgent::new(sdk)
 }
 
-fn build_codial_mcp_server(workspace_root: &Path, read_only: bool) -> Result<McpServer> {
+fn build_codial_mcp_server(
+    workspace_root: &Path,
+    read_only: bool,
+    agent_id: &str,
+) -> Result<McpServer> {
     let exe = std::env::current_exe().context("无法获取当前 codial 可执行文件路径")?;
     let mut args = vec![
         "--root".to_owned(),
@@ -177,7 +211,9 @@ fn build_codial_mcp_server(workspace_root: &Path, read_only: bool) -> Result<Mcp
         args.push("--read-only".to_owned());
     }
     Ok(McpServer::Stdio(
-        McpServerStdio::new("codial", exe).args(args),
+        McpServerStdio::new("codial", exe)
+            .args(args)
+            .env(vec![EnvVariable::new("CODIAL_AGENT_ID", agent_id)]),
     ))
 }
 
@@ -188,7 +224,43 @@ fn extract_chunk_text(chunk: &agent_client_protocol::v1::schema::ContentChunk) -
     }
 }
 
-fn forward_notification(tx: &broadcast::Sender<StreamEvent>, notif: SessionNotification) {
+type Latest = Arc<std::sync::Mutex<std::collections::BTreeMap<String, serde_json::Value>>>;
+fn forward_notification(
+    latest: &Latest,
+    tx: &broadcast::Sender<StreamEvent>,
+    notif: SessionNotification,
+) {
+    if let Ok(update) = serde_json::to_value(&notif.update) {
+        if matches!(
+            update["sessionUpdate"].as_str(),
+            Some(
+                "available_commands_update"
+                    | "config_option_update"
+                    | "current_mode_update"
+                    | "plan"
+                    | "usage_update"
+                    | "tool_call"
+                    | "tool_call_update"
+            )
+        ) {
+            if matches!(
+                update["sessionUpdate"].as_str(),
+                Some(
+                    "available_commands_update"
+                        | "config_option_update"
+                        | "current_mode_update"
+                        | "plan"
+                        | "usage_update"
+                )
+            ) {
+                latest.lock().unwrap_or_else(|e| e.into_inner()).insert(
+                    update["sessionUpdate"].as_str().unwrap().to_owned(),
+                    update.clone(),
+                );
+            }
+            let _ = tx.send(StreamEvent::Update { update });
+        }
+    }
     match notif.update {
         SessionUpdate::AgentMessageChunk(chunk) => {
             if let Some(text) = extract_chunk_text(&chunk) {
@@ -231,13 +303,17 @@ fn forward_notification(tx: &broadcast::Sender<StreamEvent>, notif: SessionNotif
 
 /// Probe a disposable session without sending project files, tools or prompts.
 async fn check_session(
+    cfg: AcpAgentConfig,
+    monitor: Option<Arc<dyn codial_infra::agent_install::Monitor + Send>>,
     cx: ConnectionTo<Agent>,
+    methods_only: bool,
     method: Option<String>,
 ) -> Result<HandshakeInfo, agent_client_protocol::Error> {
-    let resp = cx
-        .send_request(InitializeRequest::new(ProtocolVersion::V1))
-        .block_task()
-        .await?;
+    use agent_client_protocol::v1::schema::{AuthCapabilities, ClientCapabilities};
+    let init = InitializeRequest::new(ProtocolVersion::V1).client_capabilities(
+        ClientCapabilities::default().auth(AuthCapabilities::default().terminal(cfg!(windows))),
+    );
+    let resp = cx.send_request(init).block_task().await?;
     let auth_methods = resp
         .auth_methods
         .iter()
@@ -245,11 +321,12 @@ async fn check_session(
             serde_json::json!({
                 "id":a.id().to_string(),
                 "name":a.name(),
-                "terminal":matches!(a,AuthMethod::Terminal(_))
+                "terminal":matches!(a,AuthMethod::Terminal(_)), "launchable":cfg!(windows)||matches!(a,AuthMethod::Agent(_))
             })
         })
         .collect();
     let mut info = HandshakeInfo {
+        runtime: None,
         ok: false,
         auth_methods,
         auth_required: false,
@@ -258,16 +335,38 @@ async fn check_session(
         agent_version: resp.agent_info.as_ref().map(|i| i.version.clone()),
         error: None,
     };
+    if methods_only {
+        info.auth_required = true;
+        return Ok(info);
+    }
     if let Some(id) = method {
-        let Some(auth) = resp
-            .auth_methods
-            .iter()
-            .find(|a| a.id().to_string() == id && matches!(a, AuthMethod::Agent(_)))
-        else {
+        let Some(auth) = resp.auth_methods.iter().find(|a| a.id().to_string() == id) else {
             info.error = Some("当前 Agent 未提供该登录方式".into());
             return Ok(info);
         };
-        if let Err(e) = cx
+        if let AuthMethod::Terminal(terminal) = auth {
+            if !cfg!(windows) {
+                info.error = Some("请先在本机终端完成登录".into());
+                return Ok(info);
+            }
+            if let Some(m) = monitor.as_ref() {
+                m.report("authenticate", "请在服务端弹出的终端中完成登录", 0, None);
+            }
+            let mut command = tokio::process::Command::new(&cfg.command);
+            command
+                .args(&cfg.args)
+                .args(&terminal.args)
+                .envs(&cfg.env)
+                .envs(&terminal.env)
+                .kill_on_drop(true);
+            #[cfg(windows)]
+            command.creation_flags(0x00000010);
+            if !command.status().await.is_ok_and(|s| s.success()) {
+                info.error = Some("终端登录未成功，请重试".into());
+                info.auth_required = true;
+                return Ok(info);
+            }
+        } else if let Err(e) = cx
             .send_request(AuthenticateRequest::new(auth.id().clone()))
             .block_task()
             .await
@@ -276,6 +375,9 @@ async fn check_session(
             info.auth_required = true;
             return Ok(info);
         }
+    }
+    if let Some(m) = monitor {
+        m.report("validate", "创建测试会话", 0, None);
     }
     let Ok(dir) = tempfile::tempdir() else {
         info.error = Some("临时目录不可用".into());
@@ -296,17 +398,33 @@ async fn check_session(
 }
 
 pub async fn probe(cfg: &AcpAgentConfig, method: Option<String>) -> HandshakeInfo {
+    probe_with(cfg, method, None, false).await
+}
+pub async fn probe_with(
+    cfg: &AcpAgentConfig,
+    method: Option<String>,
+    monitor: Option<Arc<dyn codial_infra::agent_install::Monitor + Send>>,
+    methods_only: bool,
+) -> HandshakeInfo {
     let timeout = if method.is_some() { 180 } else { 35 };
+    let runtime = super::discover::runtime(cfg).await;
+    let config = cfg.clone();
     let fut = Client
         .v1()
         .name("codial-test")
-        .connect_with(build_sdk_agent(cfg), move |cx| check_session(cx, method));
+        .connect_with(build_sdk_agent(cfg, &runtime), move |cx| {
+            check_session(config, monitor, cx, methods_only, method)
+        });
     let error = match tokio::time::timeout(Duration::from_secs(timeout), fut).await {
-        Ok(Ok(info)) => return info,
+        Ok(Ok(mut info)) => {
+            info.runtime = Some(runtime);
+            return info;
+        }
         Ok(Err(e)) => e.to_string(),
         Err(_) => format!("ACP 连接或授权超时（{timeout}s）"),
     };
     HandshakeInfo {
+        runtime: Some(runtime),
         ok: false,
         auth_methods: vec![],
         auth_required: false,
@@ -328,13 +446,48 @@ pub async fn spawn_session(
     cwd: PathBuf,
     context_prefix: String,
 ) -> Result<Arc<AcpSession>> {
-    let mcp_server = build_codial_mcp_server(&workspace_root, read_only)?;
+    anyhow::ensure!(
+        !super::discover::legacy_codex(&cfg),
+        "旧版 Codex 适配器可能返回过期模型，请打开 Agent 设置，点击升级并验证"
+    );
+    let mcp_server = build_codial_mcp_server(&workspace_root, read_only, &cfg.id)?;
+    let catalog = codial_infra::capabilities::load()?.resolve(&cfg.id);
+    let mut servers = vec![mcp_server];
+    let mut http = vec![];
+    let mut names = vec!["codial".to_owned()];
+    for item in catalog.servers {
+        if read_only {
+            continue;
+        }
+        if item.transport == "http" {
+            http.push(item);
+            continue;
+        }
+        let env = item
+            .env
+            .iter()
+            .map(|(k, v)| {
+                Ok(EnvVariable::new(
+                    k.clone(),
+                    std::env::var(v).with_context(|| format!("缺少环境变量 {v}"))?,
+                ))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        names.push(item.name.clone());
+        servers.push(McpServer::Stdio(
+            McpServerStdio::new(item.name, item.command)
+                .args(item.args)
+                .env(env),
+        ));
+    }
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<SessionCommand>();
     let (event_tx, _) = broadcast::channel::<StreamEvent>(256);
     let pending_permissions: PendingPermissions = Arc::new(Mutex::new(HashMap::new()));
     let busy = Arc::new(AtomicBool::new(false));
-    let (ready_tx, ready_rx) = oneshot::channel::<Result<()>>();
+    let (ready_tx, ready_rx) = oneshot::channel::<Result<serde_json::Value>>();
 
+    let latest = Latest::default();
+    let changes = latest.clone();
     let notif_tx = event_tx.clone();
     let perm_tx = event_tx.clone();
     let task_event_tx = event_tx.clone();
@@ -346,7 +499,8 @@ pub async fn spawn_session(
     let inner_busy = busy.clone();
     let ready_slot = Arc::new(Mutex::new(Some(ready_tx)));
     let inner_ready = ready_slot.clone();
-    let agent = build_sdk_agent(&cfg);
+    let runtime = super::discover::runtime(&cfg).await;
+    let agent = build_sdk_agent(&cfg, &runtime);
     let cwd_for_task = cwd.clone();
 
     let worker = tokio::spawn(async move {
@@ -356,8 +510,9 @@ pub async fn spawn_session(
             .on_receive_notification(
                 move |notif: SessionNotification, _cx| {
                     let tx = notif_tx.clone();
+                    let changes=changes.clone();
                     async move {
-                        forward_notification(&tx, notif);
+                        forward_notification(&changes,&tx, notif);
                         Ok(())
                     }
                 },
@@ -406,21 +561,49 @@ pub async fn spawn_session(
                 agent_client_protocol::on_receive_request!(),
             )
             .connect_with(agent, |cx: ConnectionTo<Agent>| async move {
-                cx.send_request(InitializeRequest::new(ProtocolVersion::V1))
+                let init=cx.send_request(InitializeRequest::new(ProtocolVersion::V1))
                     .block_task()
                     .await?;
 
-                let new_req = NewSessionRequest::new(cwd_for_task).mcp_servers(vec![mcp_server]);
-                let new_resp = cx.send_request(new_req).block_task().await?;
+                let capabilities=serde_json::json!(init.agent_capabilities);
+                let mut skipped=vec![];
+                for item in http{
+                    if capabilities["mcpCapabilities"]["http"]==true{
+                        names.push(item.name.clone());
+                        servers.push(McpServer::Http(McpServerHttp::new(item.name,item.command)));
+                    }else{skipped.push(item.name);}
+                }
+                let new_req = NewSessionRequest::new(cwd_for_task).mcp_servers(servers);
+                let new_resp = cx.send_request(new_req).block_task().await.map_err(|mut e|{
+                    if e.code == agent_client_protocol::Error::auth_required().code {
+                        e.message = format!("ACP_AUTH_REQUIRED {}",e.message).into();
+                    }
+                    e
+                })?;
+                let summary=serde_json::json!({"runtime":runtime,"agent":capabilities,"session":new_resp,"servers":names,"skipped":skipped});
                 let acp_session_id: SessionId = new_resp.session_id;
 
                 if let Some(tx) = inner_ready.lock().await.take() {
-                    let _ = tx.send(Ok(()));
+                    let _ = tx.send(Ok(summary));
                 }
 
                 let mut first_turn = true;
                 while let Some(cmd) = cmd_rx.recv().await {
                     match cmd {
+                        SessionCommand::Configure{key,value,reply}=>{
+                            let result:Result<serde_json::Value>=async{
+                                if key=="$mode"{
+                                    let mode=value.as_str().context("模式无效")?.to_owned();
+                                    cx.send_request(SetSessionModeRequest::new(acp_session_id.clone(),mode.clone())).block_task().await?;
+                                    Ok(serde_json::json!({"mode":mode}))
+                                }else{
+                                    let request:SetSessionConfigOptionRequest=serde_json::from_value(serde_json::json!({"sessionId":acp_session_id,"configId":key,"value":value}))?;
+                                    let result=cx.send_request(request).block_task().await?;
+                                    Ok(serde_json::json!(result))
+                                }
+                            }.await;
+                            let _=reply.send(result);
+                        }
                         SessionCommand::Close => break,
                         SessionCommand::Cancel => {
                             let _ = cx
@@ -448,6 +631,7 @@ pub async fn spawn_session(
                                             perm_map_for_cancel.lock().await.clear();
                                             let _=cx.send_notification(CancelNotification::new(acp_session_id.clone()));
                                         }
+                                        Some(SessionCommand::Configure{reply,..})=>{let _=reply.send(Err(anyhow!("正在执行对话")));},
                                         Some(SessionCommand::Prompt{..})=>continue,
                                         _=>return Ok(()),
                                     }
@@ -485,8 +669,10 @@ pub async fn spawn_session(
         task_busy.store(false, Ordering::Relaxed);
     });
 
-    match tokio::time::timeout(Duration::from_secs(15), ready_rx).await {
-        Ok(Ok(Ok(()))) => Ok(Arc::new(AcpSession {
+    match tokio::time::timeout(Duration::from_secs(35), ready_rx).await {
+        Ok(Ok(Ok(capabilities))) => Ok(Arc::new(AcpSession {
+            capabilities,
+            latest,
             session_id,
             agent_id: cfg.id,
             agent_name: cfg.name,
@@ -503,7 +689,7 @@ pub async fn spawn_session(
         Ok(Err(_)) => Err(anyhow!("ACP 会话初始化意外中断")),
         Err(_) => {
             worker.abort();
-            Err(anyhow!("ACP 会话启动超时（15s）"))
+            Err(anyhow!("ACP 会话启动超时（35s）"))
         }
     }
 }

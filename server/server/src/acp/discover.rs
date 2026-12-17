@@ -15,6 +15,12 @@ pub struct DiscoveredAgent {
     version: &'static str,
     executable_path: Option<PathBuf>,
     configured: bool,
+    upgrade_available: bool,
+    active_version: Option<String>,
+    latest_version: String,
+    installed_versions: Vec<String>,
+    adapter: bool,
+    managed: bool,
     source: &'static str,
 }
 
@@ -73,6 +79,127 @@ fn find_executable_in(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
     None
 }
 
+// Only migrate the historical built-in preset. Preserve custom flags and wrappers.
+pub fn legacy_codex(cfg: &AcpAgentConfig) -> bool {
+    cfg.id == "codex"
+        && matches!(cfg.command.as_str(), "npx" | "npx.cmd" | "npx.exe")
+        && matches!(cfg.args.as_slice(),[yes,pkg] if (yes=="-y"||yes=="--yes") && pkg=="@zed-industries/codex-acp")
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Runtime {
+    pub path: Option<PathBuf>,
+    pub version: Option<String>,
+    pub source: &'static str,
+    pub warning: Option<String>,
+    #[serde(skip)]
+    pub variable: Option<&'static str>,
+}
+fn parse_version(text: &str) -> Option<String> {
+    text.split_whitespace()
+        .map(|w| w.trim_start_matches('v'))
+        .find(|w| codial_infra::agent_versions::version(w).is_some())
+        .map(String::from)
+}
+async fn runtime_version(path: &std::path::Path) -> Option<String> {
+    let mut cmd = tokio::process::Command::new(path);
+    cmd.arg("--version")
+        .kill_on_drop(true)
+        .stdin(std::process::Stdio::null());
+    let out = tokio::time::timeout(std::time::Duration::from_secs(4), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_version(&String::from_utf8_lossy(&out.stdout))
+}
+pub async fn runtime(cfg: &AcpAgentConfig) -> Runtime {
+    let mut rt = Runtime {
+        path: None,
+        version: None,
+        source: "agent",
+        warning: None,
+        variable: None,
+    };
+    let Some(p) = PACKAGES.iter().find(|p| p.id == cfg.id) else {
+        return rt;
+    };
+    let managed = p.managed_version(std::path::Path::new(&cfg.command));
+    let (key, bin) = match p.id {
+        "codex" => (
+            "CODEX_PATH",
+            if cfg!(windows) { "codex.exe" } else { "codex" },
+        ),
+        "claude-code" => ("CLAUDE_CODE_EXECUTABLE", "claude"),
+        _ => {
+            rt.path = Some(PathBuf::from(&cfg.command));
+            rt.version = managed;
+            return rt;
+        }
+    };
+    let explicit = cfg
+        .env
+        .get(key)
+        .map(PathBuf::from)
+        .or_else(|| env::var_os(key).map(PathBuf::from));
+    if managed.is_none() && explicit.is_none() {
+        return rt;
+    }
+    let path = explicit
+        .clone()
+        .or_else(|| find_executable_in(&extra_search_dirs(), bin));
+    rt.source = "bundled";
+    if let Some(path) = path {
+        let v = runtime_version(&path).await;
+        if explicit.is_none() && !compatible(p.id, v.as_deref()) {
+            rt.warning = Some(format!(
+                "未复用 {}（{}），将使用适配器自带运行时",
+                path.display(),
+                v.as_deref().unwrap_or("版本未知")
+            ));
+            return rt;
+        }
+        rt.source = if explicit.is_some() {
+            "explicit"
+        } else {
+            "system"
+        };
+        rt.variable = Some(key);
+        rt.path = Some(path);
+        rt.version = v;
+    }
+    rt
+}
+fn compatible(id: &str, v: Option<&str>) -> bool {
+    use codial_infra::agent_versions::version;
+    let Some(number) = v.and_then(version) else {
+        return false;
+    };
+    id != "claude-code" || number >= [2, 1, 327]
+}
+
+pub fn upgrade_codex(
+    old: &AcpAgentConfig,
+    monitor: &dyn codial_infra::agent_install::Monitor,
+) -> Result<AcpAgentConfig> {
+    ensure!(legacy_codex(old), "仅支持升级原内置 Codex 配置");
+    let package = PACKAGES
+        .iter()
+        .find(|p| p.id == "codex")
+        .context("缺少 Codex 安装信息")?;
+    let mut cfg = old.clone();
+    cfg.command = package
+        .install(monitor)?
+        .to_str()
+        .context("无效的适配器路径")?
+        .to_owned();
+    cfg.args.clear();
+    Ok(cfg)
+}
+
 fn locate(p: &Package, dirs: &[PathBuf]) -> (Option<PathBuf>, &'static str) {
     if let Some(path) = find_executable_in(dirs, p.bin) {
         return (Some(path), "system");
@@ -82,10 +209,28 @@ fn locate(p: &Package, dirs: &[PathBuf]) -> (Option<PathBuf>, &'static str) {
 }
 pub fn discover_local_agents(reg: &AcpRegistry) -> Vec<DiscoveredAgent> {
     let dirs = extra_search_dirs();
+    let catalog = codial_infra::agent_versions::cached();
     PACKAGES
         .iter()
         .map(|p| {
             let (path, source) = locate(p, &dirs);
+            let saved = reg.agents.iter().find(|a| a.id == p.id);
+            let installed_versions = p.installed();
+            let adapter = matches!(p.id, "codex" | "claude-code");
+            let path = saved.map(|a| PathBuf::from(&a.command)).or(path);
+            let active_version = path.as_deref().and_then(|path| p.managed_version(path));
+            let managed = active_version.is_some();
+            let source = if managed {
+                if p.npm.is_some() {
+                    "npm"
+                } else {
+                    "binary"
+                }
+            } else if saved.is_some() {
+                "system"
+            } else {
+                source
+            };
             DiscoveredAgent {
                 id: p.id,
                 name: p.name,
@@ -93,13 +238,26 @@ pub fn discover_local_agents(reg: &AcpRegistry) -> Vec<DiscoveredAgent> {
                 source,
                 status: if path.is_some() { "ready" } else { "missing" },
                 executable_path: path,
-                configured: reg.agents.iter().any(|a| a.id == p.id),
+                configured: saved.is_some(),
+                upgrade_available: saved.is_some_and(legacy_codex),
+                active_version,
+                managed,
+                adapter,
+                installed_versions,
+                latest_version: p.newest(catalog.as_ref()).to_owned(),
             }
         })
         .collect()
 }
 
 pub fn prepare(id: &str, install: bool) -> Result<AcpAgentConfig> {
+    prepare_with(id, install, &())
+}
+pub fn prepare_with(
+    id: &str,
+    install: bool,
+    monitor: &dyn codial_infra::agent_install::Monitor,
+) -> Result<AcpAgentConfig> {
     let p = PACKAGES
         .iter()
         .find(|p| p.id == id)
@@ -112,7 +270,7 @@ pub fn prepare(id: &str, install: bool) -> Result<AcpAgentConfig> {
         Some(path) => path,
         None => {
             ensure!(install, "未找到程序，请重新确认安装");
-            p.install()?
+            p.install(monitor)?
         }
     };
     config.command = path.to_str().context("Agent 路径无法解析")?.into();
@@ -123,4 +281,27 @@ pub fn prepare(id: &str, install: bool) -> Result<AcpAgentConfig> {
 fn rejects_unknown_install() {
     assert!(prepare("../other", true).is_err());
     assert!(find_executable_in(&[PathBuf::from(".")], "npm").is_none());
+}
+
+#[test]
+fn only_upgrade_unmodified_legacy_preset() {
+    let mut cfg = presets().into_iter().find(|p| p.id == "codex").unwrap();
+    cfg.command = "npx".into();
+    cfg.args = vec!["-y".into(), "@zed-industries/codex-acp".into()];
+    assert!(legacy_codex(&cfg));
+    cfg.args.push("--custom".into());
+    assert!(!legacy_codex(&cfg));
+    cfg.args.pop();
+    cfg.command = "other".into();
+    assert!(!legacy_codex(&cfg));
+}
+#[test]
+fn check_cli_compatibility() {
+    assert_eq!(
+        parse_version("codex-cli 0.177.4").as_deref(),
+        Some("0.177.4")
+    );
+    assert!(compatible("claude-code", Some("2.1.327")));
+    assert!(!compatible("claude-code", Some("2.1.99")));
+    assert!(!compatible("claude-code", None));
 }

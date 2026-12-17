@@ -1,6 +1,7 @@
 import {readFileSync} from 'node:fs';
-import ts from 'typescript';
+import {createRequire} from 'node:module';
 import {verify,host,inputs} from '../client-kit/artifacts.mjs';
+const ts = createRequire(new URL('../../clients/package.json', import.meta.url))('typescript');
 
 const {contract}=verify(inputs(),'release',host);
 const normalize=s=>s.replace(/\{[^}]+\}/g,'{}');

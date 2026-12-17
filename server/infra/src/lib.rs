@@ -14,9 +14,13 @@ pub fn default_workspace() -> Result<std::path::PathBuf> {
 
 pub mod acp_config;
 pub mod agent_install;
+pub mod agent_versions;
+pub mod capabilities;
 mod credentials;
 mod database;
 pub mod files;
+#[cfg(windows)]
+pub mod process_tree;
 mod registry;
 mod reviews;
 use codial_domain::registry::Index;

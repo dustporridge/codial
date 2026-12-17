@@ -227,15 +227,32 @@ pub async fn serve(
     tokio::spawn(watch_workspace(state.clone()));
     let router = build_router(state.clone(), web)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
+    #[cfg(windows)]
+    if let Err(error) = codial_infra::process_tree::bind_server_children() {
+        tracing::warn!(%error, "Windows job unavailable, relying on graceful ACP shutdown");
+    }
     let addr = listener.local_addr()?;
     tracing::info!(%addr, read_only, "codial server listening");
     eprintln!("codial http://{addr}");
-    axum::serve(listener, router)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-            tracing::info!("shutdown signal received");
-        })
-        .await?;
+    let (stopping, stopped) = tokio::sync::oneshot::channel();
+    let server = axum::serve(listener, router).with_graceful_shutdown(async move {
+        let _ = tokio::signal::ctrl_c().await;
+        tracing::info!("shutdown signal received");
+        let _ = stopping.send(());
+    });
+    // Long-lived SSE subscriptions must not indefinitely block a rebuild.
+    let drain = std::future::IntoFuture::into_future(server);
+    tokio::pin!(drain);
+    tokio::select! {
+        result = &mut drain => result?,
+        Ok(()) = stopped => {
+            state.acp.shutdown_all().await;
+            if let Ok(result) = tokio::time::timeout(std::time::Duration::from_secs(2), drain).await {
+                result?;
+            }
+            return Ok(());
+        }
+    }
     state.acp.shutdown_all().await;
     Ok(())
 }

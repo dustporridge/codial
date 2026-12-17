@@ -3,6 +3,8 @@ use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 
 const READ: &[&str] = &[
+    "skill_list",
+    "skill_get",
     "status",
     "facts",
     "units",
@@ -49,6 +51,11 @@ fn schema(name: &str) -> Value {
     let mut fields = json!({});
     let mut required = vec![];
     match name {
+        "skill_get" => {
+            fields["name"] = string.clone();
+            required.push("name");
+        }
+        "skill_list" => {}
         "project_profile" => required.push("projectId"),
         "exit_points" | "contract_matches" => {
             for &k in codial_application::query::BOUNDARY_FILTERS {
@@ -132,6 +139,8 @@ fn schema(name: &str) -> Value {
     }
     let read = READ.contains(&name);
     let description = match name {
+        "skill_list"=>"List enabled Codial skills for this agent",
+        "skill_get"=>"Read instructions for a selected Codial skill by name",
         "project_profile"=>"查询工程入口、核心、出口、资源与已匹配的上下游工程",
         "exit_points"=>"从工程、单元、方法或链路查询出口位置和上游方法",
         "contract_matches"=>"查询 HTTP 出口对应的服务入口、匹配依据与候选，支持反查",
@@ -151,6 +160,23 @@ fn schema(name: &str) -> Value {
 }
 
 fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
+    if matches!(name, "skill_list" | "skill_get") {
+        let id = std::env::var("CODIAL_AGENT_ID").unwrap_or_default();
+        let catalog = codial_infra::capabilities::load()?.resolve(&id);
+        if name == "skill_list" {
+            return Ok(json!(catalog
+                .skills
+                .iter()
+                .map(|s| &s.name)
+                .collect::<Vec<_>>()));
+        }
+        let skill = catalog
+            .skills
+            .iter()
+            .find(|s| args["name"] == s.name)
+            .ok_or_else(|| anyhow::anyhow!("技能不存在或未启用"))?;
+        return Ok(json!({"name":skill.name,"content":skill.content}));
+    }
     let ws = ws.reopen()?;
     anyhow::ensure!(args.is_object(), "工具参数必须为对象");
     let q = || {

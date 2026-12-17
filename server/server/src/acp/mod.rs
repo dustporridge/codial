@@ -2,6 +2,8 @@ pub mod client;
 pub mod context;
 pub mod discover;
 pub mod http;
+mod mcp_probe;
+mod tasks;
 
 use anyhow::{Context, Result};
 use client::{AcpSession, HandshakeInfo};
@@ -35,6 +37,7 @@ pub struct SessionInfo {
     pub module_id: Option<String>,
     pub cwd: String,
     pub busy: bool,
+    pub capabilities: Value,
 }
 
 impl From<&AcpSession> for SessionInfo {
@@ -48,12 +51,14 @@ impl From<&AcpSession> for SessionInfo {
             module_id: s.module_id.clone(),
             cwd: s.cwd.display().to_string(),
             busy: s.is_busy(),
+            capabilities: s.capabilities.clone(),
         }
     }
 }
 
 #[derive(Default)]
 pub struct AcpManager {
+    pub tasks: tasks::Tasks,
     pub setup: tokio::sync::Mutex<()>,
     sessions: RwLock<HashMap<String, Arc<AcpSession>>>,
 }
@@ -168,6 +173,7 @@ impl AcpManager {
 
     /// 进程退出时清理全部活跃 ACP 会话，避免孤儿 Agent 子进程残留。
     pub async fn shutdown_all(&self) {
+        self.tasks.shutdown();
         let sessions: Vec<Arc<AcpSession>> = {
             let mut guard = self.sessions.write().await;
             guard.drain().map(|(_, s)| s).collect()

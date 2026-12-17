@@ -1,0 +1,302 @@
+use super::{client, discover, AcpManager};
+use anyhow::{ensure, Context, Result};
+use codial_infra::{acp_config, agent_install::Monitor};
+use serde::Serialize;
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
+use tokio::sync::watch;
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    id: u64,
+    agent_id: String,
+    status: String,
+    stage: String,
+    message: String,
+    bytes: u64,
+    total: Option<u64>,
+    started_at: u64,
+    target_version: Option<String>,
+    log: Vec<String>,
+    result: Option<client::HandshakeInfo>,
+}
+type Snapshot = BTreeMap<String, Progress>;
+pub struct Tasks(watch::Sender<Snapshot>);
+impl Default for Tasks {
+    fn default() -> Self {
+        Self(watch::channel(BTreeMap::new()).0)
+    }
+}
+impl Tasks {
+    pub fn subscribe(&self) -> watch::Receiver<Snapshot> {
+        self.0.subscribe()
+    }
+    pub fn cancel(&self, id: u64) -> bool {
+        self.0.send_if_modified(|map| {
+            let Some(t) = map
+                .values_mut()
+                .find(|t| t.id == id && t.status == "running")
+            else {
+                return false;
+            };
+            t.status = "cancelling".into();
+            true
+        })
+    }
+    pub fn shutdown(&self) {
+        self.0.send_modify(|m| {
+            for t in m.values_mut() {
+                if t.status == "running" {
+                    t.status = "cancelling".into()
+                }
+            }
+        });
+    }
+}
+struct Job {
+    tasks: watch::Sender<Snapshot>,
+    agent: String,
+}
+impl Monitor for Job {
+    fn cancelled(&self) -> bool {
+        self.tasks.borrow()[&self.agent].status == "cancelling"
+    }
+    fn report(&self, stage: &str, message: &str, bytes: u64, total: Option<u64>) {
+        self.tasks.send_if_modified(|map| {
+            let t = map.get_mut(&self.agent).unwrap();
+            if t.message == message && t.bytes == bytes && t.total == total {
+                return false;
+            }
+            if t.message != message {
+                if t.log.len() >= 24 {
+                    t.log.remove(0);
+                }
+                t.log.push(message.into());
+            }
+            t.stage = stage.into();
+            t.message = message.into();
+            t.bytes = bytes;
+            t.total = total;
+            true
+        });
+    }
+}
+impl Job {
+    async fn run(
+        self: Arc<Self>,
+        manager: Arc<AcpManager>,
+        install: bool,
+        methods_only: bool,
+        method: Option<String>,
+    ) -> Result<Option<client::HandshakeInfo>> {
+        let existing = acp_config::load()?
+            .agents
+            .into_iter()
+            .find(|c| c.id == self.agent);
+        let migrate = existing.as_ref().is_some_and(discover::legacy_codex);
+        let target = self.tasks.borrow()[&self.agent].target_version.clone();
+        let switching = target.is_some();
+        let cfg = if let Some(version) = target {
+            let mut cfg = existing.clone().context("请先接入 Agent")?;
+            let p = codial_infra::agent_install::PACKAGES
+                .iter()
+                .find(|p| p.id == self.agent)
+                .context("不支持更换自定义程序")?;
+            ensure!(
+                p.managed_version(std::path::Path::new(&cfg.command))
+                    .is_some(),
+                "仅允许切换托管版本"
+            );
+            self.report(
+                "upgrade",
+                &format!("准备验证 {version}，保留原版本"),
+                0,
+                None,
+            );
+            let job = self.clone();
+            let path =
+                tokio::task::spawn_blocking(move || p.install_version(&version, job.as_ref()))
+                    .await??;
+            cfg.command = path.to_str().context("路径编码无效")?.to_owned();
+            cfg
+        } else if migrate {
+            ensure!(
+                install || method.is_some(),
+                "请在 Agent 设置中选择升级并验证"
+            );
+            self.report("upgrade", "升级 Codex ACP 适配器", 0, None);
+            let job = self.clone();
+            let old = existing.clone().unwrap();
+            tokio::task::spawn_blocking(move || discover::upgrade_codex(&old, job.as_ref()))
+                .await??
+        } else if let Some(cfg) = existing.as_ref() {
+            cfg.clone()
+        } else {
+            let job = self.clone();
+            tokio::task::spawn_blocking(move || {
+                discover::prepare_with(&job.agent, install, job.as_ref())
+            })
+            .await??
+        };
+        if self.cancelled() {
+            return Ok(None);
+        }
+        if install && !migrate {
+            self.report("installed", "已安装，等待登录", 0, None);
+            return Ok(None);
+        }
+        if methods_only {
+            self.report("initialize", "读取登录方式", 0, None)
+        } else if method.is_some() {
+            self.report("authenticate", "等待官方授权", 0, None)
+        } else {
+            self.report("initialize", "启动 Agent 并协商 ACP", 0, None)
+        }
+        let mut rx = self.tasks.subscribe();
+        let cancelled = async {
+            while !self.cancelled() {
+                if rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        };
+        let info = tokio::select! {
+            result=client::probe_with(&cfg,method,Some(self.clone()),methods_only)=>result,
+            _=cancelled=>return Ok(None)
+        };
+        if info.ok && (existing.is_none() || migrate || switching) {
+            let _guard = manager.setup.lock().await;
+            ensure!(
+                acp_config::load()?
+                    .agents
+                    .into_iter()
+                    .find(|a| a.id == self.agent)
+                    == existing,
+                "配置已变更，请重新验证"
+            );
+            let mut save = false;
+            self.tasks.send_modify(|map| {
+                let t = map.get_mut(&self.agent).unwrap();
+                if t.status == "running" {
+                    t.status = "saving".into();
+                    save = true;
+                }
+            });
+            if !save {
+                return Ok(None);
+            }
+            acp_config::upsert(cfg)?;
+        }
+        Ok(Some(info))
+    }
+}
+static SEQ: AtomicU64 = AtomicU64::new(1);
+pub fn start(
+    manager: Arc<AcpManager>,
+    id: String,
+    install: bool,
+    method: Option<String>,
+    target_version: Option<String>,
+    methods_only: bool,
+) -> Result<u64> {
+    ensure!(
+        !methods_only || (!install && method.is_none() && target_version.is_none()),
+        "登录方式查询不能同时安装或授权"
+    );
+    ensure!(
+        !install || (method.is_none() && target_version.is_none()),
+        "安装不能同时授权或切换版本"
+    );
+    ensure!(
+        acp_config::load()?.agents.iter().any(|a| a.id == id)
+            || codial_infra::agent_install::PACKAGES
+                .iter()
+                .any(|p| p.id == id),
+        "未知 Agent"
+    );
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let job = Arc::new(Job {
+        tasks: manager.tasks.0.clone(),
+        agent: id.clone(),
+    });
+    ensure!(
+        job.tasks.send_if_modified(|map| {
+            if map
+                .get(&id)
+                .is_some_and(|t| matches!(t.status.as_str(), "running" | "saving" | "cancelling"))
+            {
+                return false;
+            }
+            map.insert(
+                id.clone(),
+                Progress {
+                    id: seq,
+                    target_version,
+                    agent_id: id.clone(),
+                    status: "running".into(),
+                    stage: "detect".into(),
+                    message: "检测本机环境".into(),
+                    bytes: 0,
+                    total: None,
+                    started_at: SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64,
+                    log: vec!["检测本机环境".into()],
+                    result: None,
+                },
+            );
+            true
+        }),
+        "该 Agent 已有接入任务"
+    );
+    tokio::spawn(async move {
+        let result = job
+            .clone()
+            .run(manager, install, methods_only, method)
+            .await;
+        job.tasks.send_modify(|map| {
+            let t = map.get_mut(&id).unwrap();
+            let (status, msg) = match result {
+                Ok(None) if t.stage == "installed" => ("completed", "已安装，等待登录".into()),
+                Ok(None) => ("cancelled", "已取消".into()),
+                Ok(Some(info)) => {
+                    let outcome = if info.ok {
+                        ("completed", "会话验证通过".into())
+                    } else if info.auth_required {
+                        (
+                            "waiting",
+                            if methods_only {
+                                "请选择登录方式"
+                            } else {
+                                "请完成账号认证"
+                            }
+                            .into(),
+                        )
+                    } else {
+                        ("failed", info.error.clone().unwrap_or_default())
+                    };
+                    t.result = Some(info);
+                    outcome
+                }
+                Err(e) => ("failed", format!("{e:#}")),
+            };
+            if t.status == "cancelling" {
+                t.status = "cancelled".into();
+                t.message = "已取消".into()
+            } else {
+                t.status = status.into();
+                t.message = msg;
+            }
+            t.log.push(t.message.clone());
+        })
+    });
+    Ok(seq)
+}
