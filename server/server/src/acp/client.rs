@@ -13,7 +13,7 @@ use agent_client_protocol::{
     AcpAgent, AcpAgentConfig as SdkAgentConfig, Agent, Client,
 };
 use anyhow::{anyhow, Context, Result};
-use codial_infra::acp_config::AcpAgentConfig;
+use codial_infra::acp_config::{AcpAgentConfig, PermissionMode};
 use serde::Serialize;
 use std::{
     collections::HashMap,
@@ -98,6 +98,7 @@ enum SessionCommand {
     },
     Prompt {
         content: String,
+        context_prefix: Option<String>,
     },
     Cancel,
     Close,
@@ -115,6 +116,8 @@ pub struct AcpSession {
     pub project_id: Option<String>,
     pub module_id: Option<String>,
     pub cwd: PathBuf,
+    chat_id: std::sync::Mutex<Option<String>>,
+    permission_mode: Arc<std::sync::Mutex<PermissionMode>>,
     busy: Arc<AtomicBool>,
     tx: mpsc::UnboundedSender<SessionCommand>,
     events: broadcast::Sender<StreamEvent>,
@@ -124,6 +127,35 @@ pub struct AcpSession {
 impl AcpSession {
     pub fn is_busy(&self) -> bool {
         self.busy.load(Ordering::Relaxed)
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.tx.is_closed()
+    }
+
+    pub fn chat_id(&self) -> Option<String> {
+        self.chat_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn set_chat_id(&self, id: Option<String>) {
+        *self.chat_id.lock().unwrap_or_else(|e| e.into_inner()) = id;
+    }
+
+    pub fn permission_mode(&self) -> PermissionMode {
+        *self
+            .permission_mode
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_permission_mode(&self, mode: PermissionMode) {
+        *self
+            .permission_mode
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = mode;
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<StreamEvent> {
@@ -143,10 +175,13 @@ impl AcpSession {
         tokio::time::timeout(Duration::from_secs(15), rx).await??
     }
 
-    pub fn send_prompt(&self, content: String) -> Result<()> {
+    pub fn send_prompt(&self, content: String, context_prefix: Option<String>) -> Result<()> {
         anyhow::ensure!(!self.busy.swap(true, Ordering::AcqRel), "当前请求尚未结束");
         self.tx
-            .send(SessionCommand::Prompt { content })
+            .send(SessionCommand::Prompt {
+                content,
+                context_prefix,
+            })
             .inspect_err(|_| self.busy.store(false, Ordering::Release))
             .map_err(|_| anyhow!("ACP 会话已关闭"))
     }
@@ -589,6 +624,29 @@ pub async fn probe_with(
     }
 }
 
+fn should_auto_approve(mode: PermissionMode, read_only: bool, tool_kind: Option<&str>) -> bool {
+    let lower = tool_kind.map(|s| s.to_ascii_lowercase());
+    let is_safe_read = matches!(
+        lower.as_deref(),
+        Some("read" | "search" | "think" | "fetch")
+    );
+    let is_mutating = matches!(
+        lower.as_deref(),
+        Some("edit" | "delete" | "move" | "execute")
+    );
+    match mode {
+        PermissionMode::Review => false,
+        PermissionMode::Auto => is_safe_read,
+        PermissionMode::Turbo => {
+            if read_only {
+                !is_mutating
+            } else {
+                true
+            }
+        }
+    }
+}
+
 /// Spawn a live ACP agent session with `codial mcp` automatically injected.
 #[allow(clippy::too_many_arguments)]
 pub async fn spawn_session(
@@ -596,6 +654,7 @@ pub async fn spawn_session(
     cfg: AcpAgentConfig,
     workspace_root: PathBuf,
     read_only: bool,
+    permission_mode: PermissionMode,
     target: super::context::ScopeTarget,
     cwd: PathBuf,
     context_prefix: String,
@@ -637,6 +696,8 @@ pub async fn spawn_session(
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<SessionCommand>();
     let (event_tx, _) = broadcast::channel::<StreamEvent>(256);
     let pending_permissions: PendingPermissions = Arc::new(Mutex::new(HashMap::new()));
+    let perm_mode_state = Arc::new(std::sync::Mutex::new(permission_mode));
+    let perm_mode_for_cb = perm_mode_state.clone();
     let busy = Arc::new(AtomicBool::new(false));
     let (ready_tx, ready_rx) = oneshot::channel::<Result<serde_json::Value>>();
 
@@ -678,6 +739,7 @@ pub async fn spawn_session(
                       _cx| {
                     let tx = perm_tx.clone();
                     let perms = perm_map.clone();
+                    let mode_ref = perm_mode_for_cb.clone();
                     async move {
                         let title = req
                             .tool_call
@@ -685,6 +747,31 @@ pub async fn spawn_session(
                             .title
                             .clone()
                             .unwrap_or_else(|| req.tool_call.tool_call_id.to_string());
+                        let kind_str = req
+                            .tool_call
+                            .fields
+                            .kind
+                            .as_ref()
+                            .map(|k| format!("{k:?}"));
+                        let current_mode = *mode_ref.lock().unwrap_or_else(|e| e.into_inner());
+                        if should_auto_approve(current_mode, read_only, kind_str.as_deref()) {
+                            let auto_opt = req
+                                .options
+                                .iter()
+                                .find(|o| format!("{:?}", o.kind).contains("AllowOnce"))
+                                .or_else(|| {
+                                    req.options
+                                        .iter()
+                                        .find(|o| format!("{:?}", o.kind).contains("Allow"))
+                                });
+                            if let Some(opt) = auto_opt {
+                                return responder.respond(RequestPermissionResponse::new(
+                                    RequestPermissionOutcome::Selected(
+                                        SelectedPermissionOutcome::new(opt.option_id.clone()),
+                                    ),
+                                ));
+                            }
+                        }
                         // ACP titles are untrusted display text, never an authorization identity.
                         let request_id =
                             format!("perm-{}", REQ_SEQ.fetch_add(1, Ordering::Relaxed));
@@ -763,11 +850,17 @@ pub async fn spawn_session(
                             let _ = cx
                                 .send_notification(CancelNotification::new(acp_session_id.clone()));
                         }
-                        SessionCommand::Prompt { content } => {
+                        SessionCommand::Prompt {
+                            content,
+                            context_prefix: turn_prefix,
+                        } => {
                             inner_busy.store(true, Ordering::Relaxed);
                             let full_prompt = if first_turn {
                                 first_turn = false;
-                                format!("{context_prefix}\n\n[User Request]\n{content}")
+                                let prefix = turn_prefix.as_deref().unwrap_or(&context_prefix);
+                                format!("{prefix}\n\n[User Request]\n{content}")
+                            } else if let Some(prefix) = turn_prefix {
+                                format!("{prefix}\n\n[User Request]\n{content}")
                             } else {
                                 content
                             };
@@ -824,21 +917,35 @@ pub async fn spawn_session(
     });
 
     match tokio::time::timeout(Duration::from_secs(35), ready_rx).await {
-        Ok(Ok(Ok(capabilities))) => Ok(Arc::new(AcpSession {
-            capabilities,
-            latest,
-            session_id,
-            agent_id: cfg.id,
-            agent_name: cfg.name,
-            scope: target.scope,
-            project_id: target.project_id,
-            module_id: target.module_id,
-            cwd,
-            busy,
-            tx: cmd_tx,
-            events: event_tx,
-            pending_permissions,
-        })),
+        Ok(Ok(Ok(capabilities))) => {
+            let config_options = capabilities
+                .pointer("/session/configOptions")
+                .cloned()
+                .filter(|v| !v.is_null());
+            let modes = capabilities
+                .pointer("/session/modes")
+                .cloned()
+                .filter(|v| !v.is_null());
+            let _ =
+                codial_infra::acp_config::save_agent_capabilities(&cfg.id, config_options, modes);
+            Ok(Arc::new(AcpSession {
+                capabilities,
+                latest,
+                session_id,
+                agent_id: cfg.id,
+                agent_name: cfg.name,
+                scope: target.scope,
+                project_id: target.project_id,
+                module_id: target.module_id,
+                cwd,
+                chat_id: std::sync::Mutex::new(None),
+                permission_mode: perm_mode_state,
+                busy,
+                tx: cmd_tx,
+                events: event_tx,
+                pending_permissions,
+            }))
+        }
         Ok(Ok(Err(e))) => Err(e),
         Ok(Err(_)) => Err(anyhow!("ACP 会话初始化意外中断")),
         Err(_) => {

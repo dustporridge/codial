@@ -12,6 +12,7 @@ pub fn default_workspace() -> Result<std::path::PathBuf> {
     Ok(registry::home()?.join("default"))
 }
 
+pub mod acp_chats;
 pub mod acp_config;
 pub mod agent_install;
 pub mod agent_versions;

@@ -13,6 +13,19 @@ pub enum PermissionPolicy {
     AutoCodial,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PermissionMode {
+    Review,
+    #[default]
+    Auto,
+    Turbo,
+}
+
+fn is_auto_mode(mode: &PermissionMode) -> bool {
+    *mode == PermissionMode::Auto
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VerifiedSnapshot {
@@ -93,6 +106,8 @@ pub struct AcpRegistry {
     pub npm_registry: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_url: Option<String>,
+    #[serde(default, skip_serializing_if = "is_auto_mode")]
+    pub permission_mode: PermissionMode,
     #[serde(default)]
     pub agents: Vec<AcpAgentConfig>,
 }
@@ -108,6 +123,7 @@ impl Default for AcpRegistry {
             default_agent_id: None,
             npm_registry: None,
             proxy_url: None,
+            permission_mode: PermissionMode::Auto,
             agents: Vec::new(),
         }
     }
@@ -307,6 +323,14 @@ pub fn save_settings(
     Ok(reg)
 }
 
+pub fn save_permission_mode(mode: PermissionMode) -> Result<AcpRegistry> {
+    let path = config_path()?;
+    let mut reg = read_at(&path)?;
+    reg.permission_mode = mode;
+    save_at(&path, &reg)?;
+    Ok(reg)
+}
+
 pub fn record_verification(id: &str, snapshot: VerifiedSnapshot) -> Result<()> {
     let path = config_path()?;
     let mut reg = read_at(&path)?;
@@ -345,6 +369,59 @@ pub fn set_default(id: &str) -> Result<AcpRegistry> {
     reg.default_agent_id = Some(id.to_owned());
     save_at(&path, &reg)?;
     Ok(reg)
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedAgentCapabilities {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_options: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modes: Option<serde_json::Value>,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+fn capabilities_cache_path() -> Result<std::path::PathBuf> {
+    Ok(registry::home()?.join("acp-capabilities.json"))
+}
+
+pub fn load_capabilities_cache() -> BTreeMap<String, CachedAgentCapabilities> {
+    let Ok(path) = capabilities_cache_path() else {
+        return BTreeMap::new();
+    };
+    let Ok(bytes) = fs::read(&path) else {
+        return BTreeMap::new();
+    };
+    serde_json::from_slice(&bytes).unwrap_or_default()
+}
+
+pub fn save_agent_capabilities(
+    agent_id: &str,
+    config_options: Option<serde_json::Value>,
+    modes: Option<serde_json::Value>,
+) -> Result<()> {
+    if config_options.is_none() && modes.is_none() {
+        return Ok(());
+    }
+    let path = capabilities_cache_path()?;
+    let mut map = load_capabilities_cache();
+    let entry = map.entry(agent_id.to_owned()).or_default();
+    if let Some(opts) = config_options {
+        entry.config_options = Some(opts);
+    }
+    if let Some(m) = modes {
+        entry.modes = Some(m);
+    }
+    entry.updated_at = crate::acp_chats::now_millis();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut tmp = NamedTempFile::new_in(path.parent().context("无效的缓存路径")?)?;
+    serde_json::to_writer_pretty(&mut tmp, &map)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(&path).map_err(|e| e.error)?;
+    Ok(())
 }
 
 #[cfg(test)]

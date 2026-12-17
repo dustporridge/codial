@@ -4,6 +4,7 @@
  */
 
 export type AcpPermissionPolicy = 'ask-writes' | 'auto-codial' | 'ask-all';
+export type AcpPermissionMode = 'review' | 'auto' | 'turbo';
 export type AcpScope = 'workspace' | 'project' | 'module';
 
 export interface AcpVerifiedSnapshot {
@@ -29,13 +30,21 @@ export interface AcpAgentConfig {
   lastVerified?: AcpVerifiedSnapshot | null;
 }
 
+export interface CachedAgentCapabilities {
+  configOptions?: ConfigOption[];
+  modes?: { currentModeId: string; availableModes: { id: string; name: string }[] };
+  updatedAt?: number;
+}
+
 export interface AcpAgentsPayload {
   version: number;
   defaultAgentId?: string | null;
   npmRegistry?: string | null;
   proxyUrl?: string | null;
+  permissionMode?: AcpPermissionMode;
   agents: AcpAgentConfig[];
   presets: AcpAgentConfig[];
+  agentCapabilities?: Record<string, CachedAgentCapabilities>;
 }
 
 export interface DiscoveredAgent {
@@ -107,6 +116,7 @@ export interface AcpSessionInfo {
     };
   };
   sessionId: string;
+  chatId?: string | null;
   agentId: string;
   agentName: string;
   scope: AcpScope;
@@ -114,6 +124,49 @@ export interface AcpSessionInfo {
   moduleId?: string | null;
   cwd: string;
   busy: boolean;
+  permissionMode?: AcpPermissionMode;
+}
+
+export interface ChatToolCallRecord {
+  toolCallId: string;
+  title: string;
+  status: string;
+  kind?: string;
+}
+
+export interface ChatDiffRecord {
+  path: string;
+  oldText?: string;
+  newText?: string;
+}
+
+export interface ChatMessageRecord {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  text: string;
+  thought?: string;
+  toolCalls?: ChatToolCallRecord[];
+  diffs?: ChatDiffRecord[];
+  createdAt: number;
+}
+
+export interface ChatSummary {
+  id: string;
+  title: string;
+  agentId: string;
+  agentName: string;
+  scope: AcpScope;
+  projectId?: string | null;
+  moduleId?: string | null;
+  createdAt: number;
+  updatedAt: number;
+  messageCount: number;
+  lastPreview: string;
+}
+
+export interface ChatRecord {
+  summary: ChatSummary;
+  messages: ChatMessageRecord[];
 }
 
 export interface AcpPermissionOption {
@@ -256,6 +309,12 @@ export const acpApi = {
       body: JSON.stringify(settings),
     }),
 
+  savePermissionMode: (mode: AcpPermissionMode): Promise<AcpAgentsPayload> =>
+    requestJson<AcpAgentsPayload>('/api/acp/permission-mode', {
+      method: 'PUT',
+      body: JSON.stringify({ mode }),
+    }),
+
   testAgent: (id: string, draft?: AcpAgentConfig): Promise<AcpTestResult> =>
     requestJson<AcpTestResult>(`/api/acp/agents/${encodeURIComponent(id)}/test`, {
       method: 'POST',
@@ -265,11 +324,19 @@ export const acpApi = {
   listSessions: (): Promise<{ sessions: AcpSessionInfo[] }> =>
     requestJson<{ sessions: AcpSessionInfo[] }>('/api/acp/sessions'),
 
+  warmSession: (agentId?: string): Promise<{ status: 'ready' | 'warming' | 'skipped' }> =>
+    requestJson<{ status: 'ready' | 'warming' | 'skipped' }>('/api/acp/sessions/warm', {
+      method: 'POST',
+      body: JSON.stringify(agentId ? { agentId } : {}),
+    }),
+
   createSession: (body: {
     agentId?: string;
     scope: AcpScope;
     projectId?: string;
     moduleId?: string;
+    chatId?: string;
+    permissionMode?: AcpPermissionMode;
   }): Promise<AcpSessionInfo> =>
     requestJson<AcpSessionInfo>('/api/acp/sessions', {
       method: 'POST',
@@ -281,17 +348,54 @@ export const acpApi = {
       method: 'DELETE',
     }),
 
+  listChats: (): Promise<{ chats: ChatSummary[]; activeSessions: Record<string, string> }> =>
+    requestJson<{ chats: ChatSummary[]; activeSessions: Record<string, string> }>('/api/acp/chats'),
+
+  getChat: (id: string): Promise<{ chat: ChatRecord; activeSession?: AcpSessionInfo | null }> =>
+    requestJson<{ chat: ChatRecord; activeSession?: AcpSessionInfo | null }>(
+      `/api/acp/chats/${encodeURIComponent(id)}`,
+    ),
+
+  renameChat: (id: string, title: string): Promise<{ summary: ChatSummary }> =>
+    requestJson<{ summary: ChatSummary }>(`/api/acp/chats/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    }),
+
+  deleteChat: (id: string): Promise<{ ok: boolean }> =>
+    requestJson<{ ok: boolean }>(`/api/acp/chats/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
   configure: (id: string, key: string, value: string | boolean) =>
     requestJson<{ configOptions?: ConfigOption[]; mode?: string }>(
       `/api/acp/sessions/${encodeURIComponent(id)}/config`,
       { method: 'POST', body: JSON.stringify({ key, value }) },
     ),
 
-  sendPrompt: (sessionId: string, content: string, skill?: string): Promise<{ ok: boolean }> =>
-    requestJson<{ ok: boolean }>(`/api/acp/sessions/${encodeURIComponent(sessionId)}/prompt`, {
-      method: 'POST',
-      body: JSON.stringify({ content, skill }),
-    }),
+  sendPrompt: (
+    sessionId: string,
+    content: string,
+    opts?: {
+      skill?: string;
+      scope?: AcpScope;
+      projectId?: string;
+      moduleId?: string;
+    },
+  ): Promise<{ ok: boolean; chatId?: string }> =>
+    requestJson<{ ok: boolean; chatId?: string }>(
+      `/api/acp/sessions/${encodeURIComponent(sessionId)}/prompt`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          content,
+          skill: opts?.skill,
+          scope: opts?.scope,
+          projectId: opts?.projectId,
+          moduleId: opts?.moduleId,
+        }),
+      },
+    ),
 
   cancelPrompt: (sessionId: string): Promise<{ ok: boolean }> =>
     requestJson<{ ok: boolean }>(`/api/acp/sessions/${encodeURIComponent(sessionId)}/cancel`, {
@@ -306,6 +410,18 @@ export const acpApi = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+
+  setSessionPermissionMode: (
+    sessionId: string,
+    mode: AcpPermissionMode,
+  ): Promise<{ ok: boolean; permissionMode: AcpPermissionMode }> =>
+    requestJson<{ ok: boolean; permissionMode: AcpPermissionMode }>(
+      `/api/acp/sessions/${encodeURIComponent(sessionId)}/permission-mode`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ mode }),
+      },
+    ),
 
   subscribeEvents: (
     sessionId: string,

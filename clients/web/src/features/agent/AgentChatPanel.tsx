@@ -6,36 +6,52 @@ import {
   acpApi,
   type AgentUpdate,
   type AcpAgentConfig,
-  type AcpPermissionOption,
+  type AcpPermissionMode,
   type AcpScope,
   type AcpSessionInfo,
   type AcpStreamEvent,
+  type CachedAgentCapabilities,
+  type ChatDiffRecord,
+  type ChatSummary,
+  type ChatToolCallRecord,
 } from '@/api/acp';
+import { ChatHistoryDrawer } from './ChatHistoryDrawer';
+import { ChatMessageList, type ChatMessage, type PendingPermission } from './ChatMessageList';
+import {
+  AgentPicker,
+  ModelPicker,
+  classifyConfigOptions,
+} from './AgentComposerPickers';
 
-interface ToolCallItem {
-  toolCallId: string;
-  title: string;
-  status: string;
-  kind?: string;
-}
-
-interface PendingPermission {
-  requestId: string;
-  title: string;
-  toolCallId?: string;
-  options: AcpPermissionOption[];
-  resolved?: string;
-}
-
-interface ChatMessage {
-  id: string;
-  role: 'user' | 'assistant' | 'system';
-  text: string;
-  thought?: string;
-  toolCalls?: ToolCallItem[];
-  permissions?: PendingPermission[];
-  streaming?: boolean;
-}
+const PERMISSION_MODES: Array<{
+  id: AcpPermissionMode;
+  icon: string;
+  label: string;
+  shortLabel: string;
+  desc: string;
+}> = [
+  {
+    id: 'review',
+    icon: '🔒',
+    label: 'Request Review',
+    shortLabel: '审慎确认',
+    desc: '敏感或受限操作前均询问确认',
+  },
+  {
+    id: 'auto',
+    icon: '🛡',
+    label: 'Auto',
+    shortLabel: '智能自动',
+    desc: '自动放行只读查询，写入或执行命令前询问',
+  },
+  {
+    id: 'turbo',
+    icon: '⚡',
+    label: 'Turbo',
+    shortLabel: '全自动',
+    desc: '自动放行全部操作，不再反复弹窗确认',
+  },
+];
 
 interface AgentChatPanelProps {
   scope: AcpScope;
@@ -93,7 +109,10 @@ function makeId(): string {
 }
 
 /**
- * 右侧功能栏「Agent」Tab —— 支持三颗粒度作用域、流式输出、工具卡片与权限审批。
+ * 右侧功能栏「Agent」对话区：
+ * - 单行精简顶栏 + 内嵌历史会话管理（列表/搜索/重命名/删除/续聊）
+ * - 后台静默预热 + 能力缓存 + 懒建连，打开即写不锁输入框
+ * - 画布切换工程/模块不杀进程，改为上下文 Chip 随消息注入
  */
 export function AgentChatPanel({
   scope,
@@ -107,47 +126,49 @@ export function AgentChatPanel({
   configRevision = 0,
 }: AgentChatPanelProps): React.ReactElement {
   const [agents, setAgents] = useState<AcpAgentConfig[]>([]);
-  const [installed, setInstalled] = useState<{ id: string; name: string }[]>([]);
+  const [cachedCaps, setCachedCaps] = useState<Record<string, CachedAgentCapabilities>>({});
   const [expired, setExpired] = useState('');
-  const [retry, setRetry] = useState(0);
-  const generation = useRef(0);
-  const attempt = useRef('');
-  const recovered = useRef(false);
-  const loadSeq = useRef(0);
+  const [selectedAgentId, setSelectedAgentId] = useState<string>('');
+  const [selectedModel, setSelectedModel] = useState<string>('');
+  const [pendingOverrides, setPendingOverrides] = useState<Record<string, string | boolean>>({});
+  const [warmState, setWarmState] = useState<'idle' | 'warming' | 'ready'>('idle');
+
+  const [chats, setChats] = useState<ChatSummary[]>([]);
+  const [activeSessions, setActiveSessions] = useState<Record<string, string>>({});
+  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [activeChatTitle, setActiveChatTitle] = useState<string>('新对话');
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [permOpen, setPermOpen] = useState(false);
+  const [permissionMode, setPermissionMode] = useState<AcpPermissionMode>('auto');
+  const [pendingPermissions, setPendingPermissions] = useState<PendingPermission[]>([]);
+
+  const [session, setSession] = useState<AcpSessionInfo | null>(null);
   const [updates, setUpdates] = useState<Record<string, AgentUpdate>>({});
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [catalog, setCatalog] = useState<Catalog>();
   const [skill, setSkill] = useState('');
-  const [preparing, setPreparing] = useState(false);
-  useEffect(() => {
-    let live = true;
-    void fetchCatalog()
-      .then((c) => {
-        if (live) setCatalog(c);
-      })
-      .catch((e) => {
-        if (live) setError(e.message);
-      });
-    return () => {
-      live = false;
-    };
-  }, [configRevision]);
-  const [selectedAgentId, setSelectedAgentId] = useState<string>('');
-  const [session, setSession] = useState<AcpSessionInfo | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const generation = useRef(0);
+  const loadSeq = useRef(0);
   const unsubRef = useRef<(() => void) | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  const moreRef = useRef<HTMLDivElement | null>(null);
+  const permRef = useRef<HTMLDivElement | null>(null);
+  const lastSentScopeRef = useRef<string>('');
+
   const sessionScopeKey = [
     scope,
     scope === 'workspace' ? '' : projectId,
     scope === 'module' ? moduleId : '',
   ].join(':');
-  const needsLogin =
-    !!selectedAgentId &&
-    (expired === selectedAgentId || installed.some((a) => a.id === selectedAgentId));
+
+  const needsLogin = !!selectedAgentId && expired === selectedAgentId;
+
   const reportFailure = useCallback(
     (message: string) => {
       if (
@@ -157,38 +178,105 @@ export function AgentChatPanel({
       ) {
         setExpired(selectedAgentId);
         setError('请登录后继续使用。');
-      } else setError(modelError(message));
+      } else {
+        setError(modelError(message));
+      }
     },
     [selectedAgentId],
   );
-  const activeScopeKeyRef = useRef<string>(sessionScopeKey);
 
+  // 加载技能目录
+  useEffect(() => {
+    let live = true;
+    void fetchCatalog()
+      .then((c) => {
+        if (live) setCatalog(c);
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [configRevision]);
+
+  // 加载已登录的 Agent 列表与缓存能力
   const loadAgents = useCallback(async () => {
     try {
       const request = ++loadSeq.current;
-      const [data, disc] = await Promise.all([acpApi.listAgents(), acpApi.discoverAgents()]);
+      const data = await acpApi.listAgents();
       if (request !== loadSeq.current) return;
-      const pending = disc.discovered.filter((d) => d.status === 'ready' && !d.configured);
       const enabledAgents = data.agents.filter((a) => a.enabled !== false);
-      setInstalled(pending);
       setAgents(enabledAgents);
+      setCachedCaps(data.agentCapabilities ?? {});
+      if (data.permissionMode) {
+        setPermissionMode(data.permissionMode);
+      }
       setSelectedAgentId((prev) => {
-        if (prev && [...enabledAgents, ...pending].some((a) => a.id === prev)) return prev;
+        if (prev && enabledAgents.some((a) => a.id === prev)) return prev;
         const preferred =
           data.defaultAgentId && enabledAgents.some((a) => a.id === data.defaultAgentId)
             ? data.defaultAgentId
             : undefined;
-        return preferred ?? enabledAgents[0]?.id ?? pending[0]?.id ?? '';
+        return preferred ?? enabledAgents[0]?.id ?? '';
       });
     } catch (e) {
       setError((e as Error).message);
     }
   }, []);
 
+  const refreshChats = useCallback(async () => {
+    try {
+      const res = await acpApi.listChats();
+      setChats(res.chats);
+      setActiveSessions(res.activeSessions ?? {});
+    } catch {
+      // ignore transient chat list errors
+    }
+  }, []);
+
   useEffect(() => {
     setExpired('');
     void loadAgents();
-  }, [loadAgents, configRevision]);
+    void refreshChats();
+  }, [loadAgents, refreshChats, configRevision]);
+
+  // 静默后台预热（绝不阻塞输入）
+  useEffect(() => {
+    if (!selectedAgentId || needsLogin || session) return;
+    let live = true;
+    setWarmState('warming');
+    void acpApi
+      .warmSession(selectedAgentId)
+      .then((res) => {
+        if (!live) return;
+        setWarmState(res.status === 'ready' ? 'ready' : res.status === 'warming' ? 'warming' : 'idle');
+      })
+      .catch(() => {
+        if (live) setWarmState('idle');
+      });
+    return () => {
+      live = false;
+    };
+  }, [selectedAgentId, needsLogin, session, configRevision]);
+
+  // 面板变为可见时刷新历史会话列表
+  useEffect(() => {
+    if (visible) void refreshChats();
+  }, [visible, refreshChats]);
+
+  // 点击外部关闭「更多」与「权限」浮层
+  useEffect(() => {
+    if (!moreOpen && !permOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (moreOpen && moreRef.current && !moreRef.current.contains(e.target as Node)) {
+        setMoreOpen(false);
+      }
+      if (permOpen && permRef.current && !permRef.current.contains(e.target as Node)) {
+        setPermOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [moreOpen, permOpen]);
 
   // 自动滚动到最新消息
   useEffect(() => {
@@ -196,7 +284,7 @@ export function AgentChatPanel({
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages]);
 
-  // 卸载时清理 SSE 订阅
+  // 卸载时仅断开 SSE 订阅（不杀死服务端会话，便于刷新或切回时复用）
   useEffect(() => {
     return () => {
       generation.current++;
@@ -210,8 +298,48 @@ export function AgentChatPanel({
       if (ev.type === 'update') {
         const update = ev.update;
         setUpdates((prev) => ({ ...prev, [update.sessionUpdate]: update }));
+        if (update.content?.some((c) => c.type === 'diff' && c.path)) {
+          setMessages((prev) => {
+            const next = [...prev];
+            const last = next[next.length - 1];
+            if (!last || last.role !== 'assistant') return prev;
+            const diffs: ChatDiffRecord[] = [...(last.diffs ?? [])];
+            for (const c of update.content ?? []) {
+              if (c.type === 'diff' && c.path) {
+                const rec: ChatDiffRecord = {
+                  path: c.path,
+                  oldText: c.oldText,
+                  newText: c.newText,
+                };
+                const idx = diffs.findIndex((d) => d.path === c.path);
+                if (idx >= 0) diffs[idx] = rec;
+                else diffs.push(rec);
+              }
+            }
+            next[next.length - 1] = { ...last, diffs };
+            return next;
+          });
+        }
         return;
       }
+
+      if (ev.type === 'permission_request') {
+        setPendingPermissions((prev) =>
+          prev.some((p) => p.requestId === ev.requestId)
+            ? prev
+            : [
+                ...prev,
+                {
+                  requestId: ev.requestId,
+                  title: ev.title,
+                  toolCallId: ev.toolCallId,
+                  options: ev.options,
+                },
+              ],
+        );
+        return;
+      }
+
       setMessages((prev) => {
         const next = [...prev];
         let last = next[next.length - 1];
@@ -222,7 +350,6 @@ export function AgentChatPanel({
           last = {
             ...last,
             toolCalls: last.toolCalls ? [...last.toolCalls] : undefined,
-            permissions: last.permissions ? [...last.permissions] : undefined,
           };
           next[next.length - 1] = last;
         }
@@ -235,9 +362,9 @@ export function AgentChatPanel({
             last.thought = (last.thought ?? '') + ev.text;
             break;
           case 'tool_call': {
-            const calls = last.toolCalls ?? [];
+            const calls: ChatToolCallRecord[] = last.toolCalls ?? [];
             const idx = calls.findIndex((c) => c.toolCallId === ev.toolCallId);
-            const item: ToolCallItem = {
+            const item: ChatToolCallRecord = {
               toolCallId: ev.toolCallId,
               title: ev.title,
               status: ev.status,
@@ -248,189 +375,227 @@ export function AgentChatPanel({
             last.toolCalls = calls;
             break;
           }
-          case 'permission_request': {
-            const perms = last.permissions ?? [];
-            if (!perms.some((p) => p.requestId === ev.requestId)) {
-              perms.push({
-                requestId: ev.requestId,
-                title: ev.title,
-                toolCallId: ev.toolCallId,
-                options: ev.options,
-              });
-            }
-            last.permissions = perms;
-            break;
-          }
           case 'done':
             last.streaming = false;
             setBusy(false);
+            setPendingPermissions([]);
+            void refreshChats();
             break;
           case 'error':
             last.streaming = false;
             setBusy(false);
+            setPendingPermissions([]);
             reportFailure(ev.message);
+            void refreshChats();
             break;
-        }
-        if (!last.streaming && last.permissions) {
-          last.permissions = last.permissions.map((p) =>
-            p.resolved ? p : { ...p, resolved: '已结束' },
-          );
         }
         return next;
       });
     },
-    [reportFailure],
+    [reportFailure, refreshChats],
   );
 
-  const resetSession = useCallback(async () => {
+  const detachStream = useCallback(() => {
     generation.current++;
-    setPreparing(false);
-    recovered.current = false;
-    setRetry((n) => n + 1);
     unsubRef.current?.();
     unsubRef.current = null;
-    setSession(null);
-    setMessages([]);
-    setUpdates({});
-    setBusy(false);
-    setError(null);
-  }, [session]);
+  }, []);
 
-  const ensureSession = useCallback(async (): Promise<AcpSessionInfo> => {
-    if (
-      session &&
-      activeScopeKeyRef.current === sessionScopeKey &&
-      session.agentId === selectedAgentId
-    ) {
-      return session;
-    }
-    unsubRef.current?.();
-    unsubRef.current = null;
-    const ticket = ++generation.current;
-    const created = await acpApi.createSession({
-      agentId: selectedAgentId || undefined,
-      scope,
-      projectId: scope === 'workspace' ? undefined : projectId,
-      moduleId: scope === 'module' ? moduleId : undefined,
-    });
-    if (ticket !== generation.current) {
-      void acpApi.closeSession(created.sessionId).catch(() => {});
-      throw new Error('会话已切换');
-    }
-    setUpdates({});
-    const stream = acpApi.subscribeEvents(
-      created.sessionId,
-      (ev) => {
-        if (ticket === generation.current) handleStreamEvent(ev);
-      },
-      () => {
-        if (ticket !== generation.current) return;
-        if (!recovered.current) {
-          recovered.current = true;
-          setRetry((n) => n + 1);
-        }
-        setMessages((old) => old.map((m) => (m.streaming ? { ...m, streaming: false } : m)));
-        setBusy(false);
-        setSession(null);
-        setError('Agent 事件流中断，请重新发送。');
-        unsubRef.current?.();
-        unsubRef.current = null;
-      },
-    );
-    const close = () => {
-      stream.close();
-      void acpApi.closeSession(created.sessionId).catch(() => {});
-    };
-    unsubRef.current = close;
-    try {
+  const attachSession = useCallback(
+    async (targetSession: AcpSessionInfo, ticket: number) => {
+      const stream = acpApi.subscribeEvents(
+        targetSession.sessionId,
+        (ev) => {
+          if (ticket === generation.current) handleStreamEvent(ev);
+        },
+        () => {
+          if (ticket !== generation.current) return;
+          setMessages((old) => old.map((m) => (m.streaming ? { ...m, streaming: false } : m)));
+          setBusy(false);
+          setSession(null);
+          unsubRef.current?.();
+          unsubRef.current = null;
+        },
+      );
+      unsubRef.current = () => stream.close();
       await stream.ready;
-      if (unsubRef.current !== close) throw new Error('会话已关闭');
-    } catch (e) {
-      close();
-      if (unsubRef.current === close) unsubRef.current = null;
-      throw e;
-    }
-    activeScopeKeyRef.current = sessionScopeKey;
-    setSession(created);
-    const model = preferredModel(created.agentId, created.capabilities?.session.configOptions);
-    if (model) {
-      const result = await acpApi.configure(created.sessionId, 'model', model);
-      if (result.configOptions && ticket === generation.current) {
-        setUpdates((old) => ({
-          ...old,
-          config_option_update: {
-            sessionUpdate: 'config_option_update',
-            configOptions: result.configOptions,
+      if (ticket !== generation.current) {
+        stream.close();
+        throw new Error('会话已切换');
+      }
+      setSession(targetSession);
+      setWarmState('ready');
+      if (targetSession.chatId) {
+        setActiveChatId(targetSession.chatId);
+      }
+      if (targetSession.capabilities?.session) {
+        setCachedCaps((prev) => ({
+          ...prev,
+          [targetSession.agentId]: {
+            configOptions: targetSession.capabilities?.session.configOptions ?? prev[targetSession.agentId]?.configOptions,
+            modes: targetSession.capabilities?.session.modes ?? prev[targetSession.agentId]?.modes,
           },
         }));
       }
-    }
-    return created;
-  }, [session, sessionScopeKey, selectedAgentId, scope, projectId, moduleId, handleStreamEvent]);
+      const wantedModel =
+        selectedModel ||
+        preferredModel(targetSession.agentId, targetSession.capabilities?.session.configOptions);
+      if (wantedModel) {
+        const result = await acpApi
+          .configure(targetSession.sessionId, 'model', wantedModel)
+          .catch(() => null);
+        if (result?.configOptions && ticket === generation.current) {
+          setUpdates((old) => ({
+            ...old,
+            config_option_update: {
+              sessionUpdate: 'config_option_update',
+              configOptions: result.configOptions,
+            },
+          }));
+        }
+      }
+      for (const [k, v] of Object.entries(pendingOverrides)) {
+        const result = await acpApi
+          .configure(targetSession.sessionId, k, v)
+          .catch(() => null);
+        if (result?.configOptions && ticket === generation.current) {
+          setUpdates((old) => ({
+            ...old,
+            config_option_update: {
+              sessionUpdate: 'config_option_update',
+              configOptions: result.configOptions,
+            },
+          }));
+        }
+      }
+    },
+    [handleStreamEvent, selectedModel, pendingOverrides],
+  );
 
-  useEffect(() => {
-    if (!needsLogin && selectedAgentId && (!session || session.agentId === selectedAgentId)) return;
-    generation.current++;
-    attempt.current = '';
-    unsubRef.current?.();
-    unsubRef.current = null;
-    setSession(null);
-    setUpdates({});
-    setBusy(false);
-    setMessages((old) => old.map((m) => (m.streaming ? { ...m, streaming: false } : m)));
-    setPreparing(false);
-  }, [needsLogin, selectedAgentId, session]);
-  useEffect(() => {
-    if (!visible) {
-      if (!preparing) attempt.current = '';
-      return;
+  const ensureSession = useCallback(async (): Promise<AcpSessionInfo> => {
+    if (session && session.agentId === selectedAgentId) {
+      return session;
     }
-    if (
-      busy ||
-      !selectedAgentId ||
-      needsLogin ||
-      (scope !== 'workspace' && !projectId) ||
-      (scope === 'module' && !moduleId)
-    )
-      return;
-    if (session?.agentId === selectedAgentId && activeScopeKeyRef.current === sessionScopeKey)
-      return;
-    const key = JSON.stringify([selectedAgentId, sessionScopeKey, retry, configRevision]);
-    if (attempt.current === key) return;
-    attempt.current = key;
-    setPreparing(true);
-    setError(null);
-    setSession(null);
-    const promise = ensureSession();
+    detachStream();
     const ticket = generation.current;
-    void promise
-      .catch((e) => {
-        if (ticket === generation.current) reportFailure(e.message);
-      })
-      .finally(() => {
-        if (ticket === generation.current) setPreparing(false);
+    setConnecting(true);
+    try {
+      const created = await acpApi.createSession({
+        agentId: selectedAgentId || undefined,
+        scope,
+        projectId: scope === 'workspace' ? undefined : projectId,
+        moduleId: scope === 'module' ? moduleId : undefined,
+        chatId: activeChatId ?? undefined,
+        permissionMode,
       });
+      if (ticket !== generation.current) {
+        throw new Error('会话已切换');
+      }
+      setUpdates({});
+      await attachSession(created, ticket);
+      lastSentScopeRef.current = sessionScopeKey;
+      return created;
+    } finally {
+      if (ticket === generation.current) setConnecting(false);
+    }
   }, [
-    visible,
-    preparing,
-    busy,
-    selectedAgentId,
-    needsLogin,
-    sessionScopeKey,
-    retry,
-    configRevision,
-    ensureSession,
-    reportFailure,
     session,
+    selectedAgentId,
+    detachStream,
     scope,
     projectId,
     moduleId,
+    activeChatId,
+    permissionMode,
+    attachSession,
+    sessionScopeKey,
   ]);
+
+  const startNewChat = useCallback(() => {
+    detachStream();
+    setSession(null);
+    setActiveChatId(null);
+    setActiveChatTitle('新对话');
+    setMessages([]);
+    setPendingPermissions([]);
+    setUpdates({});
+    setBusy(false);
+    setConnecting(false);
+    setError(null);
+    lastSentScopeRef.current = '';
+  }, [detachStream]);
+
+  const selectHistoryChat = useCallback(
+    async (chatId: string) => {
+      detachStream();
+      const ticket = generation.current;
+      setError(null);
+      setBusy(false);
+      setPendingPermissions([]);
+      setUpdates({});
+      try {
+        const res = await acpApi.getChat(chatId);
+        if (ticket !== generation.current) return;
+        const { chat, activeSession } = res;
+        setActiveChatId(chat.summary.id);
+        setActiveChatTitle(chat.summary.title);
+        if (agents.some((a) => a.id === chat.summary.agentId)) {
+          setSelectedAgentId(chat.summary.agentId);
+        }
+        setMessages(
+          chat.messages.map((m) => ({
+            id: m.id,
+            role: m.role,
+            text: m.text,
+            thought: m.thought,
+            toolCalls: m.toolCalls,
+            diffs: m.diffs,
+          })),
+        );
+        lastSentScopeRef.current = '';
+        if (activeSession) {
+          await attachSession(activeSession, ticket);
+          setBusy(activeSession.busy);
+        } else {
+          setSession(null);
+        }
+      } catch (e) {
+        if (ticket === generation.current) setError((e as Error).message);
+      }
+    },
+    [detachStream, agents, attachSession],
+  );
+
+  const handleRenameChat = useCallback(
+    async (chatId: string, title: string) => {
+      try {
+        const { summary } = await acpApi.renameChat(chatId, title);
+        if (chatId === activeChatId) setActiveChatTitle(summary.title);
+        await refreshChats();
+      } catch (e) {
+        setError((e as Error).message);
+      }
+    },
+    [activeChatId, refreshChats],
+  );
+
+  const handleDeleteChat = useCallback(
+    async (chatId: string) => {
+      try {
+        await acpApi.deleteChat(chatId);
+        if (chatId === activeChatId) startNewChat();
+        await refreshChats();
+      } catch (e) {
+        setError((e as Error).message);
+      }
+    },
+    [activeChatId, startNewChat, refreshChats],
+  );
 
   const sendMessage = useCallback(
     async (rawText?: string) => {
       const content = (rawText ?? input).trim();
-      if (!content || busy || preparing) return;
+      if (!content || busy) return;
       if (needsLogin) {
         onOpenConfig(selectedAgentId);
         return;
@@ -442,6 +607,10 @@ export function AgentChatPanel({
       setError(null);
       setInput('');
       setBusy(true);
+      if (activeChatTitle === '新对话' && messages.length === 0) {
+        const preview = content.split('\n')[0].trim();
+        setActiveChatTitle(preview.length > 28 ? `${preview.slice(0, 28)}…` : preview);
+      }
       setMessages((prev) => [
         ...prev,
         { id: makeId(), role: 'user', text: content },
@@ -449,8 +618,20 @@ export function AgentChatPanel({
       ]);
       try {
         const active = await ensureSession();
-        recovered.current = false;
-        await acpApi.sendPrompt(active.sessionId, content, skill || undefined);
+        const scopeChanged = lastSentScopeRef.current !== sessionScopeKey;
+        const resp = await acpApi.sendPrompt(active.sessionId, content, {
+          skill: skill || undefined,
+          ...(scopeChanged
+            ? {
+                scope,
+                projectId: scope === 'workspace' ? undefined : projectId,
+                moduleId: scope === 'module' ? moduleId : undefined,
+              }
+            : {}),
+        });
+        lastSentScopeRef.current = sessionScopeKey;
+        if (resp.chatId) setActiveChatId(resp.chatId);
+        void refreshChats();
       } catch (e) {
         setBusy(false);
         reportFailure((e as Error).message);
@@ -468,37 +649,76 @@ export function AgentChatPanel({
     [
       input,
       busy,
-      preparing,
       needsLogin,
       selectedAgentId,
-      reportFailure,
       agents.length,
       onOpenConfig,
+      activeChatTitle,
+      messages.length,
       ensureSession,
+      sessionScopeKey,
       skill,
+      scope,
+      projectId,
+      moduleId,
+      refreshChats,
+      reportFailure,
     ],
   );
 
+  // 合并实时能力与缓存能力，并按功能分组去重
   const cap = session?.capabilities;
-  const options = updates.config_option_update?.configOptions ?? cap?.session.configOptions ?? [];
-  const modes = cap?.session.modes;
+  const cached = cachedCaps[selectedAgentId];
+  const rawOptions =
+    updates.config_option_update?.configOptions ??
+    cap?.session.configOptions ??
+    cached?.configOptions ??
+    [];
+  const options = useMemo(
+    () =>
+      rawOptions.map((o) =>
+        o.id in pendingOverrides ? { ...o, currentValue: pendingOverrides[o.id] } : o,
+      ),
+    [rawOptions, pendingOverrides],
+  );
+  const modes = cap?.session.modes ?? cached?.modes;
   const commands = updates.available_commands_update?.availableCommands ?? [];
+  const { modelOption, effortOption, speedOption, collabMode, extraOptions } = useMemo(
+    () =>
+      classifyConfigOptions(
+        options,
+        modes,
+        updates.current_mode_update?.currentModeId ??
+          (typeof pendingOverrides.$mode === 'string' ? pendingOverrides.$mode : undefined),
+      ),
+    [options, modes, updates.current_mode_update?.currentModeId, pendingOverrides.$mode],
+  );
+
   const skills =
     catalog?.skills.filter(
       (s) => s.enabled && (!s.agents.length || s.agents.includes(selectedAgentId)),
     ) ?? [];
   useEffect(() => {
     if (skill && catalog && !skills.some((s) => s.name === skill)) setSkill('');
-  }, [skill, catalog, selectedAgentId]);
+  }, [skill, catalog, selectedAgentId, skills]);
+
+  const currentModelValue =
+    selectedModel ||
+    (modelOption ? String(modelOption.currentValue) : '') ||
+    preferredModel(selectedAgentId, options) ||
+    '';
+
   const configure = async (key: string, value: string | boolean) => {
+    if (key === 'model' && typeof value === 'string') {
+      setSelectedModel(value);
+      rememberModel(selectedAgentId, value);
+      setError(null);
+    } else {
+      setPendingOverrides((prev) => ({ ...prev, [key]: value }));
+    }
     if (!session) return;
-    setPreparing(true);
     try {
       const result = await acpApi.configure(session.sessionId, key, value);
-      if (key === 'model' && typeof value === 'string') {
-        rememberModel(session.agentId, value);
-        setError(null);
-      }
       setUpdates((old) =>
         result.mode
           ? {
@@ -520,8 +740,13 @@ export function AgentChatPanel({
       );
     } catch (e) {
       setError((e as Error).message);
-    } finally {
-      setPreparing(false);
+    }
+  };
+
+  const handleSelectModelWithEffort = async (modelValue: string, effortValue?: string) => {
+    await configure('model', modelValue);
+    if (effortValue && effortOption) {
+      await configure(effortOption.id, effortValue);
     }
   };
 
@@ -534,12 +759,20 @@ export function AgentChatPanel({
     }
   };
 
-  const handlePermission = async (
-    msgId: string,
-    requestId: string,
-    optionId?: string,
-    label?: string,
-  ) => {
+  const handlePermissionModeChange = async (mode: AcpPermissionMode) => {
+    setPermissionMode(mode);
+    setPermOpen(false);
+    try {
+      await acpApi.savePermissionMode(mode);
+      if (session) {
+        await acpApi.setSessionPermissionMode(session.sessionId, mode);
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  const handlePermission = async (requestId: string, optionId?: string) => {
     if (!session) return;
     try {
       await acpApi.respondPermission(session.sessionId, {
@@ -547,104 +780,109 @@ export function AgentChatPanel({
         optionId,
         cancelled: !optionId,
       });
-      setMessages((prev) =>
-        prev.map((m) =>
-          m.id !== msgId
-            ? m
-            : {
-                ...m,
-                permissions: m.permissions?.map((p) =>
-                  p.requestId === requestId ? { ...p, resolved: label ?? '已处理' } : p,
-                ),
-              },
-        ),
-      );
+      setPendingPermissions((prev) => prev.filter((p) => p.requestId !== requestId));
     } catch (e) {
       setError((e as Error).message);
     }
   };
 
+  const handleApproveAndTurbo = async (perm: PendingPermission) => {
+    const allowOpt =
+      perm.options.find((o) => o.kind.toLowerCase().includes('allowonce')) ??
+      perm.options.find((o) => o.kind.toLowerCase().includes('allow'));
+    await handlePermissionModeChange('turbo');
+    await handlePermission(perm.requestId, allowOpt?.optionId);
+  };
+
   const quickPrompts = useMemo(() => QUICK_PROMPTS[scope], [scope]);
+  const planEntries = updates.plan?.entries ?? [];
+  const activePerm = pendingPermissions[0] ?? null;
+  const activePermModeMeta =
+    PERMISSION_MODES.find((m) => m.id === permissionMode) ?? PERMISSION_MODES[1];
+  const hasMoreExtras =
+    Boolean(collabMode) ||
+    skills.length > 0 ||
+    extraOptions.length > 0 ||
+    commands.length > 0 ||
+    Boolean(cap) ||
+    Boolean(updates.usage_update);
+
+  const statusTone = connecting
+    ? 'is-warming'
+    : session
+      ? 'is-ready'
+      : warmState === 'ready'
+        ? 'is-ready'
+        : warmState === 'warming'
+          ? 'is-warming'
+          : 'is-idle';
+  const statusLabel = connecting
+    ? '连接中'
+    : session
+      ? '已连接'
+      : warmState === 'ready'
+        ? '已就绪'
+        : warmState === 'warming'
+          ? '预热中'
+          : '就绪';
 
   return (
     <div className="agent-panel">
-      {/* ── 作用域胶囊栏 ── */}
-      <div className="cb-agent-scope-bar">
+      {/* ── 单行精简顶栏：会话切换 + 新建 + 状态点 ── */}
+      <div className="agent-topbar">
         <button
           type="button"
-          className={`cb-scope-pill ${scope === 'workspace' ? 'active' : ''}`}
-          onClick={() => onScopeChange('workspace')}
+          className={`agent-chat-trigger ${historyOpen ? 'active' : ''}`}
+          onClick={() => setHistoryOpen((v) => !v)}
+          title="查看与管理历史会话"
         >
-          全工作区
+          <span className="agent-chat-trigger-title">{activeChatTitle}</span>
+          {chats.length > 0 && <span className="agent-chat-count">{chats.length}</span>}
+          <span className="agent-chat-caret">{historyOpen ? '▴' : '▾'}</span>
         </button>
-        <button
-          type="button"
-          className={`cb-scope-pill ${scope === 'project' ? 'active' : ''}`}
-          disabled={!projectId}
-          onClick={() => onScopeChange('project')}
-        >
-          {projectName ? `工程 · ${projectName}` : '单工程'}
-        </button>
-        <button
-          type="button"
-          className={`cb-scope-pill ${scope === 'module' ? 'active' : ''}`}
-          disabled={!moduleId}
-          onClick={() => onScopeChange('module')}
-        >
-          {moduleTitle ? `模块 · ${moduleTitle}` : '单模块'}
-        </button>
-      </div>
 
-      {/* ── Agent 选择与会话控制条 ── */}
-      <div className="agent-toolbar">
-        {agents.length + installed.length > 0 ? (
-          <select
-            className="agent-select"
-            value={selectedAgentId}
-            disabled={busy || preparing}
-            onChange={(e) => {
-              void resetSession();
-              setSelectedAgentId(e.target.value);
-              setSkill('');
-            }}
-            title="选择 ACP Agent"
+        <div className="agent-topbar-right">
+          <span
+            className={`agent-conn-pill ${statusTone}`}
+            title={
+              session
+                ? `活跃会话：${session.agentName}`
+                : warmState === 'ready'
+                  ? '后台已预热，发送消息零等待'
+                  : '发送消息时自动连接，无需等待'
+            }
           >
-            {installed.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name} · 待登录
-              </option>
-            ))}
-            {agents.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.name}
-              </option>
-            ))}
-          </select>
-        ) : (
-          <button type="button" className="btn sm primary" onClick={() => onOpenConfig()}>
-            + 安装 Agent
-          </button>
-        )}
-        <div className="agent-toolbar-actions">
+            <span className="agent-conn-dot" />
+            <span>{statusLabel}</span>
+          </span>
           <button
             type="button"
             className="btn-icon sm"
             title="新建会话"
             disabled={busy}
-            onClick={() => void resetSession()}
+            onClick={startNewChat}
           >
-            ↻
-          </button>
-          <button
-            type="button"
-            className="btn-icon sm"
-            title="全局 ACP Agent 管理"
-            onClick={() => onOpenConfig()}
-          >
-            ⚙
+            +
           </button>
         </div>
       </div>
+
+      {/* ── 历史会话抽屉（内嵌展开） ── */}
+      {historyOpen && (
+        <ChatHistoryDrawer
+          chats={chats}
+          activeChatId={activeChatId}
+          activeSessions={activeSessions}
+          currentScope={scope}
+          currentProjectId={projectId}
+          currentModuleId={moduleId}
+          onSelect={(id) => void selectHistoryChat(id)}
+          onNewChat={startNewChat}
+          onRename={handleRenameChat}
+          onDelete={handleDeleteChat}
+          onClose={() => setHistoryOpen(false)}
+        />
+      )}
 
       {error && (
         <div className="agent-error-bar">
@@ -656,245 +894,359 @@ export function AgentChatPanel({
       )}
 
       {/* ── 消息流 ── */}
-      <div className="agent-messages" ref={listRef}>
-        {messages.length === 0 ? (
-          <div className="agent-welcome">
-            <span className="cb-slot-badge">ACP + 自动注入 codial MCP</span>
-            <p className="agent-welcome-desc">
-              {scope === 'workspace'
-                ? '当前聚焦全工作区：可让 Agent 梳理跨工程上下游依赖、排查未匹配接口。'
-                : scope === 'project'
-                  ? `当前聚焦工程「${projectName ?? projectId}」：可整理未分类节点与业务模块划分。`
-                  : `当前聚焦模块「${moduleTitle ?? moduleId}」：可围绕模块撰写设计文档、Skill 或开展代码创作。`}
-            </p>
-            <div className="agent-quick-list">
-              {quickPrompts.map((q) => (
-                <button
-                  key={q.label}
-                  type="button"
-                  className="agent-quick-chip"
-                  disabled={busy}
-                  onClick={() => void sendMessage(q.prompt)}
-                >
-                  ✦ {q.label}
-                </button>
-              ))}
-            </div>
+      <ChatMessageList
+        messages={messages}
+        scope={scope}
+        projectId={projectId}
+        projectName={projectName}
+        moduleId={moduleId}
+        moduleTitle={moduleTitle}
+        quickPrompts={quickPrompts}
+        busy={busy}
+        listRef={listRef}
+        onQuickPrompt={(p) => void sendMessage(p)}
+      />
+
+      {/* ── 待审批浮条（处理完即消失，不再污染消息流） ── */}
+      {activePerm && (
+        <div className="agent-approval-dock" role="alertdialog" aria-label="权限审批">
+          <div className="agent-approval-head">
+            <span className="agent-approval-badge">
+              {pendingPermissions.length > 1
+                ? `待确认 1/${pendingPermissions.length}`
+                : '待确认操作'}
+            </span>
+            <span className="agent-approval-title" title={activePerm.title}>
+              {activePerm.title}
+            </span>
           </div>
-        ) : (
-          messages.map((m) => (
-            <div key={m.id} className={`agent-msg is-${m.role}`}>
-              {m.thought && (
-                <details className="agent-thought">
-                  <summary>思考过程</summary>
-                  <pre>{m.thought}</pre>
-                </details>
-              )}
-              {m.toolCalls && m.toolCalls.length > 0 && (
-                <div className="agent-tools">
-                  {m.toolCalls.map((tc) => (
-                    <div
-                      key={tc.toolCallId}
-                      className={`agent-tool-card is-${tc.status.toLowerCase()}`}
-                    >
-                      <span className="agent-tool-dot" />
-                      <span className="agent-tool-title">{tc.title}</span>
-                      <span className="agent-tool-status">{tc.status}</span>
-                    </div>
-                  ))}
-                </div>
-              )}
-              {m.permissions && m.permissions.length > 0 && (
-                <div className="agent-perms">
-                  {m.permissions.map((p) => (
-                    <div key={p.requestId} className="agent-perm-card">
-                      <div className="agent-perm-title">权限审批：{p.title}</div>
-                      {p.resolved ? (
-                        <div className="agent-perm-done">已选择：{p.resolved}</div>
-                      ) : (
-                        <div className="agent-perm-btns">
-                          {p.options.map((opt) => (
-                            <button
-                              key={opt.optionId}
-                              type="button"
-                              className={`btn sm ${opt.kind.toLowerCase().includes('allow') ? 'primary' : ''}`}
-                              onClick={() =>
-                                void handlePermission(m.id, p.requestId, opt.optionId, opt.name)
-                              }
-                            >
-                              {opt.name}
-                            </button>
-                          ))}
-                          <button
-                            type="button"
-                            className="btn sm"
-                            onClick={() =>
-                              void handlePermission(m.id, p.requestId, undefined, '已取消')
-                            }
+          <div className="agent-approval-actions">
+            {activePerm.options.map((opt) => (
+              <button
+                key={opt.optionId}
+                type="button"
+                className={`btn sm ${opt.kind.toLowerCase().includes('allow') ? 'primary' : ''}`}
+                onClick={() => void handlePermission(activePerm.requestId, opt.optionId)}
+              >
+                {opt.name}
+              </button>
+            ))}
+            {permissionMode !== 'turbo' && (
+              <button
+                type="button"
+                className="btn sm"
+                title="允许本次并将权限切换为全自动（Turbo），后续不再反复确认"
+                onClick={() => void handleApproveAndTurbo(activePerm)}
+              >
+                ⚡ 全部自动允许
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn sm"
+              onClick={() => void handlePermission(activePerm.requestId, undefined)}
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── 执行计划（仅 Agent 返回计划时显示） ── */}
+      {planEntries.length > 0 && (
+        <details className="agent-plan-bar">
+          <summary>执行计划 · {planEntries.length} 步</summary>
+          <ul className="agent-plan-list">
+            {planEntries.map((entry, idx) => (
+              <li key={idx} className={`is-${entry.status.toLowerCase()}`}>
+                <span>{entry.status}</span>
+                <span>{entry.content}</span>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+
+      {/* ── 极简卡片式底部输入区 ── */}
+      <div className="agent-composer">
+        <div className="agent-composer-card">
+          {/* 上下文作用域 Chip + 已选 Skill */}
+          <div className="agent-context-row">
+            <button
+              type="button"
+              className={`agent-ctx-chip ${scope === 'workspace' ? 'active' : ''}`}
+              onClick={() => onScopeChange('workspace')}
+            >
+              @全工作区
+            </button>
+            <button
+              type="button"
+              className={`agent-ctx-chip ${scope === 'project' ? 'active' : ''}`}
+              disabled={!projectId}
+              onClick={() => onScopeChange('project')}
+              title={projectName ?? projectId ?? '请先在左侧选择工程'}
+            >
+              @{projectName ? `工程·${projectName}` : '单工程'}
+            </button>
+            <button
+              type="button"
+              className={`agent-ctx-chip ${scope === 'module' ? 'active' : ''}`}
+              disabled={!moduleId}
+              onClick={() => onScopeChange('module')}
+              title={moduleTitle ?? moduleId ?? '请先在左侧选择模块'}
+            >
+              @{moduleTitle ? `模块·${moduleTitle}` : '单模块'}
+            </button>
+            {skill && (
+              <span className="agent-skill-tag">
+                <span>Skill: {skill}</span>
+                <button
+                  type="button"
+                  className="agent-skill-clear"
+                  onClick={() => setSkill('')}
+                  aria-label="移除 Skill"
+                >
+                  ×
+                </button>
+              </span>
+            )}
+          </div>
+
+          <textarea
+            className="agent-input"
+            rows={2}
+            value={input}
+            disabled={busy}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                void sendMessage();
+              }
+            }}
+            placeholder={
+              needsLogin
+                ? '请先登录 Agent 后发送…'
+                : agents.length === 0
+                  ? '请先前往「Agent 设置」安装并登录 Agent…'
+                  : '输入指令（Enter 发送，Shift+Enter 换行）…'
+            }
+          />
+
+          {/* 输入卡片底栏：Agent + 模型(含思考深度) + 权限 + 更多浮层 | 发送 */}
+          <div className="agent-composer-foot">
+            <div className="agent-composer-controls">
+              <AgentPicker
+                agents={agents}
+                selectedAgentId={selectedAgentId}
+                disabled={busy}
+                onSelect={(nextId) => {
+                  if (session && session.agentId !== nextId) {
+                    detachStream();
+                    setSession(null);
+                    setUpdates({});
+                  }
+                  setSelectedAgentId(nextId);
+                  setSelectedModel('');
+                  setPendingOverrides({});
+                  setSkill('');
+                }}
+                onOpenManage={() => onOpenConfig()}
+              />
+
+              <ModelPicker
+                modelOption={modelOption}
+                effortOption={effortOption}
+                speedOption={speedOption}
+                currentModelValue={currentModelValue}
+                disabled={busy}
+                onSelectModel={(m, ef) => void handleSelectModelWithEffort(m, ef)}
+                onSelectEffort={(id, val) => void configure(id, val)}
+                onSelectSpeed={(id, val) => void configure(id, val)}
+              />
+
+              {/* 三档本地权限模式选择器 */}
+              <div className="agent-perm-wrap" ref={permRef}>
+                <button
+                  type="button"
+                  className={`agent-perm-trigger is-${permissionMode} ${permOpen ? 'active' : ''}`}
+                  title={`本地权限：${activePermModeMeta.label}（${activePermModeMeta.desc}）`}
+                  onClick={() => setPermOpen((v) => !v)}
+                >
+                  <span>{activePermModeMeta.icon}</span>
+                  <span>{activePermModeMeta.shortLabel}</span>
+                </button>
+                {permOpen && (
+                  <div className="agent-perm-popover" role="menu" aria-label="本地权限策略">
+                    <div className="agent-perm-popover-head">Local Permissions</div>
+                    {PERMISSION_MODES.map((item) => {
+                      const active = item.id === permissionMode;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          className={`agent-perm-option ${active ? 'is-active' : ''}`}
+                          onClick={() => void handlePermissionModeChange(item.id)}
+                        >
+                          <span className="agent-perm-option-icon">{item.icon}</span>
+                          <span className="agent-perm-option-body">
+                            <strong>
+                              {item.label}
+                              <span className="agent-perm-option-cn"> · {item.shortLabel}</span>
+                            </strong>
+                            <span>{item.desc}</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {hasMoreExtras && (
+                <div className="agent-more-wrap" ref={moreRef}>
+                  <button
+                    type="button"
+                    className={`btn-icon sm ${moreOpen ? 'active' : ''}`}
+                    title="更多选项（模式、Skill、命令、MCP 与用量）"
+                    onClick={() => setMoreOpen((v) => !v)}
+                  >
+                    ⋯
+                  </button>
+                  {moreOpen && (
+                    <div className="agent-more-popover">
+                      {collabMode && (
+                        <label className="agent-more-field">
+                          <span>{collabMode.label}</span>
+                          <select
+                            disabled={busy}
+                            value={collabMode.currentValue}
+                            onChange={(e) => void configure(collabMode.key, e.target.value)}
                           >
-                            取消
-                          </button>
+                            {collabMode.options.map((m) => (
+                              <option key={m.value} value={m.value}>
+                                {m.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                      {skills.length > 0 && (
+                        <label className="agent-more-field">
+                          <span>公共 Skill</span>
+                          <select
+                            disabled={busy}
+                            value={skill}
+                            onChange={(e) => setSkill(e.target.value)}
+                          >
+                            <option value="">不使用</option>
+                            {skills.map((s) => (
+                              <option key={s.name} value={s.name}>
+                                {s.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                      {extraOptions.map((o) =>
+                        o.options ? (
+                          <label key={o.id} className="agent-more-field">
+                            <span>{o.name}</span>
+                            <select
+                              disabled={busy}
+                              value={String(o.currentValue)}
+                              onChange={(e) => void configure(o.id, e.target.value)}
+                            >
+                              {o.options
+                                .flatMap((v) => v.options ?? [v])
+                                .map((v) => (
+                                  <option key={v.value} value={v.value}>
+                                    {v.name}
+                                  </option>
+                                ))}
+                            </select>
+                          </label>
+                        ) : typeof o.currentValue === 'boolean' ? (
+                          <label key={o.id} className="agent-more-check">
+                            <input
+                              type="checkbox"
+                              disabled={busy}
+                              checked={o.currentValue}
+                              onChange={(e) => void configure(o.id, e.target.checked)}
+                            />
+                            <span>{o.name}</span>
+                          </label>
+                        ) : null,
+                      )}
+                      {commands.length > 0 && (
+                        <label className="agent-more-field">
+                          <span>快捷命令</span>
+                          <select
+                            value=""
+                            disabled={busy}
+                            onChange={(e) => {
+                              if (!e.target.value) return;
+                              setInput('/' + e.target.value + ' ');
+                              setMoreOpen(false);
+                            }}
+                          >
+                            <option value="">插入 / 命令…</option>
+                            {commands.map((c) => (
+                              <option key={c.name} value={c.name}>
+                                /{c.name} · {c.description}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      )}
+                      {(cap || updates.usage_update) && (
+                        <div className="agent-more-meta">
+                          {cap && (
+                            <div>
+                              MCP：{cap.servers.join('、') || '无'}
+                              {cap.skipped.length > 0 && `（已跳过 ${cap.skipped.join('、')}）`}
+                            </div>
+                          )}
+                          {updates.usage_update && (
+                            <div>
+                              上下文：{updates.usage_update.used} / {updates.usage_update.size}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
-                  ))}
+                  )}
                 </div>
               )}
-              {m.text && <div className="agent-msg-text">{m.text}</div>}
-              {m.streaming && !m.text && <div className="agent-typing">Agent 正在处理…</div>}
             </div>
-          ))
-        )}
-      </div>
 
-      {/* ── 底部输入区 ── */}
-      <div className="agent-composer">
-        <div className="cap-actions">
-          {skills.length > 0 && (
-            <select
-              aria-label="公共技能"
-              value={skill}
-              disabled={busy}
-              onChange={(e) => setSkill(e.target.value)}
-            >
-              <option value="">选择 Skill</option>
-              {skills.map((s) => (
-                <option key={s.name} value={s.name}>
-                  {s.name}
-                </option>
-              ))}
-            </select>
-          )}
-          {needsLogin ? (
-            <button className="btn sm primary" onClick={() => onOpenConfig(selectedAgentId)}>
-              前往登录
-            </button>
-          ) : (
-            preparing && <small role="status">正在加载模型…</small>
-          )}
-          {modes && (
-            <select
-              aria-label="工作模式"
-              disabled={busy || preparing}
-              value={updates.current_mode_update?.currentModeId ?? modes.currentModeId}
-              onChange={(e) => void configure('$mode', e.target.value)}
-            >
-              {modes.availableModes.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name}
-                </option>
-              ))}
-            </select>
-          )}
-          {options.map((o) =>
-            o.options ? (
-              <select
-                key={o.id}
-                aria-label={o.name}
-                title={o.id === 'model' ? '选择模型，后续会话将优先使用你的选择' : o.name}
-                disabled={busy || preparing}
-                value={String(o.currentValue)}
-                onChange={(e) => void configure(o.id, e.target.value)}
-              >
-                {o.options
-                  .flatMap((v) => v.options ?? [v])
-                  .map((v) => (
-                    <option key={v.value} value={v.value}>
-                      {v.name}
-                    </option>
-                  ))}
-              </select>
-            ) : typeof o.currentValue === 'boolean' ? (
-              <label key={o.id}>
-                <input
-                  type="checkbox"
-                  disabled={busy || preparing}
-                  checked={o.currentValue}
-                  onChange={(e) => void configure(o.id, e.target.checked)}
-                />
-                {o.name}
-              </label>
-            ) : null,
-          )}
-          {commands.length > 0 && (
-            <select
-              value=""
-              aria-label="原生命令"
-              disabled={busy}
-              onChange={(e) => setInput('/' + e.target.value + ' ')}
-            >
-              <option value="">/ 命令</option>
-              {commands.map((c) => (
-                <option key={c.name} value={c.name}>
-                  /{c.name} · {c.description}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-        {cap && (
-          <details className="session-info">
-            <summary>会话能力 · {cap.servers.length} 个 MCP 已传入</summary>
-            {cap.servers.join(' · ')}
-            {!!cap.skipped.length && (
-              <div>当前 Agent 未声明 HTTP 支持，跳过 {cap.skipped.join(' · ')}</div>
-            )}
-            {updates.usage_update && (
-              <div>
-                上下文 {updates.usage_update.used} / {updates.usage_update.size}
-              </div>
-            )}
-            {updates.plan?.entries?.map((e, i) => (
-              <div key={i}>
-                {e.status} · {e.content}
-              </div>
-            ))}
-          </details>
-        )}
-        {(updates.tool_call_update ?? updates.tool_call)?.content?.map((v, i) =>
-          v.type === 'diff' ? (
-            <details key={i} className="session-info">
-              <summary>文件变更 · {v.path}</summary>
-              <pre>{v.oldText}</pre>
-              <pre>{v.newText}</pre>
-            </details>
-          ) : null,
-        )}
-        <textarea
-          className="agent-input"
-          rows={2}
-          value={input}
-          disabled={busy || preparing}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              void sendMessage();
-            }
-          }}
-          placeholder={
-            needsLogin
-              ? '请先登录 Agent'
-              : agents.length === 0
-                ? '请先点击上方按钮配置本机 ACP Agent…'
-                : '输入指令（Enter 发送，Shift+Enter 换行）…'
-          }
-        />
-        <div className="agent-composer-actions">
-          {busy ? (
-            <button type="button" className="btn sm" onClick={() => void handleCancel()}>
-              停止
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn primary sm"
-              disabled={preparing || needsLogin || (!input.trim() && agents.length > 0)}
-              onClick={() => void sendMessage()}
-            >
-              发送
-            </button>
-          )}
+            <div className="agent-composer-actions">
+              {needsLogin ? (
+                <button
+                  type="button"
+                  className="btn sm primary"
+                  onClick={() => onOpenConfig(selectedAgentId)}
+                >
+                  前往登录
+                </button>
+              ) : busy ? (
+                <button type="button" className="btn sm" onClick={() => void handleCancel()}>
+                  停止
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn primary sm"
+                  disabled={!input.trim() && agents.length > 0}
+                  onClick={() => void sendMessage()}
+                >
+                  发送
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       </div>
     </div>

@@ -7,7 +7,7 @@ use axum::{
     routing::{delete, get, post, put},
     Json, Router,
 };
-use codial_infra::acp_config::AcpAgentConfig;
+use codial_infra::acp_config::{AcpAgentConfig, PermissionMode};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio_stream::{wrappers::BroadcastStream, Stream, StreamExt};
@@ -22,12 +22,42 @@ struct CreateSessionBody {
     project_id: Option<String>,
     #[serde(default)]
     module_id: Option<String>,
+    #[serde(default)]
+    chat_id: Option<String>,
+    #[serde(default)]
+    permission_mode: Option<PermissionMode>,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionModeBody {
+    mode: PermissionMode,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PromptBody {
     content: String,
     skill: Option<String>,
+    #[serde(default)]
+    scope: Option<AcpScope>,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    module_id: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct WarmSessionBody {
+    #[serde(default)]
+    agent_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenameChatBody {
+    title: String,
 }
 
 #[derive(Deserialize)]
@@ -55,8 +85,10 @@ fn payload(mut reg: codial_infra::acp_config::AcpRegistry, presets: Vec<AcpAgent
         "defaultAgentId": reg.default_agent_id,
         "npmRegistry": reg.npm_registry,
         "proxyUrl": reg.proxy_url,
+        "permissionMode": reg.permission_mode,
         "agents": reg.agents,
         "presets": presets,
+        "agentCapabilities": codial_infra::acp_config::load_capabilities_cache(),
     })
 }
 
@@ -145,6 +177,31 @@ async fn save_settings(State(app): State<App>, Json(body): Json<AcpSettingsBody>
         .save_settings(body.npm_registry, body.proxy_url)
         .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
     Ok(Json(payload(reg, presets)))
+}
+
+async fn save_permission_mode(
+    State(app): State<App>,
+    Json(body): Json<PermissionModeBody>,
+) -> Response {
+    let (reg, presets) = app
+        .acp
+        .save_permission_mode(body.mode)
+        .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
+    Ok(Json(payload(reg, presets)))
+}
+
+async fn set_session_permission_mode(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(body): Json<PermissionModeBody>,
+) -> Response {
+    let session = app
+        .acp
+        .get_session(&id)
+        .await
+        .map_err(|e| error(StatusCode::NOT_FOUND, &e.to_string()))?;
+    session.set_permission_mode(body.mode);
+    Ok(Json(json!({ "ok": true, "permissionMode": body.mode })))
 }
 
 async fn delete_agent(State(app): State<App>, Path(id): Path<String>) -> Response {
@@ -300,6 +357,66 @@ async fn list_sessions(State(app): State<App>) -> Response {
     Ok(Json(json!({ "sessions": sessions })))
 }
 
+async fn warm_session(State(app): State<App>, body: axum::body::Bytes) -> Response {
+    let opts: WarmSessionBody = if body.is_empty() {
+        WarmSessionBody::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| error(StatusCode::BAD_REQUEST, &format!("参数格式错误: {e}")))?
+    };
+    let (ws, snapshot) = {
+        let guard = app.current.read().await;
+        (guard.0.clone(), guard.1.clone())
+    };
+    let status = app
+        .acp
+        .warm_session(opts.agent_id.as_deref(), ws, snapshot, app.read_only)
+        .await;
+    Ok(Json(json!({ "status": status })))
+}
+
+async fn list_chats(State(app): State<App>) -> Response {
+    let root = app.current.read().await.0.root.clone();
+    let chats = codial_infra::acp_chats::list(&root)
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
+    let active_sessions = app.acp.active_chat_sessions().await;
+    Ok(Json(json!({
+        "chats": chats,
+        "activeSessions": active_sessions,
+    })))
+}
+
+async fn get_chat(State(app): State<App>, Path(id): Path<String>) -> Response {
+    let root = app.current.read().await.0.root.clone();
+    let chat = codial_infra::acp_chats::get(&root, &id)
+        .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "会话不存在"))?;
+    let active_session = app.acp.find_session_by_chat(&id).await;
+    Ok(Json(json!({
+        "chat": chat,
+        "activeSession": active_session,
+    })))
+}
+
+async fn rename_chat(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(body): Json<RenameChatBody>,
+) -> Response {
+    let root = app.current.read().await.0.root.clone();
+    let summary = codial_infra::acp_chats::rename(&root, &id, &body.title)
+        .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
+    Ok(Json(json!({ "summary": summary })))
+}
+
+async fn delete_chat(State(app): State<App>, Path(id): Path<String>) -> Response {
+    let root = app.current.read().await.0.root.clone();
+    app.acp.close_chat_sessions(&id).await;
+    let deleted = codial_infra::acp_chats::delete(&root, &id)
+        .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
+    Ok(Json(json!({ "ok": deleted })))
+}
+
 async fn create_session(State(app): State<App>, Json(body): Json<CreateSessionBody>) -> Response {
     let (ws, snapshot) = {
         let guard = app.current.read().await;
@@ -318,6 +435,8 @@ async fn create_session(State(app): State<App>, Json(body): Json<CreateSessionBo
             &ws,
             &snapshot,
             app.read_only,
+            body.chat_id,
+            body.permission_mode,
         )
         .await
         .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
@@ -339,6 +458,21 @@ async fn send_prompt(
         .get_session(&id)
         .await
         .map_err(|e| error(StatusCode::NOT_FOUND, &e.to_string()))?;
+    let (ws, snapshot) = {
+        let guard = app.current.read().await;
+        (guard.0.clone(), guard.1.clone())
+    };
+    let target = body.scope.map(|scope| ScopeTarget {
+        scope,
+        project_id: body.project_id.clone(),
+        module_id: body.module_id.clone(),
+    });
+    let context_prefix = target
+        .as_ref()
+        .map(|t| super::context::build_context_prefix(&ws, &snapshot, t));
+    let _ = app
+        .acp
+        .record_user_message(&ws.root, &session, &body.content, target.as_ref());
     let content = if let Some(name) = body.skill {
         let catalog = codial_infra::capabilities::load()
             .map_err(bad_request)?
@@ -356,9 +490,9 @@ async fn send_prompt(
         body.content
     };
     session
-        .send_prompt(content)
+        .send_prompt(content, context_prefix)
         .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(json!({ "ok": true, "chatId": session.chat_id() })))
 }
 
 async fn cancel_prompt(State(app): State<App>, Path(id): Path<String>) -> Response {
@@ -531,11 +665,14 @@ async fn configure(
     Json(body): Json<ConfigBody>,
 ) -> Response {
     let s = app.acp.get_session(&id).await.map_err(bad_request)?;
-    Ok(Json(
-        s.configure(body.key, body.value)
-            .await
-            .map_err(bad_request)?,
-    ))
+    let res = s
+        .configure(body.key, body.value)
+        .await
+        .map_err(bad_request)?;
+    if let Some(opts) = res.get("configOptions").cloned() {
+        let _ = codial_infra::acp_config::save_agent_capabilities(&s.agent_id, Some(opts), None);
+    }
+    Ok(Json(res))
 }
 #[derive(Deserialize)]
 struct UpdateCheck {
@@ -564,6 +701,7 @@ pub fn router() -> Router<App> {
         .route("/api/acp/agents/{id}/setup", post(setup_agent))
         .route("/api/acp/discover", get(discover_agents))
         .route("/api/acp/settings", put(save_settings))
+        .route("/api/acp/permission-mode", put(save_permission_mode))
         .route("/api/acp/agents", get(list_agents))
         .route(
             "/api/acp/agents/{id}",
@@ -573,6 +711,7 @@ pub fn router() -> Router<App> {
         .route("/api/acp/agents/{id}/logout", post(logout_agent))
         .route("/api/acp/agents/{id}/test", post(test_agent))
         .route("/api/acp/sessions", get(list_sessions).post(create_session))
+        .route("/api/acp/sessions/warm", post(warm_session))
         .route("/api/acp/sessions/{id}", delete(close_session))
         .route("/api/acp/sessions/{id}/events", get(session_events))
         .route("/api/acp/sessions/{id}/prompt", post(send_prompt))
@@ -580,5 +719,14 @@ pub fn router() -> Router<App> {
         .route(
             "/api/acp/sessions/{id}/permission",
             post(respond_permission),
+        )
+        .route(
+            "/api/acp/sessions/{id}/permission-mode",
+            post(set_session_permission_mode),
+        )
+        .route("/api/acp/chats", get(list_chats))
+        .route(
+            "/api/acp/chats/{id}",
+            get(get_chat).patch(rename_chat).delete(delete_chat),
         )
 }
