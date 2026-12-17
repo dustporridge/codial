@@ -217,15 +217,20 @@ export function AgentSettingsPanel({
     const task = tasks[id];
     const result = task?.result;
     const methods = result?.authMethods ?? [];
+    const info = discovered.find((d) => d.id === id);
     return (
       <div className="acp-login-options">
-        {task && (
+        {task && !(task.result?.ok && !agents.some((a) => a.id === id)) && (
           <SetupProgress
             key={task.id}
             task={task}
             cancel={() => void acpApi.cancelSetup(task.id).catch((e) => setError(e.message))}
           />
         )}
+        {info &&
+          !result?.ok &&
+          (task?.status === 'failed' || result?.authRequired) &&
+          info.authHint !== task?.message && <small>{info.authHint}</small>}
         {!result?.ok &&
           methods
             .filter((m) => !m.terminal || m.launchable)
@@ -235,9 +240,16 @@ export function AgentSettingsPanel({
                 type="button"
                 key={m.id}
                 disabled={active(tasks[id])}
-                onClick={() => void connect(id, false, m.id, task?.targetVersion)}
+                onClick={() => {
+                  if (
+                    id === 'gemini' &&
+                    !window.confirm('Gemini CLI 可能将所选登录方式保存为本机默认设置。继续吗？')
+                  )
+                    return;
+                  void connect(id, false, m.id, task?.targetVersion);
+                }}
               >
-                {m.name}
+                {id === 'gemini' && m.id === 'oauth-personal' ? '使用 Google 账号登录' : m.name}
                 {m.terminal ? ' · 打开登录终端' : ''}
               </button>
             ))}
@@ -322,14 +334,28 @@ export function AgentSettingsPanel({
     }
   };
 
+  const uninstall = async (agent: DiscoveredAgent, version: string) => {
+    if (
+      !window.confirm(
+        `卸载 Codial 托管的 ${agent.name} ${version}？仅删除该版本的程序目录，保留本机账号与外部程序。`,
+      )
+    )
+      return;
+    setError(null);
+    try {
+      await acpApi.uninstallVersion(agent.id, version);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
   const handleDelete = async (id: string, name: string) => {
-    if (!window.confirm(`删除 ACP Agent「${name}」？`)) return;
+    if (!window.confirm(`解除「${name}」的接入？已安装的程序和账号将保留。`)) return;
     setError(null);
     try {
       const data = await acpApi.deleteAgent(id);
       setAgents(data.agents);
       setDefaultId(data.defaultAgentId ?? null);
-      setDiscovered((prev) => prev.map((d) => (d.id === id ? { ...d, configured: false } : d)));
+      await refreshDiscover();
       onChanged?.();
     } catch (e) {
       setError((e as Error).message);
@@ -396,7 +422,7 @@ export function AgentSettingsPanel({
               <div>
                 <h4>添加 Agent</h4>
                 <span className="acp-modal-sub">
-                  安装后可一键尝试复用本机账号，或直接选择 Agent 提供的登录方式。
+                  仅安装到 Codial 托管目录。已有本机程序可尝试复用，不修改系统 PATH。
                 </span>
               </div>
               <button
@@ -440,11 +466,20 @@ export function AgentSettingsPanel({
                       </div>
                       <div className="acp-discover-auth" title={d.executablePath}>
                         {installed
-                          ? '待登录'
+                          ? d.managed
+                            ? 'Codial 托管 · 待登录'
+                            : '本机程序 · 待登录'
                           : d.source === 'npm'
                             ? '通过 npm 安装 · 需要 Node.js'
                             : 'Google 官方下载 · SHA-256 校验'}
                       </div>
+                      {d.desktopDetected && <small>已检测到桌面应用，登录状态需验证</small>}
+                      {d.adapter && d.localCli && (
+                        <small>检测到本机 CLI，适配器将检查是否兼容</small>
+                      )}
+                      {installed && d.id === 'gemini' && !tasks[d.id]?.result && (
+                        <small>{d.authHint}</small>
+                      )}
                       {authActions(d.id)}
                       <div className="acp-discover-foot">
                         {installed ? (
@@ -456,10 +491,35 @@ export function AgentSettingsPanel({
                             disabled={active(tasks[d.id])}
                             onClick={() => void connect(d.id, true)}
                           >
-                            安装
+                            {d.adapter ? '安装适配器' : '安装'}
                           </button>
                         )}
                       </div>
+                      {installed && (d.managed || d.source === 'system') && (
+                        <details>
+                          <summary>安装管理</summary>
+                          {d.source === 'system' && (
+                            <button
+                              className="btn sm"
+                              disabled={active(tasks[d.id])}
+                              onClick={() => void connect(d.id, true)}
+                            >
+                              改用托管安装
+                            </button>
+                          )}
+                          {d.installedVersions.map((version) => (
+                            <button
+                              key={version}
+                              type="button"
+                              className="btn sm"
+                              disabled={active(tasks[d.id])}
+                              onClick={() => void uninstall(d, version)}
+                            >
+                              卸载托管版 {version}
+                            </button>
+                          ))}
+                        </details>
+                      )}
                     </div>
                   );
                 })}
@@ -682,7 +742,8 @@ export function AgentSettingsPanel({
                       <button
                         type="button"
                         className="btn-icon sm"
-                        title="删除"
+                        title="解除接入，保留账号和程序"
+                        disabled={active(tasks[a.id])}
                         onClick={() => void handleDelete(a.id, a.name)}
                       >
                         ×

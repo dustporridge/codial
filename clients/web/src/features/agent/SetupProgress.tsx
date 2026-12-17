@@ -22,7 +22,7 @@ export function SetupProgress({ task, cancel }: { task: SetupTask; cancel: () =>
       <div role="status">
         {task.status === 'cancelling'
           ? '正在停止…'
-          : task.status === 'saving'
+          : task.status === 'saving' && task.stage !== 'uninstall'
             ? '保存配置…'
             : task.message}
         {running && <span> · {elapsed}s</span>}

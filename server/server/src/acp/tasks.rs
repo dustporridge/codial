@@ -89,6 +89,49 @@ impl Monitor for Job {
     }
 }
 impl Job {
+    async fn uninstall(
+        &self,
+        manager: Arc<AcpManager>,
+        version: String,
+    ) -> Result<Option<client::HandshakeInfo>> {
+        let _guard = manager.setup.lock().await;
+        let package = codial_infra::agent_install::PACKAGES
+            .iter()
+            .find(|p| p.id == self.agent)
+            .context("未知托管程序")?;
+        let dir = package.version_dir(&version)?.canonicalize()?;
+        for cfg in acp_config::load()?.agents {
+            let command = std::path::Path::new(&cfg.command);
+            ensure!(
+                cfg.id != self.agent && !command.canonicalize().is_ok_and(|p| p.starts_with(&dir)),
+                "请先解除对应 Agent 的接入"
+            );
+        }
+        ensure!(
+            !manager
+                .sessions
+                .read()
+                .await
+                .values()
+                .any(|s| s.agent_id == self.agent),
+            "仍有活动会话，请先关闭"
+        );
+        if !self.tasks.send_if_modified(|map| {
+            let t = map.get_mut(&self.agent).unwrap();
+            if t.status != "running" {
+                return false;
+            }
+            t.status = "saving".into();
+            t.stage = "uninstall".into();
+            t.message = format!("正在卸载托管版本 {version}");
+            true
+        }) {
+            return Ok(None);
+        }
+        tokio::task::spawn_blocking(move || package.uninstall_version(&version)).await??;
+        self.report("uninstalled", "已卸载托管版本，保留本机账号", 0, None);
+        Ok(None)
+    }
     async fn run(
         self: Arc<Self>,
         manager: Arc<AcpManager>,
@@ -101,6 +144,10 @@ impl Job {
             .into_iter()
             .find(|c| c.id == self.agent);
         let migrate = existing.as_ref().is_some_and(discover::legacy_codex);
+        ensure!(
+            !install || migrate || existing.is_none(),
+            "请先解除已有接入"
+        );
         let target = self.tasks.borrow()[&self.agent].target_version.clone();
         let switching = target.is_some();
         let cfg = if let Some(version) = target {
@@ -157,7 +204,8 @@ impl Job {
         } else if method.is_some() {
             self.report("authenticate", "等待官方授权", 0, None)
         } else {
-            self.report("initialize", "启动 Agent 并协商 ACP", 0, None)
+            self.report("detect", super::auth::hint(&self.agent), 0, None);
+            self.report("initialize", "验证本机认证并协商 ACP", 0, None)
         }
         let mut rx = self.tasks.subscribe();
         let cancelled = async {
@@ -205,7 +253,13 @@ pub fn start(
     method: Option<String>,
     target_version: Option<String>,
     methods_only: bool,
+    uninstall_version: Option<String>,
 ) -> Result<u64> {
+    ensure!(
+        uninstall_version.is_none()
+            || (!methods_only && !install && method.is_none() && target_version.is_none()),
+        "卸载不能与其他操作组合"
+    );
     ensure!(
         !methods_only || (!install && method.is_none() && target_version.is_none()),
         "登录方式查询不能同时安装或授权"
@@ -258,13 +312,17 @@ pub fn start(
         "该 Agent 已有接入任务"
     );
     tokio::spawn(async move {
-        let result = job
-            .clone()
-            .run(manager, install, methods_only, method)
-            .await;
+        let result = if let Some(v) = uninstall_version {
+            job.uninstall(manager, v).await
+        } else {
+            job.clone()
+                .run(manager, install, methods_only, method)
+                .await
+        };
         job.tasks.send_modify(|map| {
             let t = map.get_mut(&id).unwrap();
             let (status, msg) = match result {
+                Ok(None) if t.stage == "uninstalled" => ("completed", t.message.clone()),
                 Ok(None) if t.stage == "installed" => ("completed", "已安装，等待登录".into()),
                 Ok(None) => ("cancelled", "已取消".into()),
                 Ok(Some(info)) => {
@@ -276,7 +334,7 @@ pub fn start(
                             if methods_only {
                                 "请选择登录方式"
                             } else {
-                                "请完成账号认证"
+                                super::auth::hint(&id)
                             }
                             .into(),
                         )

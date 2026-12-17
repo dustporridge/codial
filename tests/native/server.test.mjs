@@ -53,6 +53,7 @@ test('ACP managed setup saves only verified agents and reuses installations', {t
     : '#!/bin/sh\nexec "'+process.execPath+'" "'+fixture+'" "'+join(dir,'auth')+'"\n';
   await writeFile(join(dir,'install.cjs'), `
     const fs = require('node:fs');
+    if (!process.argv.includes('--global=false') || process.argv[process.argv.indexOf('--prefix')+1]!=='.') process.exit(3);
     if (!process.argv.at(-1).startsWith('@agentclientprotocol/codex-acp@')) process.exit(2);
     fs.mkdirSync('node_modules/.bin',{recursive:true});
     fs.writeFileSync('node_modules/.bin/codex-acp${win?'.cmd':''}',${JSON.stringify(shim)},{mode:0o755});
@@ -132,6 +133,31 @@ test('ACP managed setup saves only verified agents and reuses installations', {t
     assert.equal((await discover()).activeVersion,'99.0.1');
     await switchVersion(original,'completed');
     assert.deepEqual((await agents()).agents[0],{...initial,name:'My Codex'});
+    assert.equal((await runSetupTask({uninstallVersion:original})).status,'failed');
+    assert.ok((await fetch(base+'agents/codex',{method:'DELETE'})).ok);
+    const external=join(fakeBin,win?'codex-acp.cmd':'codex-acp');
+    await writeFile(external,shim,{mode:0o755});
+    assert.equal((await discover()).managed,true);
+    assert.equal((await runSetupTask({uninstallVersion:'../executables'})).status,'failed');
+    const credential=await readFile(join(dir,'auth'),'utf8');
+    for(const v of [original,'99.0.1']){
+      const removed=await runSetupTask({uninstallVersion:v});
+      assert.equal(removed.status,'completed',removed.message);
+      assert.equal((await discover()).installedVersions.includes(v),false);
+    }
+    assert.equal((await discover()).status,'missing');
+    assert.equal(await readFile(external,'utf8'),shim);
+    assert.equal(await readFile(join(dir,'auth'),'utf8'),credential);
+    const native=join(fakeBin,win?'gemini.cmd':'gemini');
+    await writeFile(native,shim,{mode:0o755});
+    const gemini=async()=> (await (await fetch(base+'discover')).json()).discovered.find(d=>d.id==='gemini');
+    assert.equal((await gemini()).source,'system');
+    assert.equal((await gemini()).localCli,true);
+    const managedBin=join(env.CODIAL_HOME,'agents','gemini',(await gemini()).version,'node_modules','.bin');
+    await mkdir(managedBin,{recursive:true});
+    await writeFile(join(managedBin,win?'gemini.cmd':'gemini'),shim,{mode:0o755});
+    assert.equal((await gemini()).managed,true);
+    assert.equal(await readFile(native,'utf8'),shim);
   } finally {
     await stop(child);
     await rm(dir,{recursive:true,force:true,maxRetries:5});

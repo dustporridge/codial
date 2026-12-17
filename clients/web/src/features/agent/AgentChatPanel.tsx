@@ -364,14 +364,17 @@ export function AgentChatPanel({
   }, [session, sessionScopeKey, selectedAgentId, scope, projectId, moduleId, handleStreamEvent]);
 
   useEffect(() => {
-    if (!needsLogin) return;
+    if (!needsLogin && selectedAgentId && (!session || session.agentId === selectedAgentId)) return;
     generation.current++;
+    attempt.current = '';
     unsubRef.current?.();
     unsubRef.current = null;
     setSession(null);
     setUpdates({});
+    setBusy(false);
+    setMessages((old) => old.map((m) => (m.streaming ? { ...m, streaming: false } : m)));
     setPreparing(false);
-  }, [needsLogin]);
+  }, [needsLogin, selectedAgentId, session]);
   useEffect(() => {
     if (!visible) {
       if (!preparing) attempt.current = '';

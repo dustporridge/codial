@@ -408,6 +408,26 @@ pub async fn probe_with(
 ) -> HandshakeInfo {
     let timeout = if method.is_some() { 180 } else { 35 };
     let runtime = super::discover::runtime(cfg).await;
+    if let Some(m) = monitor.as_ref() {
+        if let Some(warning) = runtime.warning.as_deref() {
+            m.report("runtime", warning, 0, None);
+        }
+        let source = match runtime.source {
+            "system" => "本机 CLI",
+            "explicit" => "指定 CLI",
+            "bundled" => "适配器内置运行时",
+            _ => "Agent 程序",
+        };
+        m.report(
+            "runtime",
+            &format!(
+                "使用 {source} {}",
+                runtime.version.as_deref().unwrap_or_default()
+            ),
+            0,
+            None,
+        );
+    }
     let config = cfg.clone();
     let fut = Client
         .v1()
@@ -576,7 +596,7 @@ pub async fn spawn_session(
                 let new_req = NewSessionRequest::new(cwd_for_task).mcp_servers(servers);
                 let new_resp = cx.send_request(new_req).block_task().await.map_err(|mut e|{
                     if e.code == agent_client_protocol::Error::auth_required().code {
-                        e.message = format!("ACP_AUTH_REQUIRED {}",e.message).into();
+                        e.message = format!("ACP_AUTH_REQUIRED {}",e.message);
                     }
                     e
                 })?;

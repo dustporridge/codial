@@ -36,6 +36,9 @@ export interface DiscoveredAgent {
   installedVersions: string[];
   adapter: boolean;
   managed: boolean;
+  localCli: boolean;
+  desktopDetected: boolean;
+  authHint: string;
 }
 
 export interface AcpTestResult {
@@ -176,6 +179,11 @@ export const acpApi = {
     requestJson<{ id: number }>(`/api/acp/agents/${encodeURIComponent(id)}/tasks`, {
       method: 'POST',
       body: JSON.stringify({ install, methodId, targetVersion, methodsOnly }),
+    }),
+  uninstallVersion: (id: string, uninstallVersion: string) =>
+    requestJson<{ id: number }>(`/api/acp/agents/${encodeURIComponent(id)}/tasks`, {
+      method: 'POST',
+      body: JSON.stringify({ uninstallVersion }),
     }),
   cancelSetup: (id: number) =>
     requestJson(`/api/acp/tasks/${id}/cancel`, { method: 'POST', body: '{}' }),

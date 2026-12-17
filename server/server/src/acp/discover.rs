@@ -1,4 +1,4 @@
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result};
 use codial_infra::{
     acp_config::{presets, AcpAgentConfig, AcpRegistry},
     agent_install::{Package, PACKAGES},
@@ -22,6 +22,9 @@ pub struct DiscoveredAgent {
     adapter: bool,
     managed: bool,
     source: &'static str,
+    local_cli: bool,
+    desktop_detected: bool,
+    auth_hint: &'static str,
 }
 
 fn extra_search_dirs() -> Vec<PathBuf> {
@@ -37,6 +40,14 @@ fn extra_search_dirs() -> Vec<PathBuf> {
     if let Some(appdata) = env::var_os("APPDATA") {
         dirs.push(PathBuf::from(appdata).join("npm"));
     }
+    #[cfg(windows)]
+    if let Some(local) = env::var_os("LOCALAPPDATA") {
+        let local = PathBuf::from(local);
+        dirs.push(local.join("Programs/Antigravity/bin"));
+        dirs.push(local.join("Programs/Antigravity CLI/bin"));
+    }
+    #[cfg(unix)]
+    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
     dirs
 }
 
@@ -185,7 +196,7 @@ pub fn upgrade_codex(
     old: &AcpAgentConfig,
     monitor: &dyn codial_infra::agent_install::Monitor,
 ) -> Result<AcpAgentConfig> {
-    ensure!(legacy_codex(old), "仅支持升级原内置 Codex 配置");
+    anyhow::ensure!(legacy_codex(old), "仅支持升级原内置 Codex 配置");
     let package = PACKAGES
         .iter()
         .find(|p| p.id == "codex")
@@ -200,11 +211,40 @@ pub fn upgrade_codex(
     Ok(cfg)
 }
 
-fn locate(p: &Package, dirs: &[PathBuf]) -> (Option<PathBuf>, &'static str) {
-    if let Some(path) = find_executable_in(dirs, p.bin) {
-        return (Some(path), "system");
+fn desktop_detected(id: &str) -> bool {
+    let app = match id {
+        "codex" => "Codex",
+        "claude-code" => "Claude",
+        "antigravity" => "Antigravity",
+        _ => return false,
+    };
+    #[cfg(target_os = "macos")]
+    if PathBuf::from("/Applications")
+        .join(format!("{app}.app"))
+        .is_dir()
+    {
+        return true;
     }
-    let managed = p.managed().ok().filter(|p| p.is_file());
+    env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .is_some_and(|root| {
+            [root.join("Programs").join(app), root.join(app)]
+                .iter()
+                .any(|dir| dir.join(format!("{app}.exe")).is_file())
+        })
+}
+
+fn locate(p: &Package, dirs: &[PathBuf]) -> (Option<PathBuf>, &'static str) {
+    let managed = p
+        .managed()
+        .ok()
+        .filter(|p| p.is_file())
+        .or_else(|| p.installed().first().and_then(|v| p.installed_path(v).ok()));
+    if managed.is_none() && !matches!(p.id, "codex" | "claude-code") {
+        if let Some(path) = find_executable_in(dirs, p.bin) {
+            return (Some(path), "system");
+        }
+    }
     (managed, if p.npm.is_some() { "npm" } else { "binary" })
 }
 pub fn discover_local_agents(reg: &AcpRegistry) -> Vec<DiscoveredAgent> {
@@ -236,6 +276,17 @@ pub fn discover_local_agents(reg: &AcpRegistry) -> Vec<DiscoveredAgent> {
                 name: p.name,
                 version: p.version,
                 source,
+                desktop_detected: desktop_detected(p.id),
+                local_cli: find_executable_in(
+                    &dirs,
+                    match p.id {
+                        "codex" => "codex",
+                        "claude-code" => "claude",
+                        _ => p.bin,
+                    },
+                )
+                .is_some(),
+                auth_hint: super::auth::hint(p.id),
                 status: if path.is_some() { "ready" } else { "missing" },
                 executable_path: path,
                 configured: saved.is_some(),
@@ -266,11 +317,14 @@ pub fn prepare_with(
         .into_iter()
         .find(|c| c.id == id)
         .context("无对应预设")?;
-    let path = match locate(p, &extra_search_dirs()).0 {
-        Some(path) => path,
-        None => {
-            ensure!(install, "未找到程序，请重新确认安装");
-            p.install(monitor)?
+    let path = if install {
+        p.install(monitor)?
+    } else {
+        match locate(p, &extra_search_dirs()).0 {
+            Some(path) => path,
+            None => {
+                anyhow::bail!("未找到程序，请重新确认安装");
+            }
         }
     };
     config.command = path.to_str().context("Agent 路径无法解析")?.into();

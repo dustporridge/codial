@@ -160,6 +160,7 @@ struct SetupBody {
     methods_only: bool,
     method_id: Option<String>,
     target_version: Option<String>,
+    uninstall_version: Option<String>,
 }
 
 async fn setup_agent(
@@ -181,7 +182,7 @@ async fn setup_agent(
         .agents
         .into_iter()
         .find(|a| a.id == id);
-    if body.methods_only || body.target_version.is_some() {
+    if body.methods_only || body.target_version.is_some() || body.uninstall_version.is_some() {
         return Err(error(StatusCode::BAD_REQUEST, "版本切换请使用任务接口"));
     }
     if body.install {
@@ -349,6 +350,7 @@ async fn start_task(
         body.method_id,
         body.target_version,
         body.methods_only,
+        body.uninstall_version,
     )
     .map_err(|e| error(StatusCode::CONFLICT, &e.to_string()))?;
     Ok(Json(json!({"id":task})))

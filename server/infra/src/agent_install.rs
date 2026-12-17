@@ -327,6 +327,46 @@ impl Package {
     pub(crate) fn root(&self) -> Result<PathBuf> {
         Ok(registry::home()?.join("agents").join(self.id))
     }
+    pub fn version_dir(&self, v: &str) -> Result<PathBuf> {
+        ensure!(crate::agent_versions::version(v).is_some(), "版本无效");
+        Ok(self.root()?.join(v))
+    }
+    pub fn installed_path(&self, v: &str) -> Result<PathBuf> {
+        Ok(self.executable(&self.version_dir(v)?))
+    }
+
+    pub fn uninstall_version(&self, v: &str) -> Result<()> {
+        let exe = self.installed_path(v)?;
+        let root = self.root()?;
+        let dir = root.join(v);
+        let home = registry::home()?.canonicalize()?;
+        let expected = home.join("agents").join(self.id).join(v);
+        ensure!(
+            dir.canonicalize()? == expected
+                && exe.is_file()
+                && exe.canonicalize()?.starts_with(&expected),
+            "无法确认托管程序路径"
+        );
+        for path in [
+            dir.as_path(),
+            root.as_path(),
+            root.parent().context("目录无效")?,
+        ] {
+            ensure!(!path.symlink_metadata()?.is_symlink(), "不支持卸载链接目录");
+        }
+        ensure!(
+            fs::read_to_string(dir.join(".codial-install"))
+                .is_ok_and(|s| s == format!("{}@{v}", self.id))
+                || (self.npm.is_some()
+                    && fs::read_to_string(dir.join("package.json"))
+                        .is_ok_and(|s| s == r#"{"private":true}"#))
+                || (self.npm.is_none() && fs::read_dir(&dir)?.count() == 1),
+            "无法确认目录归属，已保留文件"
+        );
+        fs::remove_dir_all(&dir).context("卸载失败，请先关闭正在使用该版本的程序")?;
+        Ok(())
+    }
+
     pub fn managed(&self) -> Result<PathBuf> {
         Ok(self.executable(&self.root()?.join(self.version)))
     }
@@ -363,6 +403,7 @@ impl Package {
                     .current_dir(stage.path())
                     .args([
                         "install",
+                        "--global=false",
                         "--prefix",
                         ".",
                         "--no-audit",
@@ -394,6 +435,10 @@ impl Package {
         );
         ensure!(!monitor.cancelled(), "已取消");
         monitor.report("verify", "检查启动程序", 0, None);
+        fs::write(
+            stage.path().join(".codial-install"),
+            format!("{}@{target}", self.id),
+        )?;
         fs::rename(stage.path(), &dest)?;
         Ok(self.executable(&dest))
     }

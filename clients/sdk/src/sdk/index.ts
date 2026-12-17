@@ -207,7 +207,7 @@ export class CodialClient {
   checkAgentUpdates(force = false): Promise<{discovered:unknown[]}> {
     return this.post('/api/acp/updates',{force});
   }
-  startAcpSetup(id: string, options: {install?: boolean; methodId?: string; targetVersion?:string; methodsOnly?:boolean} = {}): Promise<{id:number}> {
+  startAcpSetup(id: string, options: {install?: boolean; methodId?: string; targetVersion?:string; methodsOnly?:boolean; uninstallVersion?:string} = {}): Promise<{id:number}> {
     return this.post(`/api/acp/agents/${encodeURIComponent(id)}/tasks`,options);
   }
   acpSetupTasks(): Promise<Record<string,{id:number;agentId:string;status:string;stage:string;message:string;log:string[]}>> {
