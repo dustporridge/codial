@@ -12,8 +12,8 @@ import {
   type AcpStreamEvent,
   type CachedAgentCapabilities,
   type ChatDiffRecord,
-  type ChatSummary,
   type ChatToolCallRecord,
+  type NativeSessionInfo,
 } from '@/api/acp';
 import { ChatHistoryDrawer } from './ChatHistoryDrawer';
 import { ChatMessageList, type ChatMessage, type PendingPermission } from './ChatMessageList';
@@ -133,9 +133,13 @@ export function AgentChatPanel({
   const [pendingOverrides, setPendingOverrides] = useState<Record<string, string | boolean>>({});
   const [warmState, setWarmState] = useState<'idle' | 'warming' | 'ready'>('idle');
 
-  const [chats, setChats] = useState<ChatSummary[]>([]);
-  const [activeSessions, setActiveSessions] = useState<Record<string, string>>({});
-  const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const [nativeSessions, setNativeSessions] = useState<NativeSessionInfo[]>([]);
+  const [nativeSupported, setNativeSupported] = useState(true);
+  const [nativeLoadSupported, setNativeLoadSupported] = useState(true);
+  const [nativeCursor, setNativeCursor] = useState<string | null>(null);
+  const [nativeLoading, setNativeLoading] = useState(false);
+  const [loadingNativeId, setLoadingNativeId] = useState<string | null>(null);
+  const [nativeError, setNativeError] = useState<string | null>(null);
   const [activeChatTitle, setActiveChatTitle] = useState<string>('新对话');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -223,21 +227,30 @@ export function AgentChatPanel({
     }
   }, []);
 
-  const refreshChats = useCallback(async () => {
-    try {
-      const res = await acpApi.listChats();
-      setChats(res.chats);
-      setActiveSessions(res.activeSessions ?? {});
-    } catch {
-      // ignore transient chat list errors
-    }
-  }, []);
+  const loadNativeSessions = useCallback(
+    async (agentId: string, cursor?: string) => {
+      if (!agentId) return;
+      setNativeLoading(true);
+      setNativeError(null);
+      try {
+        const res = await acpApi.listNativeSessions(agentId, cursor ? { cursor } : undefined);
+        setNativeSupported(res.supported);
+        setNativeLoadSupported(res.loadSupported);
+        setNativeCursor(res.nextCursor ?? null);
+        setNativeSessions((prev) => (cursor ? [...prev, ...res.sessions] : res.sessions));
+      } catch (e) {
+        setNativeError((e as Error).message);
+      } finally {
+        setNativeLoading(false);
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     setExpired('');
     void loadAgents();
-    void refreshChats();
-  }, [loadAgents, refreshChats, configRevision]);
+  }, [loadAgents, configRevision]);
 
   // 静默后台预热（绝不阻塞输入）
   useEffect(() => {
@@ -258,10 +271,12 @@ export function AgentChatPanel({
     };
   }, [selectedAgentId, needsLogin, session, configRevision]);
 
-  // 面板变为可见时刷新历史会话列表
+  // 展开会话抽屉时拉取当前 Agent 的原生会话列表
   useEffect(() => {
-    if (visible) void refreshChats();
-  }, [visible, refreshChats]);
+    if (visible && historyOpen && selectedAgentId && !needsLogin) {
+      void loadNativeSessions(selectedAgentId);
+    }
+  }, [visible, historyOpen, selectedAgentId, needsLogin, loadNativeSessions]);
 
   // 点击外部关闭「更多」与「权限」浮层
   useEffect(() => {
@@ -379,20 +394,18 @@ export function AgentChatPanel({
             last.streaming = false;
             setBusy(false);
             setPendingPermissions([]);
-            void refreshChats();
             break;
           case 'error':
             last.streaming = false;
             setBusy(false);
             setPendingPermissions([]);
             reportFailure(ev.message);
-            void refreshChats();
             break;
         }
         return next;
       });
     },
-    [reportFailure, refreshChats],
+    [reportFailure],
   );
 
   const detachStream = useCallback(() => {
@@ -425,9 +438,6 @@ export function AgentChatPanel({
       }
       setSession(targetSession);
       setWarmState('ready');
-      if (targetSession.chatId) {
-        setActiveChatId(targetSession.chatId);
-      }
       if (targetSession.capabilities?.session) {
         setCachedCaps((prev) => ({
           ...prev,
@@ -485,7 +495,6 @@ export function AgentChatPanel({
         scope,
         projectId: scope === 'workspace' ? undefined : projectId,
         moduleId: scope === 'module' ? moduleId : undefined,
-        chatId: activeChatId ?? undefined,
         permissionMode,
       });
       if (ticket !== generation.current) {
@@ -505,7 +514,6 @@ export function AgentChatPanel({
     scope,
     projectId,
     moduleId,
-    activeChatId,
     permissionMode,
     attachSession,
     sessionScopeKey,
@@ -514,7 +522,6 @@ export function AgentChatPanel({
   const startNewChat = useCallback(() => {
     detachStream();
     setSession(null);
-    setActiveChatId(null);
     setActiveChatTitle('新对话');
     setMessages([]);
     setPendingPermissions([]);
@@ -525,71 +532,59 @@ export function AgentChatPanel({
     lastSentScopeRef.current = '';
   }, [detachStream]);
 
-  const selectHistoryChat = useCallback(
-    async (chatId: string) => {
+  const selectNativeSession = useCallback(
+    async (item: NativeSessionInfo) => {
       detachStream();
       const ticket = generation.current;
+      setLoadingNativeId(item.sessionId);
       setError(null);
       setBusy(false);
       setPendingPermissions([]);
       setUpdates({});
       try {
-        const res = await acpApi.getChat(chatId);
+        const res = await acpApi.loadNativeSession({
+          agentId: selectedAgentId || undefined,
+          nativeSessionId: item.sessionId,
+          cwd: item.cwd,
+          scope,
+          projectId: scope === 'workspace' ? undefined : projectId,
+          moduleId: scope === 'module' ? moduleId : undefined,
+          permissionMode,
+        });
         if (ticket !== generation.current) return;
-        const { chat, activeSession } = res;
-        setActiveChatId(chat.summary.id);
-        setActiveChatTitle(chat.summary.title);
-        if (agents.some((a) => a.id === chat.summary.agentId)) {
-          setSelectedAgentId(chat.summary.agentId);
-        }
+        setActiveChatTitle(item.title?.trim() || `会话 · ${item.sessionId.slice(0, 8)}`);
         setMessages(
-          chat.messages.map((m) => ({
+          res.messages.map((m) => ({
             id: m.id,
             role: m.role,
             text: m.text,
             thought: m.thought,
             toolCalls: m.toolCalls,
-            diffs: m.diffs,
           })),
         );
-        lastSentScopeRef.current = '';
-        if (activeSession) {
-          await attachSession(activeSession, ticket);
-          setBusy(activeSession.busy);
-        } else {
-          setSession(null);
+        await attachSession(res.session, ticket);
+        lastSentScopeRef.current = sessionScopeKey;
+        setHistoryOpen(false);
+      } catch (e) {
+        if (ticket === generation.current) {
+          setError((e as Error).message);
         }
-      } catch (e) {
-        if (ticket === generation.current) setError((e as Error).message);
+      } finally {
+        if (ticket === generation.current) {
+          setLoadingNativeId(null);
+        }
       }
     },
-    [detachStream, agents, attachSession],
-  );
-
-  const handleRenameChat = useCallback(
-    async (chatId: string, title: string) => {
-      try {
-        const { summary } = await acpApi.renameChat(chatId, title);
-        if (chatId === activeChatId) setActiveChatTitle(summary.title);
-        await refreshChats();
-      } catch (e) {
-        setError((e as Error).message);
-      }
-    },
-    [activeChatId, refreshChats],
-  );
-
-  const handleDeleteChat = useCallback(
-    async (chatId: string) => {
-      try {
-        await acpApi.deleteChat(chatId);
-        if (chatId === activeChatId) startNewChat();
-        await refreshChats();
-      } catch (e) {
-        setError((e as Error).message);
-      }
-    },
-    [activeChatId, startNewChat, refreshChats],
+    [
+      detachStream,
+      selectedAgentId,
+      scope,
+      projectId,
+      moduleId,
+      permissionMode,
+      attachSession,
+      sessionScopeKey,
+    ],
   );
 
   const sendMessage = useCallback(
@@ -619,7 +614,7 @@ export function AgentChatPanel({
       try {
         const active = await ensureSession();
         const scopeChanged = lastSentScopeRef.current !== sessionScopeKey;
-        const resp = await acpApi.sendPrompt(active.sessionId, content, {
+        await acpApi.sendPrompt(active.sessionId, content, {
           skill: skill || undefined,
           ...(scopeChanged
             ? {
@@ -630,8 +625,6 @@ export function AgentChatPanel({
             : {}),
         });
         lastSentScopeRef.current = sessionScopeKey;
-        if (resp.chatId) setActiveChatId(resp.chatId);
-        void refreshChats();
       } catch (e) {
         setBusy(false);
         reportFailure((e as Error).message);
@@ -661,7 +654,6 @@ export function AgentChatPanel({
       scope,
       projectId,
       moduleId,
-      refreshChats,
       reportFailure,
     ],
   );
@@ -826,20 +818,28 @@ export function AgentChatPanel({
           ? '预热中'
           : '就绪';
 
+  const currentAgentName =
+    agents.find((a) => a.id === selectedAgentId)?.name ?? selectedAgentId ?? 'Agent';
+
   return (
     <div className="agent-panel">
-      {/* ── 单行精简顶栏：会话切换 + 新建 + 状态点 ── */}
+      {/* ── 单行精简顶栏：左上角会话列表按钮 + 当前标题 | 右侧状态点 ── */}
       <div className="agent-topbar">
-        <button
-          type="button"
-          className={`agent-chat-trigger ${historyOpen ? 'active' : ''}`}
-          onClick={() => setHistoryOpen((v) => !v)}
-          title="查看与管理历史会话"
-        >
-          <span className="agent-chat-trigger-title">{activeChatTitle}</span>
-          {chats.length > 0 && <span className="agent-chat-count">{chats.length}</span>}
-          <span className="agent-chat-caret">{historyOpen ? '▴' : '▾'}</span>
-        </button>
+        <div className="agent-topbar-left">
+          <button
+            type="button"
+            className={`btn-icon sm agent-drawer-toggle ${historyOpen ? 'active' : ''}`}
+            onClick={() => setHistoryOpen((v) => !v)}
+            title="展开会话列表"
+            aria-label="展开会话列表"
+            aria-expanded={historyOpen}
+          >
+            ☰
+          </button>
+          <span className="agent-topbar-title" title={activeChatTitle}>
+            {activeChatTitle}
+          </span>
+        </div>
 
         <div className="agent-topbar-right">
           <span
@@ -855,31 +855,27 @@ export function AgentChatPanel({
             <span className="agent-conn-dot" />
             <span>{statusLabel}</span>
           </span>
-          <button
-            type="button"
-            className="btn-icon sm"
-            title="新建会话"
-            disabled={busy}
-            onClick={startNewChat}
-          >
-            +
-          </button>
         </div>
       </div>
 
-      {/* ── 历史会话抽屉（内嵌展开） ── */}
+      {/* ── 覆盖式侧滑会话抽屉（最上方为整行 + 新建会话） ── */}
       {historyOpen && (
         <ChatHistoryDrawer
-          chats={chats}
-          activeChatId={activeChatId}
-          activeSessions={activeSessions}
-          currentScope={scope}
-          currentProjectId={projectId}
-          currentModuleId={moduleId}
-          onSelect={(id) => void selectHistoryChat(id)}
+          agentName={currentAgentName}
+          sessions={nativeSessions}
+          activeNativeSessionId={session?.nativeSessionId ?? null}
+          supported={nativeSupported}
+          loadSupported={nativeLoadSupported}
+          loading={nativeLoading}
+          loadingSessionId={loadingNativeId}
+          error={nativeError}
+          hasMore={Boolean(nativeCursor)}
+          onSelect={(item) => void selectNativeSession(item)}
           onNewChat={startNewChat}
-          onRename={handleRenameChat}
-          onDelete={handleDeleteChat}
+          onRefresh={() => void loadNativeSessions(selectedAgentId)}
+          onLoadMore={() => {
+            if (nativeCursor) void loadNativeSessions(selectedAgentId, nativeCursor);
+          }}
           onClose={() => setHistoryOpen(false)}
         />
       )}
@@ -1049,6 +1045,9 @@ export function AgentChatPanel({
                   setSelectedAgentId(nextId);
                   setSelectedModel('');
                   setPendingOverrides({});
+                  setNativeSessions([]);
+                  setNativeCursor(null);
+                  setNativeError(null);
                   setSkill('');
                 }}
                 onOpenManage={() => onOpenConfig()}

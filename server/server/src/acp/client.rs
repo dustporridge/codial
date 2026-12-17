@@ -3,10 +3,11 @@ use agent_client_protocol::{
     v1::{
         schema::{
             AuthMethod, AuthenticateRequest, CancelNotification, ContentBlock, EnvVariable,
-            InitializeRequest, McpServer, McpServerHttp, McpServerStdio, NewSessionRequest,
-            PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
-            RequestPermissionResponse, SelectedPermissionOutcome, SessionId, SessionNotification,
-            SessionUpdate, SetSessionConfigOptionRequest, SetSessionModeRequest, TextContent,
+            InitializeRequest, ListSessionsRequest, LoadSessionRequest, McpServer, McpServerHttp,
+            McpServerStdio, NewSessionRequest, PromptRequest, RequestPermissionOutcome,
+            RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
+            SessionId, SessionNotification, SessionUpdate, SetSessionConfigOptionRequest,
+            SetSessionModeRequest, TextContent,
         },
         ConnectionTo, Responder,
     },
@@ -90,11 +91,59 @@ pub enum StreamEvent {
     },
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeSessionDto {
+    pub session_id: String,
+    pub cwd: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeSessionList {
+    pub supported: bool,
+    pub load_supported: bool,
+    pub sessions: Vec<NativeSessionDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayedToolCall {
+    pub tool_call_id: String,
+    pub title: String,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayedMessage {
+    pub id: String,
+    pub role: String,
+    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thought: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_calls: Vec<ReplayedToolCall>,
+}
+
 enum SessionCommand {
     Configure {
         key: String,
         value: serde_json::Value,
         reply: oneshot::Sender<Result<serde_json::Value>>,
+    },
+    ListNativeSessions {
+        cwd: Option<PathBuf>,
+        cursor: Option<String>,
+        reply: oneshot::Sender<Result<NativeSessionList>>,
     },
     Prompt {
         content: String,
@@ -110,6 +159,7 @@ pub struct AcpSession {
     pub capabilities: serde_json::Value,
     pub latest: Arc<std::sync::Mutex<std::collections::BTreeMap<String, serde_json::Value>>>,
     pub session_id: String,
+    pub native_session_id: String,
     pub agent_id: String,
     pub agent_name: String,
     pub scope: super::context::AcpScope,
@@ -171,6 +221,18 @@ impl AcpSession {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(SessionCommand::Configure { key, value, reply })
+            .map_err(|_| anyhow!("会话已结束"))?;
+        tokio::time::timeout(Duration::from_secs(15), rx).await??
+    }
+
+    pub async fn list_native_sessions(
+        &self,
+        cwd: Option<PathBuf>,
+        cursor: Option<String>,
+    ) -> Result<NativeSessionList> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(SessionCommand::ListNativeSessions { cwd, cursor, reply })
             .map_err(|_| anyhow!("会话已结束"))?;
         tokio::time::timeout(Duration::from_secs(15), rx).await??
     }
@@ -647,6 +709,194 @@ fn should_auto_approve(mode: PermissionMode, read_only: bool, tool_kind: Option<
     }
 }
 
+fn record_replayed_notification(
+    replayed: &std::sync::Mutex<Vec<ReplayedMessage>>,
+    notif: &SessionNotification,
+) {
+    let mut list = replayed.lock().unwrap_or_else(|e| e.into_inner());
+    let next_id = |len: usize| format!("replay-{len}");
+    match &notif.update {
+        SessionUpdate::UserMessageChunk(chunk) => {
+            if let Some(text) = extract_chunk_text(chunk) {
+                if let Some(last) = list.last_mut().filter(|m| m.role == "user") {
+                    last.text.push_str(&text);
+                } else {
+                    let id = next_id(list.len());
+                    list.push(ReplayedMessage {
+                        id,
+                        role: "user".to_owned(),
+                        text,
+                        thought: None,
+                        tool_calls: Vec::new(),
+                    });
+                }
+            }
+        }
+        SessionUpdate::AgentMessageChunk(chunk) => {
+            if let Some(text) = extract_chunk_text(chunk) {
+                if let Some(last) = list.last_mut().filter(|m| m.role == "assistant") {
+                    last.text.push_str(&text);
+                } else {
+                    let id = next_id(list.len());
+                    list.push(ReplayedMessage {
+                        id,
+                        role: "assistant".to_owned(),
+                        text,
+                        thought: None,
+                        tool_calls: Vec::new(),
+                    });
+                }
+            }
+        }
+        SessionUpdate::AgentThoughtChunk(chunk) => {
+            if let Some(text) = extract_chunk_text(chunk) {
+                if let Some(last) = list.last_mut().filter(|m| m.role == "assistant") {
+                    let slot = last.thought.get_or_insert_with(String::new);
+                    slot.push_str(&text);
+                } else {
+                    let id = next_id(list.len());
+                    list.push(ReplayedMessage {
+                        id,
+                        role: "assistant".to_owned(),
+                        text: String::new(),
+                        thought: Some(text),
+                        tool_calls: Vec::new(),
+                    });
+                }
+            }
+        }
+        SessionUpdate::ToolCall(tc) => {
+            let id = next_id(list.len());
+            let last = match list.last_mut().filter(|m| m.role == "assistant") {
+                Some(m) => m,
+                None => {
+                    list.push(ReplayedMessage {
+                        id,
+                        role: "assistant".to_owned(),
+                        text: String::new(),
+                        thought: None,
+                        tool_calls: Vec::new(),
+                    });
+                    list.last_mut().unwrap()
+                }
+            };
+            let call_id = tc.tool_call_id.to_string();
+            let rec = ReplayedToolCall {
+                tool_call_id: call_id.clone(),
+                title: tc.title.clone(),
+                status: format!("{:?}", tc.status),
+                kind: Some(format!("{:?}", tc.kind)),
+            };
+            if let Some(slot) = last
+                .tool_calls
+                .iter_mut()
+                .find(|c| c.tool_call_id == call_id)
+            {
+                *slot = rec;
+            } else {
+                last.tool_calls.push(rec);
+            }
+        }
+        SessionUpdate::ToolCallUpdate(update) => {
+            if let Some(last) = list.last_mut().filter(|m| m.role == "assistant") {
+                let call_id = update.tool_call_id.to_string();
+                if let Some(slot) = last
+                    .tool_calls
+                    .iter_mut()
+                    .find(|c| c.tool_call_id == call_id)
+                {
+                    if let Some(title) = &update.fields.title {
+                        slot.title = title.clone();
+                    }
+                    if let Some(status) = &update.fields.status {
+                        slot.status = format!("{status:?}");
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn query_native_sessions(
+    cx: &ConnectionTo<Agent>,
+    list_supported: bool,
+    load_supported: bool,
+    cwd: Option<PathBuf>,
+    cursor: Option<String>,
+) -> Result<NativeSessionList> {
+    if !list_supported {
+        return Ok(NativeSessionList {
+            supported: false,
+            load_supported,
+            sessions: Vec::new(),
+            next_cursor: None,
+        });
+    }
+    let mut req = ListSessionsRequest::new();
+    if let Some(dir) = cwd {
+        req = req.cwd(dir);
+    }
+    if let Some(c) = cursor {
+        req = req.cursor(c);
+    }
+    let resp = cx
+        .send_request(req)
+        .block_task()
+        .await
+        .map_err(|e| anyhow!("{e}"))?;
+    let sessions = resp
+        .sessions
+        .into_iter()
+        .map(|s| NativeSessionDto {
+            session_id: s.session_id.to_string(),
+            cwd: s.cwd.display().to_string(),
+            title: s.title,
+            updated_at: s.updated_at,
+        })
+        .collect();
+    Ok(NativeSessionList {
+        supported: true,
+        load_supported,
+        sessions,
+        next_cursor: resp.next_cursor,
+    })
+}
+
+/// One-shot query for an agent's native `session/list` when no live session is running yet.
+pub async fn list_native_sessions(
+    cfg: &AcpAgentConfig,
+    cwd: Option<PathBuf>,
+    cursor: Option<String>,
+) -> Result<NativeSessionList> {
+    let runtime = super::discover::runtime(cfg).await;
+    let agent = build_sdk_agent(cfg, &runtime);
+    let fut =
+        Client
+            .v1()
+            .name("codial")
+            .connect_with(agent, move |cx: ConnectionTo<Agent>| async move {
+                let init = cx
+                    .send_request(InitializeRequest::new(ProtocolVersion::V1))
+                    .block_task()
+                    .await?;
+                let list_supported = init.agent_capabilities.session_capabilities.list.is_some();
+                let load_supported = init.agent_capabilities.load_session;
+                let result =
+                    query_native_sessions(&cx, list_supported, load_supported, cwd, cursor)
+                        .await
+                        .map_err(|e| {
+                            agent_client_protocol::Error::internal_error().data(e.to_string())
+                        })?;
+                Ok(result)
+            });
+    match tokio::time::timeout(Duration::from_secs(20), fut).await {
+        Ok(Ok(list)) => Ok(list),
+        Ok(Err(e)) => Err(anyhow!("{e}")),
+        Err(_) => Err(anyhow!("查询 Agent 原生会话列表超时（20s）")),
+    }
+}
+
 /// Spawn a live ACP agent session with `codial mcp` automatically injected.
 #[allow(clippy::too_many_arguments)]
 pub async fn spawn_session(
@@ -659,6 +909,60 @@ pub async fn spawn_session(
     cwd: PathBuf,
     context_prefix: String,
 ) -> Result<Arc<AcpSession>> {
+    let (session, _) = spawn_session_inner(
+        session_id,
+        cfg,
+        workspace_root,
+        read_only,
+        permission_mode,
+        target,
+        cwd,
+        context_prefix,
+        None,
+    )
+    .await?;
+    Ok(session)
+}
+
+/// Load an existing agent-native session via ACP `session/load` and return replayed history.
+#[allow(clippy::too_many_arguments)]
+pub async fn load_session(
+    session_id: String,
+    cfg: AcpAgentConfig,
+    workspace_root: PathBuf,
+    read_only: bool,
+    permission_mode: PermissionMode,
+    target: super::context::ScopeTarget,
+    cwd: PathBuf,
+    context_prefix: String,
+    native_session_id: String,
+) -> Result<(Arc<AcpSession>, Vec<ReplayedMessage>)> {
+    spawn_session_inner(
+        session_id,
+        cfg,
+        workspace_root,
+        read_only,
+        permission_mode,
+        target,
+        cwd,
+        context_prefix,
+        Some(native_session_id),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn spawn_session_inner(
+    session_id: String,
+    cfg: AcpAgentConfig,
+    workspace_root: PathBuf,
+    read_only: bool,
+    permission_mode: PermissionMode,
+    target: super::context::ScopeTarget,
+    cwd: PathBuf,
+    context_prefix: String,
+    load_session_id: Option<String>,
+) -> Result<(Arc<AcpSession>, Vec<ReplayedMessage>)> {
     anyhow::ensure!(
         !super::discover::legacy_codex(&cfg),
         "旧版 Codex 适配器可能返回过期模型，请打开 Agent 设置，点击升级并验证"
@@ -699,7 +1003,12 @@ pub async fn spawn_session(
     let perm_mode_state = Arc::new(std::sync::Mutex::new(permission_mode));
     let perm_mode_for_cb = perm_mode_state.clone();
     let busy = Arc::new(AtomicBool::new(false));
-    let (ready_tx, ready_rx) = oneshot::channel::<Result<serde_json::Value>>();
+    let replaying = Arc::new(AtomicBool::new(load_session_id.is_some()));
+    let replaying_cb = replaying.clone();
+    let replayed = Arc::new(std::sync::Mutex::new(Vec::<ReplayedMessage>::new()));
+    let replayed_cb = replayed.clone();
+    let (ready_tx, ready_rx) =
+        oneshot::channel::<Result<(serde_json::Value, String, Vec<ReplayedMessage>)>>();
 
     let latest = Latest::default();
     let changes = latest.clone();
@@ -725,9 +1034,14 @@ pub async fn spawn_session(
             .on_receive_notification(
                 move |notif: SessionNotification, _cx| {
                     let tx = notif_tx.clone();
-                    let changes=changes.clone();
+                    let changes = changes.clone();
+                    let replaying_flag = replaying_cb.clone();
+                    let replayed_buf = replayed_cb.clone();
                     async move {
-                        forward_notification(&changes,&tx, notif);
+                        if replaying_flag.load(Ordering::Acquire) {
+                            record_replayed_notification(&replayed_buf, &notif);
+                        }
+                        forward_notification(&changes, &tx, notif);
                         Ok(())
                     }
                 },
@@ -806,31 +1120,87 @@ pub async fn spawn_session(
                     .block_task()
                     .await?;
 
-                let capabilities=serde_json::json!(init.agent_capabilities);
-                let mut skipped=vec![];
-                for item in http{
-                    if capabilities["mcpCapabilities"]["http"]==true{
+                let list_supported = init.agent_capabilities.session_capabilities.list.is_some();
+                let load_supported = init.agent_capabilities.load_session;
+                let capabilities = serde_json::json!(init.agent_capabilities);
+                let mut skipped = vec![];
+                for item in http {
+                    if capabilities["mcpCapabilities"]["http"] == true {
                         names.push(item.name.clone());
-                        servers.push(McpServer::Http(McpServerHttp::new(item.name,item.command)));
-                    }else{skipped.push(item.name);}
-                }
-                let new_req = NewSessionRequest::new(cwd_for_task).mcp_servers(servers);
-                let new_resp = cx.send_request(new_req).block_task().await.map_err(|mut e|{
-                    if e.code == agent_client_protocol::Error::auth_required().code {
-                        e.message = format!("ACP_AUTH_REQUIRED {}",e.message);
+                        servers.push(McpServer::Http(McpServerHttp::new(item.name, item.command)));
+                    } else {
+                        skipped.push(item.name);
                     }
-                    e
-                })?;
-                let summary=serde_json::json!({"runtime":runtime,"agent":capabilities,"session":new_resp,"servers":names,"skipped":skipped});
-                let acp_session_id: SessionId = new_resp.session_id;
+                }
+                let (acp_session_id, session_json, is_loaded) =
+                    if let Some(target_native_id) = load_session_id {
+                        if !load_supported {
+                            return Err(agent_client_protocol::Error::invalid_params()
+                                .data("当前 Agent 未声明支持加载历史会话（loadSession）"));
+                        }
+                        let sid = SessionId::new(target_native_id.clone());
+                        let load_req = LoadSessionRequest::new(sid.clone(), cwd_for_task)
+                            .mcp_servers(servers);
+                        let load_resp = cx.send_request(load_req).block_task().await.map_err(
+                            |mut e| {
+                                if e.code == agent_client_protocol::Error::auth_required().code {
+                                    e.message = format!("ACP_AUTH_REQUIRED {}", e.message);
+                                }
+                                e
+                            },
+                        )?;
+                        let mut val = serde_json::to_value(&load_resp).unwrap_or_default();
+                        if let Some(obj) = val.as_object_mut() {
+                            obj.insert(
+                                "sessionId".to_owned(),
+                                serde_json::Value::String(target_native_id),
+                            );
+                        }
+                        (sid, val, true)
+                    } else {
+                        let new_req = NewSessionRequest::new(cwd_for_task).mcp_servers(servers);
+                        let new_resp = cx.send_request(new_req).block_task().await.map_err(
+                            |mut e| {
+                                if e.code == agent_client_protocol::Error::auth_required().code {
+                                    e.message = format!("ACP_AUTH_REQUIRED {}", e.message);
+                                }
+                                e
+                            },
+                        )?;
+                        let sid = new_resp.session_id.clone();
+                        let val = serde_json::to_value(&new_resp).unwrap_or_default();
+                        (sid, val, false)
+                    };
+                replaying.store(false, Ordering::Release);
+                let replayed_msgs = std::mem::take(
+                    &mut *replayed.lock().unwrap_or_else(|e| e.into_inner()),
+                );
+                let summary = serde_json::json!({
+                    "runtime": runtime,
+                    "agent": capabilities,
+                    "session": session_json,
+                    "servers": names,
+                    "skipped": skipped
+                });
 
                 if let Some(tx) = inner_ready.lock().await.take() {
-                    let _ = tx.send(Ok(summary));
+                    let _ = tx.send(Ok((summary, acp_session_id.to_string(), replayed_msgs)));
                 }
 
-                let mut first_turn = true;
+                let mut first_turn = !is_loaded;
                 while let Some(cmd) = cmd_rx.recv().await {
                     match cmd {
+                        SessionCommand::ListNativeSessions { cwd, cursor, reply } => {
+                            let res = query_native_sessions(
+                                &cx,
+                                list_supported,
+                                load_supported,
+                                cwd,
+                                cursor,
+                            )
+                            .await;
+                            let _ = reply.send(res);
+                        }
                         SessionCommand::Configure{key,value,reply}=>{
                             let result:Result<serde_json::Value>=async{
                                 if key=="$mode"{
@@ -879,6 +1249,10 @@ pub async fn spawn_session(
                                             let _=cx.send_notification(CancelNotification::new(acp_session_id.clone()));
                                         }
                                         Some(SessionCommand::Configure{reply,..})=>{let _=reply.send(Err(anyhow!("正在执行对话")));},
+                                        Some(SessionCommand::ListNativeSessions{cwd,cursor,reply})=>{
+                                            let res = query_native_sessions(&cx, list_supported, load_supported, cwd, cursor).await;
+                                            let _ = reply.send(res);
+                                        }
                                         Some(SessionCommand::Prompt{..})=>continue,
                                         _=>return Ok(()),
                                     }
@@ -917,7 +1291,7 @@ pub async fn spawn_session(
     });
 
     match tokio::time::timeout(Duration::from_secs(35), ready_rx).await {
-        Ok(Ok(Ok(capabilities))) => {
+        Ok(Ok(Ok((capabilities, native_session_id, replayed_msgs)))) => {
             let config_options = capabilities
                 .pointer("/session/configOptions")
                 .cloned()
@@ -928,23 +1302,27 @@ pub async fn spawn_session(
                 .filter(|v| !v.is_null());
             let _ =
                 codial_infra::acp_config::save_agent_capabilities(&cfg.id, config_options, modes);
-            Ok(Arc::new(AcpSession {
-                capabilities,
-                latest,
-                session_id,
-                agent_id: cfg.id,
-                agent_name: cfg.name,
-                scope: target.scope,
-                project_id: target.project_id,
-                module_id: target.module_id,
-                cwd,
-                chat_id: std::sync::Mutex::new(None),
-                permission_mode: perm_mode_state,
-                busy,
-                tx: cmd_tx,
-                events: event_tx,
-                pending_permissions,
-            }))
+            Ok((
+                Arc::new(AcpSession {
+                    capabilities,
+                    latest,
+                    session_id,
+                    native_session_id,
+                    agent_id: cfg.id,
+                    agent_name: cfg.name,
+                    scope: target.scope,
+                    project_id: target.project_id,
+                    module_id: target.module_id,
+                    cwd,
+                    chat_id: std::sync::Mutex::new(None),
+                    permission_mode: perm_mode_state,
+                    busy,
+                    tx: cmd_tx,
+                    events: event_tx,
+                    pending_permissions,
+                }),
+                replayed_msgs,
+            ))
         }
         Ok(Ok(Err(e))) => Err(e),
         Ok(Err(_)) => Err(anyhow!("ACP 会话初始化意外中断")),

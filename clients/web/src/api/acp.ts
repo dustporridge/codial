@@ -116,6 +116,7 @@ export interface AcpSessionInfo {
     };
   };
   sessionId: string;
+  nativeSessionId?: string;
   chatId?: string | null;
   agentId: string;
   agentName: string;
@@ -162,6 +163,28 @@ export interface ChatSummary {
   updatedAt: number;
   messageCount: number;
   lastPreview: string;
+}
+
+export interface NativeSessionInfo {
+  sessionId: string;
+  cwd: string;
+  title?: string | null;
+  updatedAt?: string | null;
+}
+
+export interface NativeSessionListResponse {
+  supported: boolean;
+  loadSupported: boolean;
+  sessions: NativeSessionInfo[];
+  nextCursor?: string | null;
+}
+
+export interface ReplayedMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  text: string;
+  thought?: string;
+  toolCalls?: ChatToolCallRecord[];
 }
 
 export interface ChatRecord {
@@ -323,6 +346,37 @@ export const acpApi = {
 
   listSessions: (): Promise<{ sessions: AcpSessionInfo[] }> =>
     requestJson<{ sessions: AcpSessionInfo[] }>('/api/acp/sessions'),
+
+  listNativeSessions: (
+    agentId?: string,
+    opts?: { cwd?: string; cursor?: string },
+  ): Promise<NativeSessionListResponse> => {
+    const params = new URLSearchParams();
+    if (agentId) params.set('agentId', agentId);
+    if (opts?.cwd) params.set('cwd', opts.cwd);
+    if (opts?.cursor) params.set('cursor', opts.cursor);
+    const qs = params.toString();
+    return requestJson<NativeSessionListResponse>(
+      `/api/acp/native-sessions${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  loadNativeSession: (body: {
+    agentId?: string;
+    nativeSessionId: string;
+    cwd?: string;
+    scope: AcpScope;
+    projectId?: string;
+    moduleId?: string;
+    permissionMode?: AcpPermissionMode;
+  }): Promise<{ session: AcpSessionInfo; messages: ReplayedMessage[] }> =>
+    requestJson<{ session: AcpSessionInfo; messages: ReplayedMessage[] }>(
+      '/api/acp/sessions/load',
+      {
+        method: 'POST',
+        body: JSON.stringify(body),
+      },
+    ),
 
   warmSession: (agentId?: string): Promise<{ status: 'ready' | 'warming' | 'skipped' }> =>
     requestJson<{ status: 'ready' | 'warming' | 'skipped' }>('/api/acp/sessions/warm', {

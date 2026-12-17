@@ -1,7 +1,7 @@
 use super::context::{AcpScope, ScopeTarget};
 use crate::http::{error, App, Response};
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::sse::{Event, KeepAlive, Sse},
     routing::{delete, get, post, put},
@@ -58,6 +58,34 @@ struct WarmSessionBody {
 #[serde(rename_all = "camelCase")]
 struct RenameChatBody {
     title: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ListNativeSessionsQuery {
+    #[serde(default)]
+    agent_id: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    cursor: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LoadNativeSessionBody {
+    #[serde(default)]
+    agent_id: Option<String>,
+    native_session_id: String,
+    #[serde(default)]
+    cwd: Option<String>,
+    scope: AcpScope,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    module_id: Option<String>,
+    #[serde(default)]
+    permission_mode: Option<PermissionMode>,
 }
 
 #[derive(Deserialize)]
@@ -350,6 +378,61 @@ async fn setup_agent(
         app.acp.upsert_agent(cfg).map_err(bad)?;
     }
     Ok(Json(json!(info)))
+}
+
+async fn list_native_sessions(
+    State(app): State<App>,
+    Query(query): Query<ListNativeSessionsQuery>,
+) -> Response {
+    let cwd = query
+        .cwd
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    let list = app
+        .acp
+        .list_native_sessions(query.agent_id.as_deref(), cwd, query.cursor)
+        .await
+        .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
+    Ok(Json(serde_json::to_value(list).unwrap_or_default()))
+}
+
+async fn load_native_session(
+    State(app): State<App>,
+    Json(body): Json<LoadNativeSessionBody>,
+) -> Response {
+    let (ws, snapshot) = {
+        let guard = app.current.read().await;
+        (guard.0.clone(), guard.1.clone())
+    };
+    let target = ScopeTarget {
+        scope: body.scope,
+        project_id: body.project_id,
+        module_id: body.module_id,
+    };
+    let native_cwd = body
+        .cwd
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    let (session, messages) = app
+        .acp
+        .load_native_session(
+            body.agent_id.as_deref(),
+            body.native_session_id,
+            native_cwd,
+            target,
+            &ws,
+            &snapshot,
+            app.read_only,
+            body.permission_mode,
+        )
+        .await
+        .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
+    Ok(Json(json!({
+        "session": session,
+        "messages": messages,
+    })))
 }
 
 async fn list_sessions(State(app): State<App>) -> Response {
@@ -712,6 +795,8 @@ pub fn router() -> Router<App> {
         .route("/api/acp/agents/{id}/test", post(test_agent))
         .route("/api/acp/sessions", get(list_sessions).post(create_session))
         .route("/api/acp/sessions/warm", post(warm_session))
+        .route("/api/acp/sessions/load", post(load_native_session))
+        .route("/api/acp/native-sessions", get(list_native_sessions))
         .route("/api/acp/sessions/{id}", delete(close_session))
         .route("/api/acp/sessions/{id}/events", get(session_events))
         .route("/api/acp/sessions/{id}/prompt", post(send_prompt))

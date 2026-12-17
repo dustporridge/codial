@@ -1,28 +1,33 @@
 import { useMemo, useState } from 'react';
 import type React from 'react';
-import type { AcpScope, ChatSummary } from '@/api/acp';
+import type { NativeSessionInfo } from '@/api/acp';
 
 interface ChatHistoryDrawerProps {
-  chats: ChatSummary[];
-  activeChatId: string | null;
-  activeSessions: Record<string, string>;
-  currentScope: AcpScope;
-  currentProjectId?: string;
-  currentModuleId?: string;
-  onSelect: (chatId: string) => void;
+  agentName: string;
+  sessions: NativeSessionInfo[];
+  activeNativeSessionId: string | null;
+  supported: boolean;
+  loadSupported: boolean;
+  loading: boolean;
+  loadingSessionId: string | null;
+  error: string | null;
+  hasMore: boolean;
+  onSelect: (session: NativeSessionInfo) => void;
   onNewChat: () => void;
-  onRename: (chatId: string, title: string) => Promise<void>;
-  onDelete: (chatId: string) => Promise<void>;
+  onRefresh: () => void;
+  onLoadMore: () => void;
   onClose: () => void;
 }
 
-const SCOPE_TEXT: Record<AcpScope, string> = {
-  workspace: '全工作区',
-  project: '工程',
-  module: '模块',
-};
+function parseTimestamp(iso?: string | null): number | null {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? null : t;
+}
 
-function groupLabel(ts: number): '今天' | '近 7 天' | '更早' {
+function groupLabel(iso?: string | null): '今天' | '近 7 天' | '更早' {
+  const ts = parseTimestamp(iso);
+  if (!ts) return '更早';
   const now = new Date();
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
   if (ts >= startOfToday) return '今天';
@@ -30,7 +35,9 @@ function groupLabel(ts: number): '今天' | '近 7 天' | '更早' {
   return '更早';
 }
 
-function formatTime(ts: number): string {
+function formatTime(iso?: string | null): string {
+  const ts = parseTimestamp(iso);
+  if (!ts) return '';
   const d = new Date(ts);
   const now = new Date();
   const hh = String(d.getHours()).padStart(2, '0');
@@ -45,48 +52,43 @@ function formatTime(ts: number): string {
   return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`;
 }
 
+function pathBasename(p: string): string {
+  const parts = p.replace(/\\/g, '/').split('/').filter(Boolean);
+  return parts[parts.length - 1] ?? p;
+}
+
 export function ChatHistoryDrawer({
-  chats,
-  activeChatId,
-  activeSessions,
-  currentScope,
-  currentProjectId,
-  currentModuleId,
+  agentName,
+  sessions,
+  activeNativeSessionId,
+  supported,
+  loadSupported,
+  loading,
+  loadingSessionId,
+  error,
+  hasMore,
   onSelect,
   onNewChat,
-  onRename,
-  onDelete,
+  onRefresh,
+  onLoadMore,
   onClose,
 }: ChatHistoryDrawerProps): React.ReactElement {
   const [query, setQuery] = useState('');
-  const [onlyCurrentScope, setOnlyCurrentScope] = useState(false);
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [draftTitle, setDraftTitle] = useState('');
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return chats.filter((c) => {
-      if (onlyCurrentScope) {
-        if (c.scope !== currentScope) return false;
-        if (currentScope === 'project' && currentProjectId && c.projectId !== currentProjectId) {
-          return false;
-        }
-        if (currentScope === 'module' && currentModuleId && c.moduleId !== currentModuleId) {
-          return false;
-        }
-      }
-      if (!q) return true;
-      return (
-        c.title.toLowerCase().includes(q) ||
-        c.lastPreview.toLowerCase().includes(q) ||
-        c.agentName.toLowerCase().includes(q)
-      );
-    });
-  }, [chats, query, onlyCurrentScope, currentScope, currentProjectId, currentModuleId]);
+    if (!q) return sessions;
+    return sessions.filter(
+      (s) =>
+        (s.title ?? '').toLowerCase().includes(q) ||
+        s.cwd.toLowerCase().includes(q) ||
+        s.sessionId.toLowerCase().includes(q),
+    );
+  }, [sessions, query]);
 
   const groups = useMemo(() => {
     const order: Array<'今天' | '近 7 天' | '更早'> = ['今天', '近 7 天', '更早'];
-    const map = new Map<string, ChatSummary[]>();
+    const map = new Map<string, NativeSessionInfo[]>();
     for (const item of filtered) {
       const g = groupLabel(item.updatedAt);
       const list = map.get(g) ?? [];
@@ -98,128 +100,126 @@ export function ChatHistoryDrawer({
       .filter((g) => g.items.length > 0);
   }, [filtered]);
 
-  const commitRename = async (id: string) => {
-    const title = draftTitle.trim();
-    setEditingId(null);
-    if (!title) return;
-    await onRename(id, title);
-  };
-
   return (
-    <div className="agent-history-drawer" role="region" aria-label="历史会话">
-      <div className="agent-history-bar">
-        <input
-          type="search"
-          className="agent-history-search"
-          placeholder="搜索会话…"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <button
-          type="button"
-          className={`agent-history-filter ${onlyCurrentScope ? 'active' : ''}`}
-          onClick={() => setOnlyCurrentScope((v) => !v)}
-          title="仅看当前作用域的会话"
-        >
-          当前范围
-        </button>
-        <button
-          type="button"
-          className="btn sm primary"
-          onClick={() => {
-            onNewChat();
-            onClose();
-          }}
-        >
-          + 新建
-        </button>
-      </div>
+    <div className="agent-drawer-backdrop" onClick={onClose} role="presentation">
+      <aside
+        className="agent-drawer-panel"
+        role="dialog"
+        aria-label="Agent 原生会话列表"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* 抽屉最上方：醒目的整行新增会话按钮 */}
+        <div className="agent-drawer-top">
+          <button
+            type="button"
+            className="btn primary agent-drawer-new-btn"
+            onClick={() => {
+              onNewChat();
+              onClose();
+            }}
+          >
+            + 新建会话
+          </button>
+          <button
+            type="button"
+            className="btn-icon sm"
+            title="收起会话列表"
+            onClick={onClose}
+          >
+            ×
+          </button>
+        </div>
 
-      <div className="agent-history-list">
-        {groups.length === 0 ? (
-          <div className="agent-history-empty">
-            {chats.length === 0 ? '暂无历史会话，发送第一条消息即可自动保存' : '没有匹配的会话'}
-          </div>
-        ) : (
-          groups.map((g) => (
-            <div key={g.label} className="agent-history-group">
-              <div className="agent-history-group-title">{g.label}</div>
-              {g.items.map((c) => {
-                const isActive = c.id === activeChatId;
-                const isLive = Boolean(activeSessions[c.id]);
-                const isEditing = editingId === c.id;
-                return (
-                  <div
-                    key={c.id}
-                    className={`agent-history-item ${isActive ? 'is-active' : ''}`}
-                    onClick={() => {
-                      if (!isEditing) {
-                        onSelect(c.id);
-                        onClose();
-                      }
-                    }}
-                  >
-                    <div className="agent-history-main">
-                      {isEditing ? (
-                        <input
-                          className="agent-history-rename"
-                          value={draftTitle}
-                          autoFocus
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) => setDraftTitle(e.target.value)}
-                          onBlur={() => void commitRename(c.id)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') void commitRename(c.id);
-                            if (e.key === 'Escape') setEditingId(null);
-                          }}
-                        />
-                      ) : (
-                        <div className="agent-history-title-row">
-                          {isLive && <span className="agent-live-dot" title="后台进程活跃中" />}
-                          <span className="agent-history-title">{c.title}</span>
-                        </div>
-                      )}
-                      <div className="agent-history-meta">
-                        <span>{c.agentName}</span>
-                        <span>·</span>
-                        <span>{SCOPE_TEXT[c.scope] ?? c.scope}</span>
-                        <span>·</span>
-                        <span>{c.messageCount} 条</span>
-                        <span>·</span>
-                        <span>{formatTime(c.updatedAt)}</span>
-                      </div>
-                    </div>
-                    <div
-                      className="agent-history-acts"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        className="btn-icon sm"
-                        title="重命名"
-                        onClick={() => {
-                          setEditingId(c.id);
-                          setDraftTitle(c.title);
-                        }}
-                      >
-                        ✎
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-icon sm"
-                        title="删除会话"
-                        onClick={() => void onDelete(c.id)}
-                      >
-                        ×
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+        {/* 搜索 + 刷新 */}
+        <div className="agent-drawer-search-row">
+          <input
+            type="search"
+            className="agent-history-search"
+            placeholder={`搜索 ${agentName || 'Agent'} 会话…`}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          <button
+            type="button"
+            className="btn-icon sm"
+            title="刷新原生会话列表"
+            disabled={loading}
+            onClick={onRefresh}
+          >
+            ↻
+          </button>
+        </div>
+
+        {/* 会话列表主体 */}
+        <div className="agent-drawer-list">
+          {error && <div className="agent-drawer-notice is-error">{error}</div>}
+          {loading && sessions.length === 0 ? (
+            <div className="agent-history-empty">正在读取 {agentName || 'Agent'} 原生会话…</div>
+          ) : !supported ? (
+            <div className="agent-history-empty">
+              {agentName || '当前 Agent'} 暂未通过 ACP 暴露原生会话列表（session/list）
             </div>
-          ))
-        )}
-      </div>
+          ) : groups.length === 0 ? (
+            <div className="agent-history-empty">
+              {sessions.length === 0 ? '暂无原生历史会话' : '没有匹配的会话'}
+            </div>
+          ) : (
+            <>
+              {groups.map((g) => (
+                <div key={g.label} className="agent-history-group">
+                  <div className="agent-history-group-title">{g.label}</div>
+                  {g.items.map((s) => {
+                    const isActive = s.sessionId === activeNativeSessionId;
+                    const isLoadingThis = loadingSessionId === s.sessionId;
+                    const title = s.title?.trim() || `会话 · ${s.sessionId.slice(0, 8)}`;
+                    const timeStr = formatTime(s.updatedAt);
+                    return (
+                      <button
+                        key={s.sessionId}
+                        type="button"
+                        className={`agent-drawer-item ${isActive ? 'is-active' : ''}`}
+                        disabled={!loadSupported || Boolean(loadingSessionId)}
+                        title={
+                          loadSupported
+                            ? `${title}\n${s.cwd}`
+                            : '当前 Agent 不支持通过 ACP 加载历史会话（loadSession）'
+                        }
+                        onClick={() => onSelect(s)}
+                      >
+                        <div className="agent-history-title-row">
+                          {isActive && <span className="agent-live-dot" title="当前会话" />}
+                          <span className="agent-history-title">
+                            {isLoadingThis ? '正在加载会话…' : title}
+                          </span>
+                        </div>
+                        <div className="agent-history-meta">
+                          <span>{pathBasename(s.cwd)}</span>
+                          {timeStr && (
+                            <>
+                              <span>·</span>
+                              <span>{timeStr}</span>
+                            </>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+              {hasMore && (
+                <button
+                  type="button"
+                  className="agent-drawer-more"
+                  disabled={loading}
+                  onClick={onLoadMore}
+                >
+                  {loading ? '加载中…' : '加载更多会话'}
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      </aside>
     </div>
   );
 }

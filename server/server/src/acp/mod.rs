@@ -7,7 +7,7 @@ mod mcp_probe;
 mod tasks;
 
 use anyhow::{Context, Result};
-use client::{AcpSession, HandshakeInfo, StreamEvent};
+use client::{AcpSession, HandshakeInfo, NativeSessionList, ReplayedMessage, StreamEvent};
 use codial_infra::{
     acp_chats::{
         self, ChatDiffRecord, ChatMessageRecord, ChatRecord, ChatSummary, ChatToolCallRecord,
@@ -38,6 +38,7 @@ const WARM_SESSION_TTL: Duration = Duration::from_secs(10 * 60);
 #[serde(rename_all = "camelCase")]
 pub struct SessionInfo {
     pub session_id: String,
+    pub native_session_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chat_id: Option<String>,
     pub agent_id: String,
@@ -57,6 +58,7 @@ impl From<&AcpSession> for SessionInfo {
     fn from(s: &AcpSession) -> Self {
         Self {
             session_id: s.session_id.clone(),
+            native_session_id: s.native_session_id.clone(),
             chat_id: s.chat_id(),
             agent_id: s.agent_id.clone(),
             agent_name: s.agent_name.clone(),
@@ -701,6 +703,107 @@ impl AcpManager {
         for session in closing {
             session.close();
         }
+    }
+
+    /// Query the agent's native `session/list` via an existing live/warm connection if available,
+    /// falling back to a lightweight one-shot ACP handshake.
+    pub async fn list_native_sessions(
+        &self,
+        agent_id: Option<&str>,
+        cwd: Option<PathBuf>,
+        cursor: Option<String>,
+    ) -> Result<NativeSessionList> {
+        let cfg = resolve_agent_config(agent_id)?;
+        let live = {
+            let guard = self.sessions.read().await;
+            guard
+                .values()
+                .find(|s| !s.is_closed() && s.agent_id == cfg.id)
+                .cloned()
+        };
+        if let Some(session) = live {
+            if let Ok(list) = session
+                .list_native_sessions(cwd.clone(), cursor.clone())
+                .await
+            {
+                return Ok(list);
+            }
+        }
+        let warm = {
+            let guard = self.warm_sessions.read().await;
+            guard
+                .iter()
+                .find(|((aid, _), e)| {
+                    aid == &cfg.id
+                        && !e.session.is_closed()
+                        && e.created_at.elapsed() < WARM_SESSION_TTL
+                })
+                .map(|(_, e)| e.session.clone())
+        };
+        if let Some(session) = warm {
+            if let Ok(list) = session
+                .list_native_sessions(cwd.clone(), cursor.clone())
+                .await
+            {
+                return Ok(list);
+            }
+        }
+        client::list_native_sessions(&cfg, cwd, cursor).await
+    }
+
+    /// Load an agent-native session via ACP `session/load`, returning the live session and replayed messages.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn load_native_session(
+        &self,
+        agent_id: Option<&str>,
+        native_session_id: String,
+        native_cwd: Option<PathBuf>,
+        target: ScopeTarget,
+        ws: &Workspace,
+        snapshot: &Value,
+        read_only: bool,
+        permission_mode: Option<PermissionMode>,
+    ) -> Result<(SessionInfo, Vec<ReplayedMessage>)> {
+        let cfg = resolve_agent_config(agent_id)?;
+        let effective_mode = permission_mode.unwrap_or_else(|| {
+            acp_config::load()
+                .map(|r| r.permission_mode)
+                .unwrap_or_default()
+        });
+        // Close any existing live session bound to the same native_session_id to avoid duplicates.
+        let closing: Vec<Arc<AcpSession>> = {
+            let mut guard = self.sessions.write().await;
+            let ids: Vec<String> = guard
+                .iter()
+                .filter(|(_, s)| s.agent_id == cfg.id && s.native_session_id == native_session_id)
+                .map(|(k, _)| k.clone())
+                .collect();
+            ids.into_iter().filter_map(|k| guard.remove(&k)).collect()
+        };
+        for s in closing {
+            s.close();
+        }
+
+        let cwd = native_cwd
+            .filter(|p| p.is_absolute())
+            .unwrap_or_else(|| resolve_cwd(ws, &target));
+        let prefix = build_context_prefix(ws, snapshot, &target);
+        let session_id = format!("acp-{}", SESSION_SEQ.fetch_add(1, Ordering::Relaxed));
+        let (session, replayed) = client::load_session(
+            session_id.clone(),
+            cfg,
+            ws.root.clone(),
+            read_only,
+            effective_mode,
+            target,
+            cwd,
+            prefix,
+            native_session_id,
+        )
+        .await?;
+        let info = SessionInfo::from(session.as_ref());
+        self.sessions.write().await.insert(session_id, session);
+        Ok((info, replayed))
     }
 
     pub async fn list_sessions(&self) -> Vec<SessionInfo> {
