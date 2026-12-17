@@ -83,6 +83,11 @@ export function CanvasLaneLayer({
                 ) : null}
               </span>
             </div>
+            {lane.contractSplit !== undefined && (
+              <div className="rc-contract-divider" style={{ left: lane.contractSplit }}>
+                <span>契约</span><span>实现</span>
+              </div>
+            )}
             {isVirtual && meta && maxOffset > 0 && direction === 'horizontal' && (
               <div
                 className={`rc-lane-scrollbar ${draggingLaneScroll === lane.layer ? 'is-dragging' : ''}`}

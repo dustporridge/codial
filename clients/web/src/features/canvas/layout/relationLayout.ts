@@ -219,6 +219,7 @@ export function layoutCanvas(
   mounts: CanvasMount[] = [],
   options?: {
     minTrunkSpan?: number;
+    hasContracts?: boolean;
     nodeMode?: CanvasNodeMode;
     expandedNodeIds?: ReadonlySet<string>;
     virtualizedLayers?: ReadonlySet<string>;
@@ -254,6 +255,13 @@ export function layoutCanvas(
     arr.push(n.id);
     buckets.set(n.layer, arr);
   }
+
+  const core = buckets.get('function') ?? [];
+  const contracts = core.filter(id => metaById.get(id)?.unitKind === 'contract');
+  const implementations = core.filter(id => metaById.get(id)?.unitKind !== 'contract');
+  const splitCore = Boolean(contracts.length || options?.hasContracts);
+  const coreGap = 72;
+  const coreExtra = splitCore ? NODE_W + coreGap : 0;
 
   // ── 主干层序 ──
   const layers = [...buckets.keys()].sort((a, b) => {
@@ -465,10 +473,11 @@ export function layoutCanvas(
     const trunkSpans = new Map<string, number>();
     for (const layer of layers) {
       const ids = buckets.get(layer) ?? [];
-      const span =
-        ids.length > 0
-          ? ids.reduce((sum, id) => sum + heightOf(metaById.get(id)!) + NODE_GAP, -NODE_GAP)
-          : 0;
+      const spanOf = (column: string[]) => column.length
+        ? column.reduce((sum, id) => sum + heightOf(metaById.get(id)!) + NODE_GAP, -NODE_GAP)
+        : 0;
+      const span = layer === 'function' && splitCore
+        ? Math.max(spanOf(contracts), spanOf(implementations)) : spanOf(ids);
       trunkSpans.set(layer, span);
     }
 
@@ -521,7 +530,7 @@ export function layoutCanvas(
     const lanePadRightOf = (layer: string): number =>
       options?.virtualizedLayers?.has(layer) ? 18 : 10;
     const laneWidthOf = (layer: string): number =>
-      NODE_W + lanePadLeftOf(layer) + lanePadRightOf(layer);
+      NODE_W + lanePadLeftOf(layer) + lanePadRightOf(layer) + (layer === 'function' ? coreExtra : 0);
 
     const entryLaneW = laneWidthOf('entry');
     const fnLaneW = laneWidthOf('function');
@@ -536,7 +545,7 @@ export function layoutCanvas(
         ? CROSS_START + MOUNT_W + CORRIDOR_GAP
         : CROSS_START;
     const baseFnX = baseEntryX + NODE_W + efDefaultGap;
-    const baseFoundX = baseFnX + NODE_W + fbDefaultGap;
+    const baseFoundX = baseFnX + NODE_W + coreExtra + fbDefaultGap;
 
     const dragOf = (layer: string) => options?.laneDrags?.[layer] ?? { dx: 0, dy: 0 };
     let entryLaneX = baseEntryX - lanePadLeftOf('entry') + dragOf('entry').dx;
@@ -580,14 +589,16 @@ export function layoutCanvas(
 
     const placeTrunkColumn = (layer: string, colX: number, colDy: number): LaneBox => {
       const ids = buckets.get(layer) ?? [];
-      const span = trunkSpans.get(layer) ?? 0;
-      const isVirtual = Boolean(options?.virtualizedLayers?.has(layer));
-      let y = (isVirtual ? CROSS_START : CROSS_START + (trunkSpan - span) / 2) + colDy;
-      for (const id of ids) {
-        const meta = metaById.get(id)!;
-        const h = heightOf(meta);
-        positions.set(id, { x: colX, y });
-        y += h + NODE_GAP;
+      const split = layer === 'function' && splitCore;
+      const columns = split ? [contracts, implementations] : [ids];
+      for (const [index, column] of columns.entries()) {
+        const span = column.reduce((total, id) => total + heightOf(metaById.get(id)!) + NODE_GAP, -NODE_GAP);
+        const pinTop = options?.virtualizedLayers?.has(layer) && !split;
+        let y = CROSS_START + (pinTop ? 0 : (trunkSpan - span) / 2) + colDy;
+        for (const id of column) {
+          positions.set(id, { x: colX + index * coreExtra, y });
+          y += heightOf(metaById.get(id)!) + NODE_GAP;
+        }
       }
       const padL = lanePadLeftOf(layer);
       const laneW = laneWidthOf(layer);
@@ -605,6 +616,7 @@ export function layoutCanvas(
           y: laneY,
           w: laneW,
           h: laneH,
+          ...(split ? { contractSplit: padL + NODE_W + coreGap / 2 } : {}),
           empty: ids.length === 0,
         });
       }
@@ -756,7 +768,8 @@ export function layoutCanvas(
   const bandSpan = new Map<string, number>();
   for (const layer of layers) {
     const ids = buckets.get(layer)!;
-    const span = ids.length > 0 ? ids.length * (NODE_W + NODE_GAP) - NODE_GAP : 0;
+    const count = layer === 'function' && splitCore ? Math.max(contracts.length, implementations.length) : ids.length;
+    const span = count ? count * (NODE_W + NODE_GAP) - NODE_GAP : 0;
     bandSpan.set(layer, span);
   }
 
@@ -776,11 +789,20 @@ export function layoutCanvas(
 
   for (const layer of slotLayers) {
     const ids = buckets.get(layer) ?? [];
-    for (let i = 0; i < ids.length; i++) {
-      const along = (trunkSpan / 2) * -1 + (i + 0.5) * (trunkSpan / ids.length);
-      positions.set(ids[i]!, { x: CROSS_START + along, y: offset });
+    const split = layer === 'function' && splitCore;
+    const rows = split ? [contracts, implementations] : [ids];
+    const maxHeight = (row: string[]) => row.reduce(
+      (h, id) => Math.max(h, heightOf(metaById.get(id)!)), NODE_H,
+    );
+    const rowHeight = maxHeight(contracts) + coreGap;
+    for (const [r, row] of rows.entries()) {
+      row.forEach((id, i) => {
+        const along = -trunkSpan / 2 + (i + 0.5) * (trunkSpan / row.length);
+        positions.set(id, { x: CROSS_START + along, y: offset + r * rowHeight });
+      });
     }
-    bandRange.set(layer, { lo: offset, hi: offset + NODE_H });
+    const bandHeight = split ? maxHeight(implementations) + rowHeight : NODE_H;
+    bandRange.set(layer, { lo: offset, hi: offset + bandHeight });
     if (CORE_TRUNK_SLOTS.includes(layer as (typeof CORE_TRUNK_SLOTS)[number])) {
       lanes.push({
         layer,
@@ -788,11 +810,11 @@ export function layoutCanvas(
         x: CROSS_START - 12,
         y: offset - 22,
         w: trunkSpan + 24,
-        h: NODE_H + 32,
+        h: bandHeight + 32,
         empty: ids.length === 0,
       });
     }
-    offset += NODE_H + BAND_GAP;
+    offset += bandHeight + BAND_GAP;
   }
 
   // ══════════════════════════════════════════════════════════
@@ -1963,6 +1985,7 @@ export function layoutCanvas(
       label: n.label,
       layer: n.layer,
       kind: n.kind,
+      unitKind: n.unitKind,
       focus: n.focus,
       sub: n.sub,
       methods: n.methods,

@@ -338,6 +338,7 @@ export interface CodeUnit {
 
 /** 单元级客观结构信号（扫描期抽取，供分类管线消费）。 */
 export interface StructuralSignals {
+  serviceContracts?: { unitId: string; methods: Record<string, string> }[];
   frontend?: {
     component: boolean;
     outlet: boolean;

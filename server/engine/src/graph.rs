@@ -18,6 +18,7 @@ fn reference(unit: &CodeUnit, m: usize) -> MethodRef {
 }
 fn method_edge(u: &[CodeUnit], (a, i): Position, (b, j): Position) -> Option<MethodEdge> {
     Some(MethodEdge {
+        declared_contract_id: None,
         from: name(&u[a], u[a].methods[i?].key()),
         to: name(&u[b], u[b].methods[j?].key()),
         confidence: 1.0,
@@ -152,7 +153,15 @@ fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<Metho
                     link(end.0, "call");
                 }
                 edges.entry(start).or_default().push(end);
-                if let Some(edge) = method_edge(units, start, end) {
+                if let Some(mut edge) = method_edge(units, start, end) {
+                    if u.stack == "java" && !call.local {
+                        edge.declared_contract_id = call
+                            .receiver
+                            .as_deref()
+                            .and_then(|ty| resolver.java_type(u, ty))
+                            .filter(|&ty| units[ty].signals.interface)
+                            .map(|ty| units[ty].id.clone());
+                    }
                     method_edges.push(edge)
                 }
             }
@@ -385,10 +394,93 @@ fn bind_generic_crud(units: &mut [CodeUnit]) {
     }
 }
 
+fn bind_java_relations(units: &mut [CodeUnit]) {
+    let resolver = crate::resolve::Resolver::new(units);
+    let mut pairs = Vec::new();
+    let mut foundation_calls = Vec::new();
+    for (idx, u) in units.iter().enumerate() {
+        if u.stack != "java" || u.signals.interface {
+            continue;
+        }
+        for m in &u.methods {
+            for call in &m.calls {
+                let Some((j, None)) = resolver.call(idx, call) else {
+                    continue;
+                };
+                if units[j].role.layer() == Some(Layer::Foundation) {
+                    foundation_calls.push((idx, m.key().to_string(), units[j].id.clone()));
+                }
+            }
+        }
+        if u.role.layer() != Some(Layer::Function) {
+            continue;
+        }
+        for parent in &u.signals.super_types {
+            let Some(j) = resolver.java_type(u, parent) else {
+                continue;
+            };
+            let contract = &units[j];
+            if !contract.signals.interface
+                || !(contract.role.layer() == Some(Layer::Function)
+                    || contract.role == Role::Unclassified)
+            {
+                continue;
+            }
+            let mut methods = std::collections::BTreeMap::new();
+            for m in &u.methods {
+                if m.visibility != "public" {
+                    continue;
+                }
+                let mut candidates = contract.methods.iter().filter(|c| {
+                    c.name == m.name
+                        && c.params.len() == m.params.len()
+                        && c.params.iter().zip(&m.params).all(|(a, b)| {
+                            a.ty == b.ty
+                                || (a.ty.rsplit('.').next() == b.ty.rsplit('.').next()
+                                    && !(a.ty.contains('.') && b.ty.contains('.')))
+                        })
+                });
+                if let Some(c) = candidates.next() {
+                    if candidates.next().is_none() {
+                        methods.insert(m.key().to_owned(), c.key().to_owned());
+                    }
+                }
+            }
+            pairs.push((
+                idx,
+                j,
+                ServiceContract {
+                    unit_id: contract.id.clone(),
+                    methods,
+                },
+            ));
+        }
+    }
+    for u in units.iter_mut() {
+        u.signals.service_contracts.clear();
+        u.signals.foundation_calls.clear();
+    }
+    for (idx, key, unit) in foundation_calls {
+        let ids = units[idx].signals.foundation_calls.entry(key).or_default();
+        if !ids.contains(&unit) {
+            ids.push(unit);
+        }
+    }
+    for (idx, j, binding) in pairs {
+        if units[j].role == Role::Unclassified {
+            units[j].role = Role::Component {
+                layer: Layer::Function,
+            };
+        }
+        units[idx].signals.service_contracts.push(binding);
+    }
+}
+
 pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>, infer: bool) {
     if infer {
         bind_generic_crud(&mut result.units);
     }
+    bind_java_relations(&mut result.units);
     let graph = graph(&result.units, &mut result.links, &mut result.method_edges);
     if infer {
         graph.classify_functions(&mut result.units);

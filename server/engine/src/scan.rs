@@ -227,7 +227,8 @@ pub fn scan_selected(
         // 解析规则升级时同步增加版本，避免复用旧结构。
         let enhanced = profiles.enhanced(stack);
         let hash = format!(
-            "v10:{enhanced}:{}",
+            "{}:{enhanced}:{}",
+            if stack == "java" { "v11" } else { "v10" },
             blake3::hash(source.as_bytes()).to_hex()
         );
         let mut unit = if let Some(hit) = cached

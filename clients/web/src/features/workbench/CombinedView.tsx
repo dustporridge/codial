@@ -396,7 +396,8 @@ export function CombinedView(): React.ReactElement {
       // ★ 找到这个节点在哪个工程、哪个分类、哪个分组里
       for (const p of projects) {
         for (const cat of p.tree.categories) {
-          for (const g of cat.groups) {
+          for (const [parent, g] of cat.groups.flatMap(root =>
+            [root, ...root.children].map(g => [root, g] as const))) {
             // ★★★ v11：两种匹配方式
             //   ① 精确 id 匹配（方法项 / 单元项 / 入口项）
             //   ② 「同单元 + 同方法名」—— 入口项用它反查
@@ -418,19 +419,22 @@ export function CombinedView(): React.ReactElement {
               next.add(projectId);
               next.add(`${projectId}:base`);
               next.add(catId);
+              next.add(parent.id);
               next.add(groupId);
               return next;
             });
 
             // ② 高亮 —— 用**实际找到的**那个 id
             //   （入口反查时，找到的是 `entry:<id>`，不是 `<unitId>#<method>`）
-            setRevealed(hit.id);
+            const visibleId = g.contract && g.children.length && hit.kind === 'method'
+              ? hit.unitId ?? hit.id : hit.id;
+            setRevealed(visibleId);
 
             // ③ 滚动到它 —— 等 DOM 渲染出来再滚
             requestAnimationFrame(() => {
               requestAnimationFrame(() => {
                 const el = document.querySelector<HTMLElement>(
-                  `[data-node-id="${cssEscape(hit.id)}"]`,
+                  `[data-node-id="${cssEscape(visibleId)}"]`,
                 );
                 el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
               });

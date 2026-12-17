@@ -769,3 +769,22 @@
   cursor: pointer;
 }
 .cb-module-toggle:hover { color: var(--text); background: var(--hover-bg); }
+
+.cb-contract-head, .cb-contract-class { display: flex; align-items: center; gap: 5px; min-width: 0; }
+.cb-contract-class {
+  flex: 1; border: 0; padding: 4px; border-radius: 5px; color: var(--text);
+  background: transparent; cursor: pointer; text-align: left;
+}
+.cb-contract-class:hover { background: var(--hover-bg); }
+.cb-contract-class.selected { background: rgba(91, 140, 255, .16); }
+.cb-contract-class > span:first-child { font-size: 11px; font-weight: 700; color: #9981db; }
+.cb-contract-impl { display: flex; margin-left: 27px; }
+.cb-contract-impl .cb-contract-class { color: var(--muted); font-size: 11px; }
+
+.cb-contract-method { display: flex; align-items: center; gap: 3px; }
+.cb-contract-method .cb-item { min-width: 0; flex: 1; }
+.cb-contract-link {
+  border: 0; padding: 3px 6px; border-radius: 4px; color: #9981db;
+  font: 650 11px monospace; cursor: pointer; background: transparent;
+}
+.cb-contract-link:hover, .cb-contract-link.selected { background: rgba(147, 130, 204, .2); }

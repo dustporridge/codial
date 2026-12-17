@@ -543,6 +543,7 @@ export interface CanvasMount {
 
 /** 固定主干泳道槽位（及横向走廊附属槽位）。 */
 export interface CanvasLaneSlot {
+  contractSplit?: number;
   layer: string;
   label: string;
   x: number;

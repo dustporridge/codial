@@ -375,6 +375,61 @@ function GroupBranch({
 }): React.ReactElement {
   const isOpen = open.has(group.id);
 
+  function renderItem(item: TreeItem, owner: TreeGroup) {
+    const declaration = owner.contractMethods?.[item.id];
+    const row = <ItemRow key={item.id} item={item} selected={selected === item.id}
+      revealed={revealed === item.id} onSelect={() => onSelect(item)} />;
+    if (!declaration) return row;
+    return (
+      <div key={item.id} className="cb-contract-method">
+        {row}
+        <button type="button" className={'cb-contract-link' + (selected === declaration.id ? ' selected' : '')}
+          title={`查看接口方法及各实现 · ${declaration.label}`}
+          aria-label={`查看 ${declaration.label} 的接口和实现`} onClick={() => onSelect(declaration)}>
+          I
+        </button>
+      </div>
+    );
+  }
+
+  if (group.contract || group.children.length) {
+    const single = group.children.length === 1 ? group.children[0] : undefined;
+    const rows = single?.items ?? (group.children.length ? [] : group.items);
+    const classButton = (g: TreeGroup, badge: string) => {
+      const item = g.items.find(it => it.kind === 'unit');
+      if (!item) return null;
+      return (
+        <button type="button" data-node-id={item.id} title={g.file}
+          className={'cb-contract-class' + (selected === item.id || revealed === item.id ? ' selected' : '')}
+          onClick={() => onSelect(item)}>
+          <span>{badge}</span><span className="cb-group-name">{g.label}</span>
+        </button>
+      );
+    };
+    return (
+      <div className="cb-group cb-contract-group">
+        <div className="cb-contract-head">
+          <button type="button" className="cb-caret cb-module-toggle" aria-expanded={isOpen}
+            aria-label={`展开或收起${group.label}`} onClick={() => toggle(group.id)}>
+            {isOpen ? '▾' : '▸'}
+          </button>
+          {classButton(group, 'I')}
+          <span className="cb-group-count">{group.children.length || '未找到'} 实现</span>
+        </div>
+        {single && <div className="cb-contract-impl">{classButton(single, '↳')}</div>}
+        {isOpen && (
+          <div className="cb-group-body">
+            {rows.filter(it => it.kind !== 'unit').map(item => renderItem(item, single ?? group))}
+            {!single && group.children.map(child => (
+              <GroupBranch key={child.id} group={child} open={open} toggle={toggle}
+                selected={selected} revealed={revealed} onSelect={onSelect} />
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
   const showSub = Boolean(group.sub && group.sub !== group.file);
   const kindBadge = group.by !== 'owner' ? unitKindLabel(group.unitKind) : undefined;
   const groupTitle = group.file
@@ -402,15 +457,7 @@ function GroupBranch({
       {isOpen && (
         <div className="cb-group-body">
           {group.items.length === 0 && <div className="ov-none">这一组没有内容</div>}
-          {group.items.map((item) => (
-            <ItemRow
-              key={item.id}
-              item={item}
-              selected={selected === item.id}
-              revealed={revealed === item.id}
-              onSelect={() => onSelect(item)}
-            />
-          ))}
+          {group.items.map(item => renderItem(item, group))}
         </div>
       )}
     </div>

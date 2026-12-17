@@ -59,7 +59,7 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
             .iter()
             .filter(|f| f["id"].as_str().is_some_and(|k| ids.contains(k)))
             .collect();
-        return method_projection(&units, &selected, true);
+        return method_projection(data, &units, &selected, true, None);
     }
     let feature = features.iter().find(|f| f["id"] == id);
     let entry = list(data, "entries").iter().find(|e| e["id"] == id);
@@ -82,13 +82,82 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
     };
     let center = units.get(uid)?;
     if center["stack"] == "java" {
+        if center["role"]["layer"] == "entry" {
+            // Use only this handler's forward traversal, never another caller of its service.
+            let mut routes = Vec::new();
+            let mut has_contract = false;
+            for chain in list(data, "chains").iter().filter(|c| {
+                c["trigger"]["ownerUnitId"] == uid
+                    && method.is_none_or(|key| c["trigger"]["handler"] == key)
+                    && entry.is_none_or(|e| e["id"] == c["entryId"])
+            }) {
+                let mut ids = std::collections::BTreeSet::from([uid]);
+                let mut mids = std::collections::BTreeSet::new();
+                let mut calls = Vec::new();
+                let mut resources = Vec::new();
+                for e in list(chain, "methodEdges") {
+                    let (a, b) = (e["from"].as_str()?, e["to"].as_str()?);
+                    calls.push((a, b));
+                    mids.extend([a, b]);
+                }
+                for mid in &mids {
+                    let (owner, k) = mid.rsplit_once('#')?;
+                    ids.insert(owner);
+                    let Some(u) = units.get(owner) else { continue };
+                    has_contract |= !bindings(u).is_empty() || is_contract(u);
+                    for dest in list(&u["signals"]["foundationCalls"], k)
+                        .iter()
+                        .filter_map(Value::as_str)
+                    {
+                        ids.insert(dest);
+                        resources.push((owner, dest));
+                    }
+                }
+                routes.push(json!({"unitIds":ids,"methodIds":mids,"callEdges":calls,
+                    "resourceEdges":resources,"entries":[chain["trigger"]],"sourceChainIds":[chain["id"]]}));
+            }
+            if has_contract {
+                return method_projection(
+                    data,
+                    &units,
+                    &routes.iter().collect::<Vec<_>>(),
+                    false,
+                    Some((uid, method)),
+                );
+            }
+        }
+        let contract = is_contract(center);
+        if contract || (method.is_none() && !bindings(center).is_empty()) {
+            let selected: Vec<_> = features
+                .iter()
+                .filter(|f| {
+                    let Some(owner) = f["anchorUnitId"].as_str() else {
+                        return false;
+                    };
+                    if !contract {
+                        return owner == uid;
+                    }
+                    units.get(owner).is_some_and(|u| {
+                        bindings(u).iter().any(|b| {
+                            b["unitId"] == uid
+                                && method.is_none_or(|m| {
+                                    b["methods"][f["anchorMethod"].as_str().unwrap_or("")] == m
+                                })
+                        })
+                    })
+                })
+                .collect();
+            if !selected.is_empty() || contract {
+                return method_projection(data, &units, &selected, false, Some((uid, method)));
+            }
+        }
         if let Some(key) = method {
             let fc_id = format!("fc:{uid}#{key}");
             if let Some(fc) = features
                 .iter()
                 .find(|f| f["id"] == fc_id && f["methodIds"].is_array())
             {
-                return method_projection(&units, &[fc], false);
+                return method_projection(data, &units, &[fc], false, Some((uid, method)));
             }
         }
     }
@@ -277,6 +346,13 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
     )
 }
 
+fn bindings(u: &Value) -> &[Value] {
+    list(&u["signals"], "serviceContracts")
+}
+fn is_contract(u: &Value) -> bool {
+    u["stack"] == "java" && u["signals"]["interface"] == true && u["role"]["layer"] == "function"
+}
+
 fn make_node(
     u: &Value,
     uid: &str,
@@ -289,7 +365,7 @@ fn make_node(
             let name = crate::query::method_key(m);
             let arity = list(m,"params").len();
             json!({"id":format!("{unit}#{name}@{arity}"),"unitId":unit,"name":name,"order":order,
-                "onChain":visible.contains(format!("{unit}#{name}").as_str()),"active":resolved.get(unit).copied()==Some(name),"helper":m["helper"]})
+                "onChain":visible.contains(format!("{unit}#{name}").as_str()),"active":resolved.get(unit).copied()==Some(name),"helper":!is_contract(u) && m["helper"]==true})
         }).collect();
     let label = u["symbol"]
         .as_str()
@@ -303,7 +379,7 @@ fn make_node(
             role = json!({"category":"component","layer":decision["layer"],"roleSource":decision["roleSource"]});
         }
     }
-    let mut n = json!({"id":unit,"kind":"unit","unitKind":u["kind"],"label":label,"fqn":u["fqn"],"file":u["file"],
+    let mut n = json!({"id":unit,"kind":"unit","unitKind":if is_contract(u){json!("contract")}else{u["kind"].clone()},"label":label,"fqn":u["fqn"],"file":u["file"],
             "role":role,"layer":role["layer"],"depth":if unit==uid {0} else {1},
             "fields":list(u,"fields"),"siblings":methods});
     if let Some(active) = list(&n, "siblings")
@@ -321,60 +397,149 @@ fn make_node(
 
 /// Merge class boxes once; the browser switches focus using the path index.
 fn method_projection(
+    data: &Value,
     units: &HashMap<&str, &Value>,
     features: &[&Value],
     module: bool,
+    target: Option<(&str, Option<&str>)>,
 ) -> Option<Value> {
-    let first = features.first()?;
-    let uid = first["anchorUnitId"].as_str()?;
-    let mut methods = HashSet::new();
-    let mut nodes = std::collections::BTreeSet::new();
-    let mut pairs = std::collections::BTreeSet::new();
-    let mut focus = json!({});
+    use std::collections::BTreeSet;
+    let (uid, key) = match target {
+        Some(t) => t,
+        None => (features.first()?["anchorUnitId"].as_str()?, None),
+    };
     let mut resolved = HashMap::new();
-    let mut up = HashSet::new();
-    if !module {
-        resolved.insert(uid, first["anchorMethod"].as_str()?);
+    if let Some(k) = key {
+        resolved.insert(uid, k);
     }
+    let declared: HashMap<_, _> = list(data, "methodEdges")
+        .iter()
+        .filter_map(|e| {
+            Some((
+                (e["from"].as_str()?, e["to"].as_str()?),
+                e["declaredContractId"].as_str()?,
+            ))
+        })
+        .collect();
+    let mut nodes = BTreeSet::from([uid]);
+    let mut methods = BTreeSet::new();
+    let mut pairs = BTreeSet::new();
+    let mut focus = json!({});
+    let mut entries = Vec::new();
+    let mut related = BTreeSet::new();
     for f in features {
-        let mut path = std::collections::BTreeSet::new();
-        nodes.insert(f["anchorUnitId"].as_str()?);
-        nodes.extend(list(f, "unitIds").iter().filter_map(Value::as_str));
-        methods.extend(list(f, "methodIds").iter().filter_map(Value::as_str));
+        let mut path = BTreeSet::new();
+        let mut ids: BTreeSet<_> = list(f, "unitIds")
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let mut mids: BTreeSet<_> = list(f, "methodIds")
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        for edge in list(f, "resourceEdges") {
+            path.insert((edge[0].as_str()?, edge[1].as_str()?, "code"));
+        }
         for edge in list(f, "callEdges") {
-            let (a, _) = edge[0].as_str()?.rsplit_once('#')?;
-            let (b, _) = edge[1].as_str()?.rsplit_once('#')?;
-            if a != b {
-                path.insert((a, b));
+            let (from, to) = (edge[0].as_str()?, edge[1].as_str()?);
+            let (a, _) = from.rsplit_once('#')?;
+            let (b, _) = to.rsplit_once('#')?;
+            // Only project a declared dependency if the receiver was an interface.
+            let via = declared
+                .get(&(from, to))
+                .copied()
+                .filter(|id| units.get(id).is_some_and(|u| is_contract(u)));
+            let dest = via.unwrap_or(b);
+            if a != dest {
+                path.insert((a, dest, "code"));
+            }
+            ids.insert(dest);
+        }
+        for mid in list(f, "methodIds").iter().filter_map(Value::as_str) {
+            let (owner, name) = mid.rsplit_once('#')?;
+            for b in bindings(units.get(owner)?) {
+                let Some(c) = b["unitId"]
+                    .as_str()
+                    .filter(|id| units.get(id).is_some_and(|u| is_contract(u)))
+                else {
+                    continue;
+                };
+                // Unrelated contracts are part of the class context, not of this feature's focus.
+                nodes.insert(c);
+                pairs.insert((owner, c, "implements"));
+                if let Some(k) = b["methods"][name].as_str() {
+                    ids.insert(c);
+                    path.insert((owner, c, "implements"));
+                    mids.insert(format!("{c}#{k}"));
+                }
             }
         }
         if module {
-            focus[f["id"].as_str()?] =
-                json!({"nodes":f["unitIds"],"methods":f["methodIds"],"edges":path});
+            let edges: BTreeSet<_> = path.iter().map(|(a, b, _)| (*a, *b)).collect();
+            focus[f["id"].as_str()?] = json!({"nodes":ids,"methods":mids,"edges":edges});
+        } else {
+            for e in list(f, "entries") {
+                if !entries.contains(&e) {
+                    entries.push(e);
+                }
+            }
+            related.extend(list(f, "sourceChainIds").iter().filter_map(Value::as_str));
         }
+        nodes.extend(ids);
+        methods.extend(mids);
         pairs.extend(path);
     }
-    for (a, b) in &pairs {
-        if *b == uid {
-            up.insert(*a);
+    // Unresolved injection is evidence of a caller of the contract only.
+    if is_contract(units.get(uid)?) {
+        for (&id, u) in units {
+            if bindings(u).iter().any(|b| {
+                b["unitId"] == uid
+                    && key.is_none_or(|m| {
+                        b["methods"]
+                            .as_object()
+                            .is_some_and(|map| map.values().any(|v| v == m))
+                    })
+            }) {
+                nodes.insert(id);
+                pairs.insert((id, uid, "implements"));
+            }
+        }
+        for edge in list(data, "methodEdges") {
+            let Some((owner, m)) = edge["to"].as_str().and_then(|s| s.rsplit_once('#')) else {
+                continue;
+            };
+            if owner != uid || key.is_some_and(|k| k != m) {
+                continue;
+            }
+            let from = edge["from"].as_str()?;
+            let (caller, _) = from.rsplit_once('#')?;
+            nodes.insert(caller);
+            methods.insert(from.to_owned());
+            pairs.insert((caller, uid, "code"));
         }
     }
-    let node = |u: &Value| make_node(u, uid, &resolved, &up, &methods);
+    let up = pairs
+        .iter()
+        .filter_map(|&(a, b, _)| (b == uid).then_some(a))
+        .collect();
+    let visible = methods.iter().map(String::as_str).collect();
+    let node = |u: &Value| make_node(u, uid, &resolved, &up, &visible);
     let boxes: Vec<_> = nodes
         .iter()
         .filter_map(|id| units.get(id))
         .map(|u| node(u))
         .collect();
-    let edges:Vec<_>=pairs.iter().map(|(a,b)|json!({"from":a,"to":b,"kind":"code","via":"call","direction":if *b==uid {"in"} else {"out"}})).collect();
-    let mut view = json!({"center":node(units.get(uid)?),"nodes":boxes,"edges":edges,"groups":[],"tables":[],"entries":[],"relatedChains":[]});
+    let edges:Vec<_>=pairs.iter().map(|&(a,b,kind)|json!({"from":a,"to":b,"kind":kind,
+        "via":if kind=="implements" {"implements"} else if units.get(b).is_some_and(|u|is_contract(u)) {"declared"} else {"call"},
+        "direction":if b==uid {"in"} else {"out"}})).collect();
+    let related: Vec<_> = related
+        .iter()
+        .map(|id| json!({"id":id,"core":true}))
+        .collect();
+    let mut view = json!({"center":node(units.get(uid)?),"nodes":boxes,"edges":edges,"groups":[],"tables":[],"entries":entries,"relatedChains":related});
     if module {
         view["featureFocus"] = focus;
-    } else {
-        view["entries"] = first["entries"].clone();
-        view["relatedChains"] = json!(list(first, "sourceChainIds")
-            .iter()
-            .map(|id| json!({"id":id,"core":true}))
-            .collect::<Vec<_>>());
     }
     Some(view)
 }

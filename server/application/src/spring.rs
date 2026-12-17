@@ -100,6 +100,7 @@ pub(super) fn features<'a>(
         let mut ids = BTreeSet::new();
         let mut edges = BTreeSet::new();
         let mut owned = BTreeSet::new();
+        let mut resource_edges = BTreeSet::new();
         let id = format!("fc:{anchor}");
         let mut row = json!({"id":id,"anchorUnitId":uid,"anchorMethod":key,"anchorFile":u["file"],
             "anchorKind":if fallback.contains(anchor) {"entry"} else {"function"},"projectId":u["projectId"],"stack":"java",
@@ -147,6 +148,19 @@ pub(super) fn features<'a>(
             if owner["role"]["category"] == "support" {
                 add(&mut row, "supportUnits", tag(owner));
             }
+            for dest in items(&owner["signals"]["foundationCalls"], method_key(method))
+                .iter()
+                .filter_map(Value::as_str)
+            {
+                if let Some(resource) = units.get(dest) {
+                    ids.insert(dest);
+                    if local {
+                        owned.insert(dest);
+                    }
+                    resource_edges.insert((unit, dest));
+                    add(&mut row, "foundations", tag(resource));
+                }
+            }
             for point in items(owner, "exitPoints")
                 .iter()
                 .filter(|p| p["method"] == method_key(method))
@@ -187,6 +201,9 @@ pub(super) fn features<'a>(
         row["ownedUnitIds"] = json!(owned);
         row["methodIds"] = json!(up.union(&down).collect::<Vec<_>>());
         row["callEdges"] = json!(edges);
+        if !resource_edges.is_empty() {
+            row["resourceEdges"] = json!(resource_edges);
+        }
         result.insert(id, row);
     }
     result

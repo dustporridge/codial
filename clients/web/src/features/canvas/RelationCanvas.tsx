@@ -584,6 +584,7 @@ export function RelationCanvas({
         nodeMode,
         expandedNodeIds,
         virtualizedLayers,
+        hasContracts: nodes.some(n => n.layer === 'function' && n.unitKind === 'contract'),
         laneDrags,
         activeDragLayer: draggingLane,
       },
@@ -1378,7 +1379,7 @@ export function RelationCanvas({
             const hiddenSelfRefs = allSelfRefs.length - shownSelfRefs.length;
 
             const displayLabel = nodeDisplayLabels.get(n.id) ?? n.label;
-            const kindBadge = unitKindLabel(n.unitKind);
+            const kindBadge = n.unitKind === 'contract' ? '接口' : unitKindLabel(n.unitKind);
             const tooltipLines = [
               kindBadge
                 ? `${n.label !== displayLabel ? n.label : displayLabel} [${kindBadge}]`
@@ -1391,7 +1392,7 @@ export function RelationCanvas({
               <div
                 key={n.id}
                 data-node-id={n.id}
-                className={`rc-node rc-layer-${n.layer} ${n.kind} ${n.focus ? 'focus' : ''} ${
+                className={`rc-node${n.unitKind === 'contract' ? ' rc-contract' : ''} rc-layer-${n.layer} ${n.kind} ${n.focus ? 'focus' : ''} ${
                   isNodeFull ? 'is-full' : 'is-compact'
                 } ${isHi ? 'highlight' : ''}${isDim ? ' is-dimmed' : ''}`}
                 style={{ left: n.x, top: n.y, width: n.w, height: n.h }}

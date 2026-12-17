@@ -168,6 +168,11 @@ pub struct ComponentInfo {
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Signals {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub service_contracts: Vec<ServiceContract>,
+    /// Methods calling a known repository whose inherited operation has no local declaration.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub foundation_calls: std::collections::BTreeMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frontend: Option<FrontendFacts>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -194,6 +199,14 @@ pub struct Signals {
     pub interface: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub function_method: Option<String>,
+}
+
+/// Explicit implements relationship. Maps implementation keys to declaration keys.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceContract {
+    pub unit_id: String,
+    pub methods: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -324,6 +337,12 @@ pub struct MethodRef {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MethodEdge {
+    #[serde(
+        default,
+        rename = "declaredContractId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub declared_contract_id: Option<String>,
     pub from: String,
     pub to: String,
     pub via: String,

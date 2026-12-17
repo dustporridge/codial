@@ -251,6 +251,8 @@ export interface TreeItem {
 
 /** 树里的一个分组（可折叠）。 */
 export interface TreeGroup {
+  contract?: boolean;
+  contractMethods?: Record<string, TreeItem>;
   /** 分组 id —— 用于折叠状态 */
   id: string;
   /** 分组显示名 */
@@ -630,6 +632,27 @@ export function buildProjectTree(options: BuildTreeOptions): ProjectTree {
       countOf.set(category, (countOf.get(category) ?? 0) + 1);
     }
   }
+
+  // Only group explicit service contracts. Keep concrete method IDs for navigation.
+  const core = new Map(functionGroups.map(g => [g.id, g]));
+  const nested = new Set<string>();
+  for (const u of functionUnits) {
+    const group = core.get('unit:' + u.id);
+    if (!group || u.stack !== 'java') continue;
+    if (u.signals?.interface) group.contract = true;
+    for (const binding of u.signals?.serviceContracts ?? []) {
+      const parent = core.get('unit:' + binding.unitId);
+      if (!parent || parent === group || parent.children.some(g => g.id === group.id)) continue;
+      const contractMethods: Record<string, TreeItem> = {};
+      for (const [key, declaration] of Object.entries(binding.methods)) {
+        const item = parent.items.find(it => it.id === binding.unitId + '#' + declaration);
+        if (item) contractMethods[u.id + '#' + key] = item;
+      }
+      parent.children.push({ ...group, contractMethods });
+      nested.add(group.id);
+    }
+  }
+  groupsOf.set('function', functionGroups.filter(g => !nested.has(g.id)));
 
   return {
     projectId,

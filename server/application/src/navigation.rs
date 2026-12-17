@@ -102,6 +102,41 @@ pub fn tree(data: &Value, project: Option<&str>) -> Result<Value> {
                 json!({"id":group_id,"by":"unit","label":u["symbol"],"file":u["file"],"unitKind":u["kind"],"items":rows,"children":[]}),
             );
         }
+        if category == "function" {
+            let positions: HashMap<String, usize> = groups
+                .iter()
+                .enumerate()
+                .filter_map(|(i, g)| Some((g["id"].as_str()?.to_owned(), i)))
+                .collect();
+            let mut nested = HashSet::new();
+            for unit in &units {
+                let Some(id) = unit["id"].as_str() else {
+                    continue;
+                };
+                let Some(&idx) = positions.get(id) else {
+                    continue;
+                };
+                if unit["signals"]["interface"] == true {
+                    groups[idx]["contract"] = json!(true);
+                    continue;
+                }
+                for binding in items(&unit["signals"], "serviceContracts") {
+                    let Some(&parent) = binding["unitId"]
+                        .as_str()
+                        .and_then(|key| positions.get(key))
+                    else {
+                        continue;
+                    };
+                    let child = groups[idx].clone();
+                    let children = groups[parent]["children"].as_array_mut().unwrap();
+                    if !children.iter().any(|g| g["id"] == id) {
+                        children.push(child);
+                    }
+                    nested.insert(id);
+                }
+            }
+            groups.retain(|g| !nested.contains(g["id"].as_str().unwrap_or_default()));
+        }
         categories.push(json!({"category":category,"label":label,"hint":label,"icon":category,"count":count,"groups":groups,"tables":[]}));
     }
     Ok(json!({"projectId":id,"categories":categories}))

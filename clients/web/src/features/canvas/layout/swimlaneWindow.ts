@@ -328,10 +328,14 @@ export function sliceTrunkSwimlanes<T extends Omit<CanvasNode, 'x' | 'y' | 'w' |
     windowSize = TRUNK_LANE_WINDOW_SIZE,
   } = args;
 
+  // Paginate concrete classes. Contracts follow the visible implementations.
+  const bound = new Set(edges.filter(e => e.kind === 'implements').map(e => e.to));
+  const pinned = nodes.filter(n => n.unitKind === 'contract' && bound.has(n.id));
   const byTrunk = new Map<string, T[]>();
   const otherNodes: T[] = [];
 
   for (const n of nodes) {
+    if (n.unitKind === "contract" && bound.has(n.id)) continue;
     if (VIRTUAL_TRUNK_LAYERS.has(n.layer)) {
       const arr = byTrunk.get(n.layer) ?? [];
       arr.push(n);
@@ -397,6 +401,13 @@ export function sliceTrunkSwimlanes<T extends Omit<CanvasNode, 'x' | 'y' | 'w' |
   visibleNodes.push(...otherNodes);
 
   const visibleIds = new Set(visibleNodes.map((n) => n.id));
+  const attached = new Set(edges.filter(e => e.kind === 'implements' && visibleIds.has(e.from)).map(e => e.to));
+  for (const contract of pinned) {
+    if (attached.has(contract.id) || contract.id === focusId) {
+      visibleNodes.push(contract);
+      visibleIds.add(contract.id);
+    }
+  }
   const visibleEdges = edges.filter((e) => visibleIds.has(e.from) && visibleIds.has(e.to));
   const visibleMounts = mounts.filter((m) => {
     if (!visibleIds.has(m.unitId)) return false;
