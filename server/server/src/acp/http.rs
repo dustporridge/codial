@@ -44,16 +44,55 @@ const REDACTED: &str = "••••••••";
 
 fn payload(mut reg: codial_infra::acp_config::AcpRegistry, presets: Vec<AcpAgentConfig>) -> Value {
     for agent in &mut reg.agents {
-        for v in agent.env.values_mut() {
-            *v = REDACTED.to_owned();
+        for (k, v) in &mut agent.env {
+            if codial_infra::acp_config::is_sensitive_env_key(k) {
+                *v = REDACTED.to_owned();
+            }
         }
     }
     json!({
         "version": reg.version,
         "defaultAgentId": reg.default_agent_id,
+        "npmRegistry": reg.npm_registry,
+        "proxyUrl": reg.proxy_url,
         "agents": reg.agents,
         "presets": presets,
     })
+}
+
+fn restore_redacted_env(
+    app: &App,
+    id: &str,
+    body: &mut AcpAgentConfig,
+) -> Result<(), crate::http::ApiError> {
+    if !body.env.values().any(|v| v == REDACTED) {
+        return Ok(());
+    }
+    let old = app
+        .acp
+        .list_agents()
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?
+        .0
+        .agents
+        .into_iter()
+        .find(|a| a.id == id)
+        .ok_or_else(|| error(StatusCode::BAD_REQUEST, "请重新填写敏感环境变量"))?;
+    for (key, v) in &mut body.env {
+        if v == REDACTED {
+            if old.command != body.command || old.args != body.args {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "更换启动命令时请重新填写或删除敏感环境变量",
+                ));
+            }
+            *v = old
+                .env
+                .get(key)
+                .ok_or_else(|| error(StatusCode::BAD_REQUEST, "请重新填写敏感环境变量"))?
+                .clone();
+        }
+    }
+    Ok(())
 }
 
 async fn list_agents(State(app): State<App>) -> Response {
@@ -82,36 +121,28 @@ async fn upsert_agent(
         .setup
         .try_lock()
         .map_err(|_| error(StatusCode::CONFLICT, "接入任务正在运行"))?;
-    if body.env.values().any(|v| v == REDACTED) {
-        let old = app
-            .acp
-            .list_agents()
-            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?
-            .0
-            .agents
-            .into_iter()
-            .find(|a| a.id == id)
-            .ok_or_else(|| error(StatusCode::BAD_REQUEST, "请重新填写环境变量"))?;
-        for (key, v) in &mut body.env {
-            if v == REDACTED {
-                if old.command != body.command || old.args != body.args {
-                    return Err(error(
-                        StatusCode::BAD_REQUEST,
-                        "更换启动命令时请重新填写或删除环境变量",
-                    ));
-                }
-                *v = old
-                    .env
-                    .get(key)
-                    .ok_or_else(|| error(StatusCode::BAD_REQUEST, "请重新填写环境变量"))?
-                    .clone();
-            }
-        }
-    }
+    restore_redacted_env(&app, &id, &mut body)?;
     body.id = id;
     let (reg, presets) = app
         .acp
         .upsert_agent(body)
+        .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
+    Ok(Json(payload(reg, presets)))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AcpSettingsBody {
+    #[serde(default)]
+    npm_registry: Option<String>,
+    #[serde(default)]
+    proxy_url: Option<String>,
+}
+
+async fn save_settings(State(app): State<App>, Json(body): Json<AcpSettingsBody>) -> Response {
+    let (reg, presets) = app
+        .acp
+        .save_settings(body.npm_registry, body.proxy_url)
         .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
     Ok(Json(payload(reg, presets)))
 }
@@ -129,6 +160,37 @@ async fn delete_agent(State(app): State<App>, Path(id): Path<String>) -> Respons
     Ok(Json(payload(reg, presets)))
 }
 
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct LogoutBody {
+    #[serde(default)]
+    clear_host_cli: bool,
+}
+
+async fn logout_agent(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let _lock = app
+        .acp
+        .setup
+        .try_lock()
+        .map_err(|_| error(StatusCode::CONFLICT, "接入任务正在运行"))?;
+    let opts: LogoutBody = if body.is_empty() {
+        LogoutBody::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| error(StatusCode::BAD_REQUEST, &format!("参数格式错误: {e}")))?
+    };
+    let (reg, presets) = app
+        .acp
+        .logout_agent(&id, opts.clear_host_cli)
+        .await
+        .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
+    Ok(Json(payload(reg, presets)))
+}
+
 async fn set_default_agent(State(app): State<App>, Path(id): Path<String>) -> Response {
     let _lock = app
         .acp
@@ -142,7 +204,21 @@ async fn set_default_agent(State(app): State<App>, Path(id): Path<String>) -> Re
     Ok(Json(payload(reg, presets)))
 }
 
-async fn test_agent(State(app): State<App>, Path(id): Path<String>) -> Response {
+async fn test_agent(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    if !body.is_empty() {
+        let mut draft: AcpAgentConfig = serde_json::from_slice(&body)
+            .map_err(|e| error(StatusCode::BAD_REQUEST, &format!("配置格式错误: {e}")))?;
+        if draft.id.trim().is_empty() {
+            draft.id = id.clone();
+        }
+        restore_redacted_env(&app, &id, &mut draft)?;
+        let info = app.acp.test_agent_draft(&draft).await;
+        return Ok(Json(serde_json::to_value(info).unwrap_or_default()));
+    }
     let info = app
         .acp
         .test_agent(&id)
@@ -154,6 +230,8 @@ async fn test_agent(State(app): State<App>, Path(id): Path<String>) -> Response 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SetupBody {
+    #[serde(default)]
+    action: Option<String>,
     #[serde(default)]
     install: bool,
     #[serde(default)]
@@ -343,16 +421,46 @@ async fn start_task(
     Path(id): Path<String>,
     Json(body): Json<SetupBody>,
 ) -> Response {
-    let task = super::tasks::start(
-        app.acp.clone(),
-        id,
-        body.install,
-        body.method_id,
-        body.target_version,
-        body.methods_only,
-        body.uninstall_version,
-    )
-    .map_err(|e| error(StatusCode::CONFLICT, &e.to_string()))?;
+    let action = if let Some(kind) = body.action.as_deref() {
+        match kind {
+            "install" => super::tasks::TaskAction::Install,
+            "verify" => super::tasks::TaskAction::Verify,
+            "list-auth-methods" => super::tasks::TaskAction::ListAuthMethods,
+            "authenticate" => super::tasks::TaskAction::Authenticate {
+                method_id: body
+                    .method_id
+                    .ok_or_else(|| error(StatusCode::BAD_REQUEST, "缺少 methodId"))?,
+                target_version: body.target_version,
+            },
+            "switch-version" => super::tasks::TaskAction::SwitchVersion {
+                target_version: body
+                    .target_version
+                    .ok_or_else(|| error(StatusCode::BAD_REQUEST, "缺少 targetVersion"))?,
+            },
+            "uninstall-version" => super::tasks::TaskAction::UninstallVersion {
+                uninstall_version: body
+                    .uninstall_version
+                    .ok_or_else(|| error(StatusCode::BAD_REQUEST, "缺少 uninstallVersion"))?,
+            },
+            other => {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    &format!("不支持的任务动作: {other}"),
+                ));
+            }
+        }
+    } else {
+        super::tasks::TaskAction::from_legacy(
+            body.install,
+            body.method_id,
+            body.target_version,
+            body.methods_only,
+            body.uninstall_version,
+        )
+        .map_err(|e| error(StatusCode::CONFLICT, &e.to_string()))?
+    };
+    let task = super::tasks::start(app.acp.clone(), id, action)
+        .map_err(|e| error(StatusCode::CONFLICT, &e.to_string()))?;
     Ok(Json(json!({"id":task})))
 }
 async fn cancel_task(
@@ -455,12 +563,14 @@ pub fn router() -> Router<App> {
         .route("/api/acp/tasks/events", get(task_events))
         .route("/api/acp/agents/{id}/setup", post(setup_agent))
         .route("/api/acp/discover", get(discover_agents))
+        .route("/api/acp/settings", put(save_settings))
         .route("/api/acp/agents", get(list_agents))
         .route(
             "/api/acp/agents/{id}",
             put(upsert_agent).delete(delete_agent),
         )
         .route("/api/acp/agents/{id}/default", post(set_default_agent))
+        .route("/api/acp/agents/{id}/logout", post(logout_agent))
         .route("/api/acp/agents/{id}/test", post(test_agent))
         .route("/api/acp/sessions", get(list_sessions).post(create_session))
         .route("/api/acp/sessions/{id}", delete(close_session))

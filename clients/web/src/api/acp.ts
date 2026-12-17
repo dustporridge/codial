@@ -6,18 +6,34 @@
 export type AcpPermissionPolicy = 'ask-writes' | 'auto-codial' | 'ask-all';
 export type AcpScope = 'workspace' | 'project' | 'module';
 
+export interface AcpVerifiedSnapshot {
+  verifiedAt: number;
+  agentVersion?: string | null;
+  runtimeSource?: string | null;
+  runtimeVersion?: string | null;
+  runtimePath?: string | null;
+}
+
 export interface AcpAgentConfig {
   id: string;
   name: string;
   command: string;
   args: string[];
   env: Record<string, string>;
+  envFrom?: string[];
   permissionPolicy: AcpPermissionPolicy;
+  authScope?: 'shared' | 'isolated';
+  enabled?: boolean;
+  packageId?: string | null;
+  runtimePath?: string | null;
+  lastVerified?: AcpVerifiedSnapshot | null;
 }
 
 export interface AcpAgentsPayload {
   version: number;
   defaultAgentId?: string | null;
+  npmRegistry?: string | null;
+  proxyUrl?: string | null;
   agents: AcpAgentConfig[];
   presets: AcpAgentConfig[];
 }
@@ -25,6 +41,7 @@ export interface AcpAgentsPayload {
 export interface DiscoveredAgent {
   id: string;
   name: string;
+  description?: string;
   status: 'ready' | 'missing';
   executablePath?: string;
   version: string;
@@ -34,10 +51,14 @@ export interface DiscoveredAgent {
   activeVersion?: string | null;
   latestVersion: string;
   installedVersions: string[];
+  installedAt?: number | null;
   adapter: boolean;
   managed: boolean;
   localCli: boolean;
   desktopDetected: boolean;
+  reusableAuthDetected?: boolean;
+  authMode?: string | null;
+  authWarning?: string | null;
   authHint: string;
 }
 
@@ -215,14 +236,30 @@ export const acpApi = {
       method: 'DELETE',
     }),
 
+  logoutAgent: (id: string, clearHostCli = false): Promise<AcpAgentsPayload> =>
+    requestJson<AcpAgentsPayload>(`/api/acp/agents/${encodeURIComponent(id)}/logout`, {
+      method: 'POST',
+      body: JSON.stringify({ clearHostCli }),
+    }),
+
   setDefaultAgent: (id: string): Promise<AcpAgentsPayload> =>
     requestJson<AcpAgentsPayload>(`/api/acp/agents/${encodeURIComponent(id)}/default`, {
       method: 'POST',
     }),
 
-  testAgent: (id: string): Promise<AcpTestResult> =>
+  saveSettings: (settings: {
+    npmRegistry: string | null;
+    proxyUrl: string | null;
+  }): Promise<AcpAgentsPayload> =>
+    requestJson<AcpAgentsPayload>('/api/acp/settings', {
+      method: 'PUT',
+      body: JSON.stringify(settings),
+    }),
+
+  testAgent: (id: string, draft?: AcpAgentConfig): Promise<AcpTestResult> =>
     requestJson<AcpTestResult>(`/api/acp/agents/${encodeURIComponent(id)}/test`, {
       method: 'POST',
+      ...(draft ? { body: JSON.stringify(draft) } : {}),
     }),
 
   listSessions: (): Promise<{ sessions: AcpSessionInfo[] }> =>

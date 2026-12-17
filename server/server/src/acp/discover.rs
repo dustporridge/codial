@@ -9,22 +9,58 @@ use std::{env, path::PathBuf};
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiscoveredAgent {
-    id: &'static str,
+    pub(crate) id: &'static str,
     name: &'static str,
+    description: &'static str,
     status: &'static str,
     version: &'static str,
-    executable_path: Option<PathBuf>,
+    pub(crate) executable_path: Option<PathBuf>,
     configured: bool,
     upgrade_available: bool,
     active_version: Option<String>,
     latest_version: String,
     installed_versions: Vec<String>,
+    installed_at: Option<u64>,
     adapter: bool,
     managed: bool,
     source: &'static str,
     local_cli: bool,
     desktop_detected: bool,
+    reusable_auth_detected: bool,
+    auth_mode: Option<&'static str>,
+    auth_warning: Option<&'static str>,
     auth_hint: &'static str,
+}
+
+fn package_description(id: &str) -> &'static str {
+    match id {
+        "antigravity" => "Google Antigravity 原生 ACP Agent",
+        "codex" => "OpenAI Codex 官方 ACP 适配器",
+        "claude-code" => "Anthropic Claude Code 官方 ACP 适配器",
+        "gemini" => "Google Gemini CLI 原生 ACP Agent",
+        "opencode" => "OpenCode 开源编程 Agent（原生 ACP）",
+        "copilot" => "GitHub Copilot CLI（原生 ACP）",
+        "qwen" => "通义千问 Qwen Code CLI（原生 ACP）",
+        "codebuddy" => "腾讯 CodeBuddy Code CLI（原生 ACP）",
+        "kimi" => "月之暗面 Kimi Code CLI（原生 ACP）",
+        "minimax" => "MiniMax Code ACP Agent",
+        "qoder" => "Qoder CLI 原生 ACP Agent",
+        _ => "ACP 兼容编程 Agent",
+    }
+}
+
+fn installed_timestamp(p: &Package, active_version: Option<&str>) -> Option<u64> {
+    let version = active_version?;
+    let dir = p.version_dir(version).ok()?;
+    let marker = dir.join(".codial-install");
+    let meta = std::fs::metadata(&marker)
+        .or_else(|_| std::fs::metadata(&dir))
+        .ok()?;
+    let modified = meta.modified().ok()?;
+    modified
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_millis() as u64)
 }
 
 fn extra_search_dirs() -> Vec<PathBuf> {
@@ -135,7 +171,8 @@ pub async fn runtime(cfg: &AcpAgentConfig) -> Runtime {
         warning: None,
         variable: None,
     };
-    let Some(p) = PACKAGES.iter().find(|p| p.id == cfg.id) else {
+    let pkg_id = cfg.effective_package_id();
+    let Some(p) = PACKAGES.iter().find(|p| p.id == pkg_id) else {
         return rt;
     };
     let managed = p.managed_version(std::path::Path::new(&cfg.command));
@@ -152,9 +189,11 @@ pub async fn runtime(cfg: &AcpAgentConfig) -> Runtime {
         }
     };
     let explicit = cfg
-        .env
-        .get(key)
+        .runtime_path
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
+        .or_else(|| cfg.env.get(key).map(PathBuf::from))
         .or_else(|| env::var_os(key).map(PathBuf::from));
     if managed.is_none() && explicit.is_none() {
         return rt;
@@ -271,21 +310,29 @@ pub fn discover_local_agents(reg: &AcpRegistry) -> Vec<DiscoveredAgent> {
             } else {
                 source
             };
+            let desktop = desktop_detected(p.id);
+            let local_cli = find_executable_in(
+                &dirs,
+                match p.id {
+                    "codex" => "codex",
+                    "claude-code" => "claude",
+                    _ => p.bin,
+                },
+            )
+            .is_some();
+            let installed_at = installed_timestamp(p, active_version.as_deref());
+            let auth = super::auth::inspect(p.id, local_cli, desktop);
             DiscoveredAgent {
                 id: p.id,
                 name: p.name,
+                description: package_description(p.id),
                 version: p.version,
                 source,
-                desktop_detected: desktop_detected(p.id),
-                local_cli: find_executable_in(
-                    &dirs,
-                    match p.id {
-                        "codex" => "codex",
-                        "claude-code" => "claude",
-                        _ => p.bin,
-                    },
-                )
-                .is_some(),
+                desktop_detected: desktop,
+                local_cli,
+                reusable_auth_detected: auth.reusable,
+                auth_mode: auth.mode,
+                auth_warning: auth.warning,
                 auth_hint: super::auth::hint(p.id),
                 status: if path.is_some() { "ready" } else { "missing" },
                 executable_path: path,
@@ -295,6 +342,7 @@ pub fn discover_local_agents(reg: &AcpRegistry) -> Vec<DiscoveredAgent> {
                 managed,
                 adapter,
                 installed_versions,
+                installed_at,
                 latest_version: p.newest(catalog.as_ref()).to_owned(),
             }
         })

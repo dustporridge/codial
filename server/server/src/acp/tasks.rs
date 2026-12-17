@@ -1,7 +1,7 @@
 use super::{client, discover, AcpManager};
 use anyhow::{ensure, Context, Result};
 use codial_infra::{acp_config, agent_install::Monitor};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     sync::{
@@ -11,6 +11,81 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::watch;
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(tag = "action", rename_all = "kebab-case")]
+pub enum TaskAction {
+    Install,
+    Verify,
+    ListAuthMethods,
+    Authenticate {
+        #[serde(rename = "methodId")]
+        method_id: String,
+        #[serde(default, rename = "targetVersion")]
+        target_version: Option<String>,
+    },
+    SwitchVersion {
+        #[serde(rename = "targetVersion")]
+        target_version: String,
+    },
+    UninstallVersion {
+        #[serde(rename = "uninstallVersion")]
+        uninstall_version: String,
+    },
+}
+
+impl TaskAction {
+    pub fn from_legacy(
+        install: bool,
+        method_id: Option<String>,
+        target_version: Option<String>,
+        methods_only: bool,
+        uninstall_version: Option<String>,
+    ) -> Result<Self> {
+        ensure!(
+            uninstall_version.is_none()
+                || (!methods_only && !install && method_id.is_none() && target_version.is_none()),
+            "卸载不能与其他操作组合"
+        );
+        ensure!(
+            !methods_only || (!install && method_id.is_none() && target_version.is_none()),
+            "登录方式查询不能同时安装或授权"
+        );
+        ensure!(
+            !install || (method_id.is_none() && target_version.is_none()),
+            "安装不能同时授权或切换版本"
+        );
+        if let Some(version) = uninstall_version {
+            return Ok(Self::UninstallVersion {
+                uninstall_version: version,
+            });
+        }
+        if methods_only {
+            return Ok(Self::ListAuthMethods);
+        }
+        if install {
+            return Ok(Self::Install);
+        }
+        if let Some(method_id) = method_id {
+            return Ok(Self::Authenticate {
+                method_id,
+                target_version,
+            });
+        }
+        if let Some(target_version) = target_version {
+            return Ok(Self::SwitchVersion { target_version });
+        }
+        Ok(Self::Verify)
+    }
+
+    fn target_version(&self) -> Option<String> {
+        match self {
+            Self::Authenticate { target_version, .. } => target_version.clone(),
+            Self::SwitchVersion { target_version } => Some(target_version.clone()),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -58,6 +133,9 @@ impl Tasks {
                 }
             }
         });
+    }
+    pub fn clear_agent(&self, id: &str) {
+        self.0.send_if_modified(|m| m.remove(id).is_some());
     }
 }
 struct Job {
@@ -150,7 +228,7 @@ impl Job {
         );
         let target = self.tasks.borrow()[&self.agent].target_version.clone();
         let switching = target.is_some();
-        let cfg = if let Some(version) = target {
+        let mut cfg = if let Some(version) = target {
             let mut cfg = existing.clone().context("请先接入 Agent")?;
             let p = codial_infra::agent_install::PACKAGES
                 .iter()
@@ -192,6 +270,15 @@ impl Job {
             })
             .await??
         };
+        // Explicit direct login uses a Codial-isolated auth directory so users can sign in
+        // with a different account without touching their host CLI/desktop credentials.
+        let scope_changed = if method.is_some() {
+            let prev = cfg.auth_scope;
+            cfg.auth_scope = acp_config::AuthScope::Isolated;
+            prev != cfg.auth_scope
+        } else {
+            false
+        };
         if self.cancelled() {
             return Ok(None);
         }
@@ -219,55 +306,40 @@ impl Job {
             result=client::probe_with(&cfg,method,Some(self.clone()),methods_only)=>result,
             _=cancelled=>return Ok(None)
         };
-        if info.ok && (existing.is_none() || migrate || switching) {
-            let _guard = manager.setup.lock().await;
-            ensure!(
-                acp_config::load()?
-                    .agents
-                    .into_iter()
-                    .find(|a| a.id == self.agent)
-                    == existing,
-                "配置已变更，请重新验证"
-            );
-            let mut save = false;
-            self.tasks.send_modify(|map| {
-                let t = map.get_mut(&self.agent).unwrap();
-                if t.status == "running" {
-                    t.status = "saving".into();
-                    save = true;
+        if info.ok {
+            let snapshot = AcpManager::snapshot_from_handshake(&info);
+            if existing.is_none() || migrate || switching || scope_changed {
+                let _guard = manager.setup.lock().await;
+                ensure!(
+                    acp_config::load()?
+                        .agents
+                        .into_iter()
+                        .find(|a| a.id == self.agent)
+                        == existing,
+                    "配置已变更，请重新验证"
+                );
+                let mut save = false;
+                self.tasks.send_modify(|map| {
+                    let t = map.get_mut(&self.agent).unwrap();
+                    if t.status == "running" {
+                        t.status = "saving".into();
+                        save = true;
+                    }
+                });
+                if !save {
+                    return Ok(None);
                 }
-            });
-            if !save {
-                return Ok(None);
+                cfg.last_verified = Some(snapshot);
+                acp_config::upsert(cfg)?;
+            } else {
+                let _ = acp_config::record_verification(&self.agent, snapshot);
             }
-            acp_config::upsert(cfg)?;
         }
         Ok(Some(info))
     }
 }
 static SEQ: AtomicU64 = AtomicU64::new(1);
-pub fn start(
-    manager: Arc<AcpManager>,
-    id: String,
-    install: bool,
-    method: Option<String>,
-    target_version: Option<String>,
-    methods_only: bool,
-    uninstall_version: Option<String>,
-) -> Result<u64> {
-    ensure!(
-        uninstall_version.is_none()
-            || (!methods_only && !install && method.is_none() && target_version.is_none()),
-        "卸载不能与其他操作组合"
-    );
-    ensure!(
-        !methods_only || (!install && method.is_none() && target_version.is_none()),
-        "登录方式查询不能同时安装或授权"
-    );
-    ensure!(
-        !install || (method.is_none() && target_version.is_none()),
-        "安装不能同时授权或切换版本"
-    );
+pub fn start(manager: Arc<AcpManager>, id: String, action: TaskAction) -> Result<u64> {
     ensure!(
         acp_config::load()?.agents.iter().any(|a| a.id == id)
             || codial_infra::agent_install::PACKAGES
@@ -275,6 +347,7 @@ pub fn start(
                 .any(|p| p.id == id),
         "未知 Agent"
     );
+    let target_version = action.target_version();
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let job = Arc::new(Job {
         tasks: manager.tasks.0.clone(),
@@ -311,13 +384,22 @@ pub fn start(
         }),
         "该 Agent 已有接入任务"
     );
+    let methods_only = matches!(action, TaskAction::ListAuthMethods);
     tokio::spawn(async move {
-        let result = if let Some(v) = uninstall_version {
-            job.uninstall(manager, v).await
-        } else {
-            job.clone()
-                .run(manager, install, methods_only, method)
-                .await
+        let result = match action {
+            TaskAction::UninstallVersion { uninstall_version } => {
+                job.uninstall(manager, uninstall_version).await
+            }
+            TaskAction::Install => job.clone().run(manager, true, false, None).await,
+            TaskAction::ListAuthMethods => job.clone().run(manager, false, true, None).await,
+            TaskAction::Authenticate { method_id, .. } => {
+                job.clone()
+                    .run(manager, false, false, Some(method_id))
+                    .await
+            }
+            TaskAction::Verify | TaskAction::SwitchVersion { .. } => {
+                job.clone().run(manager, false, false, None).await
+            }
         };
         job.tasks.send_modify(|map| {
             let t = map.get_mut(&id).unwrap();
@@ -329,15 +411,19 @@ pub fn start(
                     let outcome = if info.ok {
                         ("completed", "会话验证通过".into())
                     } else if info.auth_required {
-                        (
-                            "waiting",
-                            if methods_only {
-                                "请选择登录方式"
-                            } else {
-                                super::auth::hint(&id)
-                            }
-                            .into(),
-                        )
+                        let msg = if methods_only {
+                            "请选择登录方式".to_owned()
+                        } else if let Some(err) = info
+                            .error
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            err.to_owned()
+                        } else {
+                            super::auth::hint(&id).to_owned()
+                        };
+                        ("waiting", msg)
                     } else {
                         ("failed", info.error.clone().unwrap_or_default())
                     };

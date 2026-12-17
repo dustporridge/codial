@@ -8,9 +8,43 @@ use tempfile::NamedTempFile;
 #[serde(rename_all = "kebab-case")]
 pub enum PermissionPolicy {
     #[default]
+    AskAll,
     AskWrites,
     AutoCodial,
-    AskAll,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VerifiedSnapshot {
+    pub verified_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_path: Option<String>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AuthScope {
+    #[default]
+    Shared,
+    Isolated,
+}
+
+fn is_shared(scope: &AuthScope) -> bool {
+    *scope == AuthScope::Shared
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,8 +57,29 @@ pub struct AcpAgentConfig {
     pub args: Vec<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_from: Vec<String>,
     #[serde(default)]
     pub permission_policy: PermissionPolicy,
+    #[serde(default, skip_serializing_if = "is_shared")]
+    pub auth_scope: AuthScope,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_verified: Option<VerifiedSnapshot>,
+}
+
+impl AcpAgentConfig {
+    pub fn effective_package_id(&self) -> &str {
+        self.package_id
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&self.id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,6 +89,10 @@ pub struct AcpRegistry {
     pub version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub npm_registry: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_url: Option<String>,
     #[serde(default)]
     pub agents: Vec<AcpAgentConfig>,
 }
@@ -47,6 +106,8 @@ impl Default for AcpRegistry {
         Self {
             version: 1,
             default_agent_id: None,
+            npm_registry: None,
+            proxy_url: None,
             agents: Vec::new(),
         }
     }
@@ -61,7 +122,13 @@ pub fn presets() -> Vec<AcpAgentConfig> {
             command: p.bin.into(),
             args: p.args.iter().map(|s| s.to_string()).collect(),
             env: BTreeMap::new(),
+            env_from: Vec::new(),
             permission_policy: PermissionPolicy::AskAll,
+            auth_scope: AuthScope::Shared,
+            enabled: true,
+            package_id: Some(p.id.into()),
+            runtime_path: None,
+            last_verified: None,
         })
         .collect()
 }
@@ -89,30 +156,165 @@ fn config_path() -> Result<std::path::PathBuf> {
     Ok(registry::home()?.join("acp-agents.json"))
 }
 
+pub fn isolated_auth_dir(agent_id: &str) -> Result<std::path::PathBuf> {
+    ensure!(
+        !agent_id.is_empty()
+            && agent_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')),
+        "无效的 Agent ID"
+    );
+    Ok(registry::home()?.join("auth").join(agent_id))
+}
+
+pub fn clear_isolated_auth_dir(agent_id: &str) -> Result<()> {
+    let dir = isolated_auth_dir(agent_id)?;
+    if !dir.exists() {
+        return Ok(());
+    }
+    let home = registry::home()?.canonicalize()?;
+    let expected = home.join("auth").join(agent_id);
+    ensure!(
+        dir.canonicalize()? == expected,
+        "无法确认隔离认证目录归属，已保留文件"
+    );
+    fs::remove_dir_all(&dir).context("清理独立登录目录失败")?;
+    Ok(())
+}
+
 pub fn load() -> Result<AcpRegistry> {
     read_at(&config_path()?)
+}
+
+pub fn is_sensitive_env_key(key: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    [
+        "KEY",
+        "TOKEN",
+        "SECRET",
+        "PASSWORD",
+        "PASSWD",
+        "AUTH",
+        "CREDENTIAL",
+        "COOKIE",
+        "PRIVATE",
+    ]
+    .iter()
+    .any(|needle| upper.contains(needle))
+}
+
+fn validate_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn normalize_npm_registry(raw: Option<String>) -> Result<Option<String>> {
+    let Some(url) = raw.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if url.eq_ignore_ascii_case("system") {
+        return Ok(Some("system".to_owned()));
+    }
+    ensure!(
+        (url.starts_with("https://") || url.starts_with("http://"))
+            && !url.chars().any(|c| c.is_whitespace() || c.is_control()),
+        "npm 镜像地址必须为有效的 http(s):// URL 或 system"
+    );
+    Ok(Some(url))
 }
 
 pub fn upsert(mut agent: AcpAgentConfig) -> Result<AcpRegistry> {
     agent.id = agent.id.trim().to_owned();
     agent.name = agent.name.trim().to_owned();
     agent.command = agent.command.trim().to_owned();
+    agent.package_id = agent
+        .package_id
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    agent.runtime_path = agent
+        .runtime_path
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let mut env_from = Vec::new();
+    for raw in agent.env_from {
+        let name = raw.trim().to_owned();
+        if name.is_empty() {
+            continue;
+        }
+        ensure!(
+            validate_env_name(&name),
+            "环境变量名「{name}」格式无效，仅允许字母、数字与下划线"
+        );
+        if !env_from.contains(&name) {
+            env_from.push(name);
+        }
+    }
+    agent.env_from = env_from;
     ensure!(!agent.id.is_empty(), "Agent ID 不能为空");
     ensure!(!agent.name.is_empty(), "Agent 名称不能为空");
     ensure!(!agent.command.is_empty(), "启动命令不能为空");
     let path = config_path()?;
     let mut reg = read_at(&path)?;
     if let Some(existing) = reg.agents.iter_mut().find(|a| a.id == agent.id) {
+        if agent.last_verified.is_none()
+            && existing.command == agent.command
+            && existing.args == agent.args
+            && existing.runtime_path == agent.runtime_path
+        {
+            agent.last_verified = existing.last_verified.clone();
+        }
         *existing = agent;
     } else {
         let id = agent.id.clone();
+        let enabled = agent.enabled;
         reg.agents.push(agent);
-        if reg.default_agent_id.is_none() {
+        if reg.default_agent_id.is_none() && enabled {
             reg.default_agent_id = Some(id);
         }
     }
     save_at(&path, &reg)?;
     Ok(reg)
+}
+
+fn normalize_proxy_url(raw: Option<String>) -> Result<Option<String>> {
+    let Some(url) = raw.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    ensure!(
+        (url.starts_with("http://")
+            || url.starts_with("https://")
+            || url.starts_with("socks5://")
+            || url.starts_with("socks5h://"))
+            && !url.chars().any(|c| c.is_whitespace() || c.is_control()),
+        "代理地址必须为有效的 http(s):// 或 socks5:// URL"
+    );
+    Ok(Some(url))
+}
+
+pub fn save_settings(
+    npm_registry: Option<String>,
+    proxy_url: Option<String>,
+) -> Result<AcpRegistry> {
+    let path = config_path()?;
+    let mut reg = read_at(&path)?;
+    reg.npm_registry = normalize_npm_registry(npm_registry)?;
+    reg.proxy_url = normalize_proxy_url(proxy_url)?;
+    save_at(&path, &reg)?;
+    Ok(reg)
+}
+
+pub fn record_verification(id: &str, snapshot: VerifiedSnapshot) -> Result<()> {
+    let path = config_path()?;
+    let mut reg = read_at(&path)?;
+    if let Some(agent) = reg.agents.iter_mut().find(|a| a.id == id) {
+        agent.last_verified = Some(snapshot);
+        save_at(&path, &reg)?;
+    }
+    Ok(())
 }
 
 pub fn remove(id: &str) -> Result<AcpRegistry> {
@@ -122,7 +324,12 @@ pub fn remove(id: &str) -> Result<AcpRegistry> {
     reg.agents.retain(|a| a.id != id);
     ensure!(reg.agents.len() != before, "未找到指定 ACP Agent");
     if reg.default_agent_id.as_deref() == Some(id) {
-        reg.default_agent_id = reg.agents.first().map(|a| a.id.clone());
+        reg.default_agent_id = reg
+            .agents
+            .iter()
+            .find(|a| a.enabled)
+            .or_else(|| reg.agents.first())
+            .map(|a| a.id.clone());
     }
     save_at(&path, &reg)?;
     Ok(reg)
@@ -157,15 +364,71 @@ mod tests {
             command: "codex-acp".into(),
             args: vec!["--stdio".into()],
             env: BTreeMap::from([("FOO".into(), "bar".into())]),
+            env_from: vec!["OPENAI_API_KEY".into()],
             permission_policy: PermissionPolicy::AutoCodial,
+            auth_scope: AuthScope::Isolated,
+            enabled: true,
+            package_id: Some("codex".into()),
+            runtime_path: Some("/usr/local/bin/codex".into()),
+            last_verified: Some(VerifiedSnapshot {
+                verified_at: 1700000000000,
+                agent_version: Some("2.16.0".into()),
+                runtime_source: Some("explicit".into()),
+                runtime_version: Some("0.177.4".into()),
+                runtime_path: Some("/usr/local/bin/codex".into()),
+            }),
         };
         reg.agents.push(a.clone());
         reg.default_agent_id = Some("codex".into());
+        reg.npm_registry = Some("https://registry.npmmirror.com".into());
+        reg.proxy_url = Some("http://127.0.0.1:7890".into());
         save_at(&path, &reg)?;
 
         let loaded = read_at(&path)?;
         assert_eq!(loaded, reg);
         assert!(presets().iter().any(|p| p.id == "codex"));
+        assert!(is_sensitive_env_key("OPENAI_API_KEY"));
+        assert!(is_sensitive_env_key("github_token"));
+        assert!(!is_sensitive_env_key("HTTP_PROXY"));
+        assert!(!is_sensitive_env_key("RUST_LOG"));
+        assert_eq!(
+            normalize_npm_registry(Some("system".into()))?,
+            Some("system".into())
+        );
+        assert!(normalize_npm_registry(Some("ftp://bad".into())).is_err());
+        assert_eq!(
+            normalize_proxy_url(Some("http://127.0.0.1:7890".into()))?,
+            Some("http://127.0.0.1:7890".into())
+        );
+        assert!(normalize_proxy_url(Some("invalid://proxy".into())).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn deserializes_legacy_v1_config_without_new_fields() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("acp-agents.json");
+        fs::write(
+            &path,
+            r#"{
+              "version": 1,
+              "defaultAgentId": "gemini",
+              "agents": [{
+                "id": "gemini",
+                "name": "Gemini CLI",
+                "command": "gemini",
+                "args": ["--acp"],
+                "env": {},
+                "permissionPolicy": "ask-all"
+              }]
+            }"#,
+        )?;
+        let loaded = read_at(&path)?;
+        assert_eq!(loaded.agents.len(), 1);
+        assert!(loaded.agents[0].enabled);
+        assert_eq!(loaded.agents[0].effective_package_id(), "gemini");
+        assert!(loaded.agents[0].env_from.is_empty());
+        assert!(loaded.npm_registry.is_none());
         Ok(())
     }
 }

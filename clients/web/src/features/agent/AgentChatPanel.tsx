@@ -169,11 +169,16 @@ export function AgentChatPanel({
       const [data, disc] = await Promise.all([acpApi.listAgents(), acpApi.discoverAgents()]);
       if (request !== loadSeq.current) return;
       const pending = disc.discovered.filter((d) => d.status === 'ready' && !d.configured);
+      const enabledAgents = data.agents.filter((a) => a.enabled !== false);
       setInstalled(pending);
-      setAgents(data.agents);
+      setAgents(enabledAgents);
       setSelectedAgentId((prev) => {
-        if (prev && [...data.agents, ...pending].some((a) => a.id === prev)) return prev;
-        return data.defaultAgentId ?? data.agents[0]?.id ?? pending[0]?.id ?? '';
+        if (prev && [...enabledAgents, ...pending].some((a) => a.id === prev)) return prev;
+        const preferred =
+          data.defaultAgentId && enabledAgents.some((a) => a.id === data.defaultAgentId)
+            ? data.defaultAgentId
+            : undefined;
+        return preferred ?? enabledAgents[0]?.id ?? pending[0]?.id ?? '';
       });
     } catch (e) {
       setError((e as Error).message);

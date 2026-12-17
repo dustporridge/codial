@@ -185,15 +185,68 @@ impl AcpSession {
     }
 }
 
+fn configured_proxy() -> Option<String> {
+    codial_infra::acp_config::load()
+        .ok()
+        .and_then(|r| r.proxy_url)
+        .filter(|s| !s.is_empty())
+}
+
+fn isolated_env_pairs(cfg: &AcpAgentConfig) -> Vec<(String, String)> {
+    if cfg.auth_scope != codial_infra::acp_config::AuthScope::Isolated {
+        return Vec::new();
+    }
+    let Ok(dir) = codial_infra::acp_config::isolated_auth_dir(&cfg.id) else {
+        return Vec::new();
+    };
+    if std::fs::create_dir_all(&dir).is_err() {
+        return Vec::new();
+    }
+    super::auth::isolation_env(cfg.effective_package_id(), &dir)
+}
+
 fn build_sdk_agent(cfg: &AcpAgentConfig, runtime: &super::discover::Runtime) -> AcpAgent {
     let mut sdk = SdkAgentConfig::new(&cfg.command).args(cfg.args.clone());
+    for (k, v) in isolated_env_pairs(cfg) {
+        if !cfg.env.contains_key(&k) {
+            sdk = sdk.env(k, v);
+        }
+    }
+    if let Some(proxy) = configured_proxy() {
+        for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+            if !cfg.env.contains_key(key) {
+                sdk = sdk.env(key.to_owned(), proxy.clone());
+            }
+        }
+    }
     if let (Some(key), Some(path)) = (runtime.variable, runtime.path.as_ref()) {
         sdk = sdk.env(key.to_string(), path.to_string_lossy().into_owned());
+    }
+    for name in &cfg.env_from {
+        if let Ok(value) = std::env::var(name) {
+            sdk = sdk.env(name.clone(), value);
+        }
     }
     for (k, v) in &cfg.env {
         sdk = sdk.env(k.clone(), v.clone());
     }
     AcpAgent::new(sdk)
+}
+
+fn enrich_network_error(err: String) -> String {
+    let lower = err.to_ascii_lowercase();
+    let looks_network = lower.contains("fetch failed")
+        || lower.contains("etimedout")
+        || lower.contains("econnrefused")
+        || lower.contains("enotfound")
+        || lower.contains("socket")
+        || lower.contains("timeout")
+        || lower.contains("超时");
+    if looks_network && configured_proxy().is_none() {
+        format!("{err}（若本机通过代理访问外网，请在右上角 ⚙ 中配置网络代理，如 http://127.0.0.1:7890 后重试）")
+    } else {
+        err
+    }
 }
 
 fn build_codial_mcp_server(
@@ -353,6 +406,18 @@ async fn check_session(
                 m.report("authenticate", "请在服务端弹出的终端中完成登录", 0, None);
             }
             let mut command = tokio::process::Command::new(&cfg.command);
+            for (k, v) in isolated_env_pairs(&cfg) {
+                if !cfg.env.contains_key(&k) {
+                    command.env(k, v);
+                }
+            }
+            if let Some(proxy) = configured_proxy() {
+                for key in ["HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"] {
+                    if !cfg.env.contains_key(key) {
+                        command.env(key, &proxy);
+                    }
+                }
+            }
             command
                 .args(&cfg.args)
                 .args(&terminal.args)
@@ -371,10 +436,14 @@ async fn check_session(
             .block_task()
             .await
         {
-            info.error = Some(e.to_string());
+            info.error = Some(enrich_network_error(e.to_string()));
             info.auth_required = true;
             return Ok(info);
         }
+        // Authentication succeeded; return early so probe_with restarts a fresh ACP process
+        // to load newly persisted credentials/settings before running session/new.
+        info.ok = true;
+        return Ok(info);
     }
     if let Some(m) = monitor {
         m.report("validate", "创建测试会话", 0, None);
@@ -391,7 +460,7 @@ async fn check_session(
         Ok(_) => info.ok = true,
         Err(e) => {
             info.auth_required = e.code == agent_client_protocol::Error::auth_required().code;
-            info.error = Some(e.to_string())
+            info.error = Some(enrich_network_error(e.to_string()))
         }
     }
     Ok(info)
@@ -406,7 +475,9 @@ pub async fn probe_with(
     monitor: Option<Arc<dyn codial_infra::agent_install::Monitor + Send>>,
     methods_only: bool,
 ) -> HandshakeInfo {
-    let timeout = if method.is_some() { 180 } else { 35 };
+    let auth_method_id = method.clone();
+    let is_auth = auth_method_id.is_some();
+    let timeout = if is_auth { 180 } else { 35 };
     let runtime = super::discover::runtime(cfg).await;
     if let Some(m) = monitor.as_ref() {
         if let Some(warning) = runtime.warning.as_deref() {
@@ -429,29 +500,92 @@ pub async fn probe_with(
         );
     }
     let config = cfg.clone();
+    let auth_monitor = monitor.clone();
     let fut = Client
         .v1()
         .name("codial-test")
         .connect_with(build_sdk_agent(cfg, &runtime), move |cx| {
-            check_session(config, monitor, cx, methods_only, method)
+            check_session(config, auth_monitor, cx, methods_only, method)
         });
-    let error = match tokio::time::timeout(Duration::from_secs(timeout), fut).await {
+    let first = match tokio::time::timeout(Duration::from_secs(timeout), fut).await {
+        Ok(Ok(mut info)) => {
+            info.runtime = Some(runtime.clone());
+            info
+        }
+        Ok(Err(e)) => {
+            return HandshakeInfo {
+                runtime: Some(runtime),
+                ok: false,
+                auth_methods: vec![],
+                auth_required: false,
+                protocol_version: None,
+                agent_name: None,
+                agent_version: None,
+                error: Some(enrich_network_error(e.to_string())),
+            };
+        }
+        Err(_) => {
+            return HandshakeInfo {
+                runtime: Some(runtime),
+                ok: false,
+                auth_methods: vec![],
+                auth_required: false,
+                protocol_version: None,
+                agent_name: None,
+                agent_version: None,
+                error: Some(enrich_network_error(format!(
+                    "ACP 连接或授权超时（{timeout}s）"
+                ))),
+            };
+        }
+    };
+    if !is_auth || !first.ok {
+        return first;
+    }
+    if let Some(method_id) = auth_method_id.as_deref() {
+        let _ = super::auth::sync_selected_auth_method(
+            cfg.effective_package_id(),
+            method_id,
+            cfg.auth_scope,
+            &cfg.id,
+        );
+    }
+    // Restart a fresh ACP process after authentication so the CLI reloads updated credentials/settings.
+    if let Some(m) = monitor.as_ref() {
+        m.report("validate", "官方授权完成，重启 Agent 验证新凭据", 0, None);
+    }
+    let verify_cfg = cfg.clone();
+    let verify_fut = Client
+        .v1()
+        .name("codial-test")
+        .connect_with(build_sdk_agent(cfg, &runtime), move |cx| {
+            check_session(verify_cfg, monitor, cx, false, None)
+        });
+    match tokio::time::timeout(Duration::from_secs(35), verify_fut).await {
         Ok(Ok(mut info)) => {
             info.runtime = Some(runtime);
-            return info;
+            info
         }
-        Ok(Err(e)) => e.to_string(),
-        Err(_) => format!("ACP 连接或授权超时（{timeout}s）"),
-    };
-    HandshakeInfo {
-        runtime: Some(runtime),
-        ok: false,
-        auth_methods: vec![],
-        auth_required: false,
-        protocol_version: None,
-        agent_name: None,
-        agent_version: None,
-        error: Some(error),
+        Ok(Err(e)) => HandshakeInfo {
+            runtime: Some(runtime),
+            ok: false,
+            auth_methods: first.auth_methods,
+            auth_required: true,
+            protocol_version: first.protocol_version,
+            agent_name: first.agent_name,
+            agent_version: first.agent_version,
+            error: Some(enrich_network_error(e.to_string())),
+        },
+        Err(_) => HandshakeInfo {
+            runtime: Some(runtime),
+            ok: false,
+            auth_methods: first.auth_methods,
+            auth_required: true,
+            protocol_version: first.protocol_version,
+            agent_name: first.agent_name,
+            agent_version: first.agent_version,
+            error: Some(enrich_network_error("授权后重新验证会话超时（35s）".into())),
+        },
     }
 }
 

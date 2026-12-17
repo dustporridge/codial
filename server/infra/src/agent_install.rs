@@ -55,6 +55,65 @@ fn npm_command() -> Result<Command> {
     Ok(Command::new("npm"))
 }
 
+fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for ch in chars.by_ref() {
+                    if ch.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if !c.is_control() || c == '\t' {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn sanitize_stderr_line(raw: &str) -> Option<String> {
+    let cleaned = strip_ansi(raw);
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Redact URL userinfo / query strings and common token patterns.
+    let redacted = trimmed
+        .split_whitespace()
+        .map(|tok| {
+            if tok.starts_with("http://") || tok.starts_with("https://") {
+                let no_query = tok.split('?').next().unwrap_or(tok);
+                if let Some((scheme, rest)) = no_query.split_once("://") {
+                    if let Some((_, host)) = rest.split_once('@') {
+                        return format!("{scheme}://***@{host}");
+                    }
+                }
+                return no_query.to_owned();
+            }
+            if tok.starts_with("sk-")
+                || tok.starts_with("ghp_")
+                || tok.starts_with("AIza")
+                || tok.len() > 28 && tok.contains("token=")
+            {
+                return "***".to_owned();
+            }
+            tok.to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut short: String = redacted.chars().take(180).collect();
+    if redacted.chars().count() > 180 {
+        short.push('…');
+    }
+    Some(short)
+}
+
 fn run(cmd: &mut Command, monitor: &dyn Monitor, archive: Option<&Path>) -> Result<()> {
     ensure!(!monitor.cancelled(), "已取消");
     #[cfg(unix)]
@@ -74,23 +133,54 @@ fn run(cmd: &mut Command, monitor: &dyn Monitor, archive: Option<&Path>) -> Resu
     let stderr = child.stderr.take().unwrap();
     let lines = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = lines.clone();
-    // Keep remote URLs, credentials and package-controlled terminal escapes out of the event stream.
+    let tail = std::sync::Arc::new(std::sync::Mutex::new(
+        std::collections::VecDeque::<String>::with_capacity(6),
+    ));
+    let tail_writer = tail.clone();
+    // Keep remote credentials and package-controlled terminal escapes out of the event stream,
+    // while retaining a sanitized tail for failure diagnostics.
     std::thread::spawn(move || {
         use std::io::BufRead;
         let mut input = std::io::BufReader::new(stderr);
-        while let Ok(1..) = input.skip_until(b'\n') {
+        let mut buf = Vec::new();
+        while let Ok(n) = input.read_until(b'\n', &mut buf) {
+            if n == 0 {
+                break;
+            }
             count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if let Some(line) = sanitize_stderr_line(&String::from_utf8_lossy(&buf)) {
+                if let Ok(mut q) = tail_writer.lock() {
+                    if q.len() >= 6 {
+                        q.pop_front();
+                    }
+                    q.push_back(line);
+                }
+            }
+            buf.clear();
         }
     });
     let start = Instant::now();
     let mut previous = 0;
     loop {
         if let Some(status) = child.try_wait()? {
-            ensure!(
-                status.success(),
-                "{} 执行失败 ({status})，请检查网络、版本和运行环境",
-                cmd.get_program().to_string_lossy()
-            );
+            if !status.success() {
+                let summary = tail
+                    .lock()
+                    .ok()
+                    .map(|q| q.iter().cloned().collect::<Vec<_>>().join(" | "))
+                    .unwrap_or_default();
+                if summary.is_empty() {
+                    anyhow::bail!(
+                        "{} 执行失败 ({status})，请检查网络、版本和运行环境",
+                        cmd.get_program().to_string_lossy()
+                    );
+                } else {
+                    anyhow::bail!(
+                        "{} 执行失败 ({status})：{summary}",
+                        cmd.get_program().to_string_lossy()
+                    );
+                }
+            }
             return Ok(());
         }
         if let Some(path) = archive {
@@ -130,6 +220,17 @@ fn run(cmd: &mut Command, monitor: &dyn Monitor, archive: Option<&Path>) -> Resu
 }
 
 // Pinned binary metadata from https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json
+fn apply_configured_proxy(cmd: &mut Command) {
+    if let Ok(reg) = crate::acp_config::load() {
+        if let Some(proxy) = reg.proxy_url.as_deref().filter(|s| !s.is_empty()) {
+            cmd.env("HTTP_PROXY", proxy)
+                .env("HTTPS_PROXY", proxy)
+                .env("http_proxy", proxy)
+                .env("https_proxy", proxy);
+        }
+    }
+}
+
 fn install_agy(dir: &Path, monitor: &dyn Monitor, platforms: &serde_json::Value) -> Result<()> {
     let os = if cfg!(target_os = "macos") {
         "darwin"
@@ -151,16 +252,14 @@ fn install_agy(dir: &Path, monitor: &dyn Monitor, platforms: &serde_json::Value)
     );
     let archive = dir.join("download");
     monitor.report("download", "下载程序", 0, None);
-    run(
-        Command::new(if cfg!(windows) { "curl.exe" } else { "curl" })
-            .args(["-q", "--fail", "--max-time", "220", "--output"])
-            .arg(&archive)
-            .arg("--dump-header")
-            .arg(archive.with_extension("headers"))
-            .arg(url),
-        monitor,
-        Some(&archive),
-    )?;
+    let mut curl = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
+    curl.args(["-q", "--fail", "--max-time", "220", "--output"])
+        .arg(&archive)
+        .arg("--dump-header")
+        .arg(archive.with_extension("headers"))
+        .arg(url);
+    apply_configured_proxy(&mut curl);
+    run(&mut curl, monitor, Some(&archive))?;
     monitor.report("verify", "校验 SHA-256", 0, None);
     fs::remove_file(archive.with_extension("headers"))?;
     let digest = if cfg!(windows) {
@@ -398,24 +497,30 @@ impl Package {
         if let Some(name) = self.npm {
             fs::write(stage.path().join("package.json"), r#"{"private":true}"#)?;
             monitor.report("install", &format!("npm 安装 {name}@{target}"), 0, None);
-            run(
-                npm_command()?
-                    .current_dir(stage.path())
-                    .args([
-                        "install",
-                        "--global=false",
-                        "--prefix",
-                        ".",
-                        "--no-audit",
-                        "--no-fund",
-                        "--loglevel=http",
-                        "--no-save",
-                        "--registry=https://registry.npmjs.org",
-                    ])
-                    .arg(format!("{name}@{target}")),
-                monitor,
-                None,
-            )?;
+            let mut cmd = npm_command()?;
+            cmd.current_dir(stage.path()).args([
+                "install",
+                "--global=false",
+                "--prefix",
+                ".",
+                "--no-audit",
+                "--no-fund",
+                "--loglevel=http",
+                "--no-save",
+            ]);
+            let configured_registry = crate::acp_config::load().ok().and_then(|r| r.npm_registry);
+            match configured_registry.as_deref() {
+                Some("system") => {}
+                Some(url) => {
+                    cmd.arg(format!("--registry={url}"));
+                }
+                None => {
+                    cmd.arg("--registry=https://registry.npmjs.org");
+                }
+            }
+            cmd.arg(format!("{name}@{target}"));
+            apply_configured_proxy(&mut cmd);
+            run(&mut cmd, monitor, None)?;
         } else {
             let data = if target == self.version {
                 serde_json::from_str(include_str!("antigravity.json"))?
