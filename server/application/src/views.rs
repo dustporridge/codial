@@ -16,6 +16,9 @@ fn add(row: &mut Value, key: &str, value: Value) {
 fn tag(u: &Value) -> Value {
     json!({"unitId":u["id"],"file":u["file"],"label":u["symbol"],"kind":u["kind"]})
 }
+#[path = "spring.rs"]
+mod spring;
+
 fn functional(data: &Value, units: &HashMap<&str, &Value>) -> Vec<Value> {
     let points: HashMap<_, _> = units
         .values()
@@ -29,7 +32,7 @@ fn functional(data: &Value, units: &HashMap<&str, &Value>) -> Vec<Value> {
             .or_default()
             .push(text(link, "to"));
     }
-    let mut grouped = BTreeMap::new();
+    let mut grouped = spring::features(data, units, &outgoing);
     for chain in items(data, "chains") {
         let layers = items(chain, "layers");
         let Some(anchor) = layers
@@ -43,6 +46,14 @@ fn functional(data: &Value, units: &HashMap<&str, &Value>) -> Vec<Value> {
         let Some(unit) = units.get(uid) else { continue };
         let method = text(&anchor["method"], "name");
         let id = format!("fc:{uid}#{method}");
+        if chain["stack"] == "java"
+            && (grouped.contains_key(&id)
+                || items(chain, "methodEdges")
+                    .iter()
+                    .any(|e| grouped.contains_key(&format!("fc:{}", text(e, "to")))))
+        {
+            continue;
+        }
         let label = if method.is_empty() {
             text(unit, "symbol").into()
         } else {
@@ -202,13 +213,22 @@ fn group(
             assignments.insert(text(link, "chainId"), module);
         }
     }
+    let roots: HashSet<_> = features
+        .iter()
+        .filter(|fc| fc["stack"] == "java")
+        .filter_map(|fc| {
+            let u = units.get(text(fc, "anchorUnitId"))?;
+            Some((text(fc, "projectId"), module_name(fc, u)))
+        })
+        .collect();
     let mut members = HashSet::new();
     for fc in features {
         let Some(unit) = units.get(text(fc, "anchorUnitId")) else {
             continue;
         };
         let project = text(fc, "projectId");
-        let name = module_name(fc, unit);
+        let base = module_name(fc, unit);
+        let (name, evidence) = spring::module(fc, unit, base, &roots);
         let saved = assignments
             .get(text(fc, "id"))
             .filter(|m| m["projectId"] == project);
@@ -229,8 +249,7 @@ fn group(
         } else {
             "anchor"
         };
-        decisions[text(fc, "id")] =
-            json!({"moduleId":id,"evidence":[format!("{} {}",source,text(fc,"label"))]});
+        decisions[text(fc, "id")] = json!({"moduleId":id,"evidence":[format!("{} {}",source,text(fc,"label"))],"reason":if saved.is_some() {"已确认的功能归属"} else {evidence}});
         let assignment = saved
             .and_then(|m| {
                 items(m, "chainIds")
@@ -240,6 +259,38 @@ fn group(
             .cloned()
             .unwrap_or_else(|| json!({"chainId":fc["id"],"belong":"primary"}));
         group["chainIds"].as_array_mut().unwrap().push(assignment);
+        if fc["unitIds"].is_array() {
+            let owned: HashSet<_> = items(fc, "ownedUnitIds")
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            for uid in items(fc, "unitIds").iter().filter_map(Value::as_str) {
+                let Some(u) = units.get(uid) else { continue };
+                let primary = owned.contains(uid);
+                let rows = group["members"].as_array_mut().unwrap();
+                if members.insert((id.clone(), uid)) {
+                    rows.push(
+                        json!({"unitId":uid,"file":u["file"],"stack":u["stack"],"projectId":project,
+                        "role":u["role"],"belong":if primary {"primary"} else {"secondary"}}),
+                    );
+                } else if primary {
+                    if let Some(row) = rows.iter_mut().find(|m| m["unitId"] == uid) {
+                        row["belong"] = json!("primary");
+                    }
+                }
+            }
+            for entry in items(fc, "entries")
+                .iter()
+                .filter(|e| e["indirect"] != true)
+            {
+                add(
+                    group,
+                    "routes",
+                    json!({"path":entry["path"],"method":entry["method"]}),
+                );
+            }
+            continue;
+        }
         for source in items(fc, "sourceChainIds") {
             let Some(c) = chains.get(source.as_str().unwrap_or_default()) else {
                 continue;
@@ -296,7 +347,10 @@ pub fn taxonomy(data: &Value, dimension: &str) -> Result<Value> {
     let mut groups = BTreeMap::new();
     let mut membership = HashMap::new();
     for module in items(&data["domains"], "domains") {
-        for member in items(module, "members") {
+        for member in items(module, "members")
+            .iter()
+            .filter(|m| m["belong"] != "secondary")
+        {
             membership
                 .entry(text(member, "unitId"))
                 .or_insert(text(module, "name"));

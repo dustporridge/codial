@@ -245,6 +245,7 @@ export interface RelationPanelProps {
   onRevealInTree?: (id: string) => void;
   /** 外部联动高亮的节点 id 集合 */
   externalHighlightIds?: string[];
+  focusedFeatureId?: string | null;
 }
 
 export function RelationPanel({
@@ -252,9 +253,12 @@ export function RelationPanel({
   centerId,
   onSelectNode,
   onRevealInTree,
-  externalHighlightIds,
+  externalHighlightIds, focusedFeatureId,
 }: RelationPanelProps): React.ReactElement {
   const [view, setView] = useState<RelationView | null>(null);
+  const focus = focusedFeatureId ? view?.featureFocus?.[focusedFeatureId] : undefined;
+  const focusedMethods = useMemo(() => new Set(focus?.methods), [focus]);
+  const focusedEdges = useMemo(() => focus && new Set(focus.edges.map(pair => JSON.stringify(pair))), [focus]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [scope, setScope] = useState<'core' | 'impact'>(memory?.scope ?? 'core');
@@ -478,8 +482,10 @@ export function RelationPanel({
           nodes={canvasData.nodes}
           edges={canvasData.edges}
           mounts={canvasData.mounts}
-          focusId={view.center.id}
-          externalHighlightIds={externalHighlightIds}
+          focusId={view.featureFocus ? undefined : view.center.id}
+          externalHighlightIds={focus?.nodes ?? externalHighlightIds}
+          moduleMethods={view.featureFocus ? focusedMethods : undefined}
+          externalEdges={focusedEdges}
           onHighlight={onSelectNode}
           /* ★★★ v12：高亮状态**移出面板层** ——
              高亮条被移除后，面板不再需要知道「谁被高亮了」；

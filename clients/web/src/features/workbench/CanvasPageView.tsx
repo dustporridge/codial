@@ -85,7 +85,7 @@ export function CanvasPageView({
       ? page
       : { kind: 'overview', projectId };
   const identity = pageKey(resolvedPage);
-  const memory = getMemory(`${tabId}::${identity}`);
+
 
   const catalog = useMemo(
     () => buildCatalog(modules.get(projectId) ?? [], entries, domains),
@@ -93,6 +93,11 @@ export function CanvasPageView({
   );
   const detail = resolvedPage.moduleKey ? catalog.byKey.get(resolvedPage.moduleKey) : undefined;
   const activeModule = detail?.item.domain;
+  const methodModule = activeModule && detail?.item.chains.length &&
+    detail.item.chains.every(fc => fc.stack === 'java' && fc.methodIds?.length)
+    ? activeModule.id : undefined;
+  const canvasKey = methodModule ? `module:${methodModule}` : identity;
+  const memory = getMemory(`${tabId}::${canvasKey}`);
   const selected = resolvedPage.center ?? null;
   const selectedFeature = detail?.features.find((f) => f.chain.id === selected);
   const decision = selected ? domains?.decisions?.[selected] : undefined;
@@ -140,7 +145,7 @@ export function CanvasPageView({
       </div>
     );
   }
-  if (resolvedPage.kind === 'overview' || resolvedPage.kind === 'module') {
+  if (resolvedPage.kind === 'overview' || (resolvedPage.kind === 'module' && !methodModule)) {
     return (
       <div className="cb-main-canvas">
         <ModuleExplorer
@@ -170,8 +175,9 @@ export function CanvasPageView({
         </div>
       )}
       <RelationPanel
-        key={`${tabId}:${identity}`}
-        centerId={selected}
+        key={`${tabId}:${canvasKey}`}
+        centerId={methodModule ? canvasKey : selected}
+        focusedFeatureId={methodModule ? selected : null}
         centerLabel={resolvedPage.label}
         memory={memory}
         onSelectNode={onSelectNode}

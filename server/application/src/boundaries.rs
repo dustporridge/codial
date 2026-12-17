@@ -189,7 +189,10 @@ pub(super) fn derive(data: &Value, features: &[Value], config: &WorkspaceConfig)
         for id in items(fc, "exitPointIds").iter().filter_map(Value::as_str) {
             traces.entry(id).or_default().features.insert(s(fc, "id"));
         }
-        for entry in items(fc, "entries").iter().filter(|e| e["kind"] == "http") {
+        for entry in items(fc, "entries")
+            .iter()
+            .filter(|e| e["kind"] == "http" && e["indirect"] != true)
+        {
             index
                 .entry(codial_engine::http_key(
                     s(entry, "method"),

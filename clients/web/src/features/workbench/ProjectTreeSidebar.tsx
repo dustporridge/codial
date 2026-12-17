@@ -142,6 +142,7 @@ interface ProjectBranchProps {
   project: ProjectNode;
   modules: ProjectModule[];
   activeModuleKey: string | null;
+  activeFeatureId?: string | null;
   onModule: (item: ProjectModule, chain?: FunctionalChain) => void;
   onOverview: (id: string) => void;
   overviewActive: boolean;
@@ -156,7 +157,7 @@ interface ProjectBranchProps {
 
 export function ProjectBranch({
   project,
-  modules, activeModuleKey, onModule, onOverview, overviewActive,
+  modules, activeModuleKey, activeFeatureId, onModule, onOverview, overviewActive,
   open,
   toggle,
   selected,
@@ -210,15 +211,31 @@ export function ProjectBranch({
             {modules.map(item => {
               const mod = item.domain;
               const active = activeModuleKey === item.key;
+              const names = new Map(mod?.chainIds?.map(ref => [ref.chainId, ref.name?.trim()]));
               return (
                 <div className="cb-group" key={item.key}>
-                  <button type="button" className={'cb-group-head' + (active ? ' selected' : '')}
-                    title={mod?.summary ?? mod?.name ?? mod?.id ?? '未归类功能链路'}
-                    onClick={() => onModule(item)}>
-                    <span className="cb-group-name">{mod?.name ?? mod?.id ?? '未归类'}</span>
-                    {mod?.status === 'automatic' && <span className="cb-group-sub">自动</span>}
-                    <span className="cb-group-count">{item.chains.length}</span>
-                  </button>
+                  <div style={{ display: 'flex', alignItems: 'center' }}>
+                    <button type="button" className="cb-caret cb-module-toggle" aria-expanded={open.has(item.key)}
+                      aria-label={`展开或收起${mod?.name ?? '未归类'}`} onClick={() => toggle(item.key)}>
+                      {open.has(item.key) ? '▾' : '▸'}
+                    </button>
+                    <button type="button" style={{ flex: 1, minWidth: 0 }}
+                      className={'cb-group-head' + (active && !activeFeatureId ? ' selected' : '')}
+                      title={mod?.summary ?? mod?.name ?? mod?.id ?? '未归类功能链路'}
+                      onClick={() => onModule(item)}>
+                      <span className="cb-group-name">{mod?.name ?? mod?.id ?? '未归类'}</span>
+                      {mod?.status === 'automatic' && <span className="cb-group-sub">自动</span>}
+                      <span className="cb-group-count">{item.chains.length}</span>
+                    </button>
+                  </div>
+                  {open.has(item.key) && item.chains.map(fc => (
+                    <button key={fc.id} type="button" title={fc.label}
+                      className={'cb-item cat-function' + (active && activeFeatureId === fc.id ? ' selected' : '')}
+                      aria-current={active && activeFeatureId === fc.id ? 'true' : undefined}
+                      onClick={() => onModule(item, fc)}>
+                      <span className="cb-item-label">{names.get(fc.id) || fc.label}</span>
+                    </button>
+                  ))}
                 </div>
               );
             })}

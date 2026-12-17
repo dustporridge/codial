@@ -1098,6 +1098,7 @@ export function flagsFromQuery(raw: string): DetailFlags | undefined {
 
 /** ★ 关联视图 —— 选中一个点之后的完整上下文。 */
 export interface RelationView {
+  featureFocus?: Record<string, { nodes: string[]; methods: string[]; edges: [string, string][] }>;
   /** 中心节点 */
   center: RelationNode;
   /** 全部可达节点 */
@@ -1510,6 +1511,12 @@ export interface FunctionalChainUnit {
 }
 
 export interface FunctionalChain {
+  methodIds?: string[];
+  unitIds?: string[];
+  callEdges?: [string, string][];
+  directTables?: string[];
+  directExitPointIds?: string[];
+  ownedUnitIds?: string[];
   id: string;
   label: string;
   projectId: string;

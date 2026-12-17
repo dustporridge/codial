@@ -759,3 +759,13 @@
   .domain-panel { grid-template-columns: 1fr; }
   .topbar { flex-wrap: wrap; }
 }
+
+.cb-caret.cb-module-toggle {
+  width: 22px;
+  height: 26px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: pointer;
+}
+.cb-module-toggle:hover { color: var(--text); background: var(--hover-bg); }

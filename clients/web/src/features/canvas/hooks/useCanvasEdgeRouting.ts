@@ -57,6 +57,7 @@ export interface UseCanvasEdgeRoutingArgs {
   selectedEdgeKey: string | null;
   hoveredEdgeKey: string | null;
   externalHighlightIds?: string[];
+  externalEdges?: Set<string>;
 }
 
 export function useCanvasEdgeRouting({
@@ -67,7 +68,7 @@ export function useCanvasEdgeRouting({
   selectedNodeId,
   selectedEdgeKey,
   hoveredEdgeKey,
-  externalHighlightIds,
+  externalHighlightIds, externalEdges,
 }: UseCanvasEdgeRoutingArgs) {
   const scopedBus = useMemo(
     () => computeScopedBusRoutes(data.nodes, data.edges, data.lanes ?? [], direction),
@@ -259,7 +260,9 @@ export function useCanvasEdgeRouting({
           ? labelPositions.get(key) ?? { x: route.mid.x, y: route.mid.y - 6 }
           : undefined;
         const isExtRelated =
-          hasExtHighlight && highlightedNodeIds.has(e.from) && highlightedNodeIds.has(e.to);
+          hasExtHighlight && (externalEdges
+            ? externalEdges.has(JSON.stringify([e.from, e.to]))
+            : highlightedNodeIds.has(e.from) && highlightedNodeIds.has(e.to));
         const isSelected = selectedEdgeKey === key || isExtRelated;
         const isHovered = hoveredEdgeKey === key;
         const isDimmed = Boolean(
@@ -297,7 +300,7 @@ export function useCanvasEdgeRouting({
     hoveredEdgeKey,
     selectedEdge,
     selectedNodeId,
-    externalHighlightIds,
+    externalHighlightIds, externalEdges,
     highlightedNodeIds,
   ]);
 

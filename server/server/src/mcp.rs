@@ -78,7 +78,7 @@ fn schema(name: &str) -> Value {
             required.push("targets");
         }
         "plan_propose" | "propose_domains" => {
-            fields["domains"] = json!({"type":"array","items":{"type":"object","properties":{"id":string,"projectId":string,"name":string,"chainIds":{"type":"array","items":{"type":"object","properties":{"chainId":string,"belong":{"enum":["primary","secondary"]}},"required":["chainId"]}}},"required":["id","projectId","chainIds"]}});
+            fields["domains"] = json!({"type":"array","items":{"type":"object","properties":{"id":string,"projectId":string,"name":string,"summary":string,"rationale":string,"chainIds":{"type":"array","items":{"type":"object","properties":{"chainId":string,"name":string,"group":string,"belong":{"enum":["primary","secondary"]}},"required":["chainId"]}}},"required":["id","projectId","chainIds"]}});
             if name == "plan_propose" {
                 fields["modules"] = fields["domains"].take();
                 fields.as_object_mut().unwrap().remove("domains");
@@ -150,7 +150,8 @@ fn schema(name: &str) -> Value {
             "提交 Agent 分类。component 必须指定层级。method 使用队列中的完整方法标识，重载须含参数类型。建议附上指纹，不能覆盖人工确认"
         }
         "classify_revert" => "撤销指定 Agent 分类",
-        "propose_domains" => "按工程和功能链路提交业务模块提案",
+        "functional_chains" => "按 projectId 或 chainId 查询功能。Spring 优先核对直接入口、directTables 与核心方法，calledChainIds 是依赖，indirect 入口仅表示间接触达",
+        "propose_domains" => "提交完整模块提案，保留原有已确认归属。用功能 ID 分配主模块，可填写业务名称、功能分组、归纳理由。不要因共享表或跨业务调用合并模块",
         "apply_domains" => "以 Agent 身份应用待处理的模块提案",
         "scan" => "增量扫描当前工作区，返回统计信息",
         _ => name,

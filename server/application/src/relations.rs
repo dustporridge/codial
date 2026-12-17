@@ -46,9 +46,22 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
         .filter_map(|u| Some((u["id"].as_str()?, u)))
         .collect();
     let id = id.strip_prefix("entry:").unwrap_or(id);
-    let feature = list(data, "functionalChains")
-        .iter()
-        .find(|f| f["id"] == id);
+    let features = list(data, "functionalChains");
+    if let Some(module_id) = id.strip_prefix("module:") {
+        let module = list(&data["domains"], "domains")
+            .iter()
+            .find(|m| m["id"] == module_id)?;
+        let ids: HashSet<_> = list(module, "chainIds")
+            .iter()
+            .filter_map(|m| m["chainId"].as_str())
+            .collect();
+        let selected: Vec<_> = features
+            .iter()
+            .filter(|f| f["id"].as_str().is_some_and(|k| ids.contains(k)))
+            .collect();
+        return method_projection(&units, &selected, true);
+    }
+    let feature = features.iter().find(|f| f["id"] == id);
     let entry = list(data, "entries").iter().find(|e| e["id"] == id);
     let (uid, method) = if let Some(f) = feature {
         (f["anchorUnitId"].as_str()?, f["anchorMethod"].as_str())
@@ -68,6 +81,17 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
         (uid, m.split('@').next())
     };
     let center = units.get(uid)?;
+    if center["stack"] == "java" {
+        if let Some(key) = method {
+            let fc_id = format!("fc:{uid}#{key}");
+            if let Some(fc) = features
+                .iter()
+                .find(|f| f["id"] == fc_id && f["methodIds"].is_array())
+            {
+                return method_projection(&units, &[fc], false);
+            }
+        }
+    }
     let frontend = matches!(center["stack"].as_str(), Some("vue" | "react"));
     let overview = center["kind"] == "router" && method.is_none() && entry.is_none();
     let mut selected = HashSet::from([uid]);
@@ -237,41 +261,7 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
             }
         }
     }
-    let node = |u: &Value| {
-        let unit = u["id"].as_str().unwrap_or_default();
-        let methods:Vec<_> = list(u,"methods").iter().enumerate().map(|(order,m)|{
-            let name = crate::query::method_key(m);
-            let arity = list(m,"params").len();
-            json!({"id":format!("{unit}#{name}@{arity}"),"unitId":unit,"name":name,"order":order,
-                "active":resolved.get(unit).copied()==Some(name),"helper":m["helper"]})
-        }).collect();
-        let label = u["symbol"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .or_else(|| u["fqn"].as_str())
-            .unwrap_or_default();
-        let mut role = u["role"].clone();
-        if let Some(m) = resolved.get(unit) {
-            let decision = &u["methodRoles"][*m];
-            if decision["layer"].is_string() {
-                role = json!({"category":"component","layer":decision["layer"],"roleSource":decision["roleSource"]});
-            }
-        }
-        let mut n = json!({"id":unit,"kind":"unit","unitKind":u["kind"],"label":label,"fqn":u["fqn"],"file":u["file"],
-            "role":role,"layer":role["layer"],"depth":if unit==uid {0} else {1},
-            "fields":list(u,"fields"),"siblings":methods});
-        if let Some(active) = list(&n, "siblings")
-            .iter()
-            .find(|m| m["active"] == true)
-            .cloned()
-        {
-            n["method"] = active;
-        }
-        if unit != uid {
-            n["direction"] = json!(if up.contains(unit) { "up" } else { "down" });
-        }
-        n
-    };
+    let node = |u: &Value| make_node(u, uid, &resolved, &up, &HashSet::new());
     let nodes: Vec<_> = list(data, "units")
         .iter()
         .filter(|u| u["id"].as_str().is_some_and(|v| selected.contains(v)))
@@ -285,6 +275,108 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
     Some(
         json!({"center":node(center),"nodes":nodes,"edges":edges,"groups":[],"entries":entries,"tables":[],"relatedChains":related}),
     )
+}
+
+fn make_node(
+    u: &Value,
+    uid: &str,
+    resolved: &HashMap<&str, &str>,
+    up: &HashSet<&str>,
+    visible: &HashSet<&str>,
+) -> Value {
+    let unit = u["id"].as_str().unwrap_or_default();
+    let methods:Vec<_> = list(u,"methods").iter().enumerate().map(|(order,m)|{
+            let name = crate::query::method_key(m);
+            let arity = list(m,"params").len();
+            json!({"id":format!("{unit}#{name}@{arity}"),"unitId":unit,"name":name,"order":order,
+                "onChain":visible.contains(format!("{unit}#{name}").as_str()),"active":resolved.get(unit).copied()==Some(name),"helper":m["helper"]})
+        }).collect();
+    let label = u["symbol"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| u["fqn"].as_str())
+        .unwrap_or_default();
+    let mut role = u["role"].clone();
+    if let Some(m) = resolved.get(unit) {
+        let decision = &u["methodRoles"][*m];
+        if decision["layer"].is_string() {
+            role = json!({"category":"component","layer":decision["layer"],"roleSource":decision["roleSource"]});
+        }
+    }
+    let mut n = json!({"id":unit,"kind":"unit","unitKind":u["kind"],"label":label,"fqn":u["fqn"],"file":u["file"],
+            "role":role,"layer":role["layer"],"depth":if unit==uid {0} else {1},
+            "fields":list(u,"fields"),"siblings":methods});
+    if let Some(active) = list(&n, "siblings")
+        .iter()
+        .find(|m| m["active"] == true)
+        .cloned()
+    {
+        n["method"] = active;
+    }
+    if unit != uid {
+        n["direction"] = json!(if up.contains(unit) { "up" } else { "down" });
+    }
+    n
+}
+
+/// Merge class boxes once; the browser switches focus using the path index.
+fn method_projection(
+    units: &HashMap<&str, &Value>,
+    features: &[&Value],
+    module: bool,
+) -> Option<Value> {
+    let first = features.first()?;
+    let uid = first["anchorUnitId"].as_str()?;
+    let mut methods = HashSet::new();
+    let mut nodes = std::collections::BTreeSet::new();
+    let mut pairs = std::collections::BTreeSet::new();
+    let mut focus = json!({});
+    let mut resolved = HashMap::new();
+    let mut up = HashSet::new();
+    if !module {
+        resolved.insert(uid, first["anchorMethod"].as_str()?);
+    }
+    for f in features {
+        let mut path = std::collections::BTreeSet::new();
+        nodes.insert(f["anchorUnitId"].as_str()?);
+        nodes.extend(list(f, "unitIds").iter().filter_map(Value::as_str));
+        methods.extend(list(f, "methodIds").iter().filter_map(Value::as_str));
+        for edge in list(f, "callEdges") {
+            let (a, _) = edge[0].as_str()?.rsplit_once('#')?;
+            let (b, _) = edge[1].as_str()?.rsplit_once('#')?;
+            if a != b {
+                path.insert((a, b));
+            }
+        }
+        if module {
+            focus[f["id"].as_str()?] =
+                json!({"nodes":f["unitIds"],"methods":f["methodIds"],"edges":path});
+        }
+        pairs.extend(path);
+    }
+    for (a, b) in &pairs {
+        if *b == uid {
+            up.insert(*a);
+        }
+    }
+    let node = |u: &Value| make_node(u, uid, &resolved, &up, &methods);
+    let boxes: Vec<_> = nodes
+        .iter()
+        .filter_map(|id| units.get(id))
+        .map(|u| node(u))
+        .collect();
+    let edges:Vec<_>=pairs.iter().map(|(a,b)|json!({"from":a,"to":b,"kind":"code","via":"call","direction":if *b==uid {"in"} else {"out"}})).collect();
+    let mut view = json!({"center":node(units.get(uid)?),"nodes":boxes,"edges":edges,"groups":[],"tables":[],"entries":[],"relatedChains":[]});
+    if module {
+        view["featureFocus"] = focus;
+    } else {
+        view["entries"] = first["entries"].clone();
+        view["relatedChains"] = json!(list(first, "sourceChainIds")
+            .iter()
+            .map(|id| json!({"id":id,"core":true}))
+            .collect::<Vec<_>>());
+    }
+    Some(view)
 }
 
 #[cfg(test)]

@@ -4227,3 +4227,11 @@
   color: var(--accent);
   border-color: var(--accent);
 }
+
+.rc-method.rc-module-method {
+  color: var(--method-active-text);
+  background: rgba(var(--layer-foundation-rgb), .13);
+  font-weight: 650;
+  opacity: 1;
+}
+.rc-module-method .rc-method-dot { background: var(--method-active-dot); opacity: 1; }

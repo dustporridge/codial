@@ -181,6 +181,8 @@ export interface RelationCanvasProps {
   onDirectionChange: (d: CanvasDirection) => void;
   /** 外部联动高亮的节点 id 集合（如业务模块视图下选中功能链路时） */
   externalHighlightIds?: string[];
+  moduleMethods?: Set<string>;
+  externalEdges?: Set<string>;
   /**
    * ★★★ 工具栏右侧的**扩展插槽** —— 深度（1/2/3 跳）控件。
    *
@@ -219,12 +221,16 @@ export function RelationCanvas({
   onRevealInTree,
   direction,
   onDirectionChange,
-  externalHighlightIds,
+  externalHighlightIds, moduleMethods, externalEdges,
   toolbarExtra,
   nodeMode = 'standard',
   unifiedModules,
 }: RelationCanvasProps): React.ReactElement {
   // ── 视口状态 ──
+  function methodHighlight(unit: string, name: string, onChain?: boolean) {
+    if (moduleMethods) return moduleMethods.has(unit + '#' + name) ? ' rc-module-method' : '';
+    return onChain ? ' rc-method-onchain' : '';
+  }
   const [scale, setScale] = useState(memory?.viewport?.scale ?? 1);
   const [offset, setOffset] = useState({ x: memory?.viewport?.x ?? 0, y: memory?.viewport?.y ?? 0 });
   /** 拖拽状态 */
@@ -235,6 +241,12 @@ export function RelationCanvas({
   /** ★ 当前单击选中的连线 —— 同步高亮两端关联节点 */
   const [selectedEdgeKey, setSelectedEdgeKey] = useState<string | null>(null);
   /** ★ 当前鼠标悬浮的连线 */
+  useEffect(() => {
+    if (moduleMethods) {
+      setSelectedNodeId(null);
+      setSelectedEdgeKey(null);
+    }
+  }, [moduleMethods]);
   const [hoveredEdgeKey, setHoveredEdgeKey] = useState<string | null>(null);
   /** ★ 画布 DOM 引用 —— 用于挂原生事件监听 */
   const canvasRef = useRef<HTMLDivElement | null>(null);
@@ -611,7 +623,7 @@ export function RelationCanvas({
     selectedNodeId,
     selectedEdgeKey,
     hoveredEdgeKey,
-    externalHighlightIds,
+    externalHighlightIds, externalEdges,
   });
 
   // ══════════════════════════════════════════════════════════
@@ -1437,7 +1449,7 @@ export function RelationCanvas({
                         data-method-name={m.name}
                         className={`rc-method ${m.active ? 'rc-method-active' : 'rc-method-sibling'}${
                           m.helper ? ' rc-method-helper' : ''
-                        }${m.onChain ? ' rc-method-onchain' : ''}${
+                        }${methodHighlight(n.id, m.name, m.onChain)}${
                           m.selfRefTarget ? ' rc-method-selfref-target' : ''
                         }${m.parentCore ? ' rc-method-child' : ''}`}
                         onDoubleClick={(e) => onMethodDoubleClick(n.id, m.id, e)}
@@ -1478,7 +1490,7 @@ export function RelationCanvas({
                           data-method-name={m.name}
                           className={`rc-method rc-method-sibling rc-method-helper${
                             m.active ? ' rc-method-active' : ''
-                          }${m.onChain ? ' rc-method-onchain' : ''}${
+                          }${methodHighlight(n.id, m.name, m.onChain)}${
                             m.selfRefTarget ? ' rc-method-selfref-target' : ''
                           }`}
                           onDoubleClick={(e) => onMethodDoubleClick(n.id, m.id, e)}

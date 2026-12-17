@@ -866,6 +866,7 @@ function stripArity(name: string): string {
                       project={p}
                       modules={modules.get(p.id) ?? []}
                       activeModuleKey={activeModuleKey}
+                      activeFeatureId={highlightedChainId}
                       onModule={openModule}
                       onOverview={projectHome}
                       overviewActive={page.kind === 'overview' && projectId === p.id}
