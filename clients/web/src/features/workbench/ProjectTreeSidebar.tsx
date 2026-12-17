@@ -235,6 +235,8 @@ export function ProjectBranch({
                       onClick={() => onModule(item)}>
                       <span className="cb-group-name">{mod?.name ?? mod?.id ?? '未归类'}</span>
                       {mod?.status === 'automatic' && <span className="cb-group-sub">自动</span>}
+                      {mod?.confirmedBy === 'agent' && <span className="cb-group-sub" title={mod.rationale}>Agent</span>}
+                      {mod?.confirmedBy === 'human' && <span className="cb-group-sub">人工</span>}
                       <span className="cb-group-count">{item.chains.length}</span>
                     </button>
                   </div>

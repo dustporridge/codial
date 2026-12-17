@@ -26,6 +26,33 @@ npm run dev:ui
 
 直接启动服务端会读取最近使用的工作区。要和以前的 `npm run dev` 共用仓库内已有的开发工作区，在 `server` 目录执行 `cargo run -- serve --root ../.codial-home/native-dev`。已有本机编译产物时，仍可在 `clients/web` 用 `npm run dev` 同时启动两个进程。
 
+## 让 ACP Agent 规划业务模块
+
+扫描工程后，在 Agent 面板选择「工程」并新建对话。Codial 会将当前工作区的 MCP 服务挂载到 ACP 会话。
+
+- **规划业务模块** 生成草稿并在对话中报告调整。需要确认时，可回复「应用刚才的提案」，或指定提案编号。
+- **规划并应用业务模块** 生成并应用本次提案。打开工程目录的「业务模块」查看带 Agent 标记的模块及其功能链路。
+
+手动接入时，先用 `codial_module_plan_context` 传入 `projectId`，按 `nextOffset` 翻页直到返回 null。每页默认 40 条，最多 100 条。结合核心方法、直接入口与直接访问表判断归属。用 `codial_functional_chains` 和 `chainId` 查看完整链路。
+
+向 `codial_module_plan_propose` 提交增量提案。以下示例中的工程、版本和链路 ID 需替换为查询结果。
+
+```json
+{
+  "projectId": "mall",
+  "revision": "<revision>",
+  "modules": [{
+    "id": "mall-orders",
+    "name": "订单管理",
+    "summary": "管理订单的创建和取消",
+    "rationale": "取消操作直接修改订单表，释放库存属于下游依赖",
+    "chainIds": [{"chainId": "<chainId>", "name": "取消订单"}]
+  }]
+}
+```
+
+每个工程保留一份草稿，新提案替换该工程的旧草稿。重新查询上下文可对照每条链路的 `current` 和 `proposed`。调用 `codial_module_plan_apply` 时传入同一 `projectId` 和提交返回的 `proposalId`。应用后，未提交的链路保留原归属。人工确认的归属受保护。若链路或已有归属变化，请重新读取并规划。只读会话只提供查询工具。
+
 ## 生产包
 
 ```sh

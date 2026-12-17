@@ -2,6 +2,12 @@
 
 原 TypeScript 版本的对照基线为 `c6d2c3e`。Rust 版使用 `codial/analysis.sqlite3`，不迁移旧版数据。以下记录区分已验证的提交与[下一轮重构目标](../ARCHITECTURE.md)。
 
+## 工程级业务模块规划（2026-12-17）
+
+- [MCP 测试](../../server/server/src/mcp.rs)使用 Spring 样例验证分页读取、提交与替换草稿、拒绝旧提案、应用和重新读取。只读模式下仅暴露规划查询。
+- [合并测试](../../server/application/src/module_plan.rs)覆盖人工归属保护、跨工程隔离、重复主归属和保留未提交链路。
+- 本轮 Rust 工作区测试通过 69 项，忽略 1 项。Web 通过 241 项测试及 TypeScript 类型检查。尚未使用真实外部 ACP Agent 验证业务归纳质量。
+
 ## 前端组件分类基线 `c5b4c33`
 
 - [前端专项测试](../../server/engine/tests/frontend.rs)覆盖路由页面、业务与编排组件、展示子组件、公共 UI、Store 动作、跨页归属和缓存重算。前端职责判定按调用与渲染事实进行。工程模块自动命名仍使用锚点名称和路由线索。

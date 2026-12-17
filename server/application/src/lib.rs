@@ -1,5 +1,6 @@
 mod boundaries;
 pub mod database;
+mod module_plan;
 pub mod navigation;
 pub mod projects;
 pub mod query;

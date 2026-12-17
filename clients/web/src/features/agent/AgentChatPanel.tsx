@@ -85,9 +85,14 @@ const QUICK_PROMPTS: Record<AcpScope, Array<{ label: string; prompt: string }>> 
         '请调用 codial_classify_queue 查看本工程的待复核和未分类节点，先用 codial_classify_explain 核对静态证据与指纹，再提出或执行分类修正。',
     },
     {
-      label: '优化业务模块划分',
+      label: '规划业务模块',
       prompt:
-        '请调用 codial_plan_get 和 codial_domains 检查本工程当前的业务模块归属，对不合理的自动分组提交优化后的模块提案。',
+        '请用 codial_module_plan_context 分页读取本工程全部功能链路。以核心实现方法为锚点，根据直接入口、直接访问表和必要的源码证据归纳业务模块，给功能起中文业务名。保留合理的已有归属，跳过人工锁定项和证据不足的链路。用 codial_module_plan_propose 提交一份增量提案，列出提案编号、模块、功能、调整依据及未归类项，先不应用。',
+    },
+    {
+      label: '规划并应用业务模块',
+      prompt:
+        '请分页读取 codial_module_plan_context，按核心实现方法、直接入口和直接访问表归纳本工程业务模块，必要时核对源码。保留合理归属，跳过人工锁定项和不确定项，为功能命名。通过 codial_module_plan_propose 提交增量提案，仅用本次返回的 proposalId 调用 codial_module_plan_apply 应用。重新读取核验，报告调整和未归类项。无变化时不要写入。',
     },
   ],
   module: [

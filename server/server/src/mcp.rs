@@ -19,6 +19,7 @@ const READ: &[&str] = &[
     "domains",
     "graph",
     "functional_chains",
+    "module_plan_context",
     "project_profile",
     "exit_points",
     "contract_matches",
@@ -36,6 +37,8 @@ const WRITE: &[&str] = &[
     "classify_units",
     "classify_revert",
     "propose_domains",
+    "module_plan_propose",
+    "module_plan_apply",
     "apply_domains",
     "doc_create",
     "skill_create",
@@ -51,6 +54,27 @@ fn schema(name: &str) -> Value {
     let mut fields = json!({});
     let mut required = vec![];
     match name {
+        "module_plan_context" => {
+            required.push("projectId");
+            fields["offset"] = json!({"type":"integer","minimum":0});
+            fields["limit"] = json!({"type":"integer","minimum":1,"maximum":100});
+        }
+        "module_plan_propose" => {
+            required.extend(["projectId", "revision", "modules"]);
+            fields["modules"] = json!({"type":"array","minItems":1,"items":{
+                "type":"object","additionalProperties":false,
+                "required":["id","name","summary","rationale","chainIds"],
+                "properties":{
+                    "id":{"type":"string","description":"沿用已确认的 Agent 模块 ID，或使用工程唯一的新 ID，不能使用 auto: 前缀"},
+                    "name":string,"summary":string,"rationale":string,
+                    "chainIds":{"type":"array","minItems":1,"items":{
+                        "type":"object","additionalProperties":false,"required":["chainId","name"],
+                        "properties":{"chainId":string,"name":string,"group":string}
+                    }}
+                }
+            }});
+        }
+        "module_plan_apply" => required.extend(["projectId", "proposalId"]),
         "skill_get" => {
             fields["name"] = string.clone();
             required.push("name");
@@ -139,6 +163,9 @@ fn schema(name: &str) -> Value {
     }
     let read = READ.contains(&name);
     let description = match name {
+        "module_plan_context" => "分页读取工程功能、当前归属、人工锁和待应用提案。按 nextOffset 翻页至 null，revision 变化时重新读取。调用依赖不代表同模块。",
+        "module_plan_propose" => "用最新 revision 提交工程级业务模块增量提案，替换该工程上一次未应用草稿。按业务职责归纳核心实现方法，填写功能名和依据。每条链路仅一个主归属，省略的链路保持原状，跳过 locked。返回 proposalId，尚未应用。",
+        "module_plan_apply" => "按 projectId 和 proposalId 应用指定业务模块提案。保留未涉及的链路和人工确认项，拒绝过期提案。",
         "skill_list"=>"List enabled Codial skills for this agent",
         "skill_get"=>"Read instructions for a selected Codial skill by name",
         "project_profile"=>"查询工程入口、核心、出口、资源与已匹配的上下游工程",
@@ -190,6 +217,9 @@ fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
         serde_json::from_value(fields).map_err(anyhow::Error::from)
     };
     Ok(match name {
+        "module_plan_context" | "module_plan_propose" | "module_plan_apply" => {
+            ws.module_plan(name, &args)?
+        }
         "scan" => ws.status(&ws.scan_with(serde_json::from_value(args)?)?),
         "classify_units" => ws.agent_review("classify/units", args)?,
         "classify_revert" => ws.agent_review("classify/revert", args)?,
@@ -347,6 +377,62 @@ mod tests {
         assert_eq!(rw_names.len(), READ.len() + WRITE.len());
         assert!(!ro_names.contains(&"codial_scan"));
         assert!(rw_names.contains(&"codial_scan"));
+        assert!(ro_names.contains(&"codial_module_plan_context"));
+        assert!(!ro_names.contains(&"codial_module_plan_apply"));
+        assert!(rw_names.contains(&"codial_module_plan_propose"));
+    }
+
+    #[test]
+    fn project_module_planning_round_trip() {
+        let tmp = tempfile::tempdir().unwrap();
+        let spring =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../application/tests/spring");
+        init(&LocalStore, tmp.path(), &[spring]).unwrap();
+        let ws = Workspace::open(tmp.path().to_owned(), Arc::new(LocalStore)).unwrap();
+        ws.scan().unwrap();
+        let invoke = |tool: &str, args: Value| {
+            let req = json!({"method":"tools/call","params":{"name":format!("codial_module_plan_{tool}"),"arguments":args}});
+            let res = execute(&ws, &req, false).unwrap();
+            let text = res["content"][0]["text"].as_str().unwrap();
+            if res["isError"] == true {
+                Err(text.to_string())
+            } else {
+                Ok(serde_json::from_str::<Value>(text).unwrap())
+            }
+        };
+        let page = json!({"projectId":"project-1","limit":1});
+        let ctx = invoke("context", page.clone()).unwrap();
+        assert_eq!(ctx["total"], 5);
+        assert_eq!(ctx["nextOffset"], 1);
+        let chain = &ctx["chains"][0]["chainId"];
+        let second = invoke("context", json!({"projectId":"project-1","offset":1})).unwrap();
+        assert_ne!(second["chains"][0]["chainId"], *chain);
+        assert_eq!(second["revision"], ctx["revision"]);
+        let mut proposal = json!({"projectId":"project-1","revision":ctx["revision"],"modules":[{
+            "id":"mall-feature","name":"业务","summary":"测试模块","rationale":"按直接入口归类",
+            "chainIds":[{"chainId":chain,"name":"功能一"}]
+        }]});
+        let first = invoke("propose", proposal.clone()).unwrap();
+        let preview = invoke("context", page.clone()).unwrap();
+        assert_eq!(preview["pending"]["proposalId"], first["proposalId"]);
+        assert_eq!(preview["chains"][0]["current"]["status"], "automatic");
+        assert_eq!(preview["chains"][0]["proposed"]["featureName"], "功能一");
+        proposal["modules"][0]["name"] = json!("新模块");
+        let next = invoke("propose", proposal.clone()).unwrap();
+        let apply = |p: &Value| {
+            invoke(
+                "apply",
+                json!({"projectId":"project-1","proposalId":p["proposalId"]}),
+            )
+        };
+        assert!(apply(&first).is_err());
+        assert_eq!(apply(&next).unwrap()["applied"], true);
+        assert!(apply(&next).is_err());
+        assert!(invoke("propose", proposal).is_err());
+        let result = invoke("context", page).unwrap();
+        assert_eq!(result["chains"][0]["current"]["name"], "新模块");
+        assert_eq!(result["chains"][0]["current"]["featureName"], "功能一");
+        assert!(result["pending"].is_null());
     }
 
     #[test]

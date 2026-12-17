@@ -26,7 +26,7 @@
 | --- | --- | --- |
 | L1 基础分类 | `codial_classify_queue`、`codial_classify_explain`、`codial_units` | `codial_classify_units`、`codial_classify_revert` |
 | L2 功能链路 | `codial_chains`、`codial_links`、`codial_relations`、`codial_functional_chains` | 修正 L1 后重新计算 |
-| L3 工程业务模块 | `codial_plan_get`、`codial_domains`、`codial_taxonomy`、`codial_intent_get` | `codial_plan_propose`、`codial_plan_apply` |
+| L3 工程业务模块 | `codial_module_plan_context`、`codial_functional_chains` | `codial_module_plan_propose`、`codial_module_plan_apply` |
 
 ### 方法级分类复核
 
@@ -37,7 +37,9 @@
 
 ### 模块提案与规划目标
 
-L3 提案按批保存和应用。`codial_plan_get` 返回当前模块和待处理提案，`codial_domains` 提供当前归属依据和 HTTP 关联摘要。提案中使用工程 ID 和功能链路 ID，移动主归属时同批更新两个模块。应用前核对现有草稿与人工确认。
+单工程调整使用[工程级 Agent 规划](./功能链路与业务模块.md#工程级-agent-规划)。移动功能时只需提交目标模块及对应链路，服务端负责从原模块移出。未应用的草稿不参与画布计算。
+
+旧工具 `codial_plan_propose` 和 `codial_propose_domains` 仍按工作区整批提交。两套流程的草稿独立，应用后都写入 `confirmedDomains`。请勿用工作区整批应用工具确认工程级提案。
 
 ### L4 关联复核目标
 

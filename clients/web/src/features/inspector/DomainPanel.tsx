@@ -43,8 +43,7 @@ export function DomainPanel(): React.ReactElement {
         </div>
         {domains.length === 0 && (
           <div className="empty-hint">
-            还没有领域划分。让 Agent 用 <code>codial_taxonomy</code> + <code>codial_links</code> 规划，
-            再用 <code>codial_propose_domains</code> 提交。
+            扫描工程后，在 Agent 对话中选择工程，点击「规划业务模块」查看提案。
           </div>
         )}
         {domains.map((d) => (

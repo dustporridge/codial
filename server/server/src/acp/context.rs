@@ -88,7 +88,7 @@ pub fn build_context_prefix(ws: &Workspace, snapshot: &Value, target: &ScopeTarg
                 ));
             }
             lines.push(
-                "Recommended MCP tools: codial_classify_queue, codial_classify_explain, codial_classify_units, codial_plan_get, codial_plan_propose. Always fetch latest fingerprint via codial_classify_explain before updating classifications, and never attempt to override human-locked decisions."
+                "For classification use codial_classify_queue, codial_classify_explain and codial_classify_units with fresh fingerprints. Never override human decisions."
                     .to_owned(),
             );
         }
@@ -115,6 +115,9 @@ pub fn build_context_prefix(ws: &Workspace, snapshot: &Value, target: &ScopeTarg
                     .to_owned(),
             );
         }
+    }
+    if !matches!(target.scope, AcpScope::Module) {
+        lines.push("For business module planning work one project at a time. Read all codial_module_plan_context pages. Group feature IDs by business purpose using direct entries, implementation methods, direct tables and source as evidence. Shared dependencies alone do not establish ownership. Skip locked chains. Use codial_module_plan_propose with the current revision and apply only when requested via codial_module_plan_apply with the returned proposalId. Never use workspace-wide plan replacement for a project. If write tools are unavailable, report suggestions only.".to_owned());
     }
     lines.join("\n")
 }
