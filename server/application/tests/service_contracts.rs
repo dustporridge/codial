@@ -119,3 +119,69 @@ fn navigation_groups_implementation_methods_by_contract() {
         .unwrap();
     assert_eq!(kline["children"][0]["label"], "KlineServiceImpl");
 }
+
+#[test]
+fn contract_follows_the_implementations_layer_and_proxies_stay_in_place() {
+    let data = scan(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts"));
+    let id = unit(&data, "QuoteService");
+    let view = relations::project(&data, &format!("{id}#save")).unwrap();
+    for (name, owner, layer) in [
+        ("QuoteStore", "JdbcQuoteStore", "foundation"),
+        ("QuoteApi", "QuoteController", "entry"),
+    ] {
+        let cid = unit(&data, name);
+        let implementation = unit(&data, owner);
+        let interface = items(&view, "nodes")
+            .iter()
+            .find(|n| n["id"] == cid)
+            .unwrap();
+        assert_eq!(interface["unitKind"], "contract");
+        assert_eq!(interface["layer"], layer);
+        for graph in [
+            &view,
+            &relations::project(&data, cid).unwrap(),
+            &relations::project(&data, implementation).unwrap(),
+        ] {
+            assert!(items(graph, "edges")
+                .iter()
+                .any(|e| e["kind"] == "implements"
+                    && e["from"] == implementation
+                    && e["to"] == cid));
+        }
+    }
+    let mapper = unit(&data, "StockMapper");
+    let proxy = relations::project(&data, mapper).unwrap();
+    assert_eq!(proxy["center"]["layer"], "foundation");
+    assert_eq!(proxy["center"]["unitKind"], "contract");
+    assert!(!items(&proxy, "edges")
+        .iter()
+        .any(|e| e["kind"] == "implements" && e["to"] == mapper));
+}
+
+#[test]
+fn shared_contract_is_referenced_in_each_category() {
+    let mut data = scan(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts"));
+    data["projects"] = json!([{"id":"example"}]);
+    for unit in data["units"].as_array_mut().unwrap() {
+        if unit["symbol"] == "CashService" {
+            unit["role"] = json!({"category":"support"});
+        }
+    }
+    views::derive(
+        &mut data,
+        &serde_json::from_value(json!({"name":"test","projects":[]})).unwrap(),
+    );
+    let tree = codial_application::navigation::tree(&data, Some("example")).unwrap();
+    for (category, implementation) in [("support", "CashService"), ("function", "CardService")] {
+        let layer = items(&tree, "categories")
+            .iter()
+            .find(|c| c["category"] == category)
+            .unwrap();
+        let contract = items(layer, "groups")
+            .iter()
+            .find(|g| g["label"] == "PayService")
+            .unwrap();
+        assert_eq!(items(contract, "children").len(), 1);
+        assert_eq!(contract["children"][0]["label"], implementation);
+    }
+}

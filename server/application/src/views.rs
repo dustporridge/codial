@@ -313,7 +313,43 @@ fn group(
     json!({"version":1,"domains":groups.into_values().collect::<Vec<_>>(),"decisions":decisions})
 }
 
+// Resolve display ownership after classification overrides. Conflicting roles
+// stay separate in the tree rather than changing an implementation's role.
+fn align_interfaces(data: &mut Value) {
+    let mut roles = HashMap::<String, Option<Value>>::new();
+    for unit in items(data, "units") {
+        let role = &unit["role"];
+        if role["category"] == "unclassified" {
+            continue;
+        }
+        for binding in items(&unit["signals"], "serviceContracts") {
+            let id = text(binding, "unitId");
+            roles
+                .entry(id.to_owned())
+                .and_modify(|prev| {
+                    if prev.as_ref().is_some_and(|r| {
+                        r["category"] != role["category"] || r["layer"] != role["layer"]
+                    }) {
+                        *prev = None;
+                    }
+                })
+                .or_insert_with(|| Some(role.clone()));
+        }
+    }
+    for u in data["units"].as_array_mut().into_iter().flatten() {
+        if let Some(Some(role)) = roles.get(text(u, "id")) {
+            u["role"]["category"] = role["category"].clone();
+            if let Some(layer) = role.get("layer") {
+                u["role"]["layer"] = layer.clone();
+            } else if let Some(source) = u["role"].as_object_mut() {
+                source.remove("layer");
+            }
+        }
+    }
+}
+
 pub fn derive(data: &mut Value, config: &codial_domain::workspace::WorkspaceConfig) {
+    align_interfaces(data);
     let units: HashMap<_, _> = items(data, "units")
         .iter()
         .map(|u| (text(u, "id"), u))

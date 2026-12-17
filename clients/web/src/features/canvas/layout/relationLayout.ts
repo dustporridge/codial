@@ -219,7 +219,7 @@ export function layoutCanvas(
   mounts: CanvasMount[] = [],
   options?: {
     minTrunkSpan?: number;
-    hasContracts?: boolean;
+    contractLayers?: ReadonlySet<string>;
     nodeMode?: CanvasNodeMode;
     expandedNodeIds?: ReadonlySet<string>;
     virtualizedLayers?: ReadonlySet<string>;
@@ -256,12 +256,25 @@ export function layoutCanvas(
     buckets.set(n.layer, arr);
   }
 
-  const core = buckets.get('function') ?? [];
-  const contracts = core.filter(id => metaById.get(id)?.unitKind === 'contract');
-  const implementations = core.filter(id => metaById.get(id)?.unitKind !== 'contract');
-  const splitCore = Boolean(contracts.length || options?.hasContracts);
-  const coreGap = 72;
-  const coreExtra = splitCore ? NODE_W + coreGap : 0;
+  // A local implementation introduces a UML node outside its lane. Proxy
+  // interfaces without implementations (e.g. MyBatis) stay inside their lane.
+  const owners = new Map<string, string[]>();
+  for (const edge of edges) {
+    if (edge.kind !== 'implements' || !metaById.has(edge.from) ||
+        metaById.get(edge.to)?.unitKind !== 'contract') continue;
+    const refs = owners.get(edge.to) ?? [];
+    refs.push(edge.from);
+    owners.set(edge.to, refs);
+  }
+  const before = new Map<string, string[]>();
+  for (const [layer, ids] of buckets) {
+    const attached = ids.filter(id => owners.has(id));
+    if (!attached.length) continue;
+    before.set(layer, attached);
+    buckets.set(layer, ids.filter(id => !owners.has(id)));
+  }
+  const reserve = (layer: string) => before.has(layer) || options?.contractLayers?.has(layer)
+    ? NODE_W + 64 : 0;
 
   // ── 主干层序 ──
   const layers = [...buckets.keys()].sort((a, b) => {
@@ -312,9 +325,10 @@ export function layoutCanvas(
   const heightOf = (n: (typeof nodes)[number]): number => {
     const methodsH = methodsContainerHeightOf(n);
     const fieldsH = fieldsContainerHeightOf(n);
-    if (!methodsH && !fieldsH) return NODE_H;
+    const head = NODE_H + (n.unitKind === 'contract' ? 18 : 0);
+    if (!methodsH && !fieldsH) return head;
     const bothGap = methodsH > 0 && fieldsH > 0 ? 6 : 0;
-    return NODE_H + methodsH + fieldsH + bothGap;
+    return head + methodsH + fieldsH + bothGap;
   };
 
   /**
@@ -344,13 +358,14 @@ export function layoutCanvas(
     //   ★ 纵向模式是「密集视图」——
     //     框是细长条，方法/字段不展开；
     //     想看方法/字段切回横向模式。
-    if (direction === 'vertical') return MOUNT_H;
+    const head = MOUNT_H + (n.unitKind === 'contract' ? 22 : 0);
+    if (direction === 'vertical') return head;
 
     const methodsH = methodsContainerHeightOf(n);
     const fieldsH = fieldsContainerHeightOf(n);
-    if (!methodsH && !fieldsH) return MOUNT_H;
+    if (!methodsH && !fieldsH) return head;
     const bothGap = methodsH > 0 && fieldsH > 0 ? 6 : 0;
-    return MOUNT_H + methodsH + fieldsH + bothGap;
+    return head + methodsH + fieldsH + bothGap;
   };
 
   // ══════════════════════════════════════════════════════════
@@ -476,8 +491,7 @@ export function layoutCanvas(
       const spanOf = (column: string[]) => column.length
         ? column.reduce((sum, id) => sum + heightOf(metaById.get(id)!) + NODE_GAP, -NODE_GAP)
         : 0;
-      const span = layer === 'function' && splitCore
-        ? Math.max(spanOf(contracts), spanOf(implementations)) : spanOf(ids);
+      const span = Math.max(spanOf(ids), spanOf(before.get(layer) ?? []));
       trunkSpans.set(layer, span);
     }
 
@@ -521,7 +535,7 @@ export function layoutCanvas(
     for (const e of edges) {
       const a = metaById.get(e.from);
       const b = metaById.get(e.to);
-      if (a && b && a.id !== b.id && a.layer === b.layer && VIRTUAL_TRUNK_LAYERS.has(a.layer)) {
+      if (e.kind !== 'implements' && a && b && a.id !== b.id && a.layer === b.layer && VIRTUAL_TRUNK_LAYERS.has(a.layer)) {
         intraEdgeLayers.add(a.layer);
       }
     }
@@ -530,22 +544,23 @@ export function layoutCanvas(
     const lanePadRightOf = (layer: string): number =>
       options?.virtualizedLayers?.has(layer) ? 18 : 10;
     const laneWidthOf = (layer: string): number =>
-      NODE_W + lanePadLeftOf(layer) + lanePadRightOf(layer) + (layer === 'function' ? coreExtra : 0);
+      NODE_W + lanePadLeftOf(layer) + lanePadRightOf(layer);
 
     const entryLaneW = laneWidthOf('entry');
     const fnLaneW = laneWidthOf('function');
 
-    const efDefaultGap = defaultGapFor(efCols.length);
-    const fbDefaultGap = defaultGapFor(fbCols.length);
-    const efMinGap = minLaneGapFor(efCols.length);
-    const fbMinGap = minLaneGapFor(fbCols.length);
+    const gapWithInterface = (cols: number, layer: string) =>
+      reserve(layer) + (reserve(layer) && cols === 0 ? 120 : defaultGapFor(cols));
+    const efDefaultGap = gapWithInterface(efCols.length, 'function');
+    const fbDefaultGap = gapWithInterface(fbCols.length, 'foundation');
+    const efMinGap = minLaneGapFor(efCols.length) + reserve('function');
+    const fbMinGap = minLaneGapFor(fbCols.length) + reserve('foundation');
 
     const baseEntryX =
-      slotBuckets['left-entry'].length > 0
-        ? CROSS_START + MOUNT_W + CORRIDOR_GAP
-        : CROSS_START;
+      CROSS_START + reserve('entry') +
+      (slotBuckets['left-entry'].length > 0 ? MOUNT_W + CORRIDOR_GAP : 0);
     const baseFnX = baseEntryX + NODE_W + efDefaultGap;
-    const baseFoundX = baseFnX + NODE_W + coreExtra + fbDefaultGap;
+    const baseFoundX = baseFnX + NODE_W + fbDefaultGap;
 
     const dragOf = (layer: string) => options?.laneDrags?.[layer] ?? { dx: 0, dy: 0 };
     let entryLaneX = baseEntryX - lanePadLeftOf('entry') + dragOf('entry').dx;
@@ -589,21 +604,36 @@ export function layoutCanvas(
 
     const placeTrunkColumn = (layer: string, colX: number, colDy: number): LaneBox => {
       const ids = buckets.get(layer) ?? [];
-      const split = layer === 'function' && splitCore;
-      const columns = split ? [contracts, implementations] : [ids];
-      for (const [index, column] of columns.entries()) {
-        const span = column.reduce((total, id) => total + heightOf(metaById.get(id)!) + NODE_GAP, -NODE_GAP);
-        const pinTop = options?.virtualizedLayers?.has(layer) && !split;
-        let y = CROSS_START + (pinTop ? 0 : (trunkSpan - span) / 2) + colDy;
-        for (const id of column) {
-          positions.set(id, { x: colX + index * coreExtra, y });
-          y += heightOf(metaById.get(id)!) + NODE_GAP;
-        }
+      const span = ids.reduce((total, id) => total + heightOf(metaById.get(id)!) + NODE_GAP, -NODE_GAP);
+      const pinTop = options?.virtualizedLayers?.has(layer);
+      let y = CROSS_START + (pinTop ? 0 : (trunkSpan - span) / 2) + colDy;
+      for (const id of ids) {
+        positions.set(id, { x: colX, y });
+        y += heightOf(metaById.get(id)!) + NODE_GAP;
       }
       const padL = lanePadLeftOf(layer);
       const laneW = laneWidthOf(layer);
       const laneX = colX - padL;
       const laneY = CROSS_START - 28 + colDy;
+      // Centre each interface on its implementations, then pack shared
+      // corridors without intersecting the next card or the upper shelf.
+      const targets = (before.get(layer) ?? []).map(id => {
+        const centers = owners.get(id)!.flatMap(owner => {
+          const pos = positions.get(owner);
+          return pos ? [pos.y + heightOf(metaById.get(owner)!) / 2] : [];
+        });
+        const cy = centers.length ? (Math.min(...centers) + Math.max(...centers)) / 2
+          : CROSS_START + colDy + trunkSpan / 2;
+        return { id, cy, h: heightOf(metaById.get(id)!) };
+      }).sort((a, b) => a.cy - b.cy || a.id.localeCompare(b.id));
+      let floor = CROSS_START + colDy;
+      let remaining = targets.reduce((sum, card) => sum + card.h + NODE_GAP, -NODE_GAP);
+      for (const { id, cy, h } of targets) {
+        const top = Math.min(Math.max(floor, cy - h / 2), CROSS_START + colDy + trunkSpan - remaining);
+        positions.set(id, { x: laneX - NODE_W - 64, y: top });
+        floor = top + h + NODE_GAP;
+        remaining -= h + NODE_GAP;
+      }
       const laneH = trunkSpan + 38;
       if (
         trunkNodes.length > 0 &&
@@ -616,7 +646,6 @@ export function layoutCanvas(
           y: laneY,
           w: laneW,
           h: laneH,
-          ...(split ? { contractSplit: padL + NODE_W + coreGap / 2 } : {}),
           empty: ids.length === 0,
         });
       }
@@ -702,7 +731,7 @@ export function layoutCanvas(
     // 1. 仅入口 -> 紧贴入口泳道左侧
     placeVerticalColumn(
       slotBuckets['left-entry'],
-      entryBox.x - CORRIDOR_GAP - MOUNT_W,
+      entryBox.x - reserve('entry') - CORRIDOR_GAP - MOUNT_W,
       entryBox.cy,
     );
 
@@ -741,8 +770,8 @@ export function layoutCanvas(
       });
     };
 
-    placeCorridorColumns(efCols, entryBox, fnBox);
-    placeCorridorColumns(fbCols, fnBox, foundBox);
+    placeCorridorColumns(efCols, entryBox, { ...fnBox, x: fnBox.x - reserve('function') });
+    placeCorridorColumns(fbCols, fnBox, { ...foundBox, x: foundBox.x - reserve('foundation') });
 
     // 4. 仅功能 -> 紧跟功能泳道正下方（同时避开两侧/中间长竖列的底部包络）
     placeHorizontalShelf(
@@ -765,10 +794,11 @@ export function layoutCanvas(
     );
   } else {
   // ── 纵向模式（保留原有主干 + 左右挂载布局）──
+  const splitForInterfaces = before.size > 0 || !!options?.contractLayers?.size;
   const bandSpan = new Map<string, number>();
   for (const layer of layers) {
     const ids = buckets.get(layer)!;
-    const count = layer === 'function' && splitCore ? Math.max(contracts.length, implementations.length) : ids.length;
+    const count = Math.max(before.get(layer)?.length ?? 0, ids.length);
     const span = count ? count * (NODE_W + NODE_GAP) - NODE_GAP : 0;
     bandSpan.set(layer, span);
   }
@@ -789,25 +819,26 @@ export function layoutCanvas(
 
   for (const layer of slotLayers) {
     const ids = buckets.get(layer) ?? [];
-    const split = layer === 'function' && splitCore;
-    const rows = split ? [contracts, implementations] : [ids];
-    const maxHeight = (row: string[]) => row.reduce(
+    const row = before.get(layer) ?? [];
+    const maxHeight = (items: string[]) => items.reduce(
       (h, id) => Math.max(h, heightOf(metaById.get(id)!)), NODE_H,
     );
-    const rowHeight = maxHeight(contracts) + coreGap;
-    for (const [r, row] of rows.entries()) {
-      row.forEach((id, i) => {
-        const along = -trunkSpan / 2 + (i + 0.5) * (trunkSpan / row.length);
-        positions.set(id, { x: CROSS_START + along, y: offset + r * rowHeight });
-      });
+    const placeRow = (items: string[]) => items.forEach((id, i) => {
+      const along = -trunkSpan / 2 + (i + 0.5) * (trunkSpan / items.length);
+      positions.set(id, { x: CROSS_START + along, y: offset });
+    });
+    if (reserve(layer)) {
+      placeRow(row);
+      offset += maxHeight(row) + 72;
     }
-    const bandHeight = split ? maxHeight(implementations) + rowHeight : NODE_H;
+    placeRow(ids);
+    const bandHeight = splitForInterfaces ? maxHeight(ids) : NODE_H;
     bandRange.set(layer, { lo: offset, hi: offset + bandHeight });
     if (CORE_TRUNK_SLOTS.includes(layer as (typeof CORE_TRUNK_SLOTS)[number])) {
       lanes.push({
         layer,
         label: LANE_LABELS[layer] ?? layer,
-        x: CROSS_START - 12,
+        x: CROSS_START - 12 - (splitForInterfaces ? (trunkSpan + NODE_W) / 2 : 0),
         y: offset - 22,
         w: trunkSpan + 24,
         h: bandHeight + 32,

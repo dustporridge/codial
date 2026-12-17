@@ -147,7 +147,7 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
                     })
                 })
                 .collect();
-            if !selected.is_empty() || contract {
+            if !selected.is_empty() {
                 return method_projection(data, &units, &selected, false, Some((uid, method)));
             }
         }
@@ -330,17 +330,38 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
             }
         }
     }
+    // Class, repository and support views also need structural edges, even
+    // when neither end has a business feature of its own.
+    let mut implementations = std::collections::BTreeSet::new();
+    if center["stack"] == "java" {
+        for (&owner, u) in &units {
+            for binding in bindings(u) {
+                let Some(contract) = binding["unitId"].as_str() else {
+                    continue;
+                };
+                if selected.contains(owner) || contract == uid {
+                    implementations.insert((owner, contract));
+                }
+            }
+        }
+        for &(owner, contract) in &implementations {
+            selected.extend([owner, contract]);
+        }
+    }
     let node = |u: &Value| make_node(u, uid, &resolved, &up, &HashSet::new());
     let nodes: Vec<_> = list(data, "units")
         .iter()
         .filter(|u| u["id"].as_str().is_some_and(|v| selected.contains(v)))
         .map(node)
         .collect();
-    let edges:Vec<_> = links.iter().filter_map(|l|{
+    let mut edges:Vec<_> = links.iter().filter_map(|l|{
         let (a,b) = (l["from"].as_str()?,l["to"].as_str()?);
-        if !selected.contains(a) || !selected.contains(b) || !units.contains_key(a) || !units.contains_key(b) {return None;}
+        if implementations.contains(&(a,b)) || !selected.contains(a) || !selected.contains(b) || !units.contains_key(a) || !units.contains_key(b) {return None;}
         Some(json!({"from":a,"to":b,"kind":l["kind"],"via":l["via"],"direction":if b==uid {"in"} else {"out"}}))
     }).collect();
+    edges.extend(implementations.into_iter().map(|(a,b)| json!({
+        "from":a,"to":b,"kind":"implements","via":"implements","direction":if b==uid {"in"}else{"out"}
+    })));
     Some(
         json!({"center":node(center),"nodes":nodes,"edges":edges,"groups":[],"entries":entries,"tables":[],"relatedChains":related}),
     )
@@ -350,7 +371,7 @@ fn bindings(u: &Value) -> &[Value] {
     list(&u["signals"], "serviceContracts")
 }
 fn is_contract(u: &Value) -> bool {
-    u["stack"] == "java" && u["signals"]["interface"] == true && u["role"]["layer"] == "function"
+    u["stack"] == "java" && u["signals"]["interface"] == true
 }
 
 fn make_node(
@@ -456,6 +477,19 @@ fn method_projection(
             }
             ids.insert(dest);
         }
+        for &owner in &ids {
+            if let Some(unit) = units.get(owner) {
+                for binding in bindings(unit) {
+                    if let Some(c) = binding["unitId"]
+                        .as_str()
+                        .filter(|id| units.contains_key(id))
+                    {
+                        nodes.insert(c);
+                        pairs.insert((owner, c, "implements"));
+                    }
+                }
+            }
+        }
         for mid in list(f, "methodIds").iter().filter_map(Value::as_str) {
             let (owner, name) = mid.rsplit_once('#')?;
             for b in bindings(units.get(owner)?) {
@@ -465,9 +499,6 @@ fn method_projection(
                 else {
                     continue;
                 };
-                // Unrelated contracts are part of the class context, not of this feature's focus.
-                nodes.insert(c);
-                pairs.insert((owner, c, "implements"));
                 if let Some(k) = b["methods"][name].as_str() {
                     ids.insert(c);
                     path.insert((owner, c, "implements"));

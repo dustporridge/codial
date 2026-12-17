@@ -412,18 +412,12 @@ fn bind_java_relations(units: &mut [CodeUnit]) {
                 }
             }
         }
-        if u.role.layer() != Some(Layer::Function) {
-            continue;
-        }
         for parent in &u.signals.super_types {
             let Some(j) = resolver.java_type(u, parent) else {
                 continue;
             };
             let contract = &units[j];
-            if !contract.signals.interface
-                || !(contract.role.layer() == Some(Layer::Function)
-                    || contract.role == Role::Unclassified)
-            {
+            if !contract.signals.interface || idx == j {
                 continue;
             }
             let mut methods = std::collections::BTreeMap::new();
@@ -466,12 +460,7 @@ fn bind_java_relations(units: &mut [CodeUnit]) {
             ids.push(unit);
         }
     }
-    for (idx, j, binding) in pairs {
-        if units[j].role == Role::Unclassified {
-            units[j].role = Role::Component {
-                layer: Layer::Function,
-            };
-        }
+    for (idx, _, binding) in pairs {
         units[idx].signals.service_contracts.push(binding);
     }
 }

@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { CodeUnit } from '@/api/types';
 import { buildProjectTree } from '@/domain/projectTree';
 import { ProjectBranch } from '@/features/workbench/ProjectTreeSidebar';
+import { RelationCanvas } from '@/features/canvas/RelationCanvas';
 import { layoutCanvas } from '@/features/canvas/layout/relationLayout';
 import { sliceTrunkSwimlanes } from '@/features/canvas/layout/swimlaneWindow';
 
@@ -33,6 +34,7 @@ it('compresses one implementation and keeps its method identity', () => {
   expect(html).toContain('data-node-id="KlineServiceImpl#list"');
   expect(html).not.toContain('data-node-id="KlineService#list"');
   expect(html).toContain('cb-contract-link');
+  expect(html).toContain('«interface»');
 });
 it('keeps multiple implementations as separate collapsible groups', () => {
   const html = tree(['FastImpl', 'SlowImpl']);
@@ -46,15 +48,14 @@ const node = (id: string, layer = 'function', unitKind = 'service') =>
 const contract = node('I', 'function', 'contract');
 const impl = node('A');
 const edges = [{ from: 'A', to: 'I', kind: 'implements' as const }];
-it('widens only the core lane and keeps unrelated implementations on the right', () => {
+it('puts an interface outside the core lane and keeps the original lane width', () => {
   const plain = layoutCanvas([impl], [], 'horizontal');
   const graph = layoutCanvas([contract, impl, node('B'), node('repo', 'foundation')], edges, 'horizontal');
   const core = graph.lanes!.find(l => l.layer === 'function')!;
   const old = plain.lanes!.find(l => l.layer === 'function')!;
-  expect(old.contractSplit).toBeUndefined();
-  expect(core.w).toBeGreaterThan(old.w);
+  expect(core.w).toBe(old.w);
   const byId = (id: string) => graph.nodes.find(n => n.id === id)!;
-  expect(byId('I').x + byId('I').w).toBeLessThan(byId('A').x);
+  expect(byId('I').x + byId('I').w).toBeLessThan(core.x);
   expect(byId('B').x).toBe(byId('A').x);
   expect(byId('repo').x).toBeGreaterThan(core.x + core.w);
   expect(graph.edges).toContainEqual(edges[0]);
@@ -65,4 +66,58 @@ it('shows the matching contract when scrolling an implementation window', () => 
   });
   expect(sliced.nodes.map(n => n.id).sort()).toEqual(['A', 'I']);
   expect(sliced.edges).toEqual(edges);
+});
+
+it.each(['entry', 'function', 'foundation'])('places local contracts before the %s lane only', layer => {
+  const graph = layoutCanvas([node('I', layer, 'contract'), node('A', layer),
+    node('proxy', 'foundation', 'contract')], edges, 'horizontal');
+  const lane = graph.lanes!.find(l => l.layer === layer)!;
+  const proxyLane = graph.lanes!.find(l => l.layer === 'foundation')!;
+  const iface = graph.nodes.find(n => n.id === 'I')!;
+  const proxy = graph.nodes.find(n => n.id === 'proxy')!;
+  expect(iface.x + iface.w).toBeLessThan(lane.x);
+  expect(proxy.x).toBeGreaterThanOrEqual(proxyLane.x);
+  expect(proxy.x + proxy.w).toBeLessThanOrEqual(proxyLane.x + proxyLane.w);
+  expect(graph.lanes!.every(l => l.x + l.w <= iface.x || l.x >= iface.x + iface.w)).toBe(true);
+});
+it('does not put two interfaces on top of a shared implementation or DTO', () => {
+  const graph = layoutCanvas([node('entry', 'entry'), node('dto', 'data'), contract,
+    node('J', 'function', 'contract'), impl], [...edges,
+    { from: 'A', to: 'J', kind: 'implements' },
+    { from: 'entry', to: 'dto', kind: 'data' }, { from: 'dto', to: 'A', kind: 'data' },
+  ], 'horizontal');
+  for (const a of graph.nodes) for (const b of graph.nodes) {
+    if (a.id === b.id) continue;
+    expect(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y).toBe(true);
+  }
+});
+it('places interfaces above their owners in vertical layout', () => {
+  const graph = layoutCanvas([contract, impl], edges, 'vertical');
+  const card = graph.nodes.find(n => n.id === 'I')!;
+  expect(card.y + card.h).toBeLessThan(graph.lanes!.find(l => l.layer === 'function')!.y);
+});
+
+it('renders UML stereotypes on both a local contract and a standalone mapper', () => {
+  const html = renderToStaticMarkup(createElement(RelationCanvas, {
+    nodes: [contract, impl, node('StockMapper', 'foundation', 'contract')],
+    edges, direction: 'horizontal', onDirectionChange() {},
+  }));
+  expect(html.match(/«interface»/g)).toHaveLength(2);
+  expect(html).not.toContain('rc-contract-divider');
+});
+
+it('groups a shared declaration under each implementation role', () => {
+  const units = ['Port', 'Store', 'Service'].map((id, i) => ({
+    id, symbol: id, projectId: 'app', stack: 'java', kind: 'service',
+    fqn: 'test.' + id, file: id + '.java', belong: 'primary',
+    role: { category: 'component', layer: i === 1 ? 'foundation' : 'function', roleSource: 'fact' },
+    methods: [{ name: 'save', params: [] }],
+    signals: i === 0 ? { interface: true } : { serviceContracts: [{ unitId: 'Port', methods: { save: 'save' } }] },
+  })) as CodeUnit[];
+  const tree = buildProjectTree({ projectId: 'app', units, entries: [] });
+  for (const [layer, name] of [['function', 'Service'], ['foundation', 'Store']]) {
+    const groups = tree.categories.find(c => c.category === layer)!.groups;
+    expect(groups.map(g => g.label)).toEqual(['Port']);
+    expect(groups[0]!.children.map(g => g.label)).toEqual([name]);
+  }
 });

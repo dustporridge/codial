@@ -387,10 +387,26 @@ export function RelationPanel({
       (n) => !(collapseEntries && n.kind === 'entry' && collapsedTo.has(n.id)),
     );
 
+    // A cross-layer contract follows the implementations in this projection.
+    // Resolve before windowing so scrolling cannot move the interface.
+    const layers = new Map(visible.map(n => [n.id, canvasLayerOf(n)]));
+    const implementations = new Map<string, Set<string>>();
+    for (const edge of view.edges) {
+      const layer = layers.get(edge.from);
+      if (edge.kind !== 'implements' || !layer) continue;
+      const owners = implementations.get(edge.to) ?? new Set<string>();
+      owners.add(layer);
+      implementations.set(edge.to, owners);
+    }
+    for (const [id, owners] of implementations) {
+      if (owners.size === 1 || !owners.has(layers.get(id) ?? '')) {
+        layers.set(id, [...owners].sort()[0]!);
+      }
+    }
     const rawNodes = [...visible, ...collapsedNodes].map((n) => ({
       id: n.id,
       label: n.label,
-      layer: canvasLayerOf(n),
+      layer: layers.get(n.id) ?? canvasLayerOf(n),
       kind: n.kind,
       unitKind: n.unitKind,
       sub: n.sub ?? n.file ?? (n.kind === 'table' ? `${n.columnCount ?? 0} 列` : undefined),

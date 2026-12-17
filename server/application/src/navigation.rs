@@ -33,6 +33,11 @@ pub fn tree(data: &Value, project: Option<&str>) -> Result<Value> {
         .iter()
         .filter(|u| u["projectId"] == id)
         .collect();
+    let contracts: HashMap<_, _> = units
+        .iter()
+        .filter(|u| u["signals"]["interface"] == true)
+        .filter_map(|u| Some((u["id"].as_str()?, *u)))
+        .collect();
     for (category, label) in [
         ("entry", "入口层"),
         ("function", "核心层"),
@@ -102,8 +107,8 @@ pub fn tree(data: &Value, project: Option<&str>) -> Result<Value> {
                 json!({"id":group_id,"by":"unit","label":u["symbol"],"file":u["file"],"unitKind":u["kind"],"items":rows,"children":[]}),
             );
         }
-        if category == "function" {
-            let positions: HashMap<String, usize> = groups
+        {
+            let mut positions: HashMap<String, usize> = groups
                 .iter()
                 .enumerate()
                 .filter_map(|(i, g)| Some((g["id"].as_str()?.to_owned(), i)))
@@ -121,12 +126,21 @@ pub fn tree(data: &Value, project: Option<&str>) -> Result<Value> {
                     continue;
                 }
                 for binding in items(&unit["signals"], "serviceContracts") {
-                    let Some(&parent) = binding["unitId"]
-                        .as_str()
-                        .and_then(|key| positions.get(key))
-                    else {
+                    let Some(key) = binding["unitId"].as_str() else {
                         continue;
                     };
+                    let Some(declaration) = contracts.get(key) else {
+                        continue;
+                    };
+                    // Shared interfaces are referenced, never cloned as source units.
+                    let parent=*positions.entry(key.to_owned()).or_insert_with(||{
+                        let idx=groups.len();
+                        groups.push(json!({"id":format!("{category}:{key}"),"unitId":key,
+                            "contract":true,"by":"unit","label":declaration["symbol"],"file":declaration["file"],
+                            "unitKind":declaration["kind"],"items":[{"id":key,"unitId":key,"kind":"unit",
+                            "label":declaration["symbol"],"category":category}],"children":[]}));
+                        idx
+                    });
                     let child = groups[idx].clone();
                     let children = groups[parent]["children"].as_array_mut().unwrap();
                     if !children.iter().any(|g| g["id"] == id) {

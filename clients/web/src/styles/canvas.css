@@ -4236,11 +4236,11 @@
 }
 .rc-module-method .rc-method-dot { background: var(--method-active-dot); opacity: 1; }
 
-.rc-contract-divider {
-  position: absolute; top: 4px; bottom: 6px; border-left: 1px dashed rgba(147, 130, 204, .45);
-  color: var(--muted); font-size: 11px; line-height: 20px; pointer-events: none;
+.rc-interface-stereotype {
+  color: var(--node-accent, var(--muted)); text-align: center; font: 500 11px/16px var(--mono);
 }
-.rc-contract-divider span { position: absolute; white-space: nowrap; left: 14px; }
-.rc-contract-divider span:first-child { left: auto; right: 14px; }
-.rc-node.rc-contract:not(.highlight):not(.focus) { border-color: #9981db; }
-.rc-contract .rc-node-kind-badge, .rc-contract .rc-node-role-dot { background: #9070d0; color: white; }
+.rc-contract .rc-node-role-dot { display: none; }
+.rc-contract .rc-node-head { position: relative; justify-content: center; }
+.rc-contract .rc-node-label { text-align: center; padding-inline: 22px; }
+.rc-contract .rc-node-expand-btn { position: absolute; right: 0; }
+.rc-contract .rc-node-methods { border-top: 1px solid var(--rc-node-border); }

@@ -505,6 +505,11 @@ export function RelationCanvas({
     return { ...laid, visibleEdges: visEdges };
   }, [unifiedModules, expandedModuleIds, customPositions]);
 
+  const contractLayers = useMemo(() => {
+    const attached = new Set(edges.filter(e => e.kind === 'implements').map(e => e.to));
+    return new Set(nodes.filter(n => attached.has(n.id) && n.unitKind === 'contract').map(n => n.layer));
+  }, [nodes, edges]);
+
   const swimlaneView = useMemo(() => {
     if (unifiedModules) return null;
     return sliceTrunkSwimlanes({
@@ -584,7 +589,7 @@ export function RelationCanvas({
         nodeMode,
         expandedNodeIds,
         virtualizedLayers,
-        hasContracts: nodes.some(n => n.layer === 'function' && n.unitKind === 'contract'),
+        contractLayers,
         laneDrags,
         activeDragLayer: draggingLane,
       },
@@ -609,7 +614,7 @@ export function RelationCanvas({
       );
     }
     return laid;
-  }, [unifiedLayout, swimlaneView, nodes, edges, direction, focusId, mounts, nodeMode, expandedNodeIds, laneDrags, draggingLane]);
+  }, [unifiedLayout, swimlaneView, nodes, edges, direction, focusId, mounts, nodeMode, expandedNodeIds, laneDrags, draggingLane, contractLayers]);
 
   const nodeDisplayLabels = useMemo(() => resolveCanvasNodeLabels(data.nodes), [data.nodes]);
 
@@ -1379,7 +1384,7 @@ export function RelationCanvas({
             const hiddenSelfRefs = allSelfRefs.length - shownSelfRefs.length;
 
             const displayLabel = nodeDisplayLabels.get(n.id) ?? n.label;
-            const kindBadge = n.unitKind === 'contract' ? '接口' : unitKindLabel(n.unitKind);
+            const kindBadge = n.unitKind === 'contract' ? undefined : unitKindLabel(n.unitKind);
             const tooltipLines = [
               kindBadge
                 ? `${n.label !== displayLabel ? n.label : displayLabel} [${kindBadge}]`
@@ -1415,6 +1420,7 @@ export function RelationCanvas({
                   </svg>
                 )}
 
+                {n.unitKind === 'contract' && <div className="rc-interface-stereotype">«interface»</div>}
                 <div className="rc-node-head">
                   <span className="rc-node-role-dot" aria-hidden="true" />
                   <span className="rc-node-label">{displayLabel}</span>

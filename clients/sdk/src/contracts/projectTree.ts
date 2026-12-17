@@ -548,7 +548,10 @@ export function buildProjectTree(options: BuildTreeOptions): ProjectTree {
   // ══════════════════════════════════════════════════════════
   // ④ 数据体 —— 按归属者分组，附带表
   // ══════════════════════════════════════════════════════════
-  const dataGroups = groupByOwner(dataUnits, ownersOf, unitById, poToTable);
+  const dataContracts = dataUnits.filter(u => u.signals?.interface || u.signals?.serviceContracts?.length);
+  const structured = new Set(dataContracts);
+  const dataGroups = groupByOwner(dataUnits.filter(u => !structured.has(u)), ownersOf, unitById, poToTable);
+  dataGroups.push(...groupByUnit(dataContracts, 'data'));
   // ★ 表挂在数据体分类下 —— 「表不再单独分类」
   if (tableItems.length) {
     dataGroups.push({
@@ -633,26 +636,43 @@ export function buildProjectTree(options: BuildTreeOptions): ProjectTree {
     }
   }
 
-  // Only group explicit service contracts. Keep concrete method IDs for navigation.
-  const core = new Map(functionGroups.map(g => [g.id, g]));
-  const nested = new Set<string>();
-  for (const u of functionUnits) {
-    const group = core.get('unit:' + u.id);
-    if (!group || u.stack !== 'java') continue;
-    if (u.signals?.interface) group.contract = true;
-    for (const binding of u.signals?.serviceContracts ?? []) {
-      const parent = core.get('unit:' + binding.unitId);
-      if (!parent || parent === group || parent.children.some(g => g.id === group.id)) continue;
-      const contractMethods: Record<string, TreeItem> = {};
-      for (const [key, declaration] of Object.entries(binding.methods)) {
-        const item = parent.items.find(it => it.id === binding.unitId + '#' + declaration);
-        if (item) contractMethods[u.id + '#' + key] = item;
-      }
-      parent.children.push({ ...group, contractMethods });
-      nested.add(group.id);
+  // Group by declared implementation in every category. A shared interface
+  // can appear in multiple categories without duplicating a concrete method.
+  for (const [category, groups] of groupsOf) {
+    const byUnit = new Map<string, TreeGroup>();
+    for (const group of groups) {
+      const id = group.items.find(it => it.kind === 'unit')?.id;
+      if (!id || group.by === 'owner') continue;
+      byUnit.set(id, group);
+      if (unitById.get(id)?.signals?.interface) group.contract = true;
     }
+    const nested = new Set<string>();
+    for (const [id, group] of byUnit) {
+      const u = unitById.get(id);
+      if (u?.stack !== 'java' || u.signals?.interface) continue;
+      for (const binding of u.signals?.serviceContracts ?? []) {
+        const declaration = unitById.get(binding.unitId);
+        if (!declaration?.signals?.interface) continue;
+        let parent = byUnit.get(binding.unitId);
+        if (!parent) {
+          parent = groupByUnit([declaration], category)[0]!;
+          parent.contract = true;
+          parent.id = category + ':' + parent.id;
+          groups.push(parent);
+          byUnit.set(binding.unitId, parent);
+        }
+        if (parent.children.some(g => g.id === group.id)) continue;
+        const contractMethods: Record<string, TreeItem> = {};
+        for (const [key, method] of Object.entries(binding.methods)) {
+          const item = parent.items.find(it => it.id === binding.unitId + '#' + method);
+          if (item) contractMethods[u.id + '#' + key] = item;
+        }
+        parent.children.push({ ...group, contractMethods });
+        nested.add(group.id);
+      }
+    }
+    groupsOf.set(category, groups.filter(g => !nested.has(g.id)));
   }
-  groupsOf.set('function', functionGroups.filter(g => !nested.has(g.id)));
 
   return {
     projectId,

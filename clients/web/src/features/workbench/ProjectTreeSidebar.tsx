@@ -413,8 +413,8 @@ function GroupBranch({
             aria-label={`展开或收起${group.label}`} onClick={() => toggle(group.id)}>
             {isOpen ? '▾' : '▸'}
           </button>
-          {classButton(group, 'I')}
-          <span className="cb-group-count">{group.children.length || '未找到'} 实现</span>
+          {classButton(group, '«interface»')}
+          {group.children.length > 0 && <span className="cb-group-count">{group.children.length} 实现</span>}
         </div>
         {single && <div className="cb-contract-impl">{classButton(single, '↳')}</div>}
         {isOpen && (
