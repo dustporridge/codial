@@ -271,9 +271,14 @@ impl RelationNode {
             match layer {
                 "entry" => return "entry",
                 "function" => return "function",
-                "foundation" => return "foundation",
+                "foundation" | "table" => return "foundation",
+                "support" => return "support",
+                "data" => return "data",
                 _ => {}
             }
+        }
+        if self.kind == "table" {
+            return "foundation";
         }
         match self.role.category.as_str() {
             "support" => "support",
@@ -285,6 +290,25 @@ impl RelationNode {
     pub fn is_contract(&self) -> bool {
         self.unit_kind.as_deref() == Some("contract")
     }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationMount {
+    #[serde(default)]
+    pub unit_id: String,
+    #[serde(default)]
+    pub domain: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub via: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
@@ -313,6 +337,8 @@ pub struct RelationView {
     pub nodes: Vec<RelationNode>,
     #[serde(default)]
     pub edges: Vec<RelationEdge>,
+    #[serde(default)]
+    pub mounts: Vec<RelationMount>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]

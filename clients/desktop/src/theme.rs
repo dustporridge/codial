@@ -86,20 +86,35 @@ impl Theme {
     }
     pub fn layer_color(layer: &str) -> Rgba {
         match layer {
-            "entry" => tone(0x2563eb, 0x7fc7ff),
-            "function" => tone(0xe11d48, 0xff6b6b),
-            "foundation" | "table" => tone(0xd97706, 0xf5b942),
-            "data" => Self::accent_green(),
-            "support" | "request" => Self::accent_purple(),
+            "entry" => tone(0x2563eb, 0x60a5fa),
+            "function" => tone(0xe11d48, 0xfb7185),
+            "foundation" | "table" => tone(0xd97706, 0xfbbf24),
+            "data" => tone(0x059669, 0x34d399),
+            "support" | "request" => tone(0x7c3aed, 0xa78bfa),
             "ui" => tone(0xea580c, 0xff9d5c),
             _ => tone(0x64748b, 0x8b93a7),
         }
+    }
+    pub fn layer_tint(layer: &str) -> Rgba {
+        let mut c = Self::layer_color(layer);
+        c.a = if DARK.get() { 0.14 } else { 0.08 };
+        c
+    }
+    pub fn layer_lane_bg(layer: &str) -> Rgba {
+        let mut c = Self::layer_color(layer);
+        c.a = if DARK.get() { 0.08 } else { 0.045 };
+        c
+    }
+    pub fn layer_border(layer: &str) -> Rgba {
+        let mut c = Self::layer_color(layer);
+        c.a = if DARK.get() { 0.48 } else { 0.36 };
+        c
     }
     pub fn layer_label(layer: &str) -> &'static str {
         match layer {
             "entry" => "入口层",
             "function" => "核心层",
-            "foundation" => "基础层",
+            "foundation" | "table" => "出口层",
             "support" => "支撑层",
             "data" => "数据体",
             _ => "未分类",
