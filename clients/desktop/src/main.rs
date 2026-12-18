@@ -9,6 +9,8 @@ use ui::app::CodialApp;
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
+        ui::devtools::install(cx);
+        ui::selectable::install(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();

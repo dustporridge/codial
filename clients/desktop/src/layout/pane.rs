@@ -12,6 +12,7 @@ pub enum TabKind {
         title: String,
     },
     ProjectTree,
+    #[allow(dead_code)]
     Inspector,
     Agent,
     AgentSettings,
@@ -231,12 +232,14 @@ impl PaneLayout {
     pub fn show_settings(&mut self) {
         self.show_panel(TabKind::AgentSettings);
     }
+    #[allow(dead_code)]
     pub fn show_agent(&mut self) {
         self.show_panel(TabKind::Agent);
     }
     pub fn show_tree(&mut self) {
         self.show_panel(TabKind::ProjectTree);
     }
+    #[allow(dead_code)]
     pub fn show_inspector(&mut self) {
         self.show_panel(TabKind::Inspector);
     }

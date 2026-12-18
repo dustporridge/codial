@@ -15,6 +15,15 @@ enum Form {
     Server,
     Skill,
 }
+#[derive(Clone)]
+pub(super) struct LoginModal {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) reusable_auth: bool,
+    pub(super) auth_mode: String,
+    pub(super) submitting: bool,
+}
+
 #[derive(Default)]
 pub(super) struct Settings {
     section: Section,
@@ -28,6 +37,8 @@ pub(super) struct Settings {
     draft: Value,
     inputs: HashMap<&'static str, Entity<Composer>>,
     confirm: Option<(String, String, String)>,
+    confirm_clear_host_cli: bool,
+    pub(super) login_modal: Option<LoginModal>,
     export: bool,
     locked: bool,
     launch: usize,
@@ -116,33 +127,73 @@ impl CodialApp {
         let st = &a.settings;
         let readonly =
             self.health.as_ref().is_none_or(|h| h.read_only) || a.busy || !self.connected;
-        let mut tabs = line()
-            .p(px(9.))
+        let mut tabs = div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(8.0))
+            .py(px(6.0))
             .border_b_1()
             .border_color(Theme::border())
-            .bg(Theme::bg_panel());
+            .bg(Theme::bg_panel_header())
+            .flex_none();
         for (title, section) in [
-            ("✦ ACP 接入", Section::Acp),
+            ("ACP 接入", Section::Acp),
             ("MCP", Section::Mcp),
             ("Skills", Section::Skills),
         ] {
-            tabs = tabs.child(button(
-                title,
-                title,
-                st.section == section,
-                cx,
-                move |s, _| {
-                    if !s.agent.loading && s.agent.settings.section != section {
-                        if s.agent.settings.form.is_some() {
-                            s.agent.notice = "请先保存或取消当前编辑".into();
-                            return;
+            let active = st.section == section;
+            tabs = tabs.child(
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "settings-tab-{title}"
+                    ))))
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(4.0))
+                    .bg(if active {
+                        Theme::bg_selected()
+                    } else {
+                        Theme::bg_card()
+                    })
+                    .border_1()
+                    .border_color(if active {
+                        Theme::border_active()
+                    } else {
+                        Theme::border()
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(Theme::bg_hover()))
+                    .text_size(px(11.0))
+                    .font_weight(if active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(if active {
+                        Theme::accent_blue()
+                    } else {
+                        Theme::text_primary()
+                    })
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if !s.agent.loading && s.agent.settings.section != section {
+                            if s.agent.settings.form.is_some() {
+                                s.agent.notice = "请先保存或取消当前编辑".into();
+                                return;
+                            }
+                            s.agent.settings.confirm = None;
+                            s.agent.settings.section = section;
+                            s.agent.notice.clear();
+                            cx.notify();
                         }
-                        s.agent.settings.confirm = None;
-                        s.agent.settings.section = section;
-                        s.agent.notice.clear();
-                    }
-                },
-            ));
+                    }))
+                    .child(title),
+            );
         }
         let mut body = column().p(px(11.)).gap(px(10.));
         if !self.connected {
@@ -169,35 +220,10 @@ impl CodialApp {
                     .child(a.notice.clone()),
             );
         }
-        if let Some((action, id, detail)) = &st.confirm {
-            let (action, id, detail) = (action.clone(), id.clone(), detail.clone());
-            let label = match action.as_str() {
-                "logout" => "登出此 Agent（保留本机 CLI 登录）",
-                "uninstall" => "卸载托管版本",
-                "turbo" => "全自动将放行所有工具调用，包括写入和命令执行",
-                "remove" => "移除 Agent 配置",
-                _ => "删除配置",
-            };
-            body=body.child(card().child(format!("{label} · {id} {detail}")).child(line()
-                .child(button("no","取消",false,cx,|s,_|s.agent.settings.confirm=None))
-                .when(!readonly,|d|d.child(button("yes","确认",true,cx,move|s,_|{
-                    if s.agent.loading{return;}
-                    s.agent.settings.confirm=None;
-                    match action.as_str(){
-                        "logout"=>s.agent_request(Request::Save,"POST",endpoint("agents",&id,"/logout"),json!({"clearHostCli":false})),
-                        "remove"=>s.agent_request(Request::Save,"DELETE",endpoint("agents",&id,""),Value::Null),
-                        "uninstall"=>s.start_task(id.clone(),json!({"action":"uninstall-version","uninstallVersion":detail})),
-                        "turbo"=>s.change_mode("turbo"),
-                        _=>s.save_entry(&action,&id,None)
-                    }
-                })))));
-        }
         if st.form.is_some() {
             body = body.child(self.edit_form(readonly, cx));
         } else if st.section == Section::Acp {
-            body = body
-                .child(self.task_status(cx))
-                .child(self.registry(readonly, cx));
+            body = body.child(self.registry(readonly, cx));
         } else {
             body = body.child(self.capabilities(readonly, cx));
         }
@@ -211,16 +237,7 @@ impl CodialApp {
                 div()
                     .id((
                         "settings-scroll",
-                        st.section as usize
-                            + if st.form.is_some() {
-                                10
-                            } else if st.confirm.is_some() {
-                                20
-                            } else if !a.task.is_null() {
-                                30
-                            } else {
-                                0
-                            },
+                        st.section as usize + if st.form.is_some() { 10 } else { 0 },
                     ))
                     .flex_1()
                     .min_h_0()
@@ -321,200 +338,813 @@ impl CodialApp {
                 continue;
             }
             shown += 1;
-            let mut head = line().child(heading(name));
-            if a.catalog["defaultAgentId"] == id {
-                head = head.child(div().text_color(Theme::accent_blue()).child("默认"));
-            }
             let ver = info["activeVersion"]
                 .as_str()
                 .unwrap_or(field(&info, "version"));
-            if !ver.is_empty() {
-                head = head.child(caption(format!("v{}", ver.trim_start_matches('v'))));
-            }
-            let label = if cfg["enabled"] == false {
-                "已停用"
+            let logged_in = cfg["enabled"] != false
+                && info["authWarning"].is_null()
+                && !cfg["lastVerified"].is_null();
+            let status_label = if logged_in {
+                "已登录"
             } else if info["authWarning"].is_string() {
                 "需重新登录"
-            } else if !cfg["lastVerified"].is_null()
-                || (a.task["agentId"] == id && a.task["result"]["ok"] == true)
-            {
-                "已登录"
-            } else if !cfg.is_null() {
-                "已配置"
             } else if installed {
-                "本机已有"
+                "已安装"
             } else {
                 "未安装"
             };
-            head = head.child(
+
+            // Top row: Name + version + status on left; Download / Uninstall on far right
+            let mut left_head = div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .flex_wrap()
+                .child(heading(name.clone()));
+            if !ver.is_empty() {
+                left_head =
+                    left_head.child(caption(format!("v{}", ver.trim_start_matches('v'))));
+            }
+            left_head = left_head.child(
                 div()
                     .text_size(px(11.))
-                    .text_color(if installed {
+                    .text_color(if logged_in {
                         Theme::accent_green()
+                    } else if info["authWarning"].is_string() {
+                        Theme::accent_amber()
                     } else {
                         Theme::text_muted()
                     })
-                    .child(label),
+                    .child(status_label),
             );
+
+            let mut head = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(left_head);
+
+            if !ro {
+                let this_installing = a.task_running() && a.task["agentId"] == id && !installed;
+                if !installed && !preset.is_null() {
+                    let key = id.clone();
+                    head = head.child(button(
+                        format!("install-{id}"),
+                        if this_installing {
+                            "下载中…"
+                        } else {
+                            "↓ 下载"
+                        },
+                        true,
+                        cx,
+                        move |s, _| {
+                            if !s.agent.task_running() {
+                                s.start_task(key.clone(), json!({"action":"install"}));
+                            }
+                        },
+                    ));
+                } else if installed {
+                    let managed_ver = rows(&info, "installedVersions")
+                        .first()
+                        .and_then(Value::as_str)
+                        .map(str::to_owned);
+                    if let Some(v) = managed_ver {
+                        let key = id.clone();
+                        head = head.child(button(
+                            format!("uninstall-{id}"),
+                            "卸载",
+                            false,
+                            cx,
+                            move |s, _| {
+                                if !s.agent.task_running() {
+                                    s.agent.settings.confirm =
+                                        Some(("uninstall".into(), key.clone(), v.clone()));
+                                }
+                            },
+                        ));
+                    } else if preset.is_null() && !cfg.is_null() {
+                        let key = id.clone();
+                        head = head.child(button(
+                            format!("remove-{id}"),
+                            "卸载",
+                            false,
+                            cx,
+                            move |s, _| {
+                                if !s.agent.task_running() {
+                                    s.agent.settings.confirm =
+                                        Some(("remove".into(), key.clone(), String::new()));
+                                }
+                            },
+                        ));
+                    }
+                }
+            }
+
             let desc = info["description"]
                 .as_str()
                 .or(cfg["command"].as_str())
                 .unwrap_or(field(&preset, "command"));
             let mut row = card().child(head).child(caption(desc.to_owned()));
             if let Some(w) = info["authWarning"].as_str() {
-                row = row.child(caption(w.to_owned()));
+                row = row.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(Theme::accent_amber())
+                        .child(w.to_owned()),
+                );
             }
-            let mut buttons = line();
-            if !cfg.is_null() && cfg["enabled"] != false && !a.busy {
-                let key = id.clone();
-                buttons = buttons.child(button(
-                    format!("use-{id}"),
-                    if a.agent == id {
-                        "进入对话"
-                    } else {
-                        "使用"
-                    },
-                    a.agent == id,
-                    cx,
-                    move |s, _| {
-                        if !s.agent.loading {
-                            if s.agent.agent != key {
-                                s.agent.reset_chat();
-                                s.agent.agent = key.clone();
-                            }
-                            s.layout.show_agent();
-                            s.init_agent();
-                        }
-                    },
-                ));
-            }
-            if !ro && !a.task_running() {
-                for (action, label, visible) in [
-                    (
-                        "install",
-                        if installed { "更新" } else { "↓ 下载" },
-                        !preset.is_null() && (!installed || info["upgradeAvailable"] == true),
-                    ),
-                    (
-                        "verify",
-                        "一键登录",
-                        installed && label != "已登录" && info["reusableAuthDetected"] == true,
-                    ),
-                    (
-                        "list-auth-methods",
-                        "直接登录",
-                        installed && label != "已登录",
-                    ),
-                ] {
-                    if visible {
-                        let key = id.clone();
-                        buttons = buttons.child(button(
-                            format!("{action}-{id}"),
-                            label,
-                            action == "install",
-                            cx,
-                            move |s, _| s.start_task(key.clone(), json!({"action":action})),
-                        ));
-                    }
-                }
-                if !cfg.is_null() {
+
+            // Bottom row: Login / Logout only (stays visible during modal tasks so background never jumps)
+            if installed && !ro {
+                let mut bottom = line();
+                if logged_in {
                     let key = id.clone();
-                    buttons = buttons.child(button(
-                        format!("test-{id}"),
-                        "测试",
-                        false,
-                        cx,
-                        move |s, _| {
-                            s.agent_request(
-                                Request::Test,
-                                "POST",
-                                endpoint("agents", &key, "/test"),
-                                Value::Null,
-                            )
-                        },
-                    ));
-                    if cfg["enabled"] != false && a.catalog["defaultAgentId"] != id {
-                        let key = id.clone();
-                        buttons = buttons.child(button(
-                            format!("default-{id}"),
-                            "设为默认",
-                            false,
-                            cx,
-                            move |s, _| {
-                                s.agent_request(
-                                    Request::Save,
-                                    "POST",
-                                    endpoint("agents", &key, "/default"),
-                                    Value::Null,
-                                )
-                            },
-                        ));
-                    }
-                    let data = cfg.clone();
-                    buttons = buttons.child(button(
-                        format!("edit-{id}"),
-                        "编辑",
-                        false,
-                        cx,
-                        move |s, cx| s.edit(Form::Agent, data.clone(), cx),
-                    ));
-                    let key = id.clone();
-                    let action = if preset.is_null() { "remove" } else { "logout" };
-                    buttons = buttons.child(button(
+                    bottom = bottom.child(button(
                         format!("logout-{id}"),
-                        if action == "remove" {
-                            "移除"
-                        } else {
-                            "登出"
-                        },
+                        "登出",
                         false,
                         cx,
                         move |s, _| {
-                            s.agent.settings.confirm =
-                                Some((action.into(), key.clone(), String::new()))
+                            if !s.agent.task_running() {
+                                s.agent.settings.confirm_clear_host_cli = false;
+                                s.agent.settings.confirm =
+                                    Some(("logout".into(), key.clone(), String::new()));
+                            }
                         },
                     ));
-                }
-                for version in rows(&info, "installedVersions")
-                    .iter()
-                    .filter_map(Value::as_str)
-                {
+                } else {
                     let key = id.clone();
-                    let v = version.to_owned();
-                    if info["activeVersion"] != version {
-                        let v = v.clone();
-                        let key = key.clone();
-                        buttons = buttons.child(button(
-                            format!("switch-{id}-{v}"),
-                            format!("切换 {v}"),
-                            false,
-                            cx,
-                            move |s, _| {
-                                s.start_task(
-                                    key.clone(),
-                                    json!({"action":"switch-version","targetVersion":v}),
-                                )
-                            },
-                        ));
-                    }
-                    buttons = buttons.child(button(
-                        format!("uninstall-{id}-{v}"),
-                        format!("卸载 {v}"),
-                        false,
+                    let modal_name = name.clone();
+                    let reusable = info["reusableAuthDetected"] == true;
+                    let auth_mode = field(&info, "authMode").to_owned();
+                    bottom = bottom.child(button(
+                        format!("login-{id}"),
+                        "登录",
+                        true,
                         cx,
-                        move |s, _| {
-                            s.agent.settings.confirm =
-                                Some(("uninstall".into(), key.clone(), v.clone()))
+                        move |s, cx| {
+                            if !s.agent.task_running() {
+                                s.agent.settings.login_modal = Some(LoginModal {
+                                    id: key.clone(),
+                                    name: modal_name.clone(),
+                                    reusable_auth: reusable,
+                                    auth_mode: auth_mode.clone(),
+                                    submitting: false,
+                                });
+                                s.start_task(key.clone(), json!({"action":"list-auth-methods"}));
+                                cx.notify();
+                            }
                         },
                     ));
                 }
+                row = row.child(bottom);
             }
-            body = body.child(row.child(buttons));
+            body = body.child(row);
         }
         if shown == 0 && !a.loading && self.connected {
             body = body.child(caption("没有符合条件的 Agent"));
         }
         body
+    }
+
+    pub(in crate::ui::app) fn render_settings_confirm_modal(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let (action, id, detail) = self.agent.settings.confirm.as_ref()?.clone();
+        let readonly = self.health.as_ref().is_none_or(|h| h.read_only)
+            || self.agent.busy
+            || !self.connected;
+        let is_logout = action == "logout";
+        let clear_host = self.agent.settings.confirm_clear_host_cli;
+
+        let (title, desc, confirm_label) = match action.as_str() {
+            "logout" => (
+                format!("确认登出 {id}"),
+                "登出将清除 Codial 中保存的认证状态，需重新登录后才可在对话中使用。".to_string(),
+                "确认登出",
+            ),
+            "uninstall" => (
+                format!("确认卸载 {id}"),
+                format!("将卸载 Codial 托管版本 {detail}，可随时重新下载。"),
+                "确认卸载",
+            ),
+            "remove" => (
+                format!("确认移除 {id}"),
+                "将从已配置 Agent 列表中移除此条目。".to_string(),
+                "确认移除",
+            ),
+            _ => (
+                format!("确认删除 {id}"),
+                "删除后将无法恢复，请确认是否继续。".to_string(),
+                "确认删除",
+            ),
+        };
+
+        Some(
+            div()
+                .id("settings-confirm-backdrop")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::rgba(0x00000066))
+                .occlude()
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.agent.settings.confirm = None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .id("settings-confirm-dialog")
+                        .w(px(380.0))
+                        .p(px(16.0))
+                        .rounded(px(8.0))
+                        .bg(Theme::bg_popover())
+                        .border_1()
+                        .border_color(Theme::border_strong())
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(Theme::text_primary())
+                                        .child(SharedString::from(title)),
+                                )
+                                .child(
+                                    div()
+                                        .id("confirm-close-x")
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .cursor_pointer()
+                                        .text_size(px(13.0))
+                                        .text_color(Theme::text_muted())
+                                        .hover(|s| {
+                                            s.bg(Theme::bg_hover())
+                                                .text_color(Theme::text_primary())
+                                        })
+                                        .on_click(cx.listener(|s, _, _, cx| {
+                                            s.agent.settings.confirm = None;
+                                            cx.notify();
+                                        }))
+                                        .child("×"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .line_height(px(18.0))
+                                .text_color(Theme::text_secondary())
+                                .child(SharedString::from(desc)),
+                        )
+                        .when(is_logout, |d| {
+                            d.child(
+                                div()
+                                    .id("confirm-clear-host-cli")
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(7.0))
+                                    .px(px(8.0))
+                                    .py(px(6.0))
+                                    .rounded(px(5.0))
+                                    .bg(Theme::bg_card())
+                                    .border_1()
+                                    .border_color(Theme::border())
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(Theme::bg_hover()))
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.agent.settings.confirm_clear_host_cli =
+                                            !s.agent.settings.confirm_clear_host_cli;
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .w(px(14.0))
+                                            .h(px(14.0))
+                                            .rounded(px(3.0))
+                                            .border_1()
+                                            .border_color(if clear_host {
+                                                Theme::accent_blue()
+                                            } else {
+                                                Theme::border_strong()
+                                            })
+                                            .bg(if clear_host {
+                                                Theme::accent_blue()
+                                            } else {
+                                                Theme::bg_panel()
+                                            })
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(10.0))
+                                            .text_color(Theme::primary_fg())
+                                            .child(if clear_host { "✓" } else { "" }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(Theme::text_primary())
+                                            .child("同时清理本机 CLI 登录（换号时勾选）"),
+                                    ),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(8.0))
+                                .pt(px(4.0))
+                                .child(
+                                    div()
+                                        .id("confirm-cancel-btn")
+                                        .px(px(12.0))
+                                        .py(px(5.0))
+                                        .rounded(px(4.0))
+                                        .bg(Theme::bg_card())
+                                        .border_1()
+                                        .border_color(Theme::border())
+                                        .cursor_pointer()
+                                        .text_size(px(11.5))
+                                        .text_color(Theme::text_secondary())
+                                        .hover(|s| s.bg(Theme::bg_hover()))
+                                        .on_click(cx.listener(|s, _, _, cx| {
+                                            s.agent.settings.confirm = None;
+                                            cx.notify();
+                                        }))
+                                        .child("取消"),
+                                )
+                                .when(!readonly, |d| {
+                                    d.child(
+                                        div()
+                                            .id("confirm-ok-btn")
+                                            .px(px(14.0))
+                                            .py(px(5.0))
+                                            .rounded(px(4.0))
+                                            .bg(Theme::accent_red())
+                                            .cursor_pointer()
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(Theme::primary_fg())
+                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                                if s.agent.loading {
+                                                    return;
+                                                }
+                                                let clear_cli =
+                                                    s.agent.settings.confirm_clear_host_cli;
+                                                s.agent.settings.confirm = None;
+                                                s.agent.settings.confirm_clear_host_cli = false;
+                                                // Clear stale task/session so re-login -> logout never stays stuck.
+                                                s.agent.task = Value::Null;
+                                                if s.agent.agent == id {
+                                                    s.agent.session = Value::Null;
+                                                }
+                                                match action.as_str() {
+                                                    "logout" => s.agent_request(
+                                                        Request::Save,
+                                                        "POST",
+                                                        endpoint("agents", &id, "/logout"),
+                                                        json!({"clearHostCli": clear_cli}),
+                                                    ),
+                                                    "remove" => s.agent_request(
+                                                        Request::Save,
+                                                        "DELETE",
+                                                        endpoint("agents", &id, ""),
+                                                        Value::Null,
+                                                    ),
+                                                    "uninstall" => s.start_task(
+                                                        id.clone(),
+                                                        json!({"action":"uninstall-version","uninstallVersion":detail}),
+                                                    ),
+                                                    _ => s.save_entry(&action, &id, None),
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child(confirm_label),
+                                    )
+                                }),
+                        ),
+                ),
+        )
+    }
+
+    pub(in crate::ui::app) fn render_agent_login_modal(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Stateful<gpui::Div>> {
+        let modal = self.agent.settings.login_modal.as_ref()?;
+        let a = &self.agent;
+        let busy = a.task_running();
+        let agent_id = modal.id.clone();
+        let agent_name = modal.name.clone();
+        let auth_mode = if modal.auth_mode.is_empty() {
+            agent_name.clone()
+        } else {
+            modal.auth_mode.clone()
+        };
+
+        let is_this_task = a.task["agentId"] == modal.id;
+        let methods: Vec<&Value> = if is_this_task {
+            rows(&a.task["result"], "authMethods")
+                .iter()
+                .filter(|m| m["terminal"] != true || m["launchable"] == true)
+                .collect()
+        } else {
+            Vec::new()
+        };
+
+        let describe_method = |mid: &str, fallback: &str, terminal: bool| -> (String, String) {
+            if modal.id == "gemini" {
+                match mid {
+                    "oauth-personal" => {
+                        return (
+                            "使用 Google 账号登录".into(),
+                            "打开浏览器完成 Google OAuth 授权并设为默认认证。".into(),
+                        );
+                    }
+                    "gemini-api-key" => {
+                        return (
+                            "使用 Gemini API Key".into(),
+                            "通过本机 GEMINI_API_KEY 环境变量认证。".into(),
+                        );
+                    }
+                    "vertex-ai" => {
+                        return (
+                            "Vertex AI".into(),
+                            "面向已开通 Google Cloud 项目与计费的企业账号。".into(),
+                        );
+                    }
+                    _ => {}
+                }
+            }
+            (
+                fallback.to_string(),
+                if terminal {
+                    "将打开本机官方登录终端完成授权。".into()
+                } else {
+                    "通过该平台官方授权流程登录。".into()
+                },
+            )
+        };
+
+        let mut content = div().flex().flex_col().gap(px(10.0));
+
+        // 1. One-click reuse local same-platform account if detected
+        if modal.reusable_auth {
+            let verify_id = agent_id.clone();
+            content = content.child(
+                div()
+                    .p(px(10.0))
+                    .rounded(px(6.0))
+                    .bg(Theme::bg_selected())
+                    .border_1()
+                    .border_color(Theme::border_active())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(Theme::text_primary())
+                                    .child(format!("复用本机 {auth_mode} 账号")),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(Theme::text_secondary())
+                                    .child("检测到本机同平台已登录凭证，可直接一键登录。"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("modal-one-click-login")
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .bg(Theme::accent_blue())
+                            .when(busy, |d| d.opacity(0.6))
+                            .cursor_pointer()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(Theme::primary_fg())
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                if !s.agent.task_running() {
+                                    if let Some(m) = &mut s.agent.settings.login_modal {
+                                        m.submitting = true;
+                                    }
+                                    s.start_task(verify_id.clone(), json!({"action":"verify"}));
+                                    cx.notify();
+                                }
+                            }))
+                            .child(if busy && modal.submitting {
+                                "登录中…"
+                            } else {
+                                "一键登录"
+                            }),
+                    ),
+            );
+        }
+
+        // Live progress inside login modal while verifying or authenticating
+        if is_this_task && busy {
+            let msg = field(&a.task, "message");
+            content = content.child(
+                div()
+                    .p(px(8.0))
+                    .rounded(px(5.0))
+                    .bg(Theme::bg_panel_header())
+                    .border_1()
+                    .border_color(Theme::border())
+                    .text_size(px(11.0))
+                    .text_color(Theme::accent_blue())
+                    .child(SharedString::from(if msg.is_empty() {
+                        format!("正在验证 {agent_name} 登录…")
+                    } else {
+                        msg.to_owned()
+                    })),
+            );
+        }
+
+        // 2. Direct login methods
+        if is_this_task && !busy && a.task["result"]["error"].is_string() {
+            content = content.child(
+                div()
+                    .p(px(8.0))
+                    .rounded(px(5.0))
+                    .bg(Theme::bg_card())
+                    .border_1()
+                    .border_color(Theme::accent_red())
+                    .text_size(px(11.0))
+                    .text_color(Theme::accent_red())
+                    .child(SharedString::from(
+                        field(&a.task["result"], "error").to_owned(),
+                    )),
+            );
+        }
+
+        if !methods.is_empty() {
+            let mut mlist = div().flex().flex_col().gap(px(6.0)).child(
+                div()
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(Theme::text_muted())
+                    .child("平台官方登录方式"),
+            );
+            for (mi, m) in methods.into_iter().enumerate() {
+                let mid = field(m, "id").to_owned();
+                let terminal = m["terminal"] == true;
+                let (m_title, m_desc) = describe_method(&mid, field(m, "name"), terminal);
+                let auth_id = agent_id.clone();
+                mlist = mlist.child(
+                    div()
+                        .id(("login-method", mi))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .p(px(9.0))
+                        .rounded(px(6.0))
+                        .bg(Theme::bg_card())
+                        .border_1()
+                        .border_color(Theme::border())
+                        .when(busy, |d| d.opacity(0.6))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Theme::bg_hover()))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            if !s.agent.task_running() {
+                                if let Some(m) = &mut s.agent.settings.login_modal {
+                                    m.submitting = true;
+                                }
+                                s.start_task(
+                                    auth_id.clone(),
+                                    json!({"action":"authenticate","authMethodId":mid}),
+                                );
+                                cx.notify();
+                            }
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(Theme::text_primary())
+                                        .child(SharedString::from(m_title)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(Theme::text_muted())
+                                        .child(SharedString::from(m_desc)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.0))
+                                .text_color(Theme::accent_blue())
+                                .child(if terminal { "打开终端 →" } else { "登录 →" }),
+                        ),
+                );
+            }
+            content = content.child(mlist);
+        } else if busy {
+            content = content.child(
+                div()
+                    .p(px(10.0))
+                    .text_size(px(11.5))
+                    .text_color(Theme::text_secondary())
+                    .child(format!("正在连接 {agent_name} 并读取登录方式…")),
+            );
+        } else {
+            content = content.child(
+                div()
+                    .p(px(8.0))
+                    .text_size(px(11.0))
+                    .text_color(Theme::text_muted())
+                    .child("暂未获取到直接登录方式，可点击下方「重新获取」。"),
+            );
+        }
+
+        let refetch_id = agent_id.clone();
+        let task_seq = a.task["id"].as_u64();
+
+        Some(
+            div()
+                .id("agent-login-backdrop")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(gpui::rgba(0x00000066))
+                .occlude()
+                .on_click(cx.listener(|s, _, _, cx| {
+                    if !s.agent.task_running() {
+                        s.agent.settings.login_modal = None;
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    div()
+                        .id("agent-login-dialog")
+                        .w(px(430.0))
+                        .p(px(16.0))
+                        .rounded(px(8.0))
+                        .bg(Theme::bg_popover())
+                        .border_1()
+                        .border_color(Theme::border_strong())
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(13.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(Theme::text_primary())
+                                        .child(format!("登录 {agent_name}")),
+                                )
+                                .child(
+                                    div()
+                                        .id("agent-login-close")
+                                        .px(px(6.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .cursor_pointer()
+                                        .text_size(px(13.0))
+                                        .text_color(Theme::text_muted())
+                                        .hover(|s| {
+                                            s.bg(Theme::bg_hover())
+                                                .text_color(Theme::text_primary())
+                                        })
+                                        .on_click(cx.listener(|s, _, _, cx| {
+                                            s.agent.settings.login_modal = None;
+                                            cx.notify();
+                                        }))
+                                        .child("×"),
+                                ),
+                        )
+                        .child(content)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .pt(px(4.0))
+                                .child(
+                                    div()
+                                        .id("agent-login-refetch")
+                                        .px(px(8.0))
+                                        .py(px(4.0))
+                                        .rounded(px(4.0))
+                                        .bg(Theme::bg_card())
+                                        .border_1()
+                                        .border_color(Theme::border())
+                                        .cursor_pointer()
+                                        .text_size(px(11.0))
+                                        .text_color(Theme::text_secondary())
+                                        .hover(|s| s.bg(Theme::bg_hover()))
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            if !s.agent.task_running() {
+                                                s.start_task(
+                                                    refetch_id.clone(),
+                                                    json!({"action":"list-auth-methods"}),
+                                                );
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child("↻ 重新获取"),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .when(busy && task_seq.is_some(), |d| {
+                                            let seq = task_seq.unwrap_or_default();
+                                            d.child(
+                                                div()
+                                                    .id("agent-login-cancel-task")
+                                                    .px(px(10.0))
+                                                    .py(px(4.0))
+                                                    .rounded(px(4.0))
+                                                    .bg(Theme::bg_card())
+                                                    .border_1()
+                                                    .border_color(Theme::border())
+                                                    .cursor_pointer()
+                                                    .text_size(px(11.0))
+                                                    .text_color(Theme::accent_red())
+                                                    .hover(|s| s.bg(Theme::bg_hover()))
+                                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                                        s.agent_request(
+                                                            Request::StopTask,
+                                                            "POST",
+                                                            format!("tasks/{seq}/cancel"),
+                                                            Value::Null,
+                                                        );
+                                                        cx.notify();
+                                                    }))
+                                                    .child("取消"),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .id("agent-login-done")
+                                                .px(px(10.0))
+                                                .py(px(4.0))
+                                                .rounded(px(4.0))
+                                                .bg(Theme::bg_card())
+                                                .border_1()
+                                                .border_color(Theme::border())
+                                                .cursor_pointer()
+                                                .text_size(px(11.0))
+                                                .text_color(Theme::text_secondary())
+                                                .hover(|s| s.bg(Theme::bg_hover()))
+                                                .on_click(cx.listener(|s, _, _, cx| {
+                                                    s.agent.settings.login_modal = None;
+                                                    cx.notify();
+                                                }))
+                                                .child("关闭"),
+                                        ),
+                                ),
+                        ),
+                ),
+        )
     }
 
     fn capabilities(&self, ro: bool, cx: &mut Context<Self>) -> gpui::Div {

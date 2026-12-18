@@ -1,3 +1,4 @@
+pub mod netlog;
 pub mod types;
 
 use anyhow::{Context, Result, anyhow};
@@ -55,14 +56,54 @@ impl CodialClient {
 
     fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
         let url = format!("{}{}", self.base_url, path);
-        let resp = self
-            .agent
-            .get(&url)
-            .call()
-            .map_err(|e| anyhow!("GET {url} failed: {e}"))?;
+        let started = std::time::Instant::now();
+        let resp = match self.agent.get(&url).call() {
+            Ok(r) => r,
+            Err(ureq::Error::Status(code, r)) => {
+                let text = r.into_string().unwrap_or_default();
+                netlog::record(
+                    "GET",
+                    path,
+                    Some(code),
+                    false,
+                    started.elapsed().as_millis() as u64,
+                    None,
+                    &text,
+                );
+                return Err(anyhow!("GET {url} failed: HTTP {code}"));
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                netlog::record(
+                    "GET",
+                    path,
+                    None,
+                    false,
+                    started.elapsed().as_millis() as u64,
+                    None,
+                    &msg,
+                );
+                return Err(anyhow!("GET {url} failed: {msg}"));
+            }
+        };
+        let status = resp.status();
         // Stream large workspaces without ureq's into_string size cap.
-        serde_json::from_reader(std::io::BufReader::new(resp.into_reader()))
-            .with_context(|| format!("decode JSON from {url}"))
+        let decoded = serde_json::from_reader(std::io::BufReader::new(resp.into_reader()))
+            .with_context(|| format!("decode JSON from {url}"));
+        let preview = match &decoded {
+            Ok(_) => "OK (JSON)".to_string(),
+            Err(e) => e.to_string(),
+        };
+        netlog::record(
+            "GET",
+            path,
+            Some(status),
+            decoded.is_ok(),
+            started.elapsed().as_millis() as u64,
+            None,
+            &preview,
+        );
+        decoded
     }
 
     fn post_json<T: serde::de::DeserializeOwned>(
@@ -71,16 +112,57 @@ impl CodialClient {
         body: &serde_json::Value,
     ) -> Result<T> {
         let url = format!("{}{}", self.base_url, path);
-        let resp = self
+        let body_str = body.to_string();
+        let started = std::time::Instant::now();
+        let resp = match self
             .agent
             .post(&url)
             .set("Content-Type", "application/json")
-            .send_string(&body.to_string())
-            .map_err(|e| anyhow!("POST {url} failed: {e}"))?;
+            .send_string(&body_str)
+        {
+            Ok(r) => r,
+            Err(ureq::Error::Status(code, r)) => {
+                let text = r.into_string().unwrap_or_default();
+                netlog::record(
+                    "POST",
+                    path,
+                    Some(code),
+                    false,
+                    started.elapsed().as_millis() as u64,
+                    Some(&body_str),
+                    &text,
+                );
+                return Err(anyhow!("POST {url} failed: HTTP {code}"));
+            }
+            Err(e) => {
+                let msg = e.to_string();
+                netlog::record(
+                    "POST",
+                    path,
+                    None,
+                    false,
+                    started.elapsed().as_millis() as u64,
+                    Some(&body_str),
+                    &msg,
+                );
+                return Err(anyhow!("POST {url} failed: {msg}"));
+            }
+        };
+        let status = resp.status();
         let text = resp
             .into_string()
             .with_context(|| format!("read response body from {url}"))?;
-        serde_json::from_str(&text).with_context(|| format!("decode JSON from {url}"))
+        let decoded = serde_json::from_str(&text).with_context(|| format!("decode JSON from {url}"));
+        netlog::record(
+            "POST",
+            path,
+            Some(status),
+            decoded.is_ok(),
+            started.elapsed().as_millis() as u64,
+            Some(&body_str),
+            &text,
+        );
+        decoded
     }
 
     pub fn health(&self) -> Result<HealthResponse> {

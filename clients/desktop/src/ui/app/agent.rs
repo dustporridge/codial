@@ -3,7 +3,43 @@ use super::*;
 use crate::api::acp::endpoint;
 use gpui::ScrollHandle;
 use serde_json::{Value, json};
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AgentPrefEntry {
+    #[serde(default)]
+    config_options: Vec<Value>,
+    #[serde(default)]
+    selected: BTreeMap<String, String>,
+}
+
+fn prefs_file_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    Some(std::path::PathBuf::from(home).join(".codial").join("desktop-agent-prefs.json"))
+}
+
+fn load_agent_prefs() -> HashMap<String, AgentPrefEntry> {
+    let Some(path) = prefs_file_path() else {
+        return HashMap::new();
+    };
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_agent_prefs(prefs: &HashMap<String, AgentPrefEntry>) {
+    let Some(path) = prefs_file_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(prefs) {
+        let _ = std::fs::write(path, json);
+    }
+}
 
 fn field<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
@@ -34,6 +70,10 @@ pub(super) struct Agent {
     active_model_hover: Option<String>,
     queued_message: Option<String>,
     interrupting: bool,
+    expanded_tool_groups: HashSet<usize>,
+    prefs: HashMap<String, AgentPrefEntry>,
+    prefs_loaded: bool,
+    auto_prepared_agents: HashSet<String>,
     chat_id: Option<String>,
     session: Value,
     messages: Vec<(String, String)>,
@@ -54,7 +94,6 @@ pub(super) enum Request {
     Agents,
     History,
     Chat,
-    Test,
     CapSave,
     Probe,
     Discover,
@@ -87,6 +126,66 @@ impl Agent {
     fn sid(&self) -> Option<&str> {
         self.session["sessionId"].as_str()
     }
+    fn ensure_prefs_loaded(&mut self) {
+        if !self.prefs_loaded {
+            self.prefs = load_agent_prefs();
+            self.prefs_loaded = true;
+        }
+    }
+    fn effective_config_options(&self) -> Vec<Value> {
+        let live = rows(&self.session["capabilities"]["session"], "configOptions");
+        let base: Vec<Value> = if !live.is_empty() {
+            live.to_vec()
+        } else {
+            self.prefs
+                .get(&self.agent)
+                .map(|p| p.config_options.clone())
+                .unwrap_or_default()
+        };
+        if let Some(pref) = self.prefs.get(&self.agent) {
+            base.into_iter()
+                .map(|mut opt| {
+                    let id = field(&opt, "id").to_owned();
+                    if let Some(sel) = pref.selected.get(&id) {
+                        opt["currentValue"] = json!(sel);
+                    }
+                    opt
+                })
+                .collect()
+        } else {
+            base
+        }
+    }
+    fn record_session_options(&mut self, opts: &[Value]) {
+        if self.agent.is_empty() || opts.is_empty() {
+            return;
+        }
+        self.ensure_prefs_loaded();
+        let entry = self.prefs.entry(self.agent.clone()).or_default();
+        entry.config_options = opts.to_vec();
+        for opt in opts {
+            let id = field(opt, "id");
+            let cur = field(opt, "currentValue");
+            if !id.is_empty() && !cur.is_empty() {
+                entry.selected.insert(id.to_owned(), cur.to_owned());
+            }
+        }
+        save_agent_prefs(&self.prefs);
+    }
+    fn set_local_pref(&mut self, key: &str, val: &str) {
+        if self.agent.is_empty() {
+            return;
+        }
+        self.ensure_prefs_loaded();
+        let entry = self.prefs.entry(self.agent.clone()).or_default();
+        entry.selected.insert(key.to_owned(), val.to_owned());
+        for opt in &mut entry.config_options {
+            if field(opt, "id") == key {
+                opt["currentValue"] = json!(val);
+            }
+        }
+        save_agent_prefs(&self.prefs);
+    }
     fn reset_chat(&mut self) {
         self.skill.clear();
         self.external_busy = false;
@@ -96,6 +195,7 @@ impl Agent {
         self.pending.clear();
         self.queued_message = None;
         self.interrupting = false;
+        self.expanded_tool_groups.clear();
         self.history_open = false;
         self.agent_menu_open = false;
         self.model_menu_open = false;
@@ -108,6 +208,7 @@ impl Agent {
         self.agent_menu_open = false;
         self.model_menu_open = false;
         self.perm_menu_open = false;
+        self.active_model_hover = None;
     }
     fn event(&mut self, v: Value) {
         match field(&v, "type") {
@@ -148,6 +249,8 @@ impl Agent {
                 let opts = &v["update"]["configOptions"];
                 if opts.is_array() {
                     self.session["capabilities"]["session"]["configOptions"] = opts.clone();
+                    let list = opts.as_array().cloned().unwrap_or_default();
+                    self.record_session_options(&list);
                 }
             }
             "permission_request" => {
@@ -241,16 +344,11 @@ impl Agent {
                     self.notice = "此对话正在其他窗口运行，请稍后重新打开".into();
                 }
             }
-            Request::Test => {
-                self.notice = if v["ok"] == true {
-                    "连接测试成功".into()
-                } else if v["authRequired"] == true {
-                    "需要先完成登录".into()
-                } else {
-                    format!("测试失败 · {}", field(&v, "error"))
-                }
+            Request::Prepare => {
+                let opts = rows(&v["capabilities"]["session"], "configOptions").to_vec();
+                self.session = v;
+                self.record_session_options(&opts);
             }
-            Request::Prepare => self.session = v,
             Request::StopTask => {
                 self.notice = if v["cancelled"] == true {
                     "已请求取消".into()
@@ -266,6 +364,8 @@ impl Agent {
                 if v["configOptions"].is_array() {
                     self.session["capabilities"]["session"]["configOptions"] =
                         v["configOptions"].clone();
+                    let list = v["configOptions"].as_array().cloned().unwrap_or_default();
+                    self.record_session_options(&list);
                 }
                 self.page = Page::Chat;
                 self.notice = "已应用会话配置".into();
@@ -281,6 +381,7 @@ impl Agent {
 
 impl CodialApp {
     pub(super) fn init_agent(&mut self) {
+        self.agent.ensure_prefs_loaded();
         if self.agent.scope.is_null() {
             self.agent.scope = json!({"scope":"workspace"});
             if let Some(id) = self.selected_node_id.as_deref() {
@@ -305,7 +406,36 @@ impl CodialApp {
         }
         if self.connected && self.agent.catalog.is_null() {
             self.agent_request(Request::Agents, "GET", "agents".into(), Value::Null);
+        } else {
+            self.maybe_prepare_uncached_agent();
         }
+    }
+
+    /// If the active logged-in agent has no local cached model/config preferences yet,
+    /// fetch its available models once so the model selector is immediately populated.
+    /// Agents with an existing preference record stay disconnected until the user sends a message.
+    fn maybe_prepare_uncached_agent(&mut self) {
+        if !self.connected
+            || self.agent.loading
+            || self.agent.busy
+            || self.agent.external_busy
+            || self.agent.agent.is_empty()
+            || self.agent.sid().is_some()
+        {
+            return;
+        }
+        self.agent.ensure_prefs_loaded();
+        if !self.agent.effective_config_options().is_empty() {
+            return;
+        }
+        let id = self.agent.agent.clone();
+        if !self.agent.auto_prepared_agents.insert(id.clone()) {
+            return;
+        }
+        let mut start = self.agent.scope.clone();
+        start["agentId"] = json!(id);
+        start["chatId"] = json!(self.agent.chat_id);
+        self.agent_request(Request::Prepare, "POST", "sessions".into(), start);
     }
     fn agent_request(&mut self, kind: Request, method: &'static str, path: String, body: Value) {
         if self.agent.loading {
@@ -339,18 +469,44 @@ impl CodialApp {
                 match res {
                     Ok(v) => {
                         a.response(kind, v);
+                        if matches!(kind, Request::Agents) {
+                            self.maybe_prepare_uncached_agent();
+                        }
                     }
                     Err(e) => a.notice = e,
                 }
             }
             Update::Task(task) => {
-                let refresh = task["status"] == "completed" && !a.busy;
-                a.task = task;
+                let status = field(&task, "status");
+                let refresh = status == "completed" && !a.busy;
+                let task_agent = field(&task, "agentId");
+                let mut closed_modal_name: Option<String> = None;
+                if let Some(modal) = a.settings.login_modal.as_mut()
+                    && modal.id == task_agent
+                    && modal.submitting
+                {
+                    if status == "completed" && task["result"]["ok"] == true {
+                        closed_modal_name = Some(modal.name.clone());
+                    } else if matches!(status, "completed" | "failed" | "cancelled") {
+                        modal.submitting = false;
+                    }
+                }
+                if let Some(name) = closed_modal_name {
+                    a.settings.login_modal = None;
+                    a.task = Value::Null;
+                    a.notice = format!("{name} 登录成功");
+                } else {
+                    a.task = task;
+                }
                 if refresh {
                     self.agent_request(Request::Agents, "GET", "agents".into(), Value::Null);
                 }
             }
-            Update::Session(s) => a.session = s,
+            Update::Session(s) => {
+                let opts = rows(&s["capabilities"]["session"], "configOptions").to_vec();
+                a.session = s;
+                a.record_session_options(&opts);
+            }
             Update::Stream(v) => {
                 let terminal = matches!(field(&v, "type"), "done" | "error");
                 a.event(v);
@@ -398,6 +554,15 @@ impl CodialApp {
         }
     }
 
+    fn apply_config_choice(&mut self, key: String, val: String) {
+        self.agent.set_local_pref(&key, &val);
+        if let Some(sid) = self.agent.sid().map(str::to_owned) {
+            let path = endpoint("sessions", &sid, "/config");
+            let req = json!({"key": key, "value": val});
+            self.agent_request(Request::Config, "POST", path, req);
+        }
+    }
+
     fn dispatch_turn(&mut self, text: String) {
         let a = &mut self.agent;
         if text.trim().is_empty() {
@@ -407,6 +572,17 @@ impl CodialApp {
             a.notice = "请先在设置中选择 Agent".into();
             return;
         }
+        a.ensure_prefs_loaded();
+        let replay_configs: Vec<(String, String)> = a
+            .prefs
+            .get(&a.agent)
+            .map(|p| {
+                p.selected
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
         let (client, tx, epoch) = (self.client.clone(), self.tx.clone(), self.agent_epoch);
         let mut start = a.scope.clone();
         start["agentId"] = json!(a.agent);
@@ -428,9 +604,22 @@ impl CodialApp {
                 let sid = match sid {
                     Some(id) => id,
                     None => {
-                        let session = client.acp("POST", "sessions", start)?;
+                        let mut session = client.acp("POST", "sessions", start)?;
                         let id = field(&session, "sessionId").to_owned();
                         anyhow::ensure!(!id.is_empty(), "服务端没有返回会话编号");
+                        // Replay user's saved model / effort / speed preferences onto the new session.
+                        for (k, v) in &replay_configs {
+                            if let Ok(cfg_res) = client.acp(
+                                "POST",
+                                &endpoint("sessions", &id, "/config"),
+                                json!({"key": k, "value": v}),
+                            ) {
+                                if cfg_res["configOptions"].is_array() {
+                                    session["capabilities"]["session"]["configOptions"] =
+                                        cfg_res["configOptions"].clone();
+                                }
+                            }
+                        }
                         if !push(Update::Session(session)) {
                             return Ok(());
                         }
@@ -546,47 +735,6 @@ impl CodialApp {
             }
         });
     }
-    fn task_status(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let a = &self.agent;
-        let mut body = column();
-        let read_only = self.health.as_ref().is_none_or(|h| h.read_only);
-        if !a.task.is_null() && !read_only {
-            let id = field(&a.task, "agentId").to_owned();
-            body = body.child(format!("{} · {}", id, field(&a.task, "message")));
-            if a.task["status"] == "running"
-                && let Some(seq) = a.task["id"].as_u64()
-            {
-                body = body.child(button(
-                    "cancel-task",
-                    "取消任务",
-                    false,
-                    cx,
-                    move |s, _| {
-                        s.agent_request(
-                            Request::StopTask,
-                            "POST",
-                            format!("tasks/{seq}/cancel"),
-                            json!({}),
-                        )
-                    },
-                ));
-            }
-            if a.task["status"] == "waiting" {
-                for m in rows(&a.task["result"], "authMethods") {
-                    let id = id.clone();
-                    let data = json!({"action":"authenticate","methodId":m["id"]});
-                    body = body.child(button(
-                        format!("auth-{}", m["id"]),
-                        format!("登录 · {}", field(m, "name")),
-                        true,
-                        cx,
-                        move |s, _| s.start_task(id.clone(), data.clone()),
-                    ));
-                }
-            }
-        }
-        body
-    }
     fn agent_scope(&self, cx: &mut Context<Self>) -> gpui::Div {
         let mut body = column().child(caption("选择上下文后开启新对话"));
         let mut option = |id: String, label: String, value: Value| {
@@ -626,7 +774,7 @@ impl CodialApp {
 
     fn render_model_popover(&self, cx: &mut Context<Self>) -> gpui::Div {
         let a = &self.agent;
-        let opts = rows(&a.session["capabilities"]["session"], "configOptions");
+        let opts = a.effective_config_options();
 
         let find_opt = |preds: &[&str]| -> Option<&Value> {
             opts.iter().find(|o| {
@@ -678,7 +826,7 @@ impl CodialApp {
                     .child("Model"),
             );
 
-        let Some(sid) = a.sid() else {
+        if opts.is_empty() && a.sid().is_none() {
             let mut start = a.scope.clone();
             start["agentId"] = json!(a.agent);
             start["chatId"] = json!(a.chat_id);
@@ -693,12 +841,12 @@ impl CodialApp {
                     } else if a.agent.is_empty() {
                         "请先选择已登录的 Agent"
                     } else {
-                        "尚未建立会话，点击读取可选模型"
+                        "暂无本地模型缓存，发送消息后自动记录，或手动读取"
                     }))
                     .when(!a.agent.is_empty() && !a.loading, |d| {
                         d.child(button(
                             "prepare-model-session",
-                            "连接并读取模型",
+                            "读取可选模型",
                             true,
                             cx,
                             move |s, _| {
@@ -713,9 +861,9 @@ impl CodialApp {
                     }),
             );
             return div().flex().items_end().gap(px(6.0)).child(main_panel);
-        };
+        }
 
-        let has_secondary = effort_opt.is_some() || speed_opt.is_some();
+        let has_effort = effort_opt.is_some();
 
         if let Some(mopt) = model_opt {
             let mkey = field(mopt, "id").to_owned();
@@ -734,13 +882,10 @@ impl CodialApp {
                 let val = field(item, "value").to_owned();
                 let label = field(item, "name").to_owned();
                 let selected = cur_model == val;
-                let hovered_active = a
-                    .active_model_hover
-                    .as_deref()
-                    .map_or(selected, |h| h == val);
-                let path = endpoint("sessions", sid, "/config");
-                let req = json!({"key": mkey, "value": val});
+                let hovered_active = a.active_model_hover.as_deref() == Some(val.as_str());
                 let val_for_hover = val.clone();
+                let val_for_click = val.clone();
+                let key_for_click = mkey.clone();
 
                 main_panel = main_panel.child(
                     div()
@@ -753,23 +898,24 @@ impl CodialApp {
                         .py(px(5.0))
                         .rounded(px(5.0))
                         .cursor_pointer()
-                        .bg(if hovered_active {
+                        .bg(if hovered_active || selected {
                             Theme::bg_selected()
                         } else {
                             Theme::bg_popover()
                         })
                         .hover(|s| s.bg(Theme::bg_hover()))
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.agent.active_model_hover = Some(val_for_hover.clone());
-                            s.agent_request(
-                                Request::Config,
-                                "POST",
-                                path.clone(),
-                                req.clone(),
-                            );
-                            if !has_secondary {
-                                s.agent.model_menu_open = false;
+                        .on_hover(cx.listener(move |s, hovered: &bool, _, cx| {
+                            if *hovered
+                                && s.agent.active_model_hover.as_deref()
+                                    != Some(val_for_hover.as_str())
+                            {
+                                s.agent.active_model_hover = Some(val_for_hover.clone());
+                                cx.notify();
                             }
+                        }))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.agent.active_model_hover = Some(val_for_click.clone());
+                            s.apply_config_choice(key_for_click.clone(), val_for_click.clone());
                             cx.notify();
                         }))
                         .child(
@@ -810,7 +956,7 @@ impl CodialApp {
                                 })
                                 .child(if selected {
                                     "✓"
-                                } else if has_secondary {
+                                } else if has_effort {
                                     "›"
                                 } else {
                                     ""
@@ -828,12 +974,79 @@ impl CodialApp {
             );
         }
 
-        let mut wrapper = div().flex().items_end().gap(px(6.0));
-        // Place secondary Thinking effort / Speed panel on the LEFT of the main model list
-        // so it never overflows outside the right-hand window edge in a narrow 340px sidebar.
-        if has_secondary {
+        // Speed selector rendered as a separate container below the model list card
+        // (only shown when the active Agent actually exposes a speed option).
+        let mut left_col = div().flex().flex_col().gap(px(6.0)).child(main_panel);
+        if let Some(sopt) = speed_opt {
+            let skey = field(sopt, "id").to_owned();
+            let cur = field(sopt, "currentValue");
+            let mut speed_row = div().flex().items_center().gap(px(4.0)).flex_wrap();
+            for (si, item) in flatten_opts(sopt).into_iter().enumerate() {
+                let val = field(item, "value").to_owned();
+                let label = field(item, "name").to_owned();
+                let selected = cur == val;
+                let key_c = skey.clone();
+                let val_c = val.clone();
+                speed_row = speed_row.child(
+                    div()
+                        .id(("speed-opt", si))
+                        .px(px(8.0))
+                        .py(px(3.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .text_size(px(11.0))
+                        .bg(if selected {
+                            Theme::bg_selected()
+                        } else {
+                            Theme::bg_panel_header()
+                        })
+                        .border_1()
+                        .border_color(if selected {
+                            Theme::border_active()
+                        } else {
+                            Theme::border()
+                        })
+                        .text_color(if selected {
+                            Theme::accent_blue()
+                        } else {
+                            Theme::text_secondary()
+                        })
+                        .hover(|s| s.bg(Theme::bg_hover()))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.apply_config_choice(key_c.clone(), val_c.clone());
+                            cx.notify();
+                        }))
+                        .child(SharedString::from(label)),
+                );
+            }
+            let speed_panel = div()
+                .w(px(236.0))
+                .p(px(8.0))
+                .rounded(px(8.0))
+                .bg(Theme::bg_popover())
+                .border_1()
+                .border_color(Theme::border_strong())
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(Theme::text_muted())
+                        .child("Speed"),
+                )
+                .child(speed_row);
+            left_col = left_col.child(speed_panel);
+        }
+
+        // Secondary Thinking effort panel appears beside left_col ONLY when hovering a model.
+        let mut wrapper = div().flex().items_end().gap(px(6.0)).child(left_col);
+        if let Some(eopt) = effort_opt
+            && a.active_model_hover.is_some()
+        {
             let mut sub = div()
-                .w(px(148.0))
+                .w(px(138.0))
                 .p(px(6.0))
                 .rounded(px(8.0))
                 .bg(Theme::bg_popover())
@@ -843,135 +1056,62 @@ impl CodialApp {
                 .flex_col()
                 .gap(px(3.0));
 
-            if let Some(eopt) = effort_opt {
-                let ekey = field(eopt, "id").to_owned();
-                let cur = field(eopt, "currentValue");
+            let ekey = field(eopt, "id").to_owned();
+            let cur = field(eopt, "currentValue");
+            sub = sub.child(
+                div()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .text_size(px(10.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(Theme::text_muted())
+                    .child("Thinking effort"),
+            );
+            for (ei, item) in flatten_opts(eopt).into_iter().enumerate() {
+                let val = field(item, "value").to_owned();
+                let label = field(item, "name").to_owned();
+                let selected = cur == val;
+                let key_c = ekey.clone();
+                let val_c = val.clone();
                 sub = sub.child(
                     div()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .text_size(px(10.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(Theme::text_muted())
-                        .child("Thinking effort"),
-                );
-                for (ei, item) in flatten_opts(eopt).into_iter().enumerate() {
-                    let val = field(item, "value").to_owned();
-                    let label = field(item, "name").to_owned();
-                    let selected = cur == val;
-                    let path = endpoint("sessions", sid, "/config");
-                    let req = json!({"key": ekey, "value": val});
-                    sub = sub.child(
-                        div()
-                            .id(("effort-opt", ei))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .bg(if selected {
-                                Theme::bg_selected()
-                            } else {
-                                Theme::bg_popover()
-                            })
-                            .hover(|s| s.bg(Theme::bg_hover()))
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.agent_request(
-                                    Request::Config,
-                                    "POST",
-                                    path.clone(),
-                                    req.clone(),
-                                );
-                                s.agent.model_menu_open = false;
-                                cx.notify();
-                            }))
-                            .child(
+                        .id(("effort-opt", ei))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .bg(if selected {
+                            Theme::bg_selected()
+                        } else {
+                            Theme::bg_popover()
+                        })
+                        .hover(|s| s.bg(Theme::bg_hover()))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.apply_config_choice(key_c.clone(), val_c.clone());
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .text_color(Theme::text_primary())
+                                .child(SharedString::from(label)),
+                        )
+                        .when(selected, |d| {
+                            d.child(
                                 div()
-                                    .text_size(px(11.5))
-                                    .text_color(Theme::text_primary())
-                                    .child(SharedString::from(label)),
+                                    .text_size(px(10.5))
+                                    .text_color(Theme::accent_blue())
+                                    .child("✓"),
                             )
-                            .when(selected, |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .text_color(Theme::accent_blue())
-                                        .child("✓"),
-                                )
-                            }),
-                    );
-                }
-            }
-
-            if let Some(sopt) = speed_opt {
-                let skey = field(sopt, "id").to_owned();
-                let cur = field(sopt, "currentValue");
-                if effort_opt.is_some() {
-                    sub = sub.child(div().h(px(1.0)).w_full().my(px(2.0)).bg(Theme::border()));
-                }
-                sub = sub.child(
-                    div()
-                        .px(px(6.0))
-                        .py(px(2.0))
-                        .text_size(px(10.0))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(Theme::text_muted())
-                        .child("Speed"),
+                        }),
                 );
-                for (si, item) in flatten_opts(sopt).into_iter().enumerate() {
-                    let val = field(item, "value").to_owned();
-                    let label = field(item, "name").to_owned();
-                    let selected = cur == val;
-                    let path = endpoint("sessions", sid, "/config");
-                    let req = json!({"key": skey, "value": val});
-                    sub = sub.child(
-                        div()
-                            .id(("speed-opt", si))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px(px(8.0))
-                            .py(px(4.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .bg(if selected {
-                                Theme::bg_selected()
-                            } else {
-                                Theme::bg_popover()
-                            })
-                            .hover(|s| s.bg(Theme::bg_hover()))
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.agent_request(
-                                    Request::Config,
-                                    "POST",
-                                    path.clone(),
-                                    req.clone(),
-                                );
-                                s.agent.model_menu_open = false;
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(Theme::text_primary())
-                                    .child(SharedString::from(label)),
-                            )
-                            .when(selected, |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .text_color(Theme::accent_blue())
-                                        .child("✓"),
-                                )
-                            }),
-                    );
-                }
             }
             wrapper = wrapper.child(sub);
         }
-        wrapper.child(main_panel)
+        wrapper
     }
 
     fn render_permission_popover(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -1090,7 +1230,7 @@ impl CodialApp {
 
     fn chat_log(&self, cx: &mut Context<Self>) -> gpui::Div {
         let a = &self.agent;
-        let mut log = column().gap(px(10.0)).p(px(10.0));
+        let mut log = column().w_full().min_w_0().gap(px(10.0)).p(px(10.0));
         if a.messages.is_empty() {
             log = log
                 .child(
@@ -1130,49 +1270,122 @@ impl CodialApp {
                 }));
             }
         }
-        for (i, (role, text)) in a.messages.iter().enumerate() {
-            if role.starts_with("tool:") {
-                log = log.child(
-                    div()
-                        .px(px(8.0))
-                        .py(px(4.0))
-                        .rounded(px(5.0))
-                        .bg(Theme::bg_panel_header())
-                        .border_1()
-                        .border_color(Theme::border())
-                        .text_size(px(10.5))
-                        .text_color(Theme::text_muted())
-                        .child(format!("⚙ {text}")),
-                );
+        let mut i = 0;
+        while i < a.messages.len() {
+            if a.messages[i].0.starts_with("tool:") {
+                let group_start = i;
+                let mut tools: Vec<String> = Vec::new();
+                while i < a.messages.len() && a.messages[i].0.starts_with("tool:") {
+                    let raw = a.messages[i].1.as_str();
+                    let name = raw
+                        .split(" · ")
+                        .next()
+                        .unwrap_or(raw)
+                        .trim()
+                        .to_string();
+                    if !name.is_empty() {
+                        tools.push(name);
+                    }
+                    i += 1;
+                }
+                let count = tools.len();
+                let expanded = a.expanded_tool_groups.contains(&group_start);
+                let mut group_box = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .id(("tool-group", group_start))
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(5.0))
+                            .bg(Theme::bg_panel_header())
+                            .border_1()
+                            .border_color(Theme::border())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .text_size(px(10.5))
+                            .text_color(Theme::text_muted())
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                if !s.agent.expanded_tool_groups.remove(&group_start) {
+                                    s.agent.expanded_tool_groups.insert(group_start);
+                                }
+                                cx.notify();
+                            }))
+                            .child(if expanded { "▼" } else { "▶" })
+                            .child(format!("已调用 {count} 个工具")),
+                    );
+                if expanded {
+                    let mut list = div()
+                        .pl(px(14.0))
+                        .pr(px(6.0))
+                        .py(px(3.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0));
+                    for (ti, tool_name) in tools.into_iter().enumerate() {
+                        list = list.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .text_size(px(10.5))
+                                .text_color(Theme::text_secondary())
+                                .child(div().text_color(Theme::text_muted()).child("•"))
+                                .child(
+                                    crate::ui::selectable::selectable_text(
+                                        format!("tool-name-{group_start}-{ti}"),
+                                        tool_name,
+                                    )
+                                    .min_w_0(),
+                                ),
+                        );
+                    }
+                    group_box = group_box.child(list);
+                }
+                log = log.child(group_box);
                 continue;
             }
+            let (role, text) = &a.messages[i];
+            let msg_idx = i;
+            i += 1;
             let is_user = role == "user";
             let content = text.clone();
             if is_user {
-                // User input: clearly indented on the left with a distinct rounded bubble
+                // User input: proportional left margin (18%) and natural shrink-wrapped width
                 log = log.child(
                     div()
-                        .ml(px(32.0))
-                        .rounded(px(8.0))
-                        .p(px(9.0))
-                        .bg(Theme::bg_selected())
-                        .border_1()
-                        .border_color(Theme::border())
+                        .w_full()
                         .flex()
-                        .flex_col()
-                        .gap(px(4.0))
+                        .justify_end()
+                        .pl(gpui::relative(0.18))
                         .child(
-                            div()
-                                .text_size(px(12.5))
-                                .line_height(px(19.0))
-                                .text_color(Theme::text_primary())
-                                .child(SharedString::from(content)),
+                            crate::ui::selectable::selectable_text(
+                                format!("chat-user-{msg_idx}"),
+                                content,
+                            )
+                            .max_w_full()
+                            .rounded(px(8.0))
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .bg(Theme::bg_selected())
+                            .border_1()
+                            .border_color(Theme::border())
+                            .text_size(px(12.5))
+                            .line_height(px(19.0))
+                            .text_color(Theme::text_primary()),
                         ),
                 );
             } else {
-                // Agent reply: full-width left-aligned native Markdown
+                // Agent reply: full-width left-aligned native Markdown (selectable via Ctrl+C)
                 log = log.child(
                     div()
+                        .w_full()
+                        .min_w_0()
                         .flex()
                         .flex_col()
                         .gap(px(4.0))
@@ -1180,38 +1393,12 @@ impl CodialApp {
                         .py(px(2.0))
                         .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(Theme::text_muted())
-                                        .child("Agent"),
-                                )
-                                .child(
-                                    div()
-                                        .id(("copy-reply", i))
-                                        .px(px(5.0))
-                                        .py(px(1.0))
-                                        .rounded(px(3.0))
-                                        .cursor_pointer()
-                                        .text_size(px(10.0))
-                                        .text_color(Theme::text_muted())
-                                        .hover(|s| {
-                                            s.bg(Theme::bg_hover())
-                                                .text_color(Theme::text_primary())
-                                        })
-                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                            cx.write_to_clipboard(
-                                                gpui::ClipboardItem::new_string(content.clone()),
-                                            );
-                                        }))
-                                        .child("复制"),
-                                ),
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(Theme::text_muted())
+                                .child("Agent"),
                         )
-                        .child(crate::ui::markdown::render_markdown(i, text, cx)),
+                        .child(crate::ui::markdown::render_markdown(msg_idx, text, cx)),
                 );
             }
         }
@@ -1427,6 +1614,7 @@ impl CodialApp {
                                 if !s.agent.busy && s.agent.agent != ag_id {
                                     s.agent.agent = ag_id.clone();
                                     s.agent.reset_chat();
+                                    s.maybe_prepare_uncached_agent();
                                 } else {
                                     s.agent.agent_menu_open = false;
                                 }
@@ -1470,7 +1658,13 @@ impl CodialApp {
                         }))
                         .child("管理 Agent ↗"),
                 );
-            header = header.child(gpui::deferred(menu).with_priority(6));
+            header = header.child(
+                gpui::deferred(
+                    menu.occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                )
+                .with_priority(7),
+            );
         }
 
         root = root.child(header);
@@ -1482,6 +1676,8 @@ impl CodialApp {
         root = root.child(
             div()
                 .id(("agent-body", a.page as usize))
+                .w_full()
+                .min_w_0()
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -1501,6 +1697,7 @@ impl CodialApp {
                 .border_r_1()
                 .border_color(Theme::border_strong())
                 .occlude()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     div()
                         .p(px(6.0))
@@ -1606,10 +1803,15 @@ impl CodialApp {
                             .flex_1()
                             .h_full()
                             .bg(gpui::rgba(0x00000022))
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.agent.history_open = false;
-                                cx.notify();
-                            })),
+                            .occlude()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|s, _, _, cx| {
+                                    cx.stop_propagation();
+                                    s.agent.history_open = false;
+                                    cx.notify();
+                                }),
+                            ),
                     ),
             );
         }
@@ -1778,8 +1980,8 @@ impl CodialApp {
                 );
             }
 
-            // Compute current model / effort / permission labels for the composer bottom bar
-            let opts = rows(&a.session["capabilities"]["session"], "configOptions");
+            // Compute current model / effort / permission labels from live session or local preference cache
+            let opts = a.effective_config_options();
             let current_opt_label = |preds: &[&str]| -> Option<String> {
                 let opt = opts.iter().find(|o| {
                     let id = field(o, "id").to_ascii_lowercase();
@@ -1822,32 +2024,27 @@ impl CodialApp {
 
             let has_draft = !self.composer.read(cx).text.trim().is_empty();
             let fg = Theme::primary_fg();
-            // Upward arrow geometric icon
-            let icon_arrow_up = div()
-                .relative()
-                .w(px(12.0))
-                .h(px(12.0))
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(5.25))
-                        .top(px(2.5))
-                        .w(px(1.5))
-                        .h(px(8.0))
-                        .rounded(px(0.5))
-                        .bg(fg),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(3.0))
-                        .top(px(2.0))
-                        .w(px(6.0))
-                        .h(px(6.0))
-                        .border_t_2()
-                        .border_l_2()
-                        .border_color(fg),
-                );
+            // Upward arrow drawn with crisp vector PathBuilder (no rotated-border artifacts)
+            let icon_arrow_up = gpui::canvas(
+                |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let cx = bounds.origin.x + bounds.size.width * 0.5;
+                    let cy = bounds.origin.y + bounds.size.height * 0.5;
+                    let mut p = PathBuilder::stroke(px(1.8));
+                    // Vertical shaft
+                    p.move_to(point(cx, cy + px(4.5)));
+                    p.line_to(point(cx, cy - px(4.0)));
+                    // Arrowhead wings
+                    p.move_to(point(cx - px(3.8), cy - px(0.5)));
+                    p.line_to(point(cx, cy - px(4.3)));
+                    p.line_to(point(cx + px(3.8), cy - px(0.5)));
+                    if let Ok(shape) = p.build() {
+                        window.paint_path(shape, fg);
+                    }
+                },
+            )
+            .w(px(14.0))
+            .h(px(14.0));
             // Square stop icon
             let icon_stop_square = div().w(px(9.0)).h(px(9.0)).rounded(px(2.0)).bg(fg);
 
@@ -1871,8 +2068,9 @@ impl CodialApp {
                         div()
                             .absolute()
                             .bottom(px(42.0))
-                            .right(px(0.0))
+                            .left(px(0.0))
                             .occlude()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(self.render_model_popover(cx)),
                     )
                     .with_priority(7),
@@ -1886,6 +2084,7 @@ impl CodialApp {
                             .bottom(px(42.0))
                             .right(px(0.0))
                             .occlude()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .child(self.render_permission_popover(cx)),
                     )
                     .with_priority(7),
@@ -2078,70 +2277,84 @@ impl CodialApp {
                 .gap(px(6.0))
                 .child(
                     div()
-                        .id("model-popover-btn")
                         .flex_1()
                         .min_w_0()
-                        .max_w(px(190.0))
                         .flex()
                         .items_center()
-                        .gap(px(4.0))
-                        .px(px(7.0))
-                        .py(px(4.0))
-                        .rounded(px(99.0))
-                        .bg(if a.model_menu_open {
-                            Theme::bg_selected()
-                        } else {
-                            Theme::bg_panel_header()
-                        })
-                        .border_1()
-                        .border_color(if a.model_menu_open {
-                            Theme::border_active()
-                        } else {
-                            Theme::border()
-                        })
-                        .cursor_pointer()
-                        .hover(|s| s.bg(Theme::bg_hover()))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.agent.model_menu_open = !s.agent.model_menu_open;
-                            s.agent.perm_menu_open = false;
-                            s.agent.agent_menu_open = false;
-                            s.agent.history_open = false;
-                            if s.agent.model_menu_open
-                                && s.agent.sid().is_none()
-                                && !s.agent.agent.is_empty()
-                                && !s.agent.loading
-                            {
-                                let mut start = s.agent.scope.clone();
-                                start["agentId"] = json!(s.agent.agent);
-                                start["chatId"] = json!(s.agent.chat_id);
-                                s.agent_request(
-                                    Request::Prepare,
-                                    "POST",
-                                    "sessions".into(),
-                                    start,
-                                );
-                            }
-                            cx.notify();
-                        }))
                         .child(
                             div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(11.0))
-                                .text_color(Theme::text_primary())
-                                .child(SharedString::from(model_pill_text)),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(9.5))
-                                .text_color(Theme::text_muted())
-                                .child("▾"),
+                                .id("model-popover-btn")
+                                .max_w_full()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .rounded(px(99.0))
+                                .bg(if a.model_menu_open {
+                                    Theme::bg_selected()
+                                } else {
+                                    Theme::bg_panel_header()
+                                })
+                                .border_1()
+                                .border_color(if a.model_menu_open {
+                                    Theme::border_active()
+                                } else {
+                                    Theme::border()
+                                })
+                                .cursor_pointer()
+                                .hover(|s| s.bg(Theme::bg_hover()))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.agent.model_menu_open = !s.agent.model_menu_open;
+                                    s.agent.active_model_hover = None;
+                                    s.agent.perm_menu_open = false;
+                                    s.agent.agent_menu_open = false;
+                                    s.agent.history_open = false;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(11.0))
+                                        .text_color(Theme::text_primary())
+                                        .child(SharedString::from(model_pill_text)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(9.5))
+                                        .text_color(Theme::text_muted())
+                                        .child("▾"),
+                                ),
                         ),
                 )
                 .child(right_actions);
 
             dock = dock.child(bottom_bar);
             root = root.child(dock);
+        }
+
+        if a.model_menu_open || a.perm_menu_open || a.agent_menu_open {
+            root = root.child(
+                gpui::deferred(
+                    div()
+                        .id("agent-popover-dismiss-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|s, _, _, cx| {
+                                cx.stop_propagation();
+                                s.agent.close_popovers();
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .with_priority(6),
+            );
         }
 
         root

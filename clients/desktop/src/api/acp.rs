@@ -12,27 +12,64 @@ pub fn endpoint(kind: &str, id: &str, action: &str) -> String {
 
 impl CodialClient {
     pub fn acp(&self, method: &str, path: &str, body: Value) -> Result<Value> {
+        let full_path = format!("/api/acp/{path}");
+        let req_str = (!body.is_null()).then(|| body.to_string());
+        let started = std::time::Instant::now();
         let req = self
             .agent
-            .request(method, &format!("{}/api/acp/{path}", self.base_url))
+            .request(method, &format!("{}{full_path}", self.base_url))
             .timeout(Duration::from_secs(120));
-        let response = if body.is_null() {
-            req.call()
-        } else {
+        let response = if let Some(ref payload) = req_str {
             req.set("Content-Type", "application/json")
-                .send_string(&body.to_string())
+                .send_string(payload)
+        } else {
+            req.call()
         };
         match response {
-            Ok(resp) => Ok(serde_json::from_reader(BufReader::new(resp.into_reader()))?),
+            Ok(resp) => {
+                let status = resp.status();
+                let val: Value = serde_json::from_reader(BufReader::new(resp.into_reader()))?;
+                super::netlog::record(
+                    method,
+                    &full_path,
+                    Some(status),
+                    true,
+                    started.elapsed().as_millis() as u64,
+                    req_str.as_deref(),
+                    &val.to_string(),
+                );
+                Ok(val)
+            }
             Err(ureq::Error::Status(code, resp)) => {
                 let v: Value = serde_json::from_reader(resp.into_reader()).unwrap_or_default();
                 let msg = v["error"]
                     .as_str()
                     .or_else(|| v["message"].as_str())
                     .unwrap_or("请求失败");
+                super::netlog::record(
+                    method,
+                    &full_path,
+                    Some(code),
+                    false,
+                    started.elapsed().as_millis() as u64,
+                    req_str.as_deref(),
+                    &v.to_string(),
+                );
                 bail!("ACP {code} · {msg}")
             }
-            Err(err) => Err(err.into()),
+            Err(err) => {
+                let msg = err.to_string();
+                super::netlog::record(
+                    method,
+                    &full_path,
+                    None,
+                    false,
+                    started.elapsed().as_millis() as u64,
+                    req_str.as_deref(),
+                    &msg,
+                );
+                Err(err.into())
+            }
         }
     }
 

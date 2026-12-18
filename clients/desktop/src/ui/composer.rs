@@ -297,6 +297,7 @@ impl Render for Composer {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e: &MouseDownEvent, w, cx| {
+                    crate::ui::selectable::clear();
                     w.focus(&this.focus, cx);
                     this.cursor = this.hit(e.position);
                     this.anchor = this.cursor;

@@ -66,6 +66,29 @@ struct BootstrapData {
     facts: FactsSnapshot,
 }
 
+struct SplitResize {
+    path: Vec<bool>,
+    axis: SplitAxis,
+    start_pos: f32,
+    initial_ratio: f32,
+    container_span: f32,
+}
+
+fn split_ratio_mut<'a>(mut node: &'a mut PaneNode, path: &[bool]) -> Option<&'a mut f32> {
+    for &go_second in path {
+        match node {
+            PaneNode::Split { first, second, .. } => {
+                node = if go_second { second } else { first };
+            }
+            PaneNode::Leaf(_) => return None,
+        }
+    }
+    match node {
+        PaneNode::Split { ratio, .. } => Some(ratio),
+        PaneNode::Leaf(_) => None,
+    }
+}
+
 pub struct CodialApp {
     agent: agent::Agent,
     agent_epoch: u64,
@@ -86,7 +109,7 @@ pub struct CodialApp {
     sidebar_width: f32,
     sidebar_collapsed: bool,
     pane_add_menu: Option<u64>,
-    resizing: Option<(f32, f32)>,
+    resizing: Option<SplitResize>,
     connected: bool,
     loading: bool,
     status_message: String,
@@ -812,54 +835,16 @@ impl CodialApp {
                         cx,
                         |_, _| Theme::toggle(),
                     ))
-                    .child(agent::button(
-                        "settings",
-                        "Agent 设置",
-                        false,
-                        cx,
-                        |s, cx| s.open_settings(cx),
-                    ))
                     .child(
                         div()
-                            .id("open-agent")
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .text_color(Theme::accent_purple())
-                            .child(if self.agent.busy {
-                                "● Agent"
-                            } else {
-                                "✦ Agent"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.layout.show_agent();
-                                this.init_agent();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("show-tree")
+                            .id("devtools-btn")
                             .cursor_pointer()
                             .text_size(px(12.))
                             .text_color(Theme::text_secondary())
                             .hover(|s| s.text_color(Theme::accent_blue()))
-                            .child("工程目录")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.layout.show_tree();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("inspector")
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .text_color(Theme::text_secondary())
-                            .hover(|s| s.text_color(Theme::accent_blue()))
-                            .child("详情")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.layout.show_inspector();
-                                cx.notify();
+                            .child("调试")
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                crate::ui::devtools::toggle(window, cx);
                             })),
                     )
                     .child(
@@ -890,7 +875,12 @@ impl CodialApp {
         bar
     }
 
-    fn render_pane_node(&self, node: &PaneNode, cx: &mut Context<Self>) -> AnyElement {
+    fn render_pane_node(
+        &self,
+        node: &PaneNode,
+        path: Vec<bool>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         match node {
             PaneNode::Leaf(group) => self.render_pane_group(group, cx).into_any_element(),
             PaneNode::Split {
@@ -899,44 +889,89 @@ impl CodialApp {
                 second,
                 ratio,
             } => {
-                let container = match axis {
-                    SplitAxis::Horizontal => {
-                        div().flex().flex_row().size_full().min_w_0().min_h_0()
-                    }
-                    SplitAxis::Vertical => div().flex().flex_col().size_full().min_w_0().min_h_0(),
-                };
+                let axis_val = *axis;
                 let initial = *ratio;
-                let divider = match axis {
+                let split_bounds =
+                    std::rc::Rc::new(std::cell::Cell::new(Bounds::<Pixels>::default()));
+                let measured = split_bounds.clone();
+                let drag_bounds = split_bounds.clone();
+                let drag_path = path.clone();
+
+                let mut first_path = path.clone();
+                first_path.push(false);
+                let mut second_path = path;
+                second_path.push(true);
+
+                let container = match axis_val {
+                    SplitAxis::Horizontal => {
+                        div().relative().flex().flex_row().size_full().min_w_0().min_h_0()
+                    }
+                    SplitAxis::Vertical => {
+                        div().relative().flex().flex_col().size_full().min_w_0().min_h_0()
+                    }
+                };
+                let divider = match axis_val {
                     SplitAxis::Horizontal => div()
                         .w(px(4.0))
                         .flex_none()
                         .h_full()
                         .bg(Theme::border())
-                        .when(std::ptr::eq(node, &self.layout.root), |d| {
-                            d.cursor_col_resize()
-                                .hover(|s| s.bg(Theme::border_active()))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, ev: &MouseDownEvent, _, _| {
-                                        this.resizing = Some((ev.position.x.into(), initial));
-                                    }),
-                                )
-                        }),
-                    SplitAxis::Vertical => div().h(px(1.0)).w_full().bg(Theme::border()),
+                        .cursor_col_resize()
+                        .hover(|s| s.bg(Theme::border_active()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                let span: f32 = drag_bounds.get().size.width.into();
+                                this.resizing = Some(SplitResize {
+                                    path: drag_path.clone(),
+                                    axis: SplitAxis::Horizontal,
+                                    start_pos: ev.position.x.into(),
+                                    initial_ratio: initial,
+                                    container_span: span.max(1.0),
+                                });
+                            }),
+                        ),
+                    SplitAxis::Vertical => div()
+                        .h(px(4.0))
+                        .flex_none()
+                        .w_full()
+                        .bg(Theme::border())
+                        .cursor_row_resize()
+                        .hover(|s| s.bg(Theme::border_active()))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                let span: f32 = drag_bounds.get().size.height.into();
+                                this.resizing = Some(SplitResize {
+                                    path: drag_path.clone(),
+                                    axis: SplitAxis::Vertical,
+                                    start_pos: ev.position.y.into(),
+                                    initial_ratio: initial,
+                                    container_span: span.max(1.0),
+                                });
+                            }),
+                        ),
                 };
                 container
                     .child(
+                        canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
+                            .absolute()
+                            .size_full(),
+                    )
+                    .child(
                         div()
                             .flex_none()
-                            .when(*axis == SplitAxis::Horizontal, |d| {
+                            .when(axis_val == SplitAxis::Horizontal, |d| {
                                 d.w(gpui::relative(*ratio)).h_full()
                             })
-                            .when(*axis == SplitAxis::Vertical, |d| {
+                            .when(axis_val == SplitAxis::Vertical, |d| {
                                 d.h(gpui::relative(*ratio)).w_full()
                             })
                             .min_w_0()
                             .min_h_0()
-                            .child(self.render_pane_node(first, cx)),
+                            .child(self.render_pane_node(first, first_path, cx)),
                     )
                     .child(divider)
                     .child(
@@ -944,7 +979,7 @@ impl CodialApp {
                             .flex_1()
                             .min_w_0()
                             .min_h_0()
-                            .child(self.render_pane_node(second, cx)),
+                            .child(self.render_pane_node(second, second_path, cx)),
                     )
                     .into_any_element()
             }
@@ -1389,7 +1424,13 @@ impl CodialApp {
                             }))
                             .child("Agent 设置"),
                     );
-                tabbar = tabbar.child(gpui::deferred(menu).with_priority(5));
+                tabbar = tabbar.child(
+                    gpui::deferred(
+                        menu.occlude()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                    )
+                    .with_priority(7),
+                );
             }
         }
 
@@ -1425,6 +1466,7 @@ impl CodialApp {
         };
 
         div()
+            .relative()
             .flex()
             .flex_col()
             .size_full()
@@ -1440,6 +1482,26 @@ impl CodialApp {
                     .overflow_hidden()
                     .child(body),
             )
+            .when(self.pane_add_menu == Some(pane_id), |d| {
+                d.child(
+                    gpui::deferred(
+                        div()
+                            .id(("pane-add-backdrop", pane_id))
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.pane_add_menu = None;
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                    .with_priority(6),
+                )
+            })
     }
 
     fn render_project_tree_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1691,7 +1753,13 @@ impl CodialApp {
                     );
                 }
             }
-            header = header.child(gpui::deferred(menu).with_priority(3));
+            header = header.child(
+                gpui::deferred(
+                    menu.occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                )
+                .with_priority(5),
+            );
         }
 
         if self.project_menu_open {
@@ -1843,7 +1911,13 @@ impl CodialApp {
                     );
                 }
             }
-            header = header.child(gpui::deferred(menu).with_priority(3));
+            header = header.child(
+                gpui::deferred(
+                    menu.occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                )
+                .with_priority(5),
+            );
         }
 
         let mut root = div()
@@ -2319,6 +2393,27 @@ impl CodialApp {
             .bg(Theme::bg_panel())
             .child(header)
             .child(root)
+            .when(self.workspace_menu_open || self.project_menu_open, |d| {
+                d.child(
+                    gpui::deferred(
+                        div()
+                            .id("tree-menu-dismiss-backdrop")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.workspace_menu_open = false;
+                                    this.project_menu_open = false;
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                    .with_priority(4),
+                )
+            })
             .when_some(self.interface_popover.as_ref(), |d, pop| {
                 d.child(
                     div()
@@ -3210,6 +3305,7 @@ impl CodialApp {
                 .rounded(px(6.))
                 .text_size(px(11.))
                 .text_color(Theme::text_muted())
+                .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(format!(
                     "{} 节点 · {} 关系",
@@ -3487,6 +3583,7 @@ impl CodialApp {
                 .border_1()
                 .border_color(Theme::border())
                 .rounded(px(6.))
+                .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(mode_btn("mode-min", "精简", CanvasNodeMode::Minimal))
                 .child(mode_btn("mode-std", "标准", CanvasNodeMode::Standard))
@@ -4014,13 +4111,34 @@ impl Render for CodialApp {
             .size_full()
             .bg(Theme::bg_app())
             .text_color(Theme::text_primary())
+            .on_action(cx.listener(
+                |_, _: &crate::ui::devtools::ToggleDevTools, window, cx| {
+                    crate::ui::devtools::toggle(window, cx);
+                },
+            ))
+            .on_action(cx.listener(
+                |_, _: &crate::ui::devtools::DevToolsF12, window, cx| {
+                    crate::ui::devtools::handle_f12(window, cx);
+                },
+            ))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                if let Some((start, initial)) = this.resizing {
-                    let width: f32 = window.bounds().size.width.into();
-                    let x: f32 = ev.position.x.into();
-                    if let PaneNode::Split { ratio, .. } = &mut this.layout.root {
-                        *ratio = (initial + (x - start) / width).clamp(0.28, 0.9);
-                        this.sidebar_width = ((1. - *ratio) * width - 4.).max(294.);
+                if let Some(resize) = &this.resizing {
+                    let cur: f32 = match resize.axis {
+                        SplitAxis::Horizontal => ev.position.x.into(),
+                        SplitAxis::Vertical => ev.position.y.into(),
+                    };
+                    let next_ratio = (resize.initial_ratio
+                        + (cur - resize.start_pos) / resize.container_span.max(1.0))
+                    .clamp(0.15, 0.85);
+                    let is_root_h =
+                        resize.path.is_empty() && resize.axis == SplitAxis::Horizontal;
+                    let path = resize.path.clone();
+                    if let Some(ratio) = split_ratio_mut(&mut this.layout.root, &path) {
+                        *ratio = next_ratio;
+                        if is_root_h {
+                            let width: f32 = window.bounds().size.width.into();
+                            this.sidebar_width = ((1. - next_ratio) * width - 4.).max(260.);
+                        }
                         cx.notify();
                     }
                 }
@@ -4072,7 +4190,7 @@ impl Render for CodialApp {
                                             .flex_1()
                                             .min_w_0()
                                             .min_h_0()
-                                            .child(self.render_pane_node(first, cx)),
+                                            .child(self.render_pane_node(first, vec![false], cx)),
                                     )
                                     .child(
                                         div()
@@ -4106,16 +4224,22 @@ impl Render for CodialApp {
                                     )
                                     .into_any_element()
                             } else {
-                                self.render_pane_node(&self.layout.root, cx)
+                                self.render_pane_node(&self.layout.root, Vec::new(), cx)
                             }
                         } else {
-                            self.render_pane_node(&self.layout.root, cx)
+                            self.render_pane_node(&self.layout.root, Vec::new(), cx)
                         },
                     ),
             )
             .child(self.render_statusbar())
             .when(self.add_project_modal_open, |d| {
                 d.child(gpui::deferred(self.render_add_project_modal(cx)).with_priority(10))
+            })
+            .when_some(self.render_agent_login_modal(cx), |d, modal| {
+                d.child(gpui::deferred(modal).with_priority(10))
+            })
+            .when_some(self.render_settings_confirm_modal(cx), |d, modal| {
+                d.child(gpui::deferred(modal).with_priority(11))
             })
     }
 }
