@@ -1,0 +1,425 @@
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthResponse {
+    pub ok: bool,
+    #[serde(default)]
+    pub root: String,
+    #[serde(default)]
+    pub runtime: String,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub api_version: u32,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceRecord {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub has_workspace: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceConfig {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub projects: Vec<WorkspaceProject>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceProject {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub stack: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceInfo {
+    #[serde(default)]
+    pub root: String,
+    #[serde(default)]
+    pub workspace: Option<WorkspaceConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FactsSnapshot {
+    #[serde(default)]
+    pub chains: Vec<SourceChain>,
+    #[serde(default)]
+    pub domains: DomainIndex,
+    #[serde(default)]
+    pub functional_chains: Vec<Feature>,
+    #[serde(default)]
+    pub units: Vec<CodeUnit>,
+    #[serde(default)]
+    pub entries: Vec<EntryItem>,
+    #[serde(default)]
+    pub links: Vec<CodeLink>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UnitRole {
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub layer: Option<String>,
+    #[serde(default)]
+    pub role_source: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UnitMethod {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub helper: bool,
+    #[serde(default)]
+    pub params: Vec<Value>,
+}
+
+impl UnitMethod {
+    pub fn method_key(&self) -> &str {
+        self.key
+            .as_deref()
+            .filter(|k| !k.is_empty())
+            .unwrap_or(&self.name)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ServiceContractBinding {
+    #[serde(default)]
+    #[serde(alias = "unitId")]
+    pub interface_id: String,
+    #[serde(default)]
+    pub interface_name: Option<String>,
+    #[serde(default)]
+    pub methods: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UnitSignals {
+    #[serde(default)]
+    pub interface: bool,
+    #[serde(default)]
+    pub service_contracts: Vec<ServiceContractBinding>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeUnit {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub project_id: String,
+    #[serde(default)]
+    pub stack: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub symbol: String,
+    #[serde(default)]
+    pub fqn: String,
+    #[serde(default)]
+    pub file: String,
+    #[serde(default)]
+    pub role: UnitRole,
+    #[serde(default)]
+    pub methods: Vec<UnitMethod>,
+    #[serde(default)]
+    pub signals: UnitSignals,
+}
+
+impl CodeUnit {
+    pub fn display_name(&self) -> &str {
+        if !self.symbol.is_empty() {
+            &self.symbol
+        } else if !self.fqn.is_empty() {
+            self.fqn.rsplit('.').next().unwrap_or(&self.fqn)
+        } else if !self.file.is_empty() {
+            self.file.rsplit(['/', '\\']).next().unwrap_or(&self.file)
+        } else {
+            &self.id
+        }
+    }
+
+    pub fn tree_category(&self) -> &'static str {
+        match self.role.category.as_str() {
+            "component" => match self.role.layer.as_deref() {
+                Some("entry") => "entry",
+                Some("function") => "function",
+                Some("foundation") => "foundation",
+                _ => "unclassified",
+            },
+            "support" => "support",
+            "data" => "data",
+            _ => "unclassified",
+        }
+    }
+
+    pub fn is_java_interface(&self) -> bool {
+        self.stack == "java" && self.signals.interface
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EntryItem {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub project_id: String,
+    #[serde(default)]
+    pub owner_unit_id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub handler: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeLink {
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub to: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub via: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationMethod {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub unit_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub order: usize,
+    #[serde(default)]
+    pub on_chain: bool,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub helper: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationNode {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub unit_kind: Option<String>,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub fqn: Option<String>,
+    #[serde(default)]
+    pub file: Option<String>,
+    #[serde(default)]
+    pub role: UnitRole,
+    #[serde(default)]
+    pub layer: Option<String>,
+    #[serde(default)]
+    pub depth: i32,
+    #[serde(default)]
+    pub direction: Option<String>,
+    #[serde(default)]
+    pub siblings: Vec<RelationMethod>,
+}
+
+impl RelationNode {
+    pub fn effective_layer(&self) -> &'static str {
+        if let Some(layer) = self.layer.as_deref().or(self.role.layer.as_deref()) {
+            match layer {
+                "entry" => return "entry",
+                "function" => return "function",
+                "foundation" => return "foundation",
+                _ => {}
+            }
+        }
+        match self.role.category.as_str() {
+            "support" => "support",
+            "data" => "data",
+            _ => "unclassified",
+        }
+    }
+
+    pub fn is_contract(&self) -> bool {
+        self.unit_kind.as_deref() == Some("contract")
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationEdge {
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub to: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub via: Option<String>,
+    #[serde(default)]
+    pub direction: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RelationView {
+    #[serde(default)]
+    pub feature_focus: std::collections::HashMap<String, FeatureFocus>,
+    #[serde(default)]
+    pub center: Option<RelationNode>,
+    #[serde(default)]
+    pub nodes: Vec<RelationNode>,
+    #[serde(default)]
+    pub edges: Vec<RelationEdge>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct UnitDetail {
+    #[serde(default)]
+    pub unit: Option<CodeUnit>,
+    #[serde(default)]
+    pub upstream: Vec<CodeLink>,
+    #[serde(default)]
+    pub downstream: Vec<CodeLink>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deserializes_relation_view_with_contract_and_implements_edge() {
+        let raw = serde_json::json!({
+            "center": {
+                "id": "p:KlineServiceImpl",
+                "kind": "unit",
+                "unitKind": "service",
+                "label": "KlineServiceImpl",
+                "role": { "category": "component", "layer": "function" },
+                "layer": "function",
+                "depth": 0,
+                "siblings": [
+                    { "id": "p:KlineServiceImpl#list@1", "unitId": "p:KlineServiceImpl", "name": "list", "order": 0, "onChain": true, "active": false, "helper": false }
+                ]
+            },
+            "nodes": [
+                {
+                    "id": "p:KlineService",
+                    "kind": "unit",
+                    "unitKind": "contract",
+                    "label": "KlineService",
+                    "role": { "category": "component", "layer": "function" },
+                    "layer": "function",
+                    "depth": 1,
+                    "direction": "up",
+                    "siblings": []
+                }
+            ],
+            "edges": [
+                { "from": "p:KlineServiceImpl", "to": "p:KlineService", "kind": "implements", "via": "implements", "direction": "out" }
+            ]
+        });
+        let view: RelationView = serde_json::from_value(raw).expect("relation view parses");
+        assert_eq!(view.center.as_ref().unwrap().label, "KlineServiceImpl");
+        assert!(view.nodes[0].is_contract());
+        assert_eq!(view.edges[0].kind, "implements");
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FeatureFocus {
+    pub nodes: std::collections::HashSet<String>,
+    pub methods: std::collections::HashSet<String>,
+    pub edges: Vec<[String; 2]>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DomainIndex {
+    pub domains: Vec<BusinessModule>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BusinessModule {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub summary: Option<String>,
+    pub status: String,
+    pub confirmed_by: Option<String>,
+    pub chain_ids: Vec<FeatureRef>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FeatureRef {
+    pub chain_id: String,
+    pub name: Option<String>,
+    pub belong: String,
+}
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Feature {
+    pub unit_ids: Vec<String>,
+    pub id: String,
+    pub project_id: String,
+    pub label: String,
+    pub anchor_unit_id: String,
+    pub source_chain_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default)]
+pub struct SourceChain {
+    pub id: String,
+    pub layers: Vec<SourceLayer>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SourceLayer {
+    pub unit_id: String,
+    pub method: Option<UnitMethod>,
+}

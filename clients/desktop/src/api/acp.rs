@@ -1,0 +1,243 @@
+use super::{CodialClient, encode_path_segment};
+use anyhow::{Context, Result, bail};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader},
+    time::Duration,
+};
+
+pub fn endpoint(kind: &str, id: &str, action: &str) -> String {
+    format!("{kind}/{}{}", encode_path_segment(id), action)
+}
+
+impl CodialClient {
+    pub fn acp(&self, method: &str, path: &str, body: Value) -> Result<Value> {
+        let req = self
+            .agent
+            .request(method, &format!("{}/api/acp/{path}", self.base_url))
+            .timeout(Duration::from_secs(120));
+        let response = if body.is_null() {
+            req.call()
+        } else {
+            req.set("Content-Type", "application/json")
+                .send_string(&body.to_string())
+        };
+        match response {
+            Ok(resp) => Ok(serde_json::from_reader(BufReader::new(resp.into_reader()))?),
+            Err(ureq::Error::Status(code, resp)) => {
+                let v: Value = serde_json::from_reader(resp.into_reader()).unwrap_or_default();
+                let msg = v["error"]
+                    .as_str()
+                    .or_else(|| v["message"].as_str())
+                    .unwrap_or("请求失败");
+                bail!("ACP {code} · {msg}")
+            }
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    pub fn run_task(
+        &self,
+        id: &str,
+        body: Value,
+        mut emit: impl FnMut(Value) -> bool,
+    ) -> Result<()> {
+        let started = self.acp("POST", &endpoint("agents", id, "/tasks"), body)?;
+        let seq = started["id"].as_u64().context("未返回任务编号")?;
+        loop {
+            let mut tasks = self.acp("GET", "tasks", Value::Null)?;
+            let task = tasks[id].take();
+            if task["id"] != seq {
+                bail!("任务已被替换，请刷新设置");
+            }
+            let running = matches!(
+                task["status"].as_str(),
+                Some("running" | "saving" | "cancelling")
+            );
+            if !emit(task) || !running {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(550));
+        }
+    }
+
+    // Open the subscription before submitting a turn. Dropping the reader after
+    // done keeps the server session alive without accumulating idle listeners.
+    pub fn turn(
+        &self,
+        sid: &str,
+        prompt: Value,
+        mut emit: impl FnMut(Value) -> bool,
+    ) -> Result<()> {
+        let path = endpoint("sessions", sid, "/events");
+        let stream = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(6))
+            .timeout_read(Duration::from_secs(55))
+            .build()
+            .get(&format!("{}/api/acp/{path}", self.base_url))
+            .set("Accept", "text/event-stream")
+            .call()?;
+        let result = self.acp("POST", &endpoint("sessions", sid, "/prompt"), prompt)?;
+        emit(json!({"type":"accepted","chatId":result["chatId"]}));
+        read_turn(BufReader::new(stream.into_reader()), emit)
+    }
+}
+
+fn read_turn(reader: impl BufRead, mut emit: impl FnMut(Value) -> bool) -> Result<()> {
+    let mut data = String::new();
+    for line in reader.lines() {
+        let line = line?;
+        if let Some(part) = line.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(part.trim_start());
+        } else if line.is_empty() && !data.is_empty() {
+            let event: Value = serde_json::from_str(&data).context("无法解析 Agent 事件")?;
+            data.clear();
+            let finished = matches!(event["type"].as_str(), Some("done" | "error"));
+            if !emit(event) || finished {
+                return Ok(());
+            }
+        }
+    }
+    bail!("Agent 事件流中断，未自动重发。请检查会话状态。")
+}
+
+#[test]
+fn stream_handles_heartbeat_permission_chunks_and_terminal_event() {
+    let raw = ": alive\r\n\r\ndata: {\"type\":\"permission_request\"}\r\n\r\ndata: {\"type\":\"message\",\ndata: \"text\":\"你好\"}\n\ndata: {\"type\":\"done\"}\n\ndata: invalid\n\n";
+    let mut events = vec![];
+    read_turn(raw.as_bytes(), |v| {
+        events.push(v);
+        true
+    })
+    .unwrap();
+    assert_eq!(events.len(), 3);
+    assert_eq!(events[1]["text"], "你好");
+    assert!(read_turn("data: {}\n\n".as_bytes(), |_| true).is_err());
+}
+
+#[test]
+#[ignore = "requires an isolated local Codial server running tests/native/fixtures/acp-agent.mjs"]
+fn mock_acp_round_trip() -> Result<()> {
+    let url = std::env::var("CODIAL_FIXTURE_URL")?;
+    anyhow::ensure!(url.starts_with("http://127.0.0.1:"));
+    let client = CodialClient::new(url);
+    let agents = client.acp("GET", "agents", Value::Null)?;
+    anyhow::ensure!(agents["agents"][0]["id"] == "desktop-fixture");
+    let agent = &agents["agents"][0];
+    let mut caps = client.acp("GET", "capabilities", Value::Null)?;
+    caps["skills"] = json!([{"name":"demo","agents":["desktop-fixture"],"enabled":true,"content":"local fixture"}]);
+    caps["servers"] = json!([{"name":"demo","agents":[],"transport":"stdio","enabled":false,"command":agent["command"],"args":agent["args"],"env":{}}]);
+    let saved = client.acp("PUT", "capabilities", caps.clone())?;
+    assert_eq!(saved["skills"], caps["skills"]);
+    assert_eq!(saved["servers"], caps["servers"]);
+    assert!(client.acp("PUT", "capabilities", caps).is_err());
+    let probe = client.acp("POST", "mcp/demo/test", json!({}))?;
+    assert_eq!(probe["tools"][0], "fixture_read");
+    let network = client.acp(
+        "PUT",
+        "settings",
+        json!({"proxyUrl":null,"npmRegistry":"system"}),
+    )?;
+    assert_eq!(network["npmRegistry"], "system");
+    let defaults = client.acp("PUT", "permission-mode", json!({"mode":"review"}))?;
+    assert_eq!(defaults["permissionMode"], "review");
+    let mut last = Value::Null;
+    client.run_task(
+        "desktop-fixture",
+        json!({"action":"list-auth-methods"}),
+        |v| {
+            last = v;
+            true
+        },
+    )?;
+    assert_eq!(last["status"], "waiting", "{last}");
+    assert_eq!(last["result"]["authMethods"][0]["id"], "browser");
+    client.run_task(
+        "desktop-fixture",
+        json!({"action":"authenticate","methodId":"browser"}),
+        |v| {
+            last = v;
+            true
+        },
+    )?;
+    assert_eq!(last["status"], "completed", "{last}");
+    client.run_task("desktop-fixture", json!({"action":"verify"}), |v| {
+        last = v;
+        true
+    })?;
+    assert_eq!(last["status"], "completed", "{last}");
+    let session = client.acp(
+        "POST",
+        "sessions",
+        json!({"agentId":"desktop-fixture","scope":"workspace","permissionMode":"review"}),
+    )?;
+    let id = session["sessionId"].as_str().context("session")?;
+    assert_eq!(
+        session["capabilities"]["session"]["modes"]["currentModeId"],
+        "ask"
+    );
+    let mode = client.acp(
+        "POST",
+        &endpoint("sessions", id, "/config"),
+        json!({"key":"$mode","value":"code"}),
+    )?;
+    assert_eq!(mode["mode"], "code");
+    let mut events = vec![];
+    client.turn(
+        id,
+        json!({"scope":"workspace","content":"say-hello"}),
+        |event| {
+            events.push(event);
+            true
+        },
+    )?;
+    assert_eq!(events[0]["type"], "accepted");
+    assert!(
+        events.iter().any(|e| e["text"] == "hello-codial"),
+        "{events:?}"
+    );
+    assert_eq!(events.last().unwrap()["type"], "done");
+    // The server writes the response via an independent SSE subscriber.
+    let mut history = Value::Null;
+    for _ in 0..40 {
+        history = client.acp("GET", "chats", Value::Null)?;
+        if history["chats"][0]["messageCount"] == 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert_eq!(history["chats"][0]["messageCount"], 2);
+    let record = client.acp(
+        "GET",
+        &endpoint("chats", history["chats"][0]["id"].as_str().unwrap(), ""),
+        Value::Null,
+    )?;
+    assert_eq!(record["chat"]["messages"][1]["text"], "hello-codial");
+    let mut requested = false;
+    client.turn(
+        id,
+        json!({"scope":"workspace","content":"request permission"}),
+        |event| {
+            if event["type"] == "permission_request" {
+                requested = true;
+                client
+                    .acp(
+                        "POST",
+                        &endpoint("sessions", id, "/permission"),
+                        json!({"requestId":event["requestId"],"cancelled":true}),
+                    )
+                    .unwrap();
+                client
+                    .acp("POST", &endpoint("sessions", id, "/cancel"), Value::Null)
+                    .unwrap();
+            }
+            true
+        },
+    )?;
+    assert!(requested);
+    client.acp("DELETE", &endpoint("sessions", id, ""), Value::Null)?;
+    Ok(())
+}

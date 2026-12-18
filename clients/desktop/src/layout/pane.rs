@@ -1,0 +1,509 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SplitAxis {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TabKind {
+    Canvas {
+        /// Optional node id centered in this canvas tab.
+        center_id: Option<String>,
+        title: String,
+    },
+    ProjectTree,
+    Inspector,
+    Agent,
+    AgentSettings,
+}
+
+impl TabKind {
+    pub fn label(&self) -> &str {
+        match self {
+            TabKind::Canvas { title, .. } => title.as_str(),
+            TabKind::ProjectTree => "工程目录",
+            TabKind::Agent => "Agent 对话",
+            TabKind::AgentSettings => "Agent 设置",
+            TabKind::Inspector => "节点详情",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PaneTab {
+    pub id: u64,
+    pub kind: TabKind,
+}
+
+#[derive(Debug, Clone)]
+pub struct PaneGroup {
+    pub id: u64,
+    pub tabs: Vec<PaneTab>,
+    pub active_tab: usize,
+}
+
+impl PaneGroup {
+    pub fn active(&self) -> Option<&PaneTab> {
+        self.tabs.get(self.active_tab)
+    }
+
+    pub fn active_mut(&mut self) -> Option<&mut PaneTab> {
+        self.tabs.get_mut(self.active_tab)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum PaneNode {
+    Leaf(PaneGroup),
+    Split {
+        axis: SplitAxis,
+        /// Fraction of space given to `first` (0.2..=0.8).
+        ratio: f32,
+        first: Box<PaneNode>,
+        second: Box<PaneNode>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct PaneLayout {
+    pub root: PaneNode,
+    pub active_pane_id: u64,
+    next_id: u64,
+}
+
+impl PaneLayout {
+    /// Default Codial workbench layout:
+    /// Left (74%): Canvas pane | Right (26%): ProjectTree + Agent tabs.
+    pub fn default_workbench() -> Self {
+        let mut next_id = 1u64;
+        let mut alloc = || {
+            let id = next_id;
+            next_id += 1;
+            id
+        };
+
+        let canvas_pane_id = alloc();
+        let canvas_tab_id = alloc();
+        let right_pane_id = alloc();
+        let tree_tab_id = alloc();
+
+        let root = PaneNode::Split {
+            axis: SplitAxis::Horizontal,
+            ratio: 0.74,
+            first: Box::new(PaneNode::Leaf(PaneGroup {
+                id: canvas_pane_id,
+                tabs: vec![PaneTab {
+                    id: canvas_tab_id,
+                    kind: TabKind::Canvas {
+                        center_id: None,
+                        title: "画布 1".into(),
+                    },
+                }],
+                active_tab: 0,
+            })),
+            second: Box::new(PaneNode::Leaf(PaneGroup {
+                id: right_pane_id,
+                tabs: vec![
+                    PaneTab {
+                        id: tree_tab_id,
+                        kind: TabKind::ProjectTree,
+                    },
+                    PaneTab {
+                        id: alloc(),
+                        kind: TabKind::Agent,
+                    },
+                    PaneTab {
+                        id: alloc(),
+                        kind: TabKind::AgentSettings,
+                    },
+                ],
+                active_tab: 0,
+            })),
+        };
+
+        Self {
+            root,
+            active_pane_id: canvas_pane_id,
+            next_id,
+        }
+    }
+
+    fn alloc_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    pub fn select_tab(&mut self, pane_id: u64, tab_index: usize) {
+        self.active_pane_id = pane_id;
+        if let Some(group) = find_pane_mut(&mut self.root, pane_id) {
+            if tab_index < group.tabs.len() {
+                group.active_tab = tab_index;
+            }
+        }
+    }
+
+    pub fn add_tab(&mut self, pane_id: u64, kind: TabKind) {
+        let tab_id = self.alloc_id();
+        if let Some(group) = find_pane_mut(&mut self.root, pane_id) {
+            group.tabs.push(PaneTab { id: tab_id, kind });
+            group.active_tab = group.tabs.len() - 1;
+            self.active_pane_id = pane_id;
+        }
+    }
+
+    pub fn split_pane(&mut self, pane_id: u64, axis: SplitAxis, new_tab: TabKind) {
+        let new_pane_id = self.alloc_id();
+        let new_tab_id = self.alloc_id();
+        let new_leaf = PaneNode::Leaf(PaneGroup {
+            id: new_pane_id,
+            tabs: vec![PaneTab {
+                id: new_tab_id,
+                kind: new_tab,
+            }],
+            active_tab: 0,
+        });
+        if split_node(&mut self.root, pane_id, axis, new_leaf) {
+            self.active_pane_id = new_pane_id;
+        }
+    }
+
+    pub fn close_tab(&mut self, pane_id: u64, tab_index: usize) {
+        let total_tabs = count_tabs(&self.root);
+        if total_tabs <= 1 {
+            return; // Keep at least one tab open
+        }
+        let mut remove_pane = false;
+        if let Some(group) = find_pane_mut(&mut self.root, pane_id) {
+            if tab_index < group.tabs.len() {
+                group.tabs.remove(tab_index);
+                if group.tabs.is_empty() {
+                    remove_pane = true;
+                } else if group.active_tab >= group.tabs.len() {
+                    group.active_tab = group.tabs.len() - 1;
+                }
+            }
+        }
+        if remove_pane {
+            if let Some(next_root) = remove_empty_pane(self.root.clone(), pane_id) {
+                self.root = next_root;
+            }
+            if let Some(first_id) = first_pane_id(&self.root) {
+                self.active_pane_id = first_id;
+            }
+        }
+    }
+
+    /// Updates the currently focused canvas tab (or first available canvas tab) to show `center_id`.
+    pub fn focus_canvas_center(&mut self, center_id: String, title: String) -> Option<u64> {
+        // 1. Prefer active pane if its active tab is a Canvas
+        if let Some(group) = find_pane_mut(&mut self.root, self.active_pane_id) {
+            if let Some(tab) = group.active_mut() {
+                if let TabKind::Canvas {
+                    center_id: ref mut cid,
+                    title: ref mut t,
+                } = tab.kind
+                {
+                    *cid = Some(center_id);
+                    *t = title;
+                    return Some(tab.id);
+                }
+            }
+        }
+        // 2. Otherwise update the first canvas tab in the layout
+        if let Some(id) = update_first_canvas_tab(&mut self.root, center_id.clone(), title.clone())
+        {
+            return Some(id);
+        }
+        self.split_pane(
+            self.active_pane_id,
+            SplitAxis::Horizontal,
+            TabKind::Canvas {
+                center_id: Some(center_id),
+                title,
+            },
+        );
+        find_pane_mut(&mut self.root, self.active_pane_id)?
+            .active()
+            .map(|t| t.id)
+    }
+
+    pub fn show_settings(&mut self) {
+        self.show_panel(TabKind::AgentSettings);
+    }
+    pub fn show_agent(&mut self) {
+        self.show_panel(TabKind::Agent);
+    }
+    pub fn show_tree(&mut self) {
+        self.show_panel(TabKind::ProjectTree);
+    }
+    pub fn show_inspector(&mut self) {
+        self.show_panel(TabKind::Inspector);
+    }
+    fn show_panel(&mut self, kind: TabKind) {
+        fn show(n: &mut PaneNode, kind: &TabKind) -> bool {
+            match n {
+                PaneNode::Split { first, second, .. } => show(first, kind) || show(second, kind),
+                PaneNode::Leaf(g) => {
+                    if let Some(index) = g.tabs.iter().position(|t| &t.kind == kind) {
+                        g.active_tab = index;
+                        true
+                    } else {
+                        false
+                    }
+                }
+            }
+        }
+        if !show(&mut self.root, &kind) {
+            fn sidebar(n: &PaneNode) -> Option<u64> {
+                match n {
+                    PaneNode::Split { first, second, .. } => {
+                        sidebar(second).or_else(|| sidebar(first))
+                    }
+                    PaneNode::Leaf(g) => g
+                        .tabs
+                        .iter()
+                        .any(|t| !matches!(t.kind, TabKind::Canvas { .. }))
+                        .then_some(g.id),
+                }
+            }
+            if let Some(id) = sidebar(&self.root) {
+                self.add_tab(id, kind);
+            } else {
+                self.split_pane(self.active_pane_id, SplitAxis::Horizontal, kind);
+            }
+        }
+    }
+
+    pub fn canvas_centers(&self) -> Vec<String> {
+        fn walk(n: &PaneNode, ids: &mut Vec<String>) {
+            match n {
+                PaneNode::Split { first, second, .. } => {
+                    walk(first, ids);
+                    walk(second, ids);
+                }
+                PaneNode::Leaf(g) => {
+                    for t in &g.tabs {
+                        if let TabKind::Canvas {
+                            center_id: Some(id),
+                            ..
+                        } = &t.kind
+                        {
+                            ids.push(id.clone());
+                        }
+                    }
+                }
+            }
+        }
+        let mut ids = Vec::new();
+        walk(&self.root, &mut ids);
+        ids
+    }
+
+    pub fn active_canvas(&mut self) -> Option<(u64, Option<&str>)> {
+        let t = find_pane_mut(&mut self.root, self.active_pane_id)?.active()?;
+        if let TabKind::Canvas { center_id, .. } = &t.kind {
+            Some((t.id, center_id.as_deref()))
+        } else {
+            None
+        }
+    }
+    pub fn active_canvas_center(&self) -> Option<&str> {
+        if let Some(group) = find_pane(&self.root, self.active_pane_id) {
+            if let Some(PaneTab {
+                kind: TabKind::Canvas { center_id, .. },
+                ..
+            }) = group.active()
+            {
+                return center_id.as_deref();
+            }
+        }
+        find_first_canvas_center(&self.root)
+    }
+}
+
+fn find_pane(node: &PaneNode, pane_id: u64) -> Option<&PaneGroup> {
+    match node {
+        PaneNode::Leaf(g) if g.id == pane_id => Some(g),
+        PaneNode::Leaf(_) => None,
+        PaneNode::Split { first, second, .. } => {
+            find_pane(first, pane_id).or_else(|| find_pane(second, pane_id))
+        }
+    }
+}
+
+fn find_pane_mut(node: &mut PaneNode, pane_id: u64) -> Option<&mut PaneGroup> {
+    match node {
+        PaneNode::Leaf(g) if g.id == pane_id => Some(g),
+        PaneNode::Leaf(_) => None,
+        PaneNode::Split { first, second, .. } => {
+            find_pane_mut(first, pane_id).or_else(|| find_pane_mut(second, pane_id))
+        }
+    }
+}
+
+fn split_node(node: &mut PaneNode, pane_id: u64, axis: SplitAxis, new_leaf: PaneNode) -> bool {
+    match node {
+        PaneNode::Leaf(g) if g.id == pane_id => {
+            let existing = PaneNode::Leaf(g.clone());
+            *node = PaneNode::Split {
+                axis,
+                ratio: 0.5,
+                first: Box::new(existing),
+                second: Box::new(new_leaf),
+            };
+            true
+        }
+        PaneNode::Leaf(_) => false,
+        PaneNode::Split { first, second, .. } => {
+            split_node(first, pane_id, axis, new_leaf.clone())
+                || split_node(second, pane_id, axis, new_leaf)
+        }
+    }
+}
+
+fn count_tabs(node: &PaneNode) -> usize {
+    match node {
+        PaneNode::Leaf(g) => g.tabs.len(),
+        PaneNode::Split { first, second, .. } => count_tabs(first) + count_tabs(second),
+    }
+}
+
+fn remove_empty_pane(node: PaneNode, target_pane_id: u64) -> Option<PaneNode> {
+    match node {
+        PaneNode::Leaf(g) => {
+            if g.id == target_pane_id && g.tabs.is_empty() {
+                None
+            } else {
+                Some(PaneNode::Leaf(g))
+            }
+        }
+        PaneNode::Split {
+            axis,
+            ratio,
+            first,
+            second,
+        } => {
+            let left = remove_empty_pane(*first, target_pane_id);
+            let right = remove_empty_pane(*second, target_pane_id);
+            match (left, right) {
+                (Some(l), Some(r)) => Some(PaneNode::Split {
+                    axis,
+                    ratio,
+                    first: Box::new(l),
+                    second: Box::new(r),
+                }),
+                (Some(only), None) | (None, Some(only)) => Some(only),
+                (None, None) => None,
+            }
+        }
+    }
+}
+
+fn first_pane_id(node: &PaneNode) -> Option<u64> {
+    match node {
+        PaneNode::Leaf(g) => Some(g.id),
+        PaneNode::Split { first, second, .. } => {
+            first_pane_id(first).or_else(|| first_pane_id(second))
+        }
+    }
+}
+
+fn update_first_canvas_tab(node: &mut PaneNode, center_id: String, title: String) -> Option<u64> {
+    match node {
+        PaneNode::Leaf(g) => {
+            if matches!(g.active().map(|t| &t.kind), Some(TabKind::Canvas { .. })) {
+                let t = g.active_mut()?;
+                t.kind = TabKind::Canvas {
+                    center_id: Some(center_id),
+                    title,
+                };
+                return Some(t.id);
+            }
+            for (idx, tab) in g.tabs.iter_mut().enumerate() {
+                if let TabKind::Canvas {
+                    center_id: ref mut cid,
+                    title: ref mut t,
+                } = tab.kind
+                {
+                    g.active_tab = idx;
+                    *cid = Some(center_id);
+                    *t = title;
+                    return Some(tab.id);
+                }
+            }
+            None
+        }
+        PaneNode::Split { first, second, .. } => {
+            update_first_canvas_tab(first, center_id.clone(), title.clone())
+                .or_else(|| update_first_canvas_tab(second, center_id, title))
+        }
+    }
+}
+
+fn find_first_canvas_center(node: &PaneNode) -> Option<&str> {
+    match node {
+        PaneNode::Leaf(g) => g
+            .active()
+            .into_iter()
+            .chain(&g.tabs)
+            .find_map(|t| match &t.kind {
+                TabKind::Canvas { center_id, .. } => center_id.as_deref(),
+                _ => None,
+            }),
+        PaneNode::Split { first, second, .. } => {
+            find_first_canvas_center(first).or_else(|| find_first_canvas_center(second))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_and_close_pane_preserves_tree_integrity() {
+        let mut layout = PaneLayout::default_workbench();
+        let initial_active = layout.active_pane_id;
+        layout.split_pane(
+            initial_active,
+            SplitAxis::Vertical,
+            TabKind::Canvas {
+                center_id: None,
+                title: "画布 2".into(),
+            },
+        );
+        let new_pane = layout.active_pane_id;
+        assert_ne!(new_pane, initial_active);
+
+        layout.close_tab(new_pane, 0);
+        // After closing the only tab in the split pane, tree collapses cleanly.
+        assert_eq!(count_tabs(&layout.root), 4);
+    }
+}
+
+#[test]
+fn tree_opens_target_in_visible_canvas_and_recovers_closed_tabs() {
+    let mut layout = PaneLayout::default_workbench();
+    let left = layout.active_pane_id;
+    layout.focus_canvas_center("one".into(), "one".into());
+    layout.add_tab(
+        left,
+        TabKind::Canvas {
+            center_id: Some("two".into()),
+            title: "two".into(),
+        },
+    );
+    layout.select_tab(3, 0);
+    assert_eq!(layout.active_canvas_center(), Some("two"));
+    layout.focus_canvas_center("three".into(), "three".into());
+    assert_eq!(layout.canvas_centers(), ["one", "three"]);
+    layout.close_tab(left, 1);
+    layout.close_tab(left, 0);
+    assert!(
+        layout
+            .focus_canvas_center("four".into(), "four".into())
+            .is_some()
+    );
+    assert_eq!(layout.active_canvas_center(), Some("four"));
+}

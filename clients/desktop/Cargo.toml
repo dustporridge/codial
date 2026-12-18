@@ -1,0 +1,22 @@
+[package]
+name = "codial-desktop"
+version = "0.1.0"
+edition = "2024"
+description = "Native GPUI desktop client for Codial"
+
+[dependencies]
+anyhow = "1"
+gpui = "0.3.0"
+gpui_platform = "0.3.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = "2"
+unicode-segmentation = "1"
+
+[profile.dev]
+# Keep GPUI and dependencies responsive while keeping incremental builds fast.
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+

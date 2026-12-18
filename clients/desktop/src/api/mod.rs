@@ -1,0 +1,253 @@
+pub mod types;
+
+use anyhow::{Context, Result, anyhow};
+use std::{
+    io::{BufRead, BufReader},
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::Duration,
+};
+use types::{
+    FactsSnapshot, HealthResponse, RelationView, UnitDetail, WorkspaceInfo, WorkspaceRecord,
+};
+
+pub const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:3780";
+
+#[derive(Debug, Clone)]
+pub enum ServerEvent {
+    WorkspaceChanged,
+    Disconnected,
+    Reconnected,
+}
+
+#[derive(Debug, Clone)]
+pub struct CodialClient {
+    base_url: String,
+    agent: ureq::Agent,
+}
+
+impl CodialClient {
+    pub fn new(base_url: impl Into<String>) -> Self {
+        let base_url = base_url.into().trim_end_matches('/').to_string();
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(3))
+            .timeout_read(Duration::from_secs(20))
+            .build();
+        Self { base_url, agent }
+    }
+
+    pub fn from_env() -> Self {
+        let url = std::env::var("CODIAL_SERVER_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| DEFAULT_SERVER_URL.to_string());
+        Self::new(url)
+    }
+
+    pub fn base_url(&self) -> &str {
+        &self.base_url
+    }
+
+    fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
+        let url = format!("{}{}", self.base_url, path);
+        let resp = self
+            .agent
+            .get(&url)
+            .call()
+            .map_err(|e| anyhow!("GET {url} failed: {e}"))?;
+        // Stream large workspaces without ureq's into_string size cap.
+        serde_json::from_reader(std::io::BufReader::new(resp.into_reader()))
+            .with_context(|| format!("decode JSON from {url}"))
+    }
+
+    fn post_json<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<T> {
+        let url = format!("{}{}", self.base_url, path);
+        let resp = self
+            .agent
+            .post(&url)
+            .set("Content-Type", "application/json")
+            .send_string(&body.to_string())
+            .map_err(|e| anyhow!("POST {url} failed: {e}"))?;
+        let text = resp
+            .into_string()
+            .with_context(|| format!("read response body from {url}"))?;
+        serde_json::from_str(&text).with_context(|| format!("decode JSON from {url}"))
+    }
+
+    pub fn health(&self) -> Result<HealthResponse> {
+        self.get_json("/api/health")
+    }
+
+    pub fn workspace(&self) -> Result<WorkspaceInfo> {
+        self.get_json("/api/workspace")
+    }
+
+    pub fn workspaces(&self) -> Result<Vec<WorkspaceRecord>> {
+        self.get_json("/api/workspaces")
+    }
+
+    pub fn switch_workspace(&self, path: &str) -> Result<serde_json::Value> {
+        self.post_json("/api/workspace", &serde_json::json!({ "path": path }))
+    }
+
+    pub fn scan(&self) -> Result<serde_json::Value> {
+        self.post_json("/api/scan", &serde_json::json!({}))
+    }
+
+    pub fn facts(&self) -> Result<FactsSnapshot> {
+        self.get_json("/api/facts")
+    }
+
+    pub fn relations(&self, center_id: &str) -> Result<RelationView> {
+        let encoded = encode_path_segment(center_id);
+        self.get_json(&format!("/api/relations/{encoded}"))
+    }
+
+    pub fn unit_detail(&self, unit_id: &str) -> Result<UnitDetail> {
+        let encoded = encode_path_segment(unit_id);
+        self.get_json(&format!("/api/units/{encoded}"))
+    }
+
+    /// Spawns a background SSE listener for `/api/events` (`workspace-changed`).
+    pub fn spawn_sse_listener(&self, stop: Arc<AtomicBool>) -> mpsc::Receiver<ServerEvent> {
+        let (tx, rx) = mpsc::channel();
+        let url = format!("{}/api/events", self.base_url);
+        std::thread::spawn(move || {
+            let sse_agent = ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(3))
+                .build();
+            let mut reconnect = false;
+            while !stop.load(Ordering::Relaxed) {
+                match sse_agent
+                    .get(&url)
+                    .set("Accept", "text/event-stream")
+                    .call()
+                {
+                    Ok(resp) => {
+                        if reconnect && tx.send(ServerEvent::Reconnected).is_err() {
+                            return;
+                        }
+                        let reader = BufReader::new(resp.into_reader());
+                        let mut event_name = String::new();
+                        for line in reader.lines() {
+                            if stop.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            match line {
+                                Ok(line) => {
+                                    if let Some(ev) = line.strip_prefix("event:") {
+                                        event_name = ev.trim().to_string();
+                                    } else if line.is_empty() {
+                                        if event_name == "workspace-changed" {
+                                            let _ = tx.send(ServerEvent::WorkspaceChanged);
+                                        }
+                                        event_name.clear();
+                                    }
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                    Err(_) => {}
+                }
+                reconnect = true;
+                if tx.send(ServerEvent::Disconnected).is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(2));
+            }
+        });
+        rx
+    }
+}
+
+/// Percent-encode a single URL path segment (handles `:`, `#`, `/`, `@`, spaces, UTF-8).
+pub fn encode_path_segment(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    for byte in input.bytes() {
+        let safe = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if safe {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{:02X}", byte));
+        }
+    }
+    out
+}
+
+/// Best-effort launcher for an existing local `codial` server binary without modifying server code.
+pub fn try_launch_local_server() -> Result<String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("server/target/debug/codial.exe"));
+        candidates.push(cwd.join("server/target/release/codial.exe"));
+        candidates.push(cwd.join("server/target/debug/codial"));
+        candidates.push(cwd.join("server/target/release/codial"));
+        if let Some(parent) = cwd.parent().and_then(|p| p.parent()) {
+            candidates.push(parent.join("server/target/debug/codial.exe"));
+            candidates.push(parent.join("server/target/release/codial.exe"));
+            candidates.push(parent.join("server/target/debug/codial"));
+            candidates.push(parent.join("server/target/release/codial"));
+        }
+    }
+
+    let bin = candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("codial"));
+
+    let display = bin.display().to_string();
+    Command::new(&bin)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("failed to start local codial server ({display})"))?;
+    Ok(display)
+}
+
+#[test]
+#[ignore = "requires a running Codial server with a scanned project"]
+fn live_workbench() -> anyhow::Result<()> {
+    let client = CodialClient::from_env();
+    client.health()?;
+    let ws = client.workspace()?;
+    let facts = client.facts()?;
+    let projects =
+        crate::domain::project_tree::build_project_tree(&ws.workspace.unwrap().projects, &facts);
+    let mut total = 0;
+    for m in &facts.domains.domains {
+        if let Ok(view) = client.relations(&format!("module:{}", m.id)) {
+            if !view.feature_focus.is_empty() {
+                assert!(
+                    m.chain_ids
+                        .iter()
+                        .any(|c| view.feature_focus.contains_key(&c.chain_id))
+                );
+                total += 1;
+                break;
+            }
+        }
+    }
+    println!(
+        "{} projects, {} units, {} chains, {} modules, {} focused module tested",
+        projects.len(),
+        facts.units.len(),
+        facts.functional_chains.len(),
+        facts.domains.domains.len(),
+        total
+    );
+    client.unit_detail(&facts.units[0].id)?;
+    client.relations(&facts.units[0].id)?;
+    Ok(())
+}
+pub mod acp;
