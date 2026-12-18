@@ -99,6 +99,54 @@ impl CodialClient {
         self.post_json("/api/workspace", &serde_json::json!({ "path": path }))
     }
 
+    pub fn create_default_workspace(&self) -> Result<serde_json::Value> {
+        self.post_json("/api/workspaces/create", &serde_json::json!({}))
+    }
+
+    pub fn remove_workspace(&self, id: &str, path: &str) -> Result<serde_json::Value> {
+        self.post_json(
+            "/api/workspaces/remove",
+            &serde_json::json!({ "id": id, "path": path }),
+        )
+    }
+
+    pub fn add_project(&self, path: &str, name: Option<&str>) -> Result<serde_json::Value> {
+        let mut body = serde_json::json!({ "path": path, "scan": true });
+        if let Some(n) = name.filter(|s| !s.trim().is_empty()) {
+            body["name"] = serde_json::json!(n.trim());
+        }
+        self.post_json("/api/projects", &body)
+    }
+
+    pub fn remove_project(&self, id: &str) -> Result<serde_json::Value> {
+        self.post_json("/api/projects/remove", &serde_json::json!({ "id": id }))
+    }
+
+    pub fn pick_directory(&self) -> Result<Option<String>> {
+        let url = format!("{}/api/pick/directory", self.base_url);
+        let picker_agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(3))
+            .timeout_read(Duration::from_secs(120))
+            .build();
+        let resp = picker_agent
+            .post(&url)
+            .set("Content-Type", "application/json")
+            .send_string("{}")
+            .map_err(|e| anyhow!("POST {url} failed: {e}"))?;
+        let text = resp
+            .into_string()
+            .with_context(|| format!("read response body from {url}"))?;
+        let val: serde_json::Value =
+            serde_json::from_str(&text).with_context(|| format!("decode JSON from {url}"))?;
+        if val["cancelled"].as_bool().unwrap_or(false) {
+            return Ok(None);
+        }
+        Ok(val["path"]
+            .as_str()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()))
+    }
+
     pub fn scan(&self) -> Result<serde_json::Value> {
         self.post_json("/api/scan", &serde_json::json!({}))
     }

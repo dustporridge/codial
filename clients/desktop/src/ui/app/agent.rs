@@ -16,9 +16,7 @@ fn rows<'a>(v: &'a Value, key: &str) -> &'a [Value] {
 enum Page {
     #[default]
     Chat,
-    History,
     Scope,
-    Models,
 }
 
 #[derive(Default)]
@@ -29,6 +27,13 @@ pub(super) struct Agent {
     scope: Value,
     scope_filter: &'static str,
     history: Vec<Value>,
+    history_open: bool,
+    agent_menu_open: bool,
+    model_menu_open: bool,
+    perm_menu_open: bool,
+    active_model_hover: Option<String>,
+    queued_message: Option<String>,
+    interrupting: bool,
     chat_id: Option<String>,
     session: Value,
     messages: Vec<(String, String)>,
@@ -89,8 +94,20 @@ impl Agent {
         self.chat_id = None;
         self.messages.clear();
         self.pending.clear();
+        self.queued_message = None;
+        self.interrupting = false;
+        self.history_open = false;
+        self.agent_menu_open = false;
+        self.model_menu_open = false;
+        self.perm_menu_open = false;
         self.notice.clear();
         self.page = Page::Chat;
+    }
+    fn close_popovers(&mut self) {
+        self.history_open = false;
+        self.agent_menu_open = false;
+        self.model_menu_open = false;
+        self.perm_menu_open = false;
     }
     fn event(&mut self, v: Value) {
         match field(&v, "type") {
@@ -200,7 +217,10 @@ impl Agent {
                 self.notice = "已更新 Agent 列表".into();
             }
             Request::Mode => {
-                self.session["permissionMode"] = v["permissionMode"].clone();
+                if v["permissionMode"].is_string() {
+                    self.session["permissionMode"] = v["permissionMode"].clone();
+                    self.catalog["permissionMode"] = v["permissionMode"].clone();
+                }
                 self.notice = "已更新会话权限".into();
             }
             Request::History => self.history = rows(&v, "chats").to_vec(),
@@ -331,9 +351,19 @@ impl CodialApp {
                 }
             }
             Update::Session(s) => a.session = s,
-            Update::Stream(v) => a.event(v),
+            Update::Stream(v) => {
+                let terminal = matches!(field(&v, "type"), "done" | "error");
+                a.event(v);
+                if terminal {
+                    a.interrupting = false;
+                    if let Some(next) = a.queued_message.take() {
+                        self.dispatch_turn(next);
+                    }
+                }
+            }
             Update::Failure(e) => {
                 a.busy = false;
+                a.interrupting = false;
                 a.pending.clear();
                 a.notice = e;
                 a.session = Value::Null;
@@ -345,13 +375,32 @@ impl CodialApp {
             }
         }
     }
-    pub(super) fn submit_agent(&mut self, cx: &mut Context<Self>) {
-        let a = &mut self.agent;
-        if a.external_busy || a.busy || a.loading || a.page != Page::Chat {
+
+    fn interrupt_and_send_queued(&mut self) {
+        if !self.agent.busy || self.agent.queued_message.is_none() || self.agent.interrupting {
             return;
         }
-        let text = self.composer.read(cx).text.trim().to_string();
-        if text.is_empty() {
+        if let Some(id) = self.agent.sid().map(str::to_owned) {
+            self.agent.interrupting = true;
+            self.agent.notice = "正在中断当前回复并发送…".into();
+            let path = endpoint("sessions", &id, "/cancel");
+            self.agent_request(Request::Cancel, "POST", path, Value::Null);
+        }
+    }
+
+    fn cancel_current_turn(&mut self) {
+        if !self.agent.busy {
+            return;
+        }
+        if let Some(id) = self.agent.sid().map(str::to_owned) {
+            let path = endpoint("sessions", &id, "/cancel");
+            self.agent_request(Request::Cancel, "POST", path, Value::Null);
+        }
+    }
+
+    fn dispatch_turn(&mut self, text: String) {
+        let a = &mut self.agent;
+        if text.trim().is_empty() {
             return;
         }
         if a.agent.is_empty() {
@@ -373,7 +422,6 @@ impl CodialApp {
         a.accepted = false;
         a.notice = "正在建立会话…".into();
         a.scroll.scroll_to_bottom();
-        self.composer.update(cx, |c, cx| c.set(String::new(), cx));
         std::thread::spawn(move || {
             let push = |event| tx.send(AsyncMsg::Agent(epoch, event)).is_ok();
             let run = || -> anyhow::Result<()> {
@@ -395,6 +443,30 @@ impl CodialApp {
                 push(Update::Failure(format!("{e:#}")));
             }
         });
+    }
+
+    pub(super) fn submit_agent(&mut self, cx: &mut Context<Self>) {
+        if self.agent.external_busy || self.agent.page != Page::Chat {
+            return;
+        }
+        let text = self.composer.read(cx).text.trim().to_string();
+        if self.agent.busy {
+            if !text.is_empty() {
+                // First Enter while generating: queue message in waiting state.
+                self.agent.queued_message = Some(text);
+                self.composer.update(cx, |c, cx| c.set(String::new(), cx));
+            } else if self.agent.queued_message.is_some() {
+                // Second Enter while waiting: interrupt current turn and send immediately.
+                self.interrupt_and_send_queued();
+            }
+            return;
+        }
+        if self.agent.loading || text.is_empty() {
+            return;
+        }
+        self.agent.close_popovers();
+        self.composer.update(cx, |c, cx| c.set(String::new(), cx));
+        self.dispatch_turn(text);
     }
 }
 
@@ -552,92 +624,482 @@ impl CodialApp {
         body
     }
 
-    fn model_options(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut d = column().child(caption("会话参数由当前 Agent 提供"));
-        let Some(id) = self.agent.sid() else {
-            if self.agent.agent.is_empty()
-                || self.agent.external_busy
-                || self.health.as_ref().is_none_or(|h| h.read_only)
-            {
-                return d.child("请先选择可用的 Agent 和对话");
-            }
-            let mut start = self.agent.scope.clone();
-            start["agentId"] = json!(self.agent.agent);
-            start["chatId"] = json!(self.agent.chat_id);
-            return d.child(button(
-                "prepare",
-                "启动会话并读取参数",
-                true,
-                cx,
-                move |s, _| {
-                    s.agent_request(Request::Prepare, "POST", "sessions".into(), start.clone())
-                },
-            ));
+    fn render_model_popover(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let a = &self.agent;
+        let opts = rows(&a.session["capabilities"]["session"], "configOptions");
+
+        let find_opt = |preds: &[&str]| -> Option<&Value> {
+            opts.iter().find(|o| {
+                let id = field(o, "id").to_ascii_lowercase();
+                let cat = field(o, "category").to_ascii_lowercase();
+                let name = field(o, "name").to_ascii_lowercase();
+                preds
+                    .iter()
+                    .any(|p| id.contains(p) || cat.contains(p) || name.contains(p))
+            })
         };
-        let opts = rows(
-            &self.agent.session["capabilities"]["session"],
-            "configOptions",
-        );
-        let modes = &self.agent.session["capabilities"]["session"]["modes"];
-        let available = rows(modes, "availableModes");
-        if !available.is_empty() {
-            d = d.child("会话模式");
-            for mode in available {
-                let path = endpoint("sessions", id, "/config");
-                let req = json!({"key":"$mode","value":mode["id"]});
-                d = d.child(button(
-                    format!("mode-{}", mode["id"]),
-                    field(mode, "name").to_owned(),
-                    modes["currentModeId"] == mode["id"],
-                    cx,
-                    move |s, _| s.agent_request(Request::Config, "POST", path.clone(), req.clone()),
-                ));
+        fn flatten_opts(opt: &Value) -> Vec<&Value> {
+            rows(opt, "options")
+                .iter()
+                .flat_map(|o| {
+                    if o["options"].is_array() {
+                        rows(o, "options")
+                    } else {
+                        std::slice::from_ref(o)
+                    }
+                })
+                .collect()
+        }
+
+        let model_opt = find_opt(&["model", "模型"]);
+        let effort_opt = find_opt(&["effort", "reason", "think", "思考"]);
+        let speed_opt = find_opt(&["speed", "fast", "速度"]);
+
+        let mut main_panel = div()
+            .w(px(230.0))
+            .max_h(px(280.0))
+            .id("model-popover-main")
+            .overflow_y_scroll()
+            .p(px(6.0))
+            .rounded(px(8.0))
+            .bg(Theme::bg_popover())
+            .border_1()
+            .border_color(Theme::border_strong())
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .child(
+                div()
+                    .px(px(6.0))
+                    .py(px(3.0))
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(Theme::text_muted())
+                    .child("Model"),
+            );
+
+        let Some(sid) = a.sid() else {
+            let mut start = a.scope.clone();
+            start["agentId"] = json!(a.agent);
+            start["chatId"] = json!(a.chat_id);
+            main_panel = main_panel.child(
+                div()
+                    .p(px(6.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(caption(if a.loading {
+                        "正在读取模型参数…"
+                    } else if a.agent.is_empty() {
+                        "请先选择已登录的 Agent"
+                    } else {
+                        "尚未建立会话，点击读取可选模型"
+                    }))
+                    .when(!a.agent.is_empty() && !a.loading, |d| {
+                        d.child(button(
+                            "prepare-model-session",
+                            "连接并读取模型",
+                            true,
+                            cx,
+                            move |s, _| {
+                                s.agent_request(
+                                    Request::Prepare,
+                                    "POST",
+                                    "sessions".into(),
+                                    start.clone(),
+                                )
+                            },
+                        ))
+                    }),
+            );
+            return div().flex().items_end().gap(px(6.0)).child(main_panel);
+        };
+
+        let has_secondary = effort_opt.is_some() || speed_opt.is_some();
+
+        if let Some(mopt) = model_opt {
+            let mkey = field(mopt, "id").to_owned();
+            let cur_model = field(mopt, "currentValue");
+            let cur_effort_name = effort_opt
+                .and_then(|eo| {
+                    let cv = field(eo, "currentValue");
+                    flatten_opts(eo)
+                        .into_iter()
+                        .find(|o| field(o, "value") == cv)
+                        .map(|o| field(o, "name"))
+                })
+                .unwrap_or_default();
+
+            for (mi, item) in flatten_opts(mopt).into_iter().enumerate() {
+                let val = field(item, "value").to_owned();
+                let label = field(item, "name").to_owned();
+                let selected = cur_model == val;
+                let hovered_active = a
+                    .active_model_hover
+                    .as_deref()
+                    .map_or(selected, |h| h == val);
+                let path = endpoint("sessions", sid, "/config");
+                let req = json!({"key": mkey, "value": val});
+                let val_for_hover = val.clone();
+
+                main_panel = main_panel.child(
+                    div()
+                        .id(("model-opt", mi))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .cursor_pointer()
+                        .bg(if hovered_active {
+                            Theme::bg_selected()
+                        } else {
+                            Theme::bg_popover()
+                        })
+                        .hover(|s| s.bg(Theme::bg_hover()))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.agent.active_model_hover = Some(val_for_hover.clone());
+                            s.agent_request(
+                                Request::Config,
+                                "POST",
+                                path.clone(),
+                                req.clone(),
+                            );
+                            if !has_secondary {
+                                s.agent.model_menu_open = false;
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .font_weight(if selected {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(Theme::text_primary())
+                                        .child(SharedString::from(label)),
+                                )
+                                .when(selected && !cur_effort_name.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(Theme::text_muted())
+                                            .child(SharedString::from(cur_effort_name.to_owned())),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(if selected {
+                                    Theme::accent_blue()
+                                } else {
+                                    Theme::text_muted()
+                                })
+                                .child(if selected {
+                                    "✓"
+                                } else if has_secondary {
+                                    "›"
+                                } else {
+                                    ""
+                                }),
+                        ),
+                );
             }
+        } else if opts.is_empty() {
+            main_panel = main_panel.child(
+                div()
+                    .p(px(8.0))
+                    .text_size(px(11.0))
+                    .text_color(Theme::text_muted())
+                    .child("当前 Agent 未提供可切换的模型参数"),
+            );
         }
-        if opts.is_empty() && available.is_empty() {
-            return d.child("此 Agent 没有提供可切换的参数");
-        }
-        for opt in opts {
-            let key = field(opt, "id");
-            d = d.child(field(opt, "name").to_owned());
-            let mut bar = line();
-            let all = rows(opt, "options").iter().flat_map(|o| {
-                if o["options"].is_array() {
-                    rows(o, "options")
-                } else {
-                    std::slice::from_ref(o)
+
+        let mut wrapper = div().flex().items_end().gap(px(6.0));
+        // Place secondary Thinking effort / Speed panel on the LEFT of the main model list
+        // so it never overflows outside the right-hand window edge in a narrow 340px sidebar.
+        if has_secondary {
+            let mut sub = div()
+                .w(px(148.0))
+                .p(px(6.0))
+                .rounded(px(8.0))
+                .bg(Theme::bg_popover())
+                .border_1()
+                .border_color(Theme::border_strong())
+                .flex()
+                .flex_col()
+                .gap(px(3.0));
+
+            if let Some(eopt) = effort_opt {
+                let ekey = field(eopt, "id").to_owned();
+                let cur = field(eopt, "currentValue");
+                sub = sub.child(
+                    div()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(Theme::text_muted())
+                        .child("Thinking effort"),
+                );
+                for (ei, item) in flatten_opts(eopt).into_iter().enumerate() {
+                    let val = field(item, "value").to_owned();
+                    let label = field(item, "name").to_owned();
+                    let selected = cur == val;
+                    let path = endpoint("sessions", sid, "/config");
+                    let req = json!({"key": ekey, "value": val});
+                    sub = sub.child(
+                        div()
+                            .id(("effort-opt", ei))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .bg(if selected {
+                                Theme::bg_selected()
+                            } else {
+                                Theme::bg_popover()
+                            })
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.agent_request(
+                                    Request::Config,
+                                    "POST",
+                                    path.clone(),
+                                    req.clone(),
+                                );
+                                s.agent.model_menu_open = false;
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(Theme::text_primary())
+                                    .child(SharedString::from(label)),
+                            )
+                            .when(selected, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(Theme::accent_blue())
+                                        .child("✓"),
+                                )
+                            }),
+                    );
                 }
-            });
-            for o in all {
-                let req = json!({"key":key,"value":o["value"]});
-                let path = endpoint("sessions", id, "/config");
-                bar = bar.child(button(
-                    format!("opt-{key}-{}", o["value"]),
-                    field(o, "name").to_owned(),
-                    opt["currentValue"] == o["value"],
-                    cx,
-                    move |s, _| {
-                        s.agent_request(Request::Config, "POST", path.clone(), req.clone());
-                    },
-                ));
             }
-            d = d.child(bar);
+
+            if let Some(sopt) = speed_opt {
+                let skey = field(sopt, "id").to_owned();
+                let cur = field(sopt, "currentValue");
+                if effort_opt.is_some() {
+                    sub = sub.child(div().h(px(1.0)).w_full().my(px(2.0)).bg(Theme::border()));
+                }
+                sub = sub.child(
+                    div()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .text_size(px(10.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(Theme::text_muted())
+                        .child("Speed"),
+                );
+                for (si, item) in flatten_opts(sopt).into_iter().enumerate() {
+                    let val = field(item, "value").to_owned();
+                    let label = field(item, "name").to_owned();
+                    let selected = cur == val;
+                    let path = endpoint("sessions", sid, "/config");
+                    let req = json!({"key": skey, "value": val});
+                    sub = sub.child(
+                        div()
+                            .id(("speed-opt", si))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .bg(if selected {
+                                Theme::bg_selected()
+                            } else {
+                                Theme::bg_popover()
+                            })
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.agent_request(
+                                    Request::Config,
+                                    "POST",
+                                    path.clone(),
+                                    req.clone(),
+                                );
+                                s.agent.model_menu_open = false;
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(Theme::text_primary())
+                                    .child(SharedString::from(label)),
+                            )
+                            .when(selected, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(Theme::accent_blue())
+                                        .child("✓"),
+                                )
+                            }),
+                    );
+                }
+            }
+            wrapper = wrapper.child(sub);
         }
-        d
+        wrapper.child(main_panel)
+    }
+
+    fn render_permission_popover(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let a = &self.agent;
+        let current = a.session["permissionMode"]
+            .as_str()
+            .or(a.catalog["permissionMode"].as_str())
+            .unwrap_or("auto");
+
+        let mut pop = div()
+            .w(px(276.0))
+            .p(px(8.0))
+            .rounded(px(8.0))
+            .bg(Theme::bg_popover())
+            .border_1()
+            .border_color(Theme::border_strong())
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(Theme::text_muted())
+                    .child("Local Permissions"),
+            );
+
+        for (id, title, desc, glyph) in [
+            (
+                "review",
+                "Request Review",
+                "敏感或受限操作前询问确认",
+                "🔒",
+            ),
+            ("auto", "Auto", "只读自动放行，写入与命令前询问", "🛡"),
+            ("turbo", "Turbo", "无限制自动执行全部命令", "⚡"),
+        ] {
+            let selected = current == id;
+            pop = pop.child(
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "perm-mode-{id}"
+                    ))))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .px(px(8.0))
+                    .py(px(7.0))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .bg(if selected {
+                        Theme::bg_selected()
+                    } else {
+                        Theme::bg_popover()
+                    })
+                    .hover(|s| s.bg(Theme::bg_hover()))
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.agent.perm_menu_open = false;
+                        s.change_mode(id);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(8.0))
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .text_color(if selected {
+                                        Theme::accent_blue()
+                                    } else {
+                                        Theme::text_muted()
+                                    })
+                                    .child(glyph),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(1.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(Theme::text_primary())
+                                            .child(title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(Theme::text_muted())
+                                            .child(desc),
+                                    ),
+                            ),
+                    )
+                    .when(selected, |d| {
+                        d.child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(Theme::accent_blue())
+                                .child("✓"),
+                        )
+                    }),
+            );
+        }
+        pop
     }
 
     fn chat_log(&self, cx: &mut Context<Self>) -> gpui::Div {
         let a = &self.agent;
-        let mut log = column();
+        let mut log = column().gap(px(10.0)).p(px(10.0));
         if a.messages.is_empty() {
             log = log
                 .child(
                     div()
-                        .text_size(px(16.))
+                        .text_size(px(15.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("围绕代码提问"),
                 )
-                .child(caption("选择建议后可编辑，再点击发送。"));
+                .child(caption("选择建议后可编辑，按 Enter 直接发送。"));
             let starters = match field(&a.scope, "scope") {
                 "project" => vec![
                     (
@@ -670,148 +1132,352 @@ impl CodialApp {
         }
         for (i, (role, text)) in a.messages.iter().enumerate() {
             if role.starts_with("tool:") {
-                log = log.child(caption(format!("工具 · {text}")));
+                log = log.child(
+                    div()
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(5.0))
+                        .bg(Theme::bg_panel_header())
+                        .border_1()
+                        .border_color(Theme::border())
+                        .text_size(px(10.5))
+                        .text_color(Theme::text_muted())
+                        .child(format!("⚙ {text}")),
+                );
                 continue;
             }
-            let user = role == "user";
+            let is_user = role == "user";
             let content = text.clone();
-            log = log.child(
-                column()
-                    .flex_none()
-                    .rounded(px(7.))
-                    .p(px(9.))
-                    .bg(if user {
-                        Theme::bg_selected()
-                    } else {
-                        Theme::bg_card()
-                    })
-                    .child(
-                        line()
-                            .justify_between()
-                            .child(caption(if user { "你" } else { "Agent" }))
-                            .child(button(
-                                format!("copy-{i}"),
-                                "复制",
-                                false,
-                                cx,
-                                move |_, cx| {
-                                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                        content.clone(),
-                                    ))
-                                },
-                            )),
-                    )
-                    .child(div().line_height(px(20.)).child(text.clone())),
-            );
+            if is_user {
+                // User input: clearly indented on the left with a distinct rounded bubble
+                log = log.child(
+                    div()
+                        .ml(px(32.0))
+                        .rounded(px(8.0))
+                        .p(px(9.0))
+                        .bg(Theme::bg_selected())
+                        .border_1()
+                        .border_color(Theme::border())
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .line_height(px(19.0))
+                                .text_color(Theme::text_primary())
+                                .child(SharedString::from(content)),
+                        ),
+                );
+            } else {
+                // Agent reply: full-width left-aligned native Markdown
+                log = log.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .px(px(2.0))
+                        .py(px(2.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(Theme::text_muted())
+                                        .child("Agent"),
+                                )
+                                .child(
+                                    div()
+                                        .id(("copy-reply", i))
+                                        .px(px(5.0))
+                                        .py(px(1.0))
+                                        .rounded(px(3.0))
+                                        .cursor_pointer()
+                                        .text_size(px(10.0))
+                                        .text_color(Theme::text_muted())
+                                        .hover(|s| {
+                                            s.bg(Theme::bg_hover())
+                                                .text_color(Theme::text_primary())
+                                        })
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.write_to_clipboard(
+                                                gpui::ClipboardItem::new_string(content.clone()),
+                                            );
+                                        }))
+                                        .child("复制"),
+                                ),
+                        )
+                        .child(crate::ui::markdown::render_markdown(i, text, cx)),
+                );
+            }
         }
         log
     }
 
     pub(super) fn render_agent(&self, cx: &mut Context<Self>) -> gpui::Div {
         let a = &self.agent;
-        let mut root = column()
+        let mut root = div()
+            .relative()
+            .flex()
+            .flex_col()
             .size_full()
-            .p(px(10.))
             .text_size(px(13.))
             .bg(Theme::bg_panel());
+
         if !self.connected && !a.busy {
-            return root
-                .child("Agent 暂不可用")
-                .child(caption("请从顶栏启动本机服务端，或重试连接。"))
-                .child(button("retry-agent", "重新连接", true, cx, |s, _| {
-                    s.trigger_refresh()
-                }));
+            return root.p(px(12.)).gap(px(8.)).child("Agent 暂不可用").child(
+                caption("请从顶栏启动本机服务端，或重试连接。"),
+            ).child(button("retry-agent", "重新连接", true, cx, |s, _| {
+                s.trigger_refresh()
+            }));
         }
+
         let title = a
             .messages
             .iter()
             .find(|(role, _)| role == "user")
             .map(|(_, t)| t.lines().next().unwrap_or_default())
             .unwrap_or("新对话");
-        let status = if a.busy {
-            "回复中"
-        } else if a.sid().is_some() {
-            "已连接"
-        } else {
-            "就绪"
-        };
-        let mut nav = div()
+
+        let logged_in_agents: Vec<&Value> = rows(&a.catalog, "agents")
+            .iter()
+            .filter(|ag| ag["enabled"] != false)
+            .collect();
+        let current_agent_name = logged_in_agents
+            .iter()
+            .find(|ag| ag["id"] == a.agent)
+            .map(|ag| field(ag, "name"))
+            .filter(|s| !s.is_empty())
+            .unwrap_or("选择 Agent");
+
+        // Top header row: same background & hierarchy as ProjectTree's workspace/project bar
+        let ic = Theme::text_secondary();
+        let icon_history = div()
+            .flex()
+            .flex_col()
+            .justify_between()
+            .w(px(12.0))
+            .h(px(9.0))
+            .child(div().h(px(1.5)).w_full().rounded(px(0.5)).bg(ic))
+            .child(div().h(px(1.5)).w(px(9.0)).rounded(px(0.5)).bg(ic))
+            .child(div().h(px(1.5)).w_full().rounded(px(0.5)).bg(ic));
+
+        let mut header = div()
+            .relative()
             .flex()
             .items_center()
-            .gap(px(7.))
+            .justify_between()
+            .gap(px(6.0))
+            .px(px(8.0))
+            .py(px(6.0))
             .border_b_1()
             .border_color(Theme::border())
-            .pb(px(8.))
-            .flex_none();
-        if !a.busy {
-            nav = nav.child(button(
-                "history",
-                if a.page == Page::Chat {
-                    "☰ 历史"
-                } else {
-                    "‹ 对话"
-                },
-                false,
-                cx,
-                |s, _| {
-                    if s.agent.loading {
-                        return;
-                    }
-                    if s.agent.page == Page::Chat {
-                        s.agent.page = Page::History;
-                        s.agent_request(Request::History, "GET", "chats".into(), Value::Null);
-                    } else {
-                        s.agent.page = Page::Chat;
-                    }
-                },
-            ));
-        }
-        nav = nav
+            .bg(Theme::bg_panel_header())
+            .flex_none()
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title.to_owned()),
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .id("agent-history-btn")
+                            .w(px(24.0))
+                            .h(px(24.0))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .bg(if a.history_open {
+                                Theme::bg_selected()
+                            } else {
+                                Theme::bg_card()
+                            })
+                            .border_1()
+                            .border_color(if a.history_open {
+                                Theme::border_active()
+                            } else {
+                                Theme::border()
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.agent.history_open = !s.agent.history_open;
+                                s.agent.agent_menu_open = false;
+                                s.agent.model_menu_open = false;
+                                s.agent.perm_menu_open = false;
+                                if s.agent.history_open && !s.agent.loading {
+                                    s.agent_request(
+                                        Request::History,
+                                        "GET",
+                                        "chats".into(),
+                                        Value::Null,
+                                    );
+                                }
+                                cx.notify();
+                            }))
+                            .child(icon_history),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::text_primary())
+                            .child(SharedString::from(title.to_owned())),
+                    ),
             )
             .child(
                 div()
-                    .text_size(px(11.))
-                    .text_color(Theme::accent_green())
-                    .child(format!("● {status}")),
+                    .id("agent-picker-btn")
+                    .flex_none()
+                    .max_w(px(140.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(4.0))
+                    .bg(Theme::bg_card())
+                    .border_1()
+                    .border_color(if a.agent_menu_open {
+                        Theme::border_active()
+                    } else {
+                        Theme::border()
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(Theme::bg_hover()))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.agent.agent_menu_open = !s.agent.agent_menu_open;
+                        s.agent.history_open = false;
+                        s.agent.model_menu_open = false;
+                        s.agent.perm_menu_open = false;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(Theme::text_primary())
+                            .child(SharedString::from(current_agent_name.to_owned())),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(Theme::text_muted())
+                            .child("▾"),
+                    ),
             );
-        if !a.busy {
-            nav = nav.child(button("new-chat", "＋", false, cx, |s, _| {
-                if !s.agent.loading {
-                    s.agent.reset_chat();
+
+        if a.agent_menu_open {
+            let mut menu = div()
+                .absolute()
+                .top(px(36.0))
+                .right(px(8.0))
+                .w(px(190.0))
+                .p(px(5.0))
+                .rounded(px(6.0))
+                .bg(Theme::bg_popover())
+                .border_1()
+                .border_color(Theme::border_strong())
+                .flex()
+                .flex_col()
+                .gap(px(2.0));
+            if logged_in_agents.is_empty() {
+                menu = menu.child(
+                    div()
+                        .p(px(6.0))
+                        .text_size(px(11.0))
+                        .text_color(Theme::text_muted())
+                        .child("暂无已登录 Agent"),
+                );
+            } else {
+                for (ai, ag) in logged_in_agents.iter().enumerate() {
+                    let ag_id = field(ag, "id").to_owned();
+                    let ag_name = field(ag, "name").to_owned();
+                    let selected = a.agent == ag_id;
+                    menu = menu.child(
+                        div()
+                            .id(("pick-agent", ai))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .bg(if selected {
+                                Theme::bg_selected()
+                            } else {
+                                Theme::bg_popover()
+                            })
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                if !s.agent.busy && s.agent.agent != ag_id {
+                                    s.agent.agent = ag_id.clone();
+                                    s.agent.reset_chat();
+                                } else {
+                                    s.agent.agent_menu_open = false;
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(Theme::text_primary())
+                                    .child(SharedString::from(ag_name)),
+                            )
+                            .when(selected, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(Theme::accent_blue())
+                                        .child("✓"),
+                                )
+                            }),
+                    );
                 }
-            }));
+            }
+            menu = menu
+                .child(div().h(px(1.0)).w_full().my(px(2.0)).bg(Theme::border()))
+                .child(
+                    div()
+                        .id("manage-agents-link")
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .text_size(px(11.0))
+                        .text_color(Theme::accent_blue())
+                        .hover(|s| s.bg(Theme::bg_hover()))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.agent.agent_menu_open = false;
+                            s.agent.settings.show_registry();
+                            s.open_settings(cx);
+                            cx.notify();
+                        }))
+                        .child("管理 Agent ↗"),
+                );
+            header = header.child(gpui::deferred(menu).with_priority(6));
         }
-        root = root.child(nav);
+
+        root = root.child(header);
+
         let body = match a.page {
             Page::Chat => self.chat_log(cx),
-
-            Page::Scope => self.agent_scope(cx),
-            Page::Models => self.model_options(cx),
-            Page::History => {
-                let mut list =
-                    column().child(caption(format!("本工作区 · {} 个对话", a.history.len())));
-                for chat in &a.history {
-                    let id = field(chat, "id").to_owned();
-                    let path = endpoint("chats", &id, "");
-                    list = list.child(button(
-                        format!("history-{id}"),
-                        field(chat, "title").to_owned(),
-                        a.chat_id.as_ref() == Some(&id),
-                        cx,
-                        move |s, _| {
-                            s.agent_request(Request::Chat, "GET", path.clone(), Value::Null)
-                        },
-                    ));
-                }
-                list
-            }
+            Page::Scope => self.agent_scope(cx).p(px(10.0)),
         };
         root = root.child(
             div()
@@ -822,14 +1488,143 @@ impl CodialApp {
                 .when(a.page == Page::Chat, |d| d.track_scroll(&a.scroll))
                 .child(body),
         );
+
+        // Left slide-over History Drawer (does NOT replace or cover the entire chat view)
+        if a.history_open {
+            let mut drawer = div()
+                .id("agent-history-drawer")
+                .w(px(230.0))
+                .h_full()
+                .flex()
+                .flex_col()
+                .bg(Theme::bg_popover())
+                .border_r_1()
+                .border_color(Theme::border_strong())
+                .occlude()
+                .child(
+                    div()
+                        .p(px(6.0))
+                        .border_b_1()
+                        .border_color(Theme::border())
+                        .child(
+                            div()
+                                .id("drawer-new-chat")
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(4.0))
+                                .px(px(8.0))
+                                .py(px(6.0))
+                                .rounded(px(5.0))
+                                .bg(Theme::bg_selected())
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(Theme::accent_blue())
+                                .hover(|s| s.bg(Theme::bg_hover()))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    if !s.agent.loading && !s.agent.busy {
+                                        s.agent.reset_chat();
+                                        cx.notify();
+                                    }
+                                }))
+                                .child("+ 新增会话"),
+                        ),
+                );
+            let mut list = div()
+                .id("drawer-history-list")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .p(px(6.0))
+                .flex()
+                .flex_col()
+                .gap(px(3.0));
+            if a.history.is_empty() {
+                list = list.child(
+                    div()
+                        .p(px(8.0))
+                        .text_size(px(11.0))
+                        .text_color(Theme::text_muted())
+                        .child("暂无历史对话"),
+                );
+            } else {
+                for (hi, chat) in a.history.iter().enumerate() {
+                    let id = field(chat, "id").to_owned();
+                    let chat_title = field(chat, "title").to_owned();
+                    let path = endpoint("chats", &id, "");
+                    let selected = a.chat_id.as_ref() == Some(&id);
+                    list = list.child(
+                        div()
+                            .id(("drawer-chat", hi))
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .bg(if selected {
+                                Theme::bg_selected()
+                            } else {
+                                Theme::bg_popover()
+                            })
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .text_size(px(11.5))
+                            .text_color(Theme::text_primary())
+                            .truncate()
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.agent.history_open = false;
+                                s.agent_request(
+                                    Request::Chat,
+                                    "GET",
+                                    path.clone(),
+                                    Value::Null,
+                                );
+                                cx.notify();
+                            }))
+                            .child(SharedString::from(if chat_title.is_empty() {
+                                "未命名对话".to_string()
+                            } else {
+                                chat_title
+                            })),
+                    );
+                }
+            }
+            drawer = drawer.child(list);
+
+            root = root.child(
+                div()
+                    .absolute()
+                    .top(px(36.0))
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .flex()
+                    .flex_row()
+                    .child(drawer)
+                    .child(
+                        div()
+                            .id("drawer-backdrop")
+                            .flex_1()
+                            .h_full()
+                            .bg(gpui::rgba(0x00000022))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.agent.history_open = false;
+                                cx.notify();
+                            })),
+                    ),
+            );
+        }
+
         if !a.notice.is_empty() {
             root = root.child(
                 div()
+                    .px(px(10.0))
+                    .py(px(2.0))
                     .text_color(Theme::accent_amber())
-                    .text_size(px(12.))
+                    .text_size(px(11.))
                     .child(a.notice.clone()),
             );
         }
+
         if let Some(req) = a.pending.front() {
             let mut controls = line();
             for opt in rows(req, "options")
@@ -855,73 +1650,275 @@ impl CodialApp {
             }
             root = root.child(
                 column()
+                    .mx(px(10.0))
+                    .mb(px(6.0))
                     .p(px(8.))
+                    .rounded(px(7.0))
+                    .border_1()
+                    .border_color(Theme::border_strong())
                     .bg(Theme::bg_card())
                     .child(field(req, "title").to_owned())
                     .child(controls),
             );
         }
+
         if a.page == Page::Chat {
             if a.external_busy {
-                return root.child(caption("此对话正在运行，请稍后从历史重新打开"));
+                return root.child(
+                    div()
+                        .p(px(10.0))
+                        .child(caption("此对话正在运行，请稍后从历史重新打开")),
+                );
             }
-            if a.busy {
-                if let Some(id) = a.sid() {
-                    let path = endpoint("sessions", id, "/cancel");
-                    root = root.child(button(
-                        "cancel-turn",
-                        "停止生成",
-                        false,
-                        cx,
-                        move |s, _| {
-                            s.agent_request(Request::Cancel, "POST", path.clone(), Value::Null)
-                        },
-                    ));
-                }
-            } else {
-                let name = rows(&a.catalog, "agents")
+
+            // Queued message waiting bar (supports Edit back to composer, Immediate Interrupt+Send, or Discard)
+            if let Some(queued) = &a.queued_message {
+                let queued_edit = queued.clone();
+                root = root.child(
+                    div()
+                        .mx(px(10.0))
+                        .mb(px(6.0))
+                        .px(px(9.0))
+                        .py(px(6.0))
+                        .rounded(px(7.0))
+                        .bg(Theme::bg_card())
+                        .border_1()
+                        .border_color(Theme::border_active())
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(Theme::accent_blue())
+                                        .child(if a.interrupting {
+                                            "正在中断并发送…"
+                                        } else {
+                                            "等待发送（再按 Enter 立即中断发送）"
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .text_color(Theme::text_primary())
+                                        .child(SharedString::from(queued.clone())),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .flex_none()
+                                .child(
+                                    div()
+                                        .id("queued-edit-btn")
+                                        .px(px(6.0))
+                                        .py(px(3.0))
+                                        .rounded(px(4.0))
+                                        .bg(Theme::bg_panel_header())
+                                        .border_1()
+                                        .border_color(Theme::border())
+                                        .cursor_pointer()
+                                        .text_size(px(10.5))
+                                        .text_color(Theme::text_secondary())
+                                        .hover(|s| s.bg(Theme::bg_hover()))
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            s.agent.queued_message = None;
+                                            s.composer.update(cx, |c, cx| {
+                                                c.set(queued_edit.clone(), cx)
+                                            });
+                                            cx.notify();
+                                        }))
+                                        .child("编辑"),
+                                )
+                                .child(
+                                    div()
+                                        .id("queued-send-now-btn")
+                                        .px(px(6.0))
+                                        .py(px(3.0))
+                                        .rounded(px(4.0))
+                                        .bg(Theme::accent_blue())
+                                        .cursor_pointer()
+                                        .text_size(px(10.5))
+                                        .text_color(Theme::primary_fg())
+                                        .on_click(cx.listener(|s, _, _, cx| {
+                                            s.interrupt_and_send_queued();
+                                            cx.notify();
+                                        }))
+                                        .child("立即发送"),
+                                )
+                                .child(
+                                    div()
+                                        .id("queued-discard-btn")
+                                        .px(px(4.0))
+                                        .py(px(2.0))
+                                        .rounded(px(3.0))
+                                        .cursor_pointer()
+                                        .text_size(px(11.0))
+                                        .text_color(Theme::text_muted())
+                                        .hover(|s| s.text_color(Theme::accent_red()))
+                                        .on_click(cx.listener(|s, _, _, cx| {
+                                            s.agent.queued_message = None;
+                                            cx.notify();
+                                        }))
+                                        .child("×"),
+                                ),
+                        ),
+                );
+            }
+
+            // Compute current model / effort / permission labels for the composer bottom bar
+            let opts = rows(&a.session["capabilities"]["session"], "configOptions");
+            let current_opt_label = |preds: &[&str]| -> Option<String> {
+                let opt = opts.iter().find(|o| {
+                    let id = field(o, "id").to_ascii_lowercase();
+                    let cat = field(o, "category").to_ascii_lowercase();
+                    let name = field(o, "name").to_ascii_lowercase();
+                    preds
+                        .iter()
+                        .any(|p| id.contains(p) || cat.contains(p) || name.contains(p))
+                })?;
+                let cv = field(opt, "currentValue");
+                rows(opt, "options")
                     .iter()
-                    .find(|agent| agent["id"] == a.agent)
-                    .map(|v| field(v, "name"))
-                    .unwrap_or("配置 Agent");
-                let current = field(&a.scope, "scope");
-                let mut scopes = line();
-                for (key, label) in [
-                    ("workspace", "@全工作区"),
-                    ("project", "@工程"),
-                    ("module", "@模块"),
-                ] {
-                    scopes = scopes.child(button(key, label, current == key, cx, move |s, _| {
-                        if s.agent.loading {
-                            return;
-                        }
-                        if key == "workspace" {
-                            if s.agent.scope["scope"] != "workspace" {
-                                s.agent.reset_chat();
-                                s.agent.scope = json!({"scope":"workspace"});
-                            }
+                    .flat_map(|o| {
+                        if o["options"].is_array() {
+                            rows(o, "options")
                         } else {
-                            s.agent.page = Page::Scope;
-                            s.agent.scope_filter = key;
+                            std::slice::from_ref(o)
                         }
-                    }));
-                }
-                let target = match current {
-                    "module" => self
-                        .facts
-                        .domains
-                        .domains
-                        .iter()
-                        .find(|m| a.scope["moduleId"] == m.id)
-                        .map(|m| m.name.clone()),
-                    "project" => self
-                        .tree
-                        .iter()
-                        .find(|p| a.scope["projectId"] == p.project_id)
-                        .map(|p| p.project_name.clone()),
-                    _ => None,
-                };
-                let mut options = line();
+                    })
+                    .find(|o| field(o, "value") == cv)
+                    .map(|o| field(o, "name").to_owned())
+                    .filter(|s| !s.is_empty())
+            };
+            let model_label = current_opt_label(&["model", "模型"]).unwrap_or_else(|| "模型".into());
+            let effort_label = current_opt_label(&["effort", "reason", "think", "思考"]);
+            let model_pill_text = match effort_label {
+                Some(ef) => format!("{model_label} · {ef}"),
+                None => model_label,
+            };
+
+            let perm_mode = a.session["permissionMode"]
+                .as_str()
+                .or(a.catalog["permissionMode"].as_str())
+                .unwrap_or("auto");
+            let (perm_icon, perm_label) = match perm_mode {
+                "review" => ("🔒", "Request Review"),
+                "turbo" => ("⚡", "Turbo"),
+                _ => ("🛡", "Auto"),
+            };
+
+            let has_draft = !self.composer.read(cx).text.trim().is_empty();
+            let fg = Theme::primary_fg();
+            // Upward arrow geometric icon
+            let icon_arrow_up = div()
+                .relative()
+                .w(px(12.0))
+                .h(px(12.0))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(5.25))
+                        .top(px(2.5))
+                        .w(px(1.5))
+                        .h(px(8.0))
+                        .rounded(px(0.5))
+                        .bg(fg),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(3.0))
+                        .top(px(2.0))
+                        .w(px(6.0))
+                        .h(px(6.0))
+                        .border_t_2()
+                        .border_l_2()
+                        .border_color(fg),
+                );
+            // Square stop icon
+            let icon_stop_square = div().w(px(9.0)).h(px(9.0)).rounded(px(2.0)).bg(fg);
+
+            let mut dock = div()
+                .relative()
+                .mx(px(10.0))
+                .mb(px(10.0))
+                .border_1()
+                .border_color(Theme::border())
+                .rounded(px(10.))
+                .p(px(8.))
+                .bg(Theme::bg_card())
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .flex_none();
+
+            if a.model_menu_open {
+                dock = dock.child(
+                    gpui::deferred(
+                        div()
+                            .absolute()
+                            .bottom(px(42.0))
+                            .right(px(0.0))
+                            .occlude()
+                            .child(self.render_model_popover(cx)),
+                    )
+                    .with_priority(7),
+                );
+            }
+            if a.perm_menu_open {
+                dock = dock.child(
+                    gpui::deferred(
+                        div()
+                            .absolute()
+                            .bottom(px(42.0))
+                            .right(px(0.0))
+                            .occlude()
+                            .child(self.render_permission_popover(cx)),
+                    )
+                    .with_priority(7),
+                );
+            }
+
+            // Compact scope & skills bar above composer
+            let current = field(&a.scope, "scope");
+            let mut scopes = line().gap(px(4.0));
+            for (key, label) in [
+                ("workspace", "@全工作区"),
+                ("project", "@工程"),
+                ("module", "@模块"),
+            ] {
+                scopes = scopes.child(button(key, label, current == key, cx, move |s, _| {
+                    if s.agent.loading || s.agent.busy {
+                        return;
+                    }
+                    if key == "workspace" {
+                        if s.agent.scope["scope"] != "workspace" {
+                            s.agent.reset_chat();
+                            s.agent.scope = json!({"scope":"workspace"});
+                        }
+                    } else {
+                        s.agent.page = Page::Scope;
+                        s.agent.scope_filter = key;
+                    }
+                }));
+            }
+            dock = dock.child(scopes);
+
+            if a.settings.skills(&a.agent).next().is_some() {
+                let mut options = line().gap(px(4.0));
                 for skill in a.settings.skills(&a.agent) {
                     let name = field(skill, "name").to_owned();
                     options = options.child(button(
@@ -938,52 +1935,215 @@ impl CodialApp {
                         },
                     ));
                 }
-                let mut dock = column()
-                    .border_1()
-                    .border_color(Theme::border())
-                    .rounded(px(10.))
-                    .p(px(8.))
-                    .flex_none()
-                    .child(scopes);
-                if let Some(label) = target {
-                    dock = dock.child(caption(format!("当前范围 · {label}")));
-                }
-                if a.settings.skills(&a.agent).next().is_some() {
-                    dock = dock.child(
-                        div()
-                            .id("skills-list")
-                            .max_h(px(72.))
-                            .overflow_y_scroll()
-                            .child(options),
-                    );
-                }
-                root = root.child(
-                    dock.child(self.composer.clone()).child(
-                        line()
-                            .child(button(
-                                "choose-agent",
-                                format!("{name} ▾"),
-                                false,
-                                cx,
-                                |s, cx| {
-                                    s.agent.settings.show_registry();
-                                    s.open_settings(cx);
-                                },
-                            ))
-                            .child(button("models", "模型 ▾", false, cx, |s, _| {
-                                s.agent.page = Page::Models
-                            }))
-                            .child(button("permission", "权限", false, cx, |s, cx| {
-                                s.agent.settings.show_tools();
-                                s.open_settings(cx);
-                            }))
-                            .child(button("submit", "发送 ↑", true, cx, |s, cx| {
-                                s.submit_agent(cx)
-                            })),
-                    ),
+                dock = dock.child(
+                    div()
+                        .id("skills-list")
+                        .max_h(px(64.))
+                        .overflow_y_scroll()
+                        .child(options),
                 );
             }
+
+            // Composer stays editable even while generating!
+            dock = dock.child(self.composer.clone());
+
+            // Composer bottom action bar: [Model · Effort ▾]   [🛡 Perm ▾]  [● ↑ / ■]
+            let mut right_actions = div().flex().items_center().gap(px(6.0)).flex_none();
+            right_actions = right_actions.child(
+                div()
+                    .id("perm-popover-btn")
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .px(px(7.0))
+                    .py(px(4.0))
+                    .rounded(px(99.0))
+                    .bg(if a.perm_menu_open {
+                        Theme::bg_selected()
+                    } else {
+                        Theme::bg_panel_header()
+                    })
+                    .border_1()
+                    .border_color(if a.perm_menu_open {
+                        Theme::border_active()
+                    } else {
+                        Theme::border()
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(Theme::bg_hover()))
+                    .text_size(px(11.0))
+                    .text_color(Theme::text_secondary())
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.agent.perm_menu_open = !s.agent.perm_menu_open;
+                        s.agent.model_menu_open = false;
+                        s.agent.agent_menu_open = false;
+                        s.agent.history_open = false;
+                        cx.notify();
+                    }))
+                    .child(perm_icon)
+                    .child(perm_label)
+                    .child(
+                        div()
+                            .text_size(px(9.5))
+                            .text_color(Theme::text_muted())
+                            .child("▾"),
+                    ),
+            );
+
+            if a.busy && has_draft {
+                // While generating AND user typed a follow-up: offer both compact stop + circular queue-send
+                right_actions = right_actions
+                    .child(
+                        div()
+                            .id("stop-circle-secondary")
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .rounded(px(99.0))
+                            .bg(Theme::accent_red())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.cancel_current_turn();
+                                cx.notify();
+                            }))
+                            .child(icon_stop_square),
+                    )
+                    .child(
+                        div()
+                            .id("send-circle-btn")
+                            .w(px(28.0))
+                            .h(px(28.0))
+                            .rounded(px(99.0))
+                            .bg(Theme::accent_blue())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.submit_agent(cx);
+                                cx.notify();
+                            }))
+                            .child(icon_arrow_up),
+                    );
+            } else if a.busy {
+                // Generating with empty draft: circular button shows square stop icon
+                right_actions = right_actions.child(
+                    div()
+                        .id("stop-circle-btn")
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .rounded(px(99.0))
+                        .bg(Theme::accent_red())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.cancel_current_turn();
+                            cx.notify();
+                        }))
+                        .child(icon_stop_square),
+                );
+            } else {
+                // Idle: circular button shows upward arrow icon
+                right_actions = right_actions.child(
+                    div()
+                        .id("send-circle-btn")
+                        .w(px(28.0))
+                        .h(px(28.0))
+                        .rounded(px(99.0))
+                        .bg(if has_draft {
+                            Theme::accent_blue()
+                        } else {
+                            Theme::border_strong()
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(has_draft, |d| d.cursor_pointer())
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.submit_agent(cx);
+                            cx.notify();
+                        }))
+                        .child(icon_arrow_up),
+                );
+            }
+
+            let bottom_bar = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .child(
+                    div()
+                        .id("model-popover-btn")
+                        .flex_1()
+                        .min_w_0()
+                        .max_w(px(190.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .px(px(7.0))
+                        .py(px(4.0))
+                        .rounded(px(99.0))
+                        .bg(if a.model_menu_open {
+                            Theme::bg_selected()
+                        } else {
+                            Theme::bg_panel_header()
+                        })
+                        .border_1()
+                        .border_color(if a.model_menu_open {
+                            Theme::border_active()
+                        } else {
+                            Theme::border()
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Theme::bg_hover()))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.agent.model_menu_open = !s.agent.model_menu_open;
+                            s.agent.perm_menu_open = false;
+                            s.agent.agent_menu_open = false;
+                            s.agent.history_open = false;
+                            if s.agent.model_menu_open
+                                && s.agent.sid().is_none()
+                                && !s.agent.agent.is_empty()
+                                && !s.agent.loading
+                            {
+                                let mut start = s.agent.scope.clone();
+                                start["agentId"] = json!(s.agent.agent);
+                                start["chatId"] = json!(s.agent.chat_id);
+                                s.agent_request(
+                                    Request::Prepare,
+                                    "POST",
+                                    "sessions".into(),
+                                    start,
+                                );
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.0))
+                                .text_color(Theme::text_primary())
+                                .child(SharedString::from(model_pill_text)),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(9.5))
+                                .text_color(Theme::text_muted())
+                                .child("▾"),
+                        ),
+                )
+                .child(right_actions);
+
+            dock = dock.child(bottom_bar);
+            root = root.child(dock);
         }
+
         root
     }
 }

@@ -7,7 +7,6 @@ enum Section {
     Acp,
     Mcp,
     Skills,
-    Tools,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Form {
@@ -37,12 +36,6 @@ impl Settings {
     pub(super) fn show_registry(&mut self) {
         if self.form.is_none() {
             self.section = Section::Acp;
-            self.confirm = None;
-        }
-    }
-    pub(super) fn show_tools(&mut self) {
-        if self.form.is_none() {
-            self.section = Section::Tools;
             self.confirm = None;
         }
     }
@@ -132,7 +125,6 @@ impl CodialApp {
             ("✦ ACP 接入", Section::Acp),
             ("MCP", Section::Mcp),
             ("Skills", Section::Skills),
-            ("工具与权限", Section::Tools),
         ] {
             tabs = tabs.child(button(
                 title,
@@ -529,16 +521,13 @@ impl CodialApp {
         let a = &self.agent;
         let st = &a.settings;
         let skill = st.section == Section::Skills;
-        let tools = st.section == Section::Tools;
         let key = if skill { "skills" } else { "servers" };
         let mut head = line().justify_between().child(heading(if skill {
             "公共 Skills"
-        } else if tools {
-            "工具与权限"
         } else {
             "公共 MCP"
         }));
-        if !tools && !ro && st.caps["revision"].is_number() {
+        if !ro && st.caps["revision"].is_number() {
             head = head.child(button(
                 "add",
                 if skill {
@@ -559,50 +548,11 @@ impl CodialApp {
         }
         let mut d = column().child(head).child(caption(if skill {
             "导入 SKILL.md 或编写说明。对话中选择后随消息发送，不自动运行脚本。"
-        } else if tools {
-            "内置 Codial MCP 随会话加载。测试只查询工具列表，直接注入的 MCP 由 Agent 管理执行权限。"
         } else {
             "全局配置，在新会话生效。测试和注入会启动本机程序或连接远端，请只添加可信服务。"
         }));
         if let Some(err) = st.caps["error"].as_str() {
             d = d.child(caption(err.to_owned()));
-        }
-        if tools {
-            let current = a.session["permissionMode"]
-                .as_str()
-                .or(a.catalog["permissionMode"].as_str())
-                .unwrap_or("auto");
-            let mut modes = line();
-            for (id, label) in [
-                ("review", "审慎确认"),
-                ("auto", "智能自动"),
-                ("turbo", "全自动"),
-            ] {
-                modes = modes.child(button(id, label, current == id, cx, move |s, _| {
-                    if ro {
-                        return;
-                    }
-                    if id == "turbo" {
-                        s.agent.settings.confirm = Some(("turbo".into(), "".into(), "".into()));
-                    } else {
-                        s.change_mode(id);
-                    }
-                }));
-            }
-            d = d.child(
-                card()
-                    .child(heading(if a.sid().is_some() {
-                        "当前会话权限"
-                    } else {
-                        "新会话默认权限"
-                    }))
-                    .child(modes)
-                    .child(caption(match current {
-                        "review" => "敏感或受限操作前询问",
-                        "turbo" => "所有操作均自动放行",
-                        _ => "只读查询自动放行，写入或执行命令前询问",
-                    })),
-            );
         }
         if rows(&st.caps, key).is_empty() {
             d = d.child(caption(if skill {
@@ -654,7 +604,7 @@ impl CodialApp {
                         },
                     ));
                 }
-                if !tools {
+                {
                     let data = item.clone();
                     let n = name.clone();
                     let mut toggle = item.clone();
@@ -706,7 +656,7 @@ impl CodialApp {
             }
             d = d.child(row);
         }
-        if !tools && !skill {
+        if !skill {
             d = d.child(button(
                 "export",
                 "外部客户端接入 Codial MCP ▾",
@@ -763,7 +713,7 @@ impl CodialApp {
         }
         d
     }
-    fn change_mode(&mut self, id: &str) {
+    pub(super) fn change_mode(&mut self, id: &str) {
         let data = json!({"mode":id});
         if let Some(sid) = self.agent.sid() {
             self.agent_request(

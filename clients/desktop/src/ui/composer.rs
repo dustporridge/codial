@@ -34,8 +34,8 @@ fn byte_at(s: &str, n: usize) -> usize {
 impl Composer {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
-            height: 100.,
-            hint: "输入消息，Ctrl + Enter 发送".into(),
+            height: 82.,
+            hint: "输入消息，Enter 发送 · Shift+Enter 换行".into(),
             focus: cx.focus_handle(),
             text: String::new(),
             cursor: 0,
@@ -114,21 +114,22 @@ impl Composer {
                 .graphemes(true)
                 .next()
                 .map_or(0, str::len);
-        match (ctrl, k.key.as_str()) {
-            (true, "enter") => cx.emit(Submit),
-            (false, "enter") if self.height > 42. => {
+        let shift = k.modifiers.shift;
+        match (ctrl, shift, k.key.as_str()) {
+            (false, true, "enter") if self.height > 42. => {
                 self.insert(None, "\n", w, cx);
             }
-            (true, "a") => {
+            (_, false, "enter") => cx.emit(Submit),
+            (true, _, "a") => {
                 self.anchor = 0;
                 self.cursor = self.text.len();
             }
-            (true, "v") => {
+            (true, _, "v") => {
                 if let Some(s) = cx.read_from_clipboard().and_then(|c| c.text()) {
                     self.insert(None, &s, w, cx);
                 }
             }
-            (true, "c" | "x") => {
+            (true, _, "c" | "x") => {
                 if self.anchor != self.cursor {
                     cx.write_to_clipboard(ClipboardItem::new_string(
                         self.text[self.selected()].to_owned(),
@@ -138,13 +139,13 @@ impl Composer {
                     }
                 }
             }
-            (_, "backspace" | "delete") => {
+            (_, _, "backspace" | "delete") => {
                 if self.cursor == self.anchor {
                     self.anchor = if k.key == "delete" { next } else { previous };
                 }
                 self.insert(None, "", w, cx);
             }
-            (_, "left" | "right" | "home" | "end") => {
+            (_, _, "left" | "right" | "home" | "end") => {
                 self.cursor = match k.key.as_str() {
                     "home" => 0,
                     "end" => self.text.len(),
