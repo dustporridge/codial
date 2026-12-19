@@ -74,6 +74,9 @@ pub fn build_context_prefix(ws: &Workspace, snapshot: &Value, target: &ScopeTarg
         ),
     ];
 
+    if matches!(profile, "plan" | "project" | "classify" | "all") {
+        lines.push(r#"For codial_classify_units only, each decisions[i] needs its own fingerprint, reason and non-empty evidence array. Copy the relevant queue or digest evidenceRef into the array, e.g. "evidence":[{"kind":"unit","id":"<actual unitId>"}]. For method evidence use kind "method" and id "<unitId>#<methods[].key>". Explain the observed behavior in reason. Never use display evidence labels as IDs. Re-read the queue after writes because the result set can change."#.to_owned());
+    }
     match profile {
         "plan" => {
             lines.push(
@@ -81,7 +84,7 @@ pub fn build_context_prefix(ws: &Workspace, snapshot: &Value, target: &ScopeTarg
                     .to_owned(),
             );
             lines.push(
-                "Strict 3-stage workflow: 1) Call `codial_layer_status()` first to inspect the per-project `projects` list. For EVERY project with `l1Pending > 0`, paginate `codial_classify_queue(projectId)` and batch-submit `codial_classify_units` with fresh fingerprints, reason, and verifiable ID `evidence`. 2) For EVERY project (especially where `autoModules > 0`), paginate `codial_module_plan_context(projectId)` and submit L3 business modules via `codial_module_plan_propose` with `apply: true` (when authorized by the user prompt) and verifiable ID `evidence`, skipping human-locked chains. 3) Once ALL projects have confirmed L3 modules, paginate `codial_business_domain_plan_context()` and submit cross-project L5 business domains via `codial_business_domain_plan_propose` with `apply: true` (only confirmed modules, never `auto:*`, `role: core|support`, verifiable ID `evidence`). Finish with a concise summary of each project's modules and the resulting cross-project business domains."
+                "Strict 3-stage workflow: 1) Call `codial_layer_status()` first to inspect the per-project `projects` list. For EVERY project with `l1Pending > 0`, paginate `codial_classify_queue(projectId)` and batch-submit `codial_classify_units` (use cursor starting with an empty string, follow nextCursor until null, preflight via validateOnly=true before writing) with fresh fingerprints, reason, and verifiable ID `evidence`. 2) For EVERY project (especially where `autoModules > 0`), paginate `codial_module_plan_context(projectId)` and submit L3 business modules via `codial_module_plan_propose` with `apply: true` (when authorized by the user prompt) and verifiable ID `evidence`, skipping human-locked chains. 3) Once ALL projects have confirmed L3 modules, paginate `codial_business_domain_plan_context()` and submit cross-project L5 business domains via `codial_business_domain_plan_propose` with `apply: true` (only confirmed modules, never `auto:*`, `role: core|support`, verifiable ID `evidence`). Finish with a concise summary of each project's modules and the resulting cross-project business domains."
                     .to_owned(),
             );
             lines.push(
@@ -95,7 +98,7 @@ pub fn build_context_prefix(ws: &Workspace, snapshot: &Value, target: &ScopeTarg
                 "Scope: SINGLE PROJECT `{pid}` OPTIMIZATION (L1 classification -> L3 business modules)."
             ));
             lines.push(
-                "Strict 2-stage workflow: 1) Call `codial_layer_status(projectId)`. If `l1Pending > 0`, paginate `codial_classify_queue(projectId)` and batch-submit `codial_classify_units` with fresh fingerprints, reason, and verifiable ID `evidence` (never override human decisions). 2) Paginate `codial_module_plan_context(projectId)` and submit L3 business modules via `codial_module_plan_propose` with `apply: true` (when authorized by the user prompt) and verifiable ID `evidence`, skipping human-locked chains. Finish with a concise summary."
+                "Strict 2-stage workflow: 1) Call `codial_layer_status(projectId)`. If `l1Pending > 0`, paginate `codial_classify_queue(projectId)` and batch-submit `codial_classify_units` (use cursor starting with an empty string, follow nextCursor until null, preflight via validateOnly=true before writing) with fresh fingerprints, reason, and verifiable ID `evidence` (never override human decisions). 2) Paginate `codial_module_plan_context(projectId)` and submit L3 business modules via `codial_module_plan_propose` with `apply: true` (when authorized by the user prompt) and verifiable ID `evidence`, skipping human-locked chains. Finish with a concise summary."
                     .to_owned(),
             );
             lines.push(
@@ -109,7 +112,7 @@ pub fn build_context_prefix(ws: &Workspace, snapshot: &Value, target: &ScopeTarg
                 "Scope: L1 CLASSIFICATION REVIEW for project `{pid}`."
             ));
             lines.push(
-                "Strict workflow: 1) Call `codial_layer_status` first. 2) Paginate `codial_classify_queue` (it already includes class/method digests, neighbor roles, and fingerprints). 3) Batch-submit decisions via `codial_classify_units` with fresh fingerprints, reason, and verifiable ID `evidence` (`{kind, id}`). Never override human decisions."
+                "Strict workflow: 1) Call `codial_layer_status` first. 2) Paginate `codial_classify_queue` (it already includes class/method digests, neighbor roles, and fingerprints). 3) Batch-submit decisions via `codial_classify_units` (use cursor starting with an empty string, follow nextCursor until null, preflight via validateOnly=true before writing) with fresh fingerprints, reason, and verifiable ID `evidence` (`{kind, id}`). Never override human decisions."
                     .to_owned(),
             );
             lines.push(

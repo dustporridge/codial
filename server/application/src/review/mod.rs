@@ -11,6 +11,95 @@ use codial_domain::review::{fingerprint, note_key, Author, Decision, Target};
 use overlay::{explain, queue};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
+
+#[derive(Debug)]
+pub struct ReviewIssue(pub &'static str, pub String, pub &'static str);
+impl std::fmt::Display for ReviewIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} [{}] {}", self.1, self.0, self.2)
+    }
+}
+impl std::error::Error for ReviewIssue {}
+
+pub const CLASSIFY_EVIDENCE_KINDS: &[&str] = &["unit", "method", "table"];
+
+/// Validate the typed field; serde only puts unknown fields (e.g. reason) in extra.
+fn validate_classification_evidence(
+    decision: &Decision,
+    index: usize,
+    target: &Value,
+    units: &HashMap<&str, &Value>,
+    related: &HashSet<(&str, &str)>,
+) -> Result<()> {
+    let local_unit = |id: &str| {
+        units
+            .get(id)
+            .filter(|unit| unit["projectId"] == target["projectId"])
+    };
+    ensure!(
+        !decision.evidence.is_empty(),
+        "decisions[{index}].evidence 不能为空，请引用队列中的 evidenceRef"
+    );
+    for (n, ev) in decision.evidence.iter().enumerate() {
+        let path = format!("decisions[{index}].evidence[{n}]");
+        let kind = ev["kind"].as_str().unwrap_or_default();
+        let id = ev["id"].as_str().unwrap_or_default();
+        ensure!(
+            ev.as_object().is_some_and(|obj| obj.len() == 2)
+                && !kind.trim().is_empty()
+                && !id.trim().is_empty(),
+            "{path} 仅接受非空字符串 kind 和 id，请使用队列中的 evidenceRef"
+        );
+        let referenced = match kind {
+            "unit" => Some(id),
+            "method" => id.rsplit_once('#').map(|(uid, _)| uid),
+            _ => None,
+        };
+        if let Some(other) =
+            referenced.filter(|uid| *uid != decision.target.unit_id && local_unit(uid).is_some())
+        {
+            let current = decision.target.unit_id.as_str();
+            if !related.contains(&(current, other)) && !related.contains(&(other, current)) {
+                return Err(anyhow::anyhow!(
+                    "{path} 引用与目标没有直接关系，请提供自身或相邻单元的证据"
+                )
+                .context(ReviewIssue(
+                    "unrelated_evidence",
+                    path,
+                    "codial_unit_digest",
+                )));
+            }
+        }
+        let valid = match kind {
+            "unit" => local_unit(id).is_some(),
+            "method" => id.rsplit_once('#').is_some_and(|(uid, key)| {
+                !key.is_empty()
+                    && local_unit(uid).is_some_and(|unit| {
+                        items(unit, "methods")
+                            .iter()
+                            .filter(|m| method_key(m) == key)
+                            .count()
+                            == 1
+                    })
+            }),
+            "table" => items(target, "tables")
+                .iter()
+                .chain(
+                    items(target, "methods")
+                        .iter()
+                        .flat_map(|m| items(m, "tables")),
+                )
+                .any(|t| t["key"] == id),
+            _ => bail!(
+                "{path}.kind 不支持 {kind}，可选 {}",
+                CLASSIFY_EVIDENCE_KINDS.join(" / ")
+            ),
+        };
+        ensure!(valid,"{path} 无法核验 {kind} 引用 {id}，请使用同工程的 unitId、unitId#完整方法键或目标单元的表键");
+    }
+    Ok(())
+}
+
 impl Workspace {
     pub fn review_read(&self, op: &str, q: &Filters, data: &Value) -> Result<Value> {
         let store = self.repo.reviews(&self.root)?;
@@ -28,7 +117,7 @@ impl Workspace {
                     .filter(|t| t["kind"] == "unit")
                     .filter_map(|t| t["id"].as_str().map(str::to_owned))
                     .collect();
-                Ok(queue(data, &store, &feedback_units, q))
+                queue(data, &store, &feedback_units, q)
             }
             "classify/explain" => explain(
                 &self.raw()?,
@@ -184,61 +273,123 @@ impl Workspace {
         };
         let (action, mut response) = match op {
             "classify/units" => {
+                let validate = match body.get("validateOnly") {
+                    None => false,
+                    Some(Value::Bool(v)) if agent => *v,
+                    _ => {
+                        return Err(ReviewIssue(
+                            "invalid_argument",
+                            "validateOnly".into(),
+                            "codial_classify_units",
+                        )
+                        .into())
+                    }
+                };
+                let issue = |index: usize, field: &str, code| {
+                    ReviewIssue(
+                        code,
+                        format!("decisions[{index}].{field}"),
+                        "codial_unit_digest",
+                    )
+                };
                 if agent {
-                    for row in body["decisions"].as_array_mut().context("请提供裁决列表")? {
+                    for (index, row) in body["decisions"]
+                        .as_array_mut()
+                        .context("请提供裁决列表")?
+                        .iter_mut()
+                        .enumerate()
+                    {
+                        if !row["evidence"].is_array() {
+                            return Err(anyhow::anyhow!(
+                                "decisions[{index}].evidence 需要非空数组"
+                            )
+                            .context(issue(
+                                index,
+                                "evidence",
+                                "invalid_evidence",
+                            )));
+                        }
                         let fields = row.as_object_mut().context("无效的 Agent 裁决")?;
                         fields.insert("source".into(), json!("agent"));
                         fields.entry("confidence").or_insert(json!(0.95));
                         fields.entry("step").or_insert(json!("agent:classify"));
                     }
                 }
-                let decisions: Vec<Decision> = serde_json::from_value(body["decisions"].take())?;
-                ensure!(!decisions.is_empty(), "缺少分类裁决");
+                let decisions = body["decisions"].take();
+                let decisions =
+                    decisions
+                        .as_array()
+                        .filter(|a| !a.is_empty())
+                        .context(ReviewIssue(
+                            "missing_decisions",
+                            "decisions".into(),
+                            "codial_classify_units",
+                        ))?;
+                let mut related = HashSet::new();
+                if agent {
+                    for key in ["links", "methodEdges"] {
+                        for edge in items(&data, key) {
+                            let endpoint = |field: &str| {
+                                let id = edge[field].as_str()?;
+                                if key == "methodEdges" {
+                                    Some(id.rsplit_once('#')?.0)
+                                } else {
+                                    Some(id)
+                                }
+                            };
+                            if let (Some(a), Some(b)) = (endpoint("from"), endpoint("to")) {
+                                related.insert((a, b));
+                            }
+                        }
+                    }
+                }
                 let units: HashMap<_, _> = items(&data, "units")
                     .iter()
                     .filter_map(|u| Some((u["id"].as_str()?, u)))
                     .collect();
                 let mut fingerprints = HashMap::new();
-                for mut d in decisions {
-                    ensure!(d.valid(), "无效的分类或置信度");
+                for (index, row) in decisions.iter().enumerate() {
+                    let mut d: Decision =
+                        serde_json::from_value(row.clone()).with_context(|| {
+                            ReviewIssue(
+                                "invalid_decision",
+                                format!("decisions[{index}]"),
+                                "codial_classify_units",
+                            )
+                        })?;
+                    ensure!(
+                        d.valid(),
+                        issue(index, "role", "invalid_role_or_confidence")
+                    );
                     if agent {
                         ensure!(
                             d.fingerprint
                                 .as_deref()
                                 .is_some_and(|s| !s.trim().is_empty()),
-                            "Agent 提交分类裁决必须携带当前 fingerprint"
+                            issue(index, "fingerprint", "missing_fingerprint")
                         );
                         ensure!(
                             d.extra
                                 .get("reason")
                                 .and_then(Value::as_str)
                                 .is_some_and(|s| !s.trim().is_empty()),
-                            "Agent 提交分类裁决必须填写 reason"
+                            issue(index, "reason", "missing_reason")
                         );
-                        let evs = d
-                            .extra
-                            .get("evidence")
-                            .and_then(Value::as_array)
-                            .context("Agent 提交分类裁决必须提供 evidence 证据数组")?;
-                        ensure!(!evs.is_empty(), "evidence 证据数组不能为空");
-                        for ev in evs {
-                            let kind = ev["kind"].as_str().unwrap_or_default();
-                            let eid = ev["id"].as_str().unwrap_or_default();
-                            ensure!(
-                                !kind.is_empty() && !eid.is_empty(),
-                                "每条 evidence 必须包含非空 kind 与 id"
-                            );
-                            if kind == "unit" {
-                                ensure!(
-                                    units.contains_key(eid),
-                                    "证据中引用的代码单元不存在：{eid}"
-                                );
-                            }
-                        }
                     }
                     let (id, &u) = units
                         .get_key_value(d.target.unit_id.as_str())
-                        .context("未找到代码单元")?;
+                        .with_context(|| issue(index, "target.unitId", "unknown_unit"))?;
+                    if agent {
+                        validate_classification_evidence(&d, index, u, &units, &related).map_err(
+                            |e| {
+                                if e.is::<ReviewIssue>() {
+                                    e
+                                } else {
+                                    e.context(issue(index, "evidence", "invalid_evidence"))
+                                }
+                            },
+                        )?;
+                    }
                     if let Some(name) = &d.target.method {
                         ensure!(d.role["category"] == "component", "方法分类必须指定层级");
                         ensure!(
@@ -254,21 +405,39 @@ impl Workspace {
                         .entry(*id)
                         .or_insert_with(|| fingerprint(u))
                         .clone();
-                    ensure!(!d.stale(&fp), "分类依据已变化，请重新复核");
+                    if d.stale(&fp) {
+                        return Err(anyhow::anyhow!("分类依据已变化，请重新复核").context(issue(
+                            index,
+                            "fingerprint",
+                            "stale_fingerprint",
+                        )));
+                    }
                     if d.source == Author::Agent {
                         actor = "agent";
                     }
                     d.fingerprint = Some(fp);
                     d.decided_at = Some(now.clone());
                     let key = d.target.key();
-                    ensure!(seen.insert(key.clone()), "同一批次包含重复目标");
-                    let before = store.decisions.get(&key);
                     ensure!(
-                        before.is_none_or(|old| d.replaces(old)),
-                        "Agent 不可覆盖人工裁决"
+                        seen.insert(key.clone()),
+                        issue(index, "target", "duplicate_target")
                     );
+                    let before = store.decisions.get(&key);
+                    if before.is_some_and(|old| !d.replaces(old)) {
+                        return Err(anyhow::anyhow!("Agent 不可覆盖人工裁决").context(issue(
+                            index,
+                            "target",
+                            "human_locked",
+                        )));
+                    }
                     changes.push(json!({"target":d.target.unit_id,"key":key,"before":before,"after":d,"confidence":d.confidence,"reason":d.extra.get("reason")}));
                     store.decisions.insert(key, d);
+                }
+                if validate {
+                    return Ok((
+                        json!({"validateOnly":true,"validated":changes.len(),"updated":0}),
+                        data,
+                    ));
                 }
                 (
                     "classify.apply",

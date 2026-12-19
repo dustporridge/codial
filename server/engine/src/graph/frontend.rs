@@ -47,21 +47,41 @@ fn effects(graph: &Graph, units: &mut [CodeUnit]) -> HashMap<Position, Reasons> 
             }
             let mut active = false;
             for (site, r) in f.requests.iter().enumerate() {
-                if r.binding.is_some() && !graph.client_matches.contains(&(i, site)) {
+                if r.binding.is_some() && !graph.client_matches.contains_key(&(i, site)) {
                     continue;
                 }
                 active = true;
                 let method = u.methods.iter().position(|m| m.name == r.method);
                 pending.push_back(((i, method), "request"));
-                u.exit_points.push(crate::exits::point(
+                let base = graph
+                    .client_matches
+                    .get(&(i, site))
+                    .and_then(Option::as_ref)
+                    .or_else(|| r.client.as_ref().and_then(|key| f.client_bases.get(key)));
+                let mut request = r.endpoint.clone();
+                let mut raw = None;
+                if let (Some(base), Some(req)) = (base, &mut request) {
+                    if !base.is_empty() && !req.path.starts_with("//") && !req.path.contains("://")
+                    {
+                        raw = Some(req.path.clone());
+                        req.path = format!(
+                            "{}/{}",
+                            base.trim_end_matches('/'),
+                            req.path.trim_start_matches('/')
+                        );
+                    }
+                }
+                let mut point = crate::exits::point(
                     ExitKind::Http,
                     "request",
                     &r.method,
                     &r.operation,
-                    r.endpoint.as_ref().map(|e| e.path.as_str()),
+                    request.as_ref().map(|e| e.path.as_str()),
                     r.line,
-                ));
-                let Some(endpoint) = &r.endpoint else {
+                );
+                point.raw_target = raw;
+                u.exit_points.push(point);
+                let Some(endpoint) = &request else {
                     continue;
                 };
                 if let Some(index) = method {

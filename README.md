@@ -1,8 +1,8 @@
 # Codial
 
-Codial 在本机扫描源码工程，按 `L0 静态事实 → L1 基础分类 → L2 功能链路 → L3 业务模块 → L4 契约关联 → L5 业务域` 逐层归纳结构，供人在可视化画布中浏览，也供 ACP Agent 通过按职责裁剪的 MCP 工具低成本地优化分类、规划业务模块与跨工程业务域。
+Codial 在本机索引工程中的类型、组件、函数和方法，帮助用户查看引用关系、追踪调用链并定位源码。静态分析提供基础分类、功能链路和跨工程契约。用户可通过 ACP 接入 Agent，基于同一份证据复核职责、规划工程内业务模块和跨工程业务域。
 
-当前主力客户端为纯 Rust GPU 加速桌面端（[clients/desktop](clients/desktop)，基于 GPUI 0.3），与 [clients/web](clients/web) 共用独立的本机 Rust 服务端（[server](server)）。完整现状与目录导航见 **[文档总览](docs/README.md)**，历史验证记录见 [验收记录](docs/验收记录.md)。
+当前主力客户端为纯 Rust GPU 加速桌面端（[clients/desktop](clients/desktop)，基于 GPUI 0.3），与 [clients/web](clients/web) 共用独立的本机 Rust 服务端（[server](server)）。完整现状与目录导航见 **[文档总览](docs/README.md)**，分析验证要求见 [源码事实与分析验收](docs/analysis/源码事实与分析验收.md)。
 
 ## 本地开发
 
@@ -67,7 +67,7 @@ npm pack
 
 ## 文档导航
 
-- **总览与架构**：[文档总览](docs/README.md) · [设计思路](docs/设计思路.md) · [工程架构](docs/ARCHITECTURE.md) · [验收记录](docs/验收记录.md)
+- **总览与架构**：[文档总览](docs/README.md) · [工程架构](docs/ARCHITECTURE.md) · [源码事实与分析验收](docs/analysis/源码事实与分析验收.md)
 - **分层分析与 Agent 协作**：[分层归纳规范](docs/analysis/分层归纳规范.md) · [静态分析与 Agent 协作规范](docs/analysis/静态分析与Agent协作规范.md) · [功能链路与业务模块](docs/analysis/功能链路与业务模块.md) · [Agent 分类修正](docs/analysis/Agent分类修正.md)
 - **客户端与画布规范**：[桌面客户端规范](docs/clients/桌面客户端规范.md) · [画布设计规范](docs/clients/画布设计规范.md) · [UML 类图基础](docs/clients/UML类图基础.md)
 - **服务端与分类规则**：[Rust 服务端](docs/server/Rust服务端.md) · [ACP 接入](docs/server/acp/README.md) · [后端分类规则](docs/rules/backend/README.md) · [前端分类规则](docs/rules/frontend/README.md) · [构建与发布](docs/publishing.md)

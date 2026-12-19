@@ -161,6 +161,8 @@ pub(super) fn setup(root: Node<'_>, source: &str, unit: &mut CodeUnit) {
             receiver: None,
             argument_types: vec![],
             resolution: None,
+            resolved_method_id: None,
+            line: None,
         });
     }
 }
@@ -289,6 +291,8 @@ pub(super) fn template(
             receiver: None,
             argument_types: vec![],
             resolution: None,
+            resolved_method_id: None,
+            line: None,
         });
     }
 }

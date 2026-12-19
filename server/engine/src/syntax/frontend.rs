@@ -4,6 +4,19 @@ use codial_domain::analysis::*;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
+fn client_base<'a>(call: Node<'_>, src: &'a str) -> Option<&'a str> {
+    let options = call.child_by_field_name("arguments")?.named_child(0)?;
+    let pair = children(options)
+        .into_iter()
+        .find(|p| p.kind() == "pair" && literal(field(*p, "key", src)) == "baseURL")?;
+    let value = pair.child_by_field_name("value")?;
+    match value.kind() {
+        "string" => Some(literal(text(value, src))),
+        "identifier" => super::typescript::constant(call, text(value, src), src),
+        _ => None,
+    }
+}
+
 fn named_function(n: Node<'_>) -> bool {
     matches!(n.kind(), "function_declaration" | "method_definition")
         || (matches!(n.kind(), "arrow_function" | "function_expression")
@@ -147,6 +160,8 @@ fn jsx(n: Node<'_>, src: &str, u: &mut CodeUnit, facts: &mut FrontendFacts) {
                         receiver: None,
                         argument_types: vec![],
                         resolution: None,
+                        resolved_method_id: None,
+                        line: None,
                     });
                 }
             }
@@ -269,7 +284,11 @@ impl<'a> Bindings<'a> {
             })
     }
     fn http(&self, n: Node<'_>, name: &str, src: &str, imports: &[Import]) -> Option<RequestSite> {
-        let (obj, action) = name.rsplit_once('.').unwrap_or(("", name));
+        let (obj, action) = name
+            .rsplit_once('.')
+            .map(|(obj, action)| (obj.trim_end(), action.trim_start()))
+            .unwrap_or(("", name));
+        let obj = obj.strip_prefix("await ").unwrap_or(obj).trim();
         let canonical = if self.client(name) {
             "axios"
         } else if matches!(name, "window.fetch" | "globalThis.fetch") {
@@ -308,6 +327,7 @@ impl<'a> Bindings<'a> {
         );
         (known || req.is_some()).then(|| RequestSite {
             method: scope(n, src).into(),
+            client: self.clients.contains(receiver).then(|| receiver.to_owned()),
             binding,
             line: n.start_position().row + 1,
             operation: req.as_ref().map(|r| r.method.clone()).unwrap_or_else(|| {
@@ -454,6 +474,8 @@ pub(super) fn analyse(root: Node<'_>, src: &str, u: &mut CodeUnit, f: &mut Front
                                 receiver: None,
                                 argument_types: vec![],
                                 resolution: None,
+                                resolved_method_id: None,
+                                line: Some(callback.start_position().row + 1),
                             };
                             let name = scope(n, src);
                             if let Some(m) = u.methods.iter_mut().find(|m| m.name == name) {
@@ -477,12 +499,16 @@ pub(super) fn analyse(root: Node<'_>, src: &str, u: &mut CodeUnit, f: &mut Front
                 if bindings.client_factory(name) {
                     client = true;
                     if let Some(parent) = n.parent() {
-                        match parent.kind() {
-                            "variable_declarator" => {
-                                record(&mut f.http_clients, field(parent, "name", src))
+                        let export = match parent.kind() {
+                            "variable_declarator" => Some(field(parent, "name", src)),
+                            "export_statement" => Some("default"),
+                            _ => None,
+                        };
+                        if let Some(key) = export {
+                            record(&mut f.http_clients, key);
+                            if let Some(base) = client_base(n, src) {
+                                f.client_bases.insert(key.to_owned(), base.to_owned());
                             }
-                            "export_statement" => record(&mut f.http_clients, "default"),
-                            _ => (),
                         }
                     }
                 }

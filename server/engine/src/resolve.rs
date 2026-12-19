@@ -2,6 +2,8 @@
 use codial_domain::analysis::{Call, CodeUnit, Method};
 use std::collections::HashMap;
 
+mod python;
+
 type Index<'a> = HashMap<(&'a str, &'a str), Vec<usize>>;
 
 fn unique<T: Copy>(values: Option<&Vec<T>>) -> Option<T> {
@@ -34,7 +36,7 @@ impl<'a> Resolver<'a> {
                 .entry((&u.stack, &u.symbol))
                 .or_default()
                 .push(i);
-            if u.stack == "java" {
+            if matches!(u.stack.as_str(), "java" | "python") {
                 index
                     .qualified
                     .entry((&u.stack, &u.fqn))
@@ -260,6 +262,9 @@ impl<'a> Resolver<'a> {
 
     pub fn call(&self, i: usize, call: &Call) -> Option<(usize, Option<usize>)> {
         let u = &self.units[i];
+        if u.stack == "python" {
+            return self.python_call(i, call);
+        }
         if call.local && u.methods.iter().any(|m| m.name == call.target) {
             return method(u, &call.target, call).map(|m| (i, Some(m)));
         }
@@ -267,18 +272,6 @@ impl<'a> Resolver<'a> {
         let to = if u.stack == "java" {
             let ty = call.receiver.as_deref()?;
             self.symbol(u, ty)?
-        } else if u.stack == "python" {
-            // Python records imported symbols rather than JS import bindings.
-            let mut candidates = u
-                .referenced_symbols
-                .iter()
-                .filter_map(|symbol| self.symbol(u, symbol))
-                .filter(|&j| j != i && self.units[j].methods.iter().any(|m| m.name == name));
-            let first = candidates.next()?;
-            if candidates.any(|j| j != first) {
-                return None;
-            }
-            first
         } else {
             let import = u
                 .signals

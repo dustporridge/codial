@@ -120,7 +120,8 @@ impl AnalysisStore for LocalStore {
                 if let Ok(unit) = serde_json::from_str::<codial_domain::analysis::CodeUnit>(
                     &row.get::<_, String>(0)?,
                 ) {
-                    cache.insert(unit.file.clone(), unit);
+                    // One source file may declare several types.
+                    cache.insert(unit.id.clone(), unit);
                 }
             }
         }

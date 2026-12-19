@@ -42,9 +42,10 @@ test('bundled Web, SDK and application share one workspace', async () => {
     assert.match(await response.text(), /<script/);
     const client = new CodialClient({url});
     const [unit]=await client.units();
+    const {fingerprint}=await client.explainClassification(unit.id);
     assert.equal(unit.file,'Order.java');
     const request={jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'codial_classify_units',arguments:{
-      decisions:[{target:{unitId:unit.id},role:{category:'data'}}]
+      decisions:[{target:{unitId:unit.id},role:{category:'data'},fingerprint,reason:'仅包含数据字段',evidence:[{kind:'unit',id:unit.id}]}]
     }}};
     assert.ok(!JSON.parse(cli(['mcp'],JSON.stringify(request)+'\n')).result.isError);
     for(let i=0;i<40;i++){

@@ -186,8 +186,27 @@ pub(super) fn queue(
     store: &Reviews,
     feedback_units: &HashSet<String>,
     q: &Filters,
-) -> Value {
-    let (mut incoming, mut outgoing) = crate::digest::unit_neighbors(data);
+) -> Result<Value> {
+    let scope = json!([
+        1,
+        data["generatedAt"],
+        q.get("projectId"),
+        q.get("stack"),
+        q.get("mode").map(String::as_str).unwrap_or("review"),
+        q.get("reasonTag")
+    ]);
+    let cursor = q.get("cursor");
+    let mut after = String::new();
+    if let Some(token) = cursor {
+        let invalid =
+            || super::ReviewIssue("invalid_cursor", "cursor".into(), "codial_classify_queue");
+        anyhow::ensure!(!q.contains_key("offset"), invalid());
+        if !token.is_empty() {
+            let (prev, id): (Value, String) = serde_json::from_str(token).map_err(|_| invalid())?;
+            anyhow::ensure!(prev == scope && !id.is_empty(), invalid());
+            after = id;
+        }
+    }
     let mut decisions = HashMap::new();
     for d in store.decisions.values() {
         decisions
@@ -206,7 +225,8 @@ pub(super) fn queue(
         .unwrap_or(20)
         .clamp(1, 50);
 
-    let mut ranked: Vec<(u8, String, Value)> = Vec::new();
+    let mut ranked = Vec::new();
+    let mut counts = std::collections::BTreeMap::new();
     for u in items(data, "units") {
         if ["projectId", "stack"]
             .iter()
@@ -253,6 +273,38 @@ pub(super) fn queue(
         if q.get("reasonTag").is_some_and(|v| v != reason) {
             continue;
         }
+        *counts.entry(reason).or_insert(0usize) += 1;
+        ranked.push((
+            if cursor.is_some() { 0 } else { priority },
+            id,
+            u,
+            reason,
+            stale_methods,
+        ));
+    }
+    let total = ranked.len();
+    if q.get("countsOnly").is_some_and(|s| s == "true") {
+        return Ok(json!({"total":total,"reasonCounts":counts}));
+    }
+    ranked.sort_unstable_by_key(|r| (r.0, r.1));
+    let start = if cursor.is_some() {
+        ranked.partition_point(|r| r.1 <= after.as_str())
+    } else {
+        offset.min(total)
+    };
+    let end = (start + limit).min(total);
+    let next_cursor =
+        (cursor.is_some() && end < total).then(|| json!([scope, ranked[end - 1].1]).to_string());
+    let (mut incoming, mut outgoing) = crate::digest::unit_neighbors(data);
+    let mut page = Vec::with_capacity(end - start);
+    for (_, id, u, reason, stale_methods) in ranked.into_iter().skip(start).take(end - start) {
+        let locks: Vec<_> = decisions
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter(|d| d.source == codial_domain::review::Author::Human)
+            .map(|d| d.target.method.as_deref())
+            .collect();
         let methods: Vec<Value> = items(u, "methods")
             .iter()
             .take(16)
@@ -270,6 +322,7 @@ pub(super) fn queue(
             .collect();
         let mut row = json!({
             "unitId": id,
+            "evidenceRef": {"kind":"unit","id":id},
             "projectId": u["projectId"],
             "stack": u["stack"],
             "fqn": u["fqn"],
@@ -277,7 +330,10 @@ pub(super) fn queue(
             "kind": u["kind"],
             "currentRole": u["role"],
             "reasonTag": reason,
-            "fingerprint": *fp,
+            "fingerprint": fingerprint(u),
+            "humanLocked":locks.contains(&None),
+            "lockedMethods":locks.into_iter().flatten().collect::<Vec<_>>(),
+            "methodsTruncated":items(u,"methods").len()>16,
             "staleMethods": stale_methods,
             "annotations": items(&u["signals"], "annotations"),
             "superTypes": items(&u["signals"], "superTypes"),
@@ -291,23 +347,53 @@ pub(super) fn queue(
         if let Some(doc) = u["doc"].as_str().filter(|s| !s.is_empty()) {
             row["doc"] = json!(doc);
         }
-        ranked.push((priority, id.to_owned(), row));
+        page.push(row);
     }
-    ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let total = ranked.len();
-    let start = offset.min(total);
-    let end = (start + limit).min(total);
-    let page: Vec<Value> = ranked
-        .into_iter()
-        .skip(start)
-        .take(end - start)
-        .map(|(_, _, v)| v)
-        .collect();
-    json!({
-        "total": total,
-        "offset": start,
-        "limit": limit,
-        "nextOffset": (end < total).then_some(end),
-        "items": page
-    })
+    Ok(json!({
+        "snapshot":data["generatedAt"],"total":total,"reasonCounts":counts,"offset":start,"limit":limit,
+        "nextOffset":(cursor.is_none() && end<total).then_some(end),
+        "nextCursor":next_cursor,"items":page
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn totals_and_cursor_survive_review_but_not_rescan() {
+        let mut data = json!({"generatedAt":"scan1","units":(0..120).map(|i|json!({
+            "id":format!("u{i:03}"),"role":if i<65{json!({"category":"unclassified"})}else{json!({"roleSource":"guess"})}
+        })).collect::<Vec<_>>()});
+        let read = |data: &Value, cursor: &str| {
+            queue(
+                data,
+                &Reviews::default(),
+                &HashSet::new(),
+                &Filters::from([
+                    ("cursor".into(), cursor.into()),
+                    ("limit".into(), "50".into()),
+                ]),
+            )
+        };
+        let first = read(&data, "").unwrap();
+        assert_eq!(
+            first["reasonCounts"],
+            json!({"unclassified":65,"low-confidence":55})
+        );
+        for i in 1..50 {
+            data["units"][i]["role"] = json!({"category":"support"});
+        }
+        let second = read(&data, first["nextCursor"].as_str().unwrap()).unwrap();
+        assert_eq!(second["items"][0]["unitId"], "u050");
+        for i in 50..100 {
+            data["units"][i]["role"] = json!({"category":"support"});
+        }
+        let cursor = second["nextCursor"].as_str().unwrap();
+        let last = read(&data, cursor).unwrap();
+        assert_eq!(last["items"][0]["unitId"], "u100");
+        assert_eq!(last["items"][19]["unitId"], "u119");
+        assert!(last["nextCursor"].is_null());
+        data["generatedAt"] = json!("scan2");
+        assert!(read(&data, cursor).is_err());
+    }
 }

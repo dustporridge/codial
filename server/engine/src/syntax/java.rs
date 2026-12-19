@@ -64,7 +64,7 @@ fn spring_routes(prefixes: &[&str], ann: &[(&str, &str)], handler: &str) -> Vec<
     }
     result
 }
-pub(super) fn java(root: Node<'_>, source: &str, u: &mut CodeUnit) {
+pub(super) fn java(root: Node<'_>, source: &str, u: &mut CodeUnit, siblings: &mut Vec<CodeUnit>) {
     let declarations: Vec<_> = children(root)
         .into_iter()
         .filter(|n| {
@@ -84,6 +84,21 @@ pub(super) fn java(root: Node<'_>, source: &str, u: &mut CodeUnit) {
     else {
         return;
     };
+    for &other in declarations.iter().filter(|&&n| n != decl) {
+        let mut ty = u.clone();
+        declaration(root, other, source, &mut ty);
+        siblings.push(ty);
+    }
+    declaration(root, decl, source, u);
+}
+
+fn declaration(root: Node<'_>, decl: Node<'_>, source: &str, u: &mut CodeUnit) {
+    for ty in nodes(decl).filter(|c| matches!(c.kind(), "type_identifier" | "identifier")) {
+        let name = text(ty, source);
+        if name.starts_with(char::is_uppercase) {
+            u.referenced_symbols.push(name.to_owned());
+        }
+    }
     u.symbol = field(decl, "name", source).to_owned();
     u.doc = super::doc_first_sentence(decl, source);
     u.span = Some(LineSpan {
@@ -212,7 +227,7 @@ pub(super) fn java(root: Node<'_>, source: &str, u: &mut CodeUnit) {
     }
     let methods: Vec<_> = children(body)
         .into_iter()
-        .filter(|c| c.kind() == "method_declaration")
+        .filter(|c| matches!(c.kind(), "method_declaration" | "constructor_declaration"))
         .collect();
     let mut counts = HashMap::new();
     for &member in &methods {
@@ -264,7 +279,7 @@ pub(super) fn java(root: Node<'_>, source: &str, u: &mut CodeUnit) {
                     Some(&route.path),
                     member.start_position().row + 1,
                 );
-                p.service = spring::service(args);
+                (p.service, p.service_url) = spring::service(args);
                 u.exit_points.push(p);
                 parsed.requests.push(HttpRequest {
                     method: route.method,
@@ -346,29 +361,12 @@ pub(super) fn java(root: Node<'_>, source: &str, u: &mut CodeUnit) {
         "RestControllerAdvice",
     ]) {
         ("config", Role::Support)
-    } else if u.symbol.ends_with("Service") || u.symbol.ends_with("ServiceImpl") {
-        ("service", component(Layer::Function))
-    } else if u.symbol.ends_with("Mapper")
-        || u.symbol.ends_with("Repository")
-        || u.symbol.ends_with("Repo")
-    {
-        ("repository", component(Layer::Foundation))
-    } else if let Some(kind) = ["request", "response", "dto", "vo", "po", "bo"]
-        .into_iter()
-        .find(|k| u.symbol.to_lowercase().ends_with(k))
-    {
-        (kind, Role::Data)
     } else if matches!(decl.kind(), "record_declaration" | "enum_declaration")
         || has(&["Data", "Value"])
     {
         ("dto", Role::Data)
     } else if decl.kind() == "interface_declaration" {
         ("interface", Role::Unclassified)
-    } else if ["Utils", "Util", "Helper", "Converter"]
-        .iter()
-        .any(|s| u.symbol.ends_with(s))
-    {
-        ("support", Role::Support)
     } else {
         ("support", Role::Unclassified)
     };

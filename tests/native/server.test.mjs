@@ -340,7 +340,7 @@ test('method-level Spring, Vue and review decisions survive scoped rescans', { t
     const target = {unitId,method:'find(String)'};
     const role = {category:'component',layer:'foundation'};
     const trace = await api.explainClassification(unitId);
-    const decision = {target,role,fingerprint:trace.fingerprint};
+    const decision = {target,role,fingerprint:trace.fingerprint,reason:'复核方法调用',evidence:[{kind:'unit',id:unitId}]};
     assert.equal(tool('classify_units',{decisions:[{...decision,target:{unitId,method:'find'}}]}).isError,true);
     assert.equal(JSON.parse(tool('classify_units',{decisions:[decision]}).content[0].text).updated,1);
     const explanation = JSON.parse(tool('classify_explain',{unitId}).content[0].text);
@@ -502,12 +502,14 @@ test('native CLI, isolated scan, HTTP, Web SDK, SQLite and MCP', { timeout: 4000
     const decision = {target,role:{category:'support'},source:'human',step:'manual',confidence:1,evidence:[]};
     const callTool=(name,args={},flags=[])=>JSON.parse(cli(['mcp',...flags],JSON.stringify({...request,params:{name,arguments:args}})+'\n'));
     assert.equal(callTool('codial_classify_units',{decisions:[decision]},['--read-only']).error.code,-32602);
-    const result = callTool('codial_classify_units',{decisions:[{target,role:{category:'data'},source:'human'}]});
+    const {fingerprint} = await api.explainClassification(service.id);
+    const agentDecision = {target,role:{category:'data'},source:'human',fingerprint,reason:'复核源码结构',evidence:[{kind:'unit',id:service.id}]};
+    const result = callTool('codial_classify_units',{decisions:[agentDecision]});
     assert.equal(JSON.parse(result.result.content[0].text).updated,1);
     assert.equal((await api.explainClassification(service.id)).finalRole.roleSource,'agent');
     assert.equal((await api.activity()).items[0].channel,'mcp');
     assert.equal((await api.classifyUnits([decision])).updated,1);
-    assert.equal(callTool('codial_classify_units',{decisions:[decision]}).result.isError,true);
+    assert.match(callTool('codial_classify_units',{decisions:[agentDecision]}).result.content[0].text,/不可覆盖人工裁决/);
     assert.equal(callTool('codial_classify_revert',{targets:[target]}).result.isError,true);
     assert.equal((await api.explainClassification(service.id)).finalRole.roleSource,'human');
     assert.equal((await api.chains())[0].layers.length,1);

@@ -89,7 +89,7 @@ pub(super) fn http_request(n: Node<'_>, callee: &str, source: &str) -> Option<Ht
     Some(HttpRequest { method: verb, path })
 }
 /// A file-level string constant such as `const PREFIX = '/api'`.
-fn constant<'a>(n: Node<'_>, name: &str, source: &'a str) -> Option<&'a str> {
+pub(super) fn constant<'a>(n: Node<'_>, name: &str, source: &'a str) -> Option<&'a str> {
     let mut root = n;
     while let Some(p) = root.parent() {
         root = p;

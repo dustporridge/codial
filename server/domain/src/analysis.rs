@@ -119,6 +119,14 @@ pub struct Call {
     pub argument_types: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution: Option<String>,
+    #[serde(
+        default,
+        rename = "resolvedMethodId",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub resolved_method_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -140,6 +148,8 @@ pub struct FrontendFacts {
     pub bound_children: Vec<String>,
     pub event_children: Vec<String>,
     pub requests: Vec<RequestSite>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub client_bases: std::collections::BTreeMap<String, String>,
     pub http_clients: Vec<String>,
     pub navigation: Vec<String>,
     pub store_actions: Vec<String>,
@@ -151,6 +161,8 @@ pub struct FrontendFacts {
 pub struct RequestSite {
     pub method: String,
     pub binding: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client: Option<String>,
     pub endpoint: Option<HttpRequest>,
     #[serde(default)]
     pub line: usize,
@@ -170,6 +182,10 @@ pub struct ExitPoint {
     pub target: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub service_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_target: Option<String>,
     pub via: String,
     pub file: String,
     pub line: usize,
@@ -204,6 +220,19 @@ pub struct ComponentInfo {
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Signals {
+    /// Local development routing evidence, independent from classification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub proxy_ports: std::collections::BTreeMap<String, u16>,
+    /// A cache hit must contain every declaration from the same parse.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_unit_count: Option<usize>,
+    /// File-local evidence retained for incremental cross-file route resolution.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub path_defaults: std::collections::BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub route_templates: Vec<Route>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub service_contracts: Vec<ServiceContract>,
     /// Methods calling a known repository whose inherited operation has no local declaration.
@@ -318,13 +347,6 @@ impl CodeUnit {
             .any(|s| matches!(s.as_str(), "Service" | "Component"))
         {
             return "framework-hint";
-        }
-        if self.stack == "java"
-            && self.signals.annotations.is_empty()
-            && self.signals.super_types.is_empty()
-            && self.fields.is_empty()
-        {
-            return "name";
         }
         "structure"
     }

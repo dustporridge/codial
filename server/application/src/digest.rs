@@ -38,19 +38,26 @@ pub fn format_signature(m: &Value) -> String {
     }
 }
 
-pub fn method_digest(m: &Value) -> Value {
+fn method_digest(unit_id: &str, m: &Value, offset: usize, limit: usize) -> Value {
     let calls: Vec<Value> = items(m, "calls")
         .iter()
-        .take(12)
+        .skip(offset)
+        .take(limit)
         .map(|c| {
             let target = match (c["receiver"].as_str(), c["owner"].as_str()) {
-                (Some(r), _) if !r.is_empty() => format!("{r}.{}", c["target"].as_str().unwrap_or("")),
-                (_, Some(o)) if !o.is_empty() => format!("{o}.{}", c["target"].as_str().unwrap_or("")),
+                (Some(r), _) if !r.is_empty() => {
+                    format!("{r}.{}", c["target"].as_str().unwrap_or(""))
+                }
+                (_, Some(o)) if !o.is_empty() => {
+                    format!("{o}.{}", c["target"].as_str().unwrap_or(""))
+                }
                 _ => c["target"].as_str().unwrap_or("").to_owned(),
             };
             json!({
                 "target": target,
-                "resolution": c["resolution"].as_str().unwrap_or("resolved")
+                "resolution": c["resolution"].as_str().unwrap_or("unknown"),
+                "resolvedMethodId":c["resolvedMethodId"],
+                "line":c["line"]
             })
         })
         .collect();
@@ -68,7 +75,12 @@ pub fn method_digest(m: &Value) -> Value {
             )
         })
         .collect();
+    let total = items(m, "calls").len();
+    let end = offset.min(total) + calls.len();
     let mut obj = json!({
+        "evidenceRef":{"kind":"method","id":format!("{unit_id}#{}",method_key(m))},
+        "totalCalls":total,"callsTruncated":calls.len()<total,
+        "nextCallOffset":(end<total).then_some(end),
         "key": method_key(m),
         "signature": format_signature(m),
         "helper": m["helper"] == true,
@@ -188,6 +200,7 @@ impl Workspace {
         data: &Value,
         unit_id: &str,
         method_filter: Option<&str>,
+        args: &Value,
     ) -> Result<Value> {
         let u = items(data, "units")
             .iter()
@@ -195,20 +208,34 @@ impl Workspace {
             .context("未找到指定代码单元")?;
         let (mut incoming, mut outgoing) = unit_neighbors(data);
         let all_methods = items(u, "methods");
-        let mut methods: Vec<Value> = all_methods
+        let page = |field: &str, default: usize, min: usize, max: usize| -> Result<usize> {
+            let Some(v) = args.get(field) else {
+                return Ok(default);
+            };
+            v.as_u64()
+                .and_then(|n| usize::try_from(n).ok())
+                .filter(|n| (min..=max).contains(n))
+                .with_context(|| format!("invalid {field}"))
+        };
+        let offset = page("methodOffset", 0, 0, usize::MAX)?;
+        let limit = page("methodLimit", 24, 1, 50)?;
+        let call_offset = page("callOffset", 0, 0, usize::MAX)?;
+        let call_limit = page("callLimit", 12, 1, 50)?;
+        let matched: Vec<_> = all_methods
             .iter()
             .filter(|m| method_filter.is_none_or(|f| method_key(m) == f || m["name"] == f))
-            .map(method_digest)
             .collect();
-        let total_methods = methods.len();
-        let mut truncated = false;
-        if methods.len() > 24 {
-            methods.truncate(24);
-            truncated = true;
-        }
+        let total_methods = matched.len();
+        let methods: Vec<_> = matched
+            .into_iter()
+            .skip(offset)
+            .take(limit)
+            .map(|m| method_digest(unit_id, m, call_offset, call_limit))
+            .collect();
+        let end = offset.min(total_methods) + methods.len();
+        let truncated = methods.len() < total_methods;
         let fields: Vec<String> = items(u, "fields")
             .iter()
-            .take(20)
             .map(|f| {
                 format!(
                     "{}: {}",
@@ -237,6 +264,7 @@ impl Workspace {
             .ok();
         let mut out = json!({
             "unitId": unit_id,
+            "evidenceRef": {"kind":"unit","id":unit_id},
             "projectId": u["projectId"],
             "stack": u["stack"],
             "fqn": u["fqn"],
@@ -250,7 +278,7 @@ impl Workspace {
             "routes": routes,
             "methods": methods,
             "totalMethods": total_methods,
-            "truncated": truncated,
+            "truncated": truncated,"nextMethodOffset":(end<total_methods).then_some(end),
             "strongCallers": incoming.remove(unit_id).unwrap_or_default(),
             "strongCallees": outgoing.remove(unit_id).unwrap_or_default(),
         });
@@ -312,9 +340,7 @@ impl Workspace {
                 .find(|m| method_key(m) == mkey || m["name"] == mkey)
                 .with_context(|| format!("单元 `{unit_id}` 中未找到方法 `{mkey}`"))?;
             let s = m["span"]["startLine"].as_u64().unwrap_or(1) as usize;
-            let e = m["span"]["endLine"]
-                .as_u64()
-                .unwrap_or(s as u64 + 40) as usize;
+            let e = m["span"]["endLine"].as_u64().unwrap_or(s as u64 + 40) as usize;
             (s.saturating_sub(3).max(1), e.min(total_file_lines))
         } else {
             let s = u["span"]["startLine"].as_u64().unwrap_or(1) as usize;
@@ -378,22 +404,18 @@ impl Workspace {
                 "classify/queue",
                 &HashMap::from([
                     ("projectId".into(), pid.to_owned()),
-                    ("limit".into(), "50".into()),
+                    ("countsOnly".into(), "true".into()),
                 ]),
                 data,
             )?;
             let p_l1_pending = q["total"].as_u64().unwrap_or(0);
             review_queue_total += p_l1_pending;
-            for row in items(&q, "items") {
-                match row["reasonTag"].as_str().unwrap_or_default() {
-                    "unclassified" => unclassified += 1,
-                    "low-confidence" => low_confidence += 1,
-                    "stale-override" => stale_overrides += 1,
-                    "conflicted-methods" => conflicted_methods += 1,
-                    "upstream-feedback" => upstream_feedback += 1,
-                    _ => {}
-                }
-            }
+            let count = |tag: &str| q["reasonCounts"][tag].as_u64().unwrap_or_default() as usize;
+            unclassified += count("unclassified");
+            low_confidence += count("low-confidence");
+            stale_overrides += count("stale-override");
+            conflicted_methods += count("conflicted-methods");
+            upstream_feedback += count("upstream-feedback");
             let p_units = items(data, "units")
                 .iter()
                 .filter(|u| u["projectId"] == pid)
@@ -437,7 +459,8 @@ impl Workspace {
                 "name": p.name.as_deref().unwrap_or(pid),
                 "totalUnits": p_units,
                 "parseIssues": p_parse,
-                "l1Pending": p_l1_pending,
+                "facts":crate::facts::Facts::new(data,pid).summary(),
+                "l1Pending": p_l1_pending,"reasonCounts":q["reasonCounts"],
                 "totalChains": p_chains,
                 "confirmedModules": p_confirmed,
                 "autoModules": p_auto,

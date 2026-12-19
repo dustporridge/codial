@@ -41,7 +41,8 @@ struct Graph {
     pages: HashMap<(usize, usize), usize>,
     renders: HashMap<usize, Vec<Render>>,
     writes: HashSet<Position>,
-    client_matches: HashSet<(usize, usize)>,
+    resolved_calls: HashMap<(Position, usize), (usize, usize)>,
+    client_matches: HashMap<(usize, usize), Option<String>>,
 }
 fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<MethodEdge>) -> Graph {
     let resolver = crate::resolve::Resolver::new(units);
@@ -50,7 +51,8 @@ fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<Metho
     let mut pages = HashMap::new();
     let mut renders = HashMap::<usize, Vec<Render>>::new();
     let mut writes = HashSet::new();
-    let mut client_matches = HashSet::new();
+    let mut resolved_calls = HashMap::new();
+    let mut client_matches = HashMap::new();
     for (i, u) in units.iter().enumerate() {
         let mut seen = HashSet::new();
         let mut link = |j: usize, via: &str| {
@@ -95,7 +97,8 @@ fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<Metho
                         &import.imported
                     };
                     if provider.http_clients.iter().any(|c| c == export) {
-                        client_matches.insert((i, site));
+                        client_matches
+                            .insert((i, site), provider.client_bases.get(export).cloned());
                         link(j, "call");
                     }
                 }
@@ -133,8 +136,11 @@ fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<Metho
                 }
             }
         }
-        for call in &u.signals.setup_calls {
+        for (site, call) in u.signals.setup_calls.iter().enumerate() {
             if let Some(end) = resolver.call(i, call) {
+                if let Some(j) = end.1 {
+                    resolved_calls.insert(((i, None), site), (end.0, j));
+                }
                 link(end.0, "call");
                 edges.entry((i, None)).or_default().push(end);
             }
@@ -142,14 +148,17 @@ fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<Metho
         for (m, method) in u.methods.iter().enumerate() {
             let start = (i, Some(m));
             let mut targets = HashSet::new();
-            for call in &method.calls {
+            for (site, call) in method.calls.iter().enumerate() {
                 let Some(end) = resolver.call(i, call) else {
                     continue;
                 };
+                if let Some(j) = end.1 {
+                    resolved_calls.insert((start, site), (end.0, j));
+                }
                 if start == end || !targets.insert(end) {
                     continue;
                 }
-                if u.signals.frontend.is_some() {
+                if u.signals.frontend.is_some() || u.stack == "python" {
                     link(end.0, "call");
                 }
                 edges.entry(start).or_default().push(end);
@@ -181,6 +190,7 @@ fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<Metho
         renders,
         writes,
         client_matches,
+        resolved_calls,
     }
 }
 impl Graph {
@@ -472,6 +482,34 @@ pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>, infer:
     bind_java_relations(&mut result.units);
     let graph = graph(&result.units, &mut result.links, &mut result.method_edges);
     if infer {
+        // Keep individual sites even when recursive or collapsed into one graph edge.
+        let targets: Vec<Vec<_>> = result
+            .units
+            .iter()
+            .map(|u| u.methods.iter().map(|m| name(u, m.key())).collect())
+            .collect();
+        for (i, u) in result.units.iter_mut().enumerate() {
+            let annotate = |owner: Option<usize>, calls: &mut [Call]| {
+                for (site, call) in calls.iter_mut().enumerate() {
+                    call.resolved_method_id = graph
+                        .resolved_calls
+                        .get(&((i, owner), site))
+                        .map(|&(unit, method)| targets[unit][method].clone());
+                    call.resolution = Some(
+                        if call.resolved_method_id.is_some() {
+                            "resolved"
+                        } else {
+                            "unresolved"
+                        }
+                        .into(),
+                    );
+                }
+            };
+            annotate(None, &mut u.signals.setup_calls);
+            for (m, method) in u.methods.iter_mut().enumerate() {
+                annotate(Some(m), &mut method.calls);
+            }
+        }
         graph.classify_functions(&mut result.units);
         frontend::classify(&graph, &mut result.units);
         for unit in &mut result.units {
@@ -580,11 +618,14 @@ pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>, infer:
                 };
                 let mut through_support = HashSet::new();
                 while let Some((from, end @ (j, _))) = next.pop_front() {
-                    if frontend
+                    // A missing business role must not discard a concrete method call.
+                    let through_code = !frontend
+                        && end.1.is_some()
+                        && matches!(units[j].role, Role::Unclassified | Role::Support);
+                    let through_ui = frontend
                         && units[j].role == Role::Support
-                        && layer(end).is_none()
-                        && units[j].signals.frontend.is_some()
-                    {
+                        && units[j].signals.frontend.is_some();
+                    if layer(end).is_none() && (through_ui || through_code) {
                         trace.edge(from, end);
                         if through_support.insert(end) {
                             if support_seen.insert(j) {
@@ -594,7 +635,7 @@ pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>, infer:
                                 method_edges.push(edge);
                             }
                             if units[j].kind != "shared-ui" {
-                                next.extend(graph.outgoing(units, end, true));
+                                next.extend(graph.outgoing(units, end, frontend));
                             }
                         }
                         continue;

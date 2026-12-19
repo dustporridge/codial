@@ -206,7 +206,7 @@ impl Workspace {
             let cached = self.repo.cached_units(&self.root, p)?;
             let result = if !options.projects.is_empty() && !options.projects.contains(&p.id.0) {
                 let mut units: Vec<_> = cached.into_values().collect();
-                units.sort_by(|a, b| a.file.cmp(&b.file));
+                scan::sort_units(&mut units);
                 let mut a = scan::rebuild(units, &Default::default());
                 a.reused = a.units.len();
                 a

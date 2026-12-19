@@ -4,14 +4,15 @@
 
 ## 1. Codial 是什么
 
-Codial 在本机扫描多个源码工程，把代码逐层归纳成**可查询、可校验的结构**，供人在画布中浏览，也供 ACP Agent 通过 MCP 低成本地读取和修正：
+Codial 在本机索引多语言工程。用户即使没有接入 Agent，也应能查清工程声明了什么、方法属于谁、谁在调用它、修改它会影响哪些地方。**开发优先级依次为源码事实准确性、工程职责判断、业务组织与解释。**
 
-```text
-L0 静态事实 → L1 基础分类 → L2 功能链路 → L3 业务模块 → L4 跨工程契约 → L5 业务域
-（扫描器保证精准）  （容错，可由 Agent 修正）  （自动派生）   （单工程规划）   （自动匹配）    （跨工程规划）
-```
+| 阶段 | 面向用户的问题 | 分工 |
+| --- | --- | --- |
+| L0 源码分析 | 有哪些类型、组件、方法和调用？哪些方法值得先看？ | 静态引擎建立符号和关系图，再推断方法职责。Agent 可复核推断 |
+| L1、L2、L4 工程分析 | 如何从入口追到核心、出口和其他工程？ | 静态规则提供五类职责、功能链路和契约匹配。分类可修正，调用事实独立保留 |
+| L3、L5 业务规划 | 工程内有哪些模块？多个工程怎样共同完成业务？ | 离线提供工程内基础分组，Agent 主导业务规划，人工确认和锁定优先 |
 
-**核心约束**：每一层只依据上一层的结构化结果归纳，Agent 默认不读源码；确实缺证据时通过受控摘录 `codial_source_excerpt` 按需补查，并在对话中审计计数。完整契约见 [分层归纳规范](./analysis/分层归纳规范.md)。
+开发前先读 [源码事实与分析验收](./analysis/源码事实与分析验收.md)，再按 [分层归纳规范](./analysis/分层归纳规范.md) 确认依赖和写入边界。Agent 默认读取结构化证据，缺证据时按 [协作规范](./analysis/静态分析与Agent协作规范.md) 受控补查。
 
 ## 2. 工程组成
 
@@ -38,7 +39,7 @@ server/  server（CLI/HTTP/SSE/MCP/ACP）→ application → engine → domain
 | 多工程扫描、增量监听（1.5s）、变更影响摘要 | ✅ | [Rust 服务端](./server/Rust服务端.md) |
 | L1 静态分类 + 人工 / Agent 裁决（指纹 + 理由 + 证据 ID） | ✅ | [Agent 分类修正](./analysis/Agent分类修正.md) |
 | L2 功能链路、L3 单工程业务模块（提案 / `apply: true` 一步生效 / 人工锁保护） | ✅ | [功能链路与业务模块](./analysis/功能链路与业务模块.md) |
-| L4 HTTP / 调用契约匹配 | ⚠️ 功能级摘要，统一出口 ID 与逐跳反查未完成 | [工程架构](./ARCHITECTURE.md) |
+| L4 HTTP / 调用契约匹配 | 已支持 HTTP 出口匹配与功能投影，逐跳反查仍需完善 | [工程架构](./ARCHITECTURE.md) |
 | L5 跨工程业务域（`core / support` 角色，禁止引用 `auto:*` 模块） | ✅ | [分层归纳规范](./analysis/分层归纳规范.md) |
 | MCP Profile 裁剪（`plan / project / classify / module / domain / dev / all`） | ✅ | [静态分析与 Agent 协作规范](./analysis/静态分析与Agent协作规范.md) |
 | ACP Agent 托管安装、登录 / 登出、原生会话列表、权限三档 | ✅ | [ACP 接入](./server/acp/README.md) |
@@ -46,14 +47,14 @@ server/  server（CLI/HTTP/SSE/MCP/ACP）→ application → engine → domain
 | 账号额度 / 用量展示 | ⏸ 待主流 Agent 配齐后统一做 | — |
 | Web 端同步新接口、跨设备迁移 | ⏳ | [跨设备迁移设计](./server/工作区开发记录与跨设备迁移设计.md) |
 
-测试与历史验收数据见 [验收记录](./验收记录.md)。
+分析指标、已知限制和测试命令见 [源码事实与分析验收](./analysis/源码事实与分析验收.md)。
 
 ## 4. 文档地图
 
 | 目录 | 回答的问题 | 文档 |
 | --- | --- | --- |
-| 根目录 | 为什么这样设计、整体怎么分层、怎么发布 | [设计思路](./设计思路.md) · [工程架构](./ARCHITECTURE.md) · [验收记录](./验收记录.md) · [构建与发布](./publishing.md) |
-| [analysis/](./analysis) | Codial 如何逐层理解代码，Agent 如何参与 | [分层归纳规范](./analysis/分层归纳规范.md)（**主规范**）· [静态分析与 Agent 协作规范](./analysis/静态分析与Agent协作规范.md) · [功能链路与业务模块](./analysis/功能链路与业务模块.md) · [Agent 分类修正](./analysis/Agent分类修正.md) · [静态分类与框架扩展](./analysis/静态分类与框架扩展.md) |
+| 根目录 | 为什么这样设计、整体怎么分层、怎么发布 | [工程架构](./ARCHITECTURE.md) · [构建与发布](./publishing.md) |
+| [analysis/](./analysis) | Codial 如何逐层理解代码，Agent 如何参与 | [源码事实与分析验收](./analysis/源码事实与分析验收.md) · [分层归纳规范](./analysis/分层归纳规范.md)· [静态分析与 Agent 协作规范](./analysis/静态分析与Agent协作规范.md) · [功能链路与业务模块](./analysis/功能链路与业务模块.md) · [Agent 分类修正](./analysis/Agent分类修正.md) · [静态分类与框架扩展](./analysis/静态分类与框架扩展.md) |
 | [rules/](./rules) | 被分析工程按什么规则分到五类职责 | 后端：[通用规则](./rules/backend/README.md) · [框架增强](./rules/backend/框架增强规则.md)；前端：[通用规则](./rules/frontend/README.md) · [Web](./rules/frontend/Web.md) · [移动与桌面](./rules/frontend/移动与桌面.md) |
 | [server/](./server) | 服务端怎么运行，接口与 Agent 接入怎么用 | [Rust 服务端](./server/Rust服务端.md) · [ACP 接入](./server/acp/README.md) · [ACP 协议与接口](./server/acp/协议与接口设计.md) · [知识绑定与研发追踪](./server/知识绑定与研发追踪.md) · [跨设备迁移设计](./server/工作区开发记录与跨设备迁移设计.md) |
 | [clients/](./clients) | 客户端 UI 必须遵守的约束（开发新客户端时先读） | [桌面客户端规范](./clients/桌面客户端规范.md) · [画布设计规范](./clients/画布设计规范.md) · [UML 类图基础](./clients/UML类图基础.md) |
@@ -64,8 +65,6 @@ server/  server（CLI/HTTP/SSE/MCP/ACP）→ application → engine → domain
 
 ## 5. 已知缺口与下一步
 
-1. **Web / SDK 接口同步**：移除对 `/api/domains*`、`/api/plan/*` 的调用，改用业务域与模块规划新接口，并重新生成 SDK。
-2. **L0 Java 增强**：单文件多顶层类型、内部类、构造器提取，Lombok `@Data/@Getter` 合成成员。
-3. **L4 统一出口**：`ExitPoint` / `ContractMatch` 落地，提供工程画像与逐跳影响反查（设计见 [工程架构](./ARCHITECTURE.md) §2）。
-4. **多平台**：macOS 桌面端实机验证与打包；真实外部 ACP Agent 的规划质量回归。
-5. **Agent 额度**：在模型选择浮层底部按 Agent / 模型族展示额度。
+1. 优先建立跨语言的声明与调用基准，补齐 Java 嵌套与合成成员、Python 复杂分派、TypeScript 与 Vue 间接调用。阶段与验收条件见 [工程架构 §4](./ARCHITECTURE.md)。
+2. 完善方法职责复核、功能链路、跨工程契约反查和 Agent 规划。每次调整上层结果都要验证底层事实保持稳定。
+3. 并行维护 Web / SDK 的业务域与模块接口、macOS 实机验证与打包、ACP 规划质量和用量展示。

@@ -1,6 +1,6 @@
 # Rust 服务端
 
-[文档总览](../README.md) · [工程分层](../ARCHITECTURE.md) · [构建与分发](../publishing.md) · [实现与验收](../验收记录.md)
+[文档总览](../README.md) · [工程分层](../ARCHITECTURE.md) · [构建与分发](../publishing.md) · [实现与验收](../analysis/源码事实与分析验收.md)
 
 ## 从源码运行
 
@@ -10,6 +10,7 @@ Rust 服务端使用独立的 Cargo workspace。以下命令均在 `server` 目�
 | --- | --- |
 | `cargo check --workspace` | 快速检查所有 crate，无需链接完整程序 |
 | `cargo test --workspace` | 执行整个服务端的测试 |
+| `cargo test -p codial-engine --test declarations` | 验证多声明归属、同名调用、代理配置与缓存一致性 |
 | `cargo test -p codial-engine --test resolution` | 验证 Spring、Vue 和 Python 的调用解析 |
 | `cargo test -p codial-engine --test frontend` | 验证组件职责、调用点、跨页复用和缓存撤回 |
 | `cargo build` | 生成 `target/debug/codial.exe`，不启动 |

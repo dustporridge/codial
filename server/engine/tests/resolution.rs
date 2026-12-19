@@ -17,7 +17,16 @@ fn python_imports_keep_their_method_edges_without_js_bindings() -> Result<()> {
         ],
     )?;
     let a = scan::project("p", dir.path(), &[])?;
-    assert_eq!(paths(&a, "/x"), ["web.py", "service.py"]);
+    assert_eq!(paths(&a, "/x"), ["web.py"]);
+    // A resolved call is retained without inferring a core role from "service.py".
+    assert!(a.chains[0]
+        .support_unit_ids
+        .iter()
+        .any(|id| id.ends_with(":service")));
+    assert!(a.chains[0]
+        .method_edges
+        .iter()
+        .any(|edge| edge.to.ends_with("#load")));
     assert!(a
         .method_edges
         .iter()
@@ -135,9 +144,9 @@ fn spring_classifies_by_method_flow_and_withdraws_inference_when_call_changes() 
     ])?;
     let first = scan::project("api", dir.path(), &[])?;
     let lookup = |s: &str| first.units.iter().find(|u| u.symbol == s).unwrap();
-    assert_eq!(lookup("OrderFacade").role.layer(), Some(Layer::Function));
+    assert_eq!(lookup("OrderFacade").role, Role::Unclassified);
     assert_eq!(lookup("OrderModel").role, Role::Data);
-    assert_eq!(lookup("OrderRepo").role.layer(), Some(Layer::Foundation));
+    assert_eq!(lookup("OrderRepo").role, Role::Unclassified);
     assert_eq!(lookup("OrderViewMapper").role, Role::Support);
     assert_eq!(lookup("Processor").role_source(), "graph");
     assert_eq!(

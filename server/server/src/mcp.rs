@@ -40,6 +40,8 @@ impl Profile {
                 "business_domain_plan_context",
                 "contract_matches",
                 "unit_digest",
+                "method_context",
+                "unresolved_calls",
                 "source_excerpt",
                 "skill_list",
                 "skill_get",
@@ -49,6 +51,8 @@ impl Profile {
                 "classify_queue",
                 "module_plan_context",
                 "unit_digest",
+                "method_context",
+                "unresolved_calls",
                 "source_excerpt",
                 "skill_list",
                 "skill_get",
@@ -57,6 +61,8 @@ impl Profile {
                 "layer_status",
                 "classify_queue",
                 "unit_digest",
+                "method_context",
+                "unresolved_calls",
                 "source_excerpt",
                 "skill_list",
                 "skill_get",
@@ -65,6 +71,8 @@ impl Profile {
                 "layer_status",
                 "module_plan_context",
                 "unit_digest",
+                "method_context",
+                "unresolved_calls",
                 "source_excerpt",
                 "skill_list",
                 "skill_get",
@@ -89,6 +97,8 @@ impl Profile {
                 "exit_points",
                 "project_profile",
                 "unit_digest",
+                "method_context",
+                "unresolved_calls",
                 "business_domains",
                 "business_domain_context",
                 "target_context",
@@ -116,6 +126,8 @@ impl Profile {
                 "spec_read",
                 "spec_check",
                 "unit_digest",
+                "method_context",
+                "unresolved_calls",
                 "source_excerpt",
                 "business_domains",
                 "business_domain_context",
@@ -155,11 +167,7 @@ impl Profile {
                 "layer_feedback",
             ],
             Self::Classify => &["classify_units", "classify_revert"],
-            Self::Module => &[
-                "module_plan_propose",
-                "module_plan_apply",
-                "layer_feedback",
-            ],
+            Self::Module => &["module_plan_propose", "module_plan_apply", "layer_feedback"],
             Self::Domain => &[
                 "business_domain_plan_propose",
                 "business_domain_plan_apply",
@@ -215,9 +223,27 @@ fn schema(name: &str) -> Value {
         "layer_status" => {
             fields["projectId"] = string.clone();
         }
+        "method_context" | "unresolved_calls" => {
+            fields = json!({"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}});
+            if name == "method_context" {
+                fields["unitId"] = string.clone();
+                fields["method"] = string.clone();
+                fields["direction"] = json!({"enum":["incoming","outgoing"]});
+                required.extend(["unitId", "method"]);
+            } else {
+                fields["projectId"] = string.clone();
+                required.push("projectId");
+            }
+        }
         "unit_digest" => {
             required.push("unitId");
             fields["method"] = string.clone();
+            for field in ["methodOffset", "callOffset"] {
+                fields[field] = json!({"type":"integer","minimum":0});
+            }
+            for field in ["methodLimit", "callLimit"] {
+                fields[field] = json!({"type":"integer","minimum":1,"maximum":50});
+            }
         }
         "source_excerpt" => {
             required.extend(["unitId", "reason"]);
@@ -325,6 +351,13 @@ fn schema(name: &str) -> Value {
             }
         }
         "classify_units" => {
+            fields["validateOnly"] =
+                json!({"type":"boolean","description":"仅校验整批，不写入。正式提交会重新校验。"});
+            let mut evidence_arr = evidence_arr;
+            evidence_arr["description"]=json!("每项裁决独立提供非空数组。可将队列或摘要的 evidenceRef 放入数组，reason 说明该证据如何支持判断。");
+            evidence_arr["items"]["properties"]["kind"] =
+                json!({"type":"string","enum":codial_application::review::CLASSIFY_EVIDENCE_KINDS});
+            evidence_arr["items"]["properties"]["id"] = json!({"type":"string","minLength":1,"description":"unit 用目标自身或直接相邻的同工程 unitId，method 用 unitId#完整方法键（methods[].key），table 用目标单元的表键。"});
             fields["decisions"] = json!({
                 "type":"array","minItems":1,
                 "items":{
@@ -367,6 +400,7 @@ fn schema(name: &str) -> Value {
                 "projectId": string,
                 "stack": string,
                 "mode": {"enum": ["review", "all"]},
+                "cursor":{"type":"string","description":"边读边写时首传空串，按 unitId 顺序续传 nextCursor，至 null 停止。与 offset 互斥，重扫后重新开始。"},
                 "reasonTag": {"enum": ["upstream-feedback", "stale-override", "unclassified", "low-confidence", "conflicted-methods", "confirmed"]},
                 "offset": {"type": "integer", "minimum": 0},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50}
@@ -407,6 +441,8 @@ fn schema(name: &str) -> Value {
     let read = Profile::All.read_tools().contains(&name);
     let description = match name {
         "layer_status" => "读取各层健康度概要（<2KB）：解析问题、L1 待复核数、L3 自动模块数、L5 草案与待处理反馈。规划前第一步先调用。",
+        "method_context"=>"按 unitId 和完整方法键读取声明、签名及调用点。direction 选择 incoming 或 outgoing，按 calls.nextOffset 翻页。",
+        "unresolved_calls"=>"按工程分页查看未确定唯一目标的调用点。可能包含外部依赖，不能直接认定为解析错误。",
         "unit_digest" => "按 unitId 读取单个类的完整结构摘要（类/方法注释首句、签名、注解、调用解析状态、读写表、规模、带层级的上下游邻居及判定依据），替代读源码。",
         "source_excerpt" => "受控按需源码摘录：仅在结构化摘要不足以判断时调用。按 unitId + method 返回最多 80 行精确方法切片，必填 reason，禁止用于批量扫描源码。",
         "layer_feedback" => "上行反馈：上层分析发现下层分类/链路/模块错误时提交结构化反馈，进入下层复核队列，不在上层强行绕过。",
@@ -427,9 +463,9 @@ fn schema(name: &str) -> Value {
         "project_profile" => "查询工程入口、核心、出口、资源与已匹配的上下游工程",
         "exit_points" => "从工程、单元、方法或链路查询出口位置和上游方法",
         "contract_matches" => "查询 HTTP 出口对应的服务入口、匹配依据与候选，支持反查",
-        "classify_queue" => "分页列出待复核单元（含类/方法精简摘要、带层级的上下游邻居和指纹），可直接据此批量裁决，无需逐个读源码。",
+        "classify_queue" => "分页列出待复核单元，包含摘要、上下游、fingerprint 和 evidenceRef。写入时用空串 cursor 开始，续传 nextCursor，直到 null。",
         "classify_explain" => "查询静态判定、单元与方法裁决及是否过期",
-        "classify_units" => "批量提交 Agent 分类裁决。必须携带当前 fingerprint、reason 与可校验 evidence ID，不能覆盖人工确认。",
+        "classify_units" => "批量提交 Agent 分类裁决。可用 validateOnly=true 预检。每条 decisions[i] 必须携带当前 fingerprint、reason 与 evidence 数组（可引用 [evidenceRef]）。不能覆盖人工确认。",
         "classify_revert" => "撤销指定 Agent 分类",
         "functional_chains" => "按 projectId 或 chainId 查询功能。Spring 优先核对直接入口、directTables 与核心方法，calledChainIds 是依赖，indirect 入口仅表示间接触达",
         "scan" => "增量扫描当前工作区，返回统计信息",
@@ -474,10 +510,14 @@ fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
     };
     Ok(match name {
         "layer_status" => ws.layer_status(&ws.load()?, args["projectId"].as_str())?,
+        "method_context" | "unresolved_calls" => {
+            codial_application::facts::query(&ws.load()?, &args, name == "unresolved_calls")?
+        }
         "unit_digest" => ws.unit_digest(
             &ws.load()?,
             args["unitId"].as_str().unwrap_or_default(),
             args["method"].as_str(),
+            &args,
         )?,
         "source_excerpt" => {
             let mut out = ws.source_excerpt(
@@ -597,10 +637,18 @@ fn execute(
                 key,
                 params.get("arguments").cloned().unwrap_or(json!({})),
             ) {
-                Ok(result) => Ok(json!({"content": [{"type": "text", "text": result.to_string()}]})),
-                Err(error) => Ok(
-                    json!({"isError": true, "content": [{"type": "text", "text": format!("{error:#}")}]}),
-                ),
+                Ok(result) => {
+                    Ok(json!({"content": [{"type": "text", "text": result.to_string()}]}))
+                }
+                Err(error) => {
+                    let mut out = json!({"isError": true, "content": [{"type": "text", "text": format!("{error:#}")}]});
+                    if let Some(issue) =
+                        error.downcast_ref::<codial_application::review::ReviewIssue>()
+                    {
+                        out["structuredContent"] = json!({"error":{"code":issue.0,"path":issue.1,"suggestedTool":issue.2,"retryable":issue.0!="human_locked"}});
+                    }
+                    Ok(out)
+                }
             }
         }
         _ => Err((-32601, "Unknown method".into())),
@@ -622,7 +670,9 @@ pub fn run(ws: &Workspace, read_only: bool, profile: Profile) -> anyhow::Result<
         } else {
             match execute(ws, &request, read_only, profile) {
                 Ok(v) => response["result"] = v,
-                Err((code, message)) => response["error"] = json!({"code": code, "message": message}),
+                Err((code, message)) => {
+                    response["error"] = json!({"code": code, "message": message})
+                }
             }
         }
         writeln!(out, "{response}")?;
@@ -667,7 +717,9 @@ mod tests {
         };
         let all_rw = list(Profile::All, false);
         assert!(!all_rw.iter().any(|n| n.contains("work_domain")));
-        assert!(!all_rw.iter().any(|n| n == "codial_facts" || n == "codial_propose_domains"));
+        assert!(!all_rw
+            .iter()
+            .any(|n| n == "codial_facts" || n == "codial_propose_domains"));
 
         let classify = list(Profile::Classify, false);
         assert!(classify.contains(&"codial_classify_queue".to_owned()));
@@ -678,6 +730,95 @@ mod tests {
         assert!(domain.contains(&"codial_business_domain_plan_context".to_owned()));
         assert!(!domain.contains(&"codial_source_excerpt".to_owned()));
         assert!(!domain.contains(&"codial_unit_digest".to_owned()));
+    }
+
+    #[test]
+    fn classify_units_accepts_queue_evidence_and_rejects_invalid_batches_atomically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let spring =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../application/tests/spring");
+        init(&LocalStore, tmp.path(), &[spring]).unwrap();
+        let ws = Workspace::open(tmp.path().to_owned(), Arc::new(LocalStore)).unwrap();
+        ws.scan().unwrap();
+        let call = |name: &str, args: Value| {
+            let req = json!({"method":"tools/call","params":{"name":name,"arguments":args}});
+            let res = execute(&ws, &req, false, Profile::Classify).unwrap();
+            let text = res["content"][0]["text"].as_str().unwrap();
+            if res["isError"] == true {
+                Err(text.to_owned())
+            } else {
+                Ok(serde_json::from_str::<Value>(text).unwrap())
+            }
+        };
+        let queue = call(
+            "codial_classify_queue",
+            json!({"projectId":"project-1","mode":"all"}),
+        )
+        .unwrap();
+        let rows = queue["items"].as_array().unwrap();
+        let row = rows
+            .iter()
+            .find(|r| r["methods"][0]["key"].is_string())
+            .unwrap();
+        let id = row["unitId"].as_str().unwrap();
+        assert_eq!(row["evidenceRef"], json!({"kind":"unit","id":id}));
+        let decision = json!({"target":{"unitId":id},"role":{"category":"support"},
+            "fingerprint":row["fingerprint"],"reason":"按当前声明和调用复核",
+            "evidence":[row["evidenceRef"]]});
+        let submit =
+            |decisions: Value| call("codial_classify_units", json!({"decisions":decisions}));
+        let digest = || call("codial_unit_digest", json!({"unitId":id})).unwrap();
+        let original = digest();
+        let preview = call(
+            "codial_classify_units",
+            json!({"validateOnly":true,"decisions":[decision]}),
+        )
+        .unwrap();
+        assert_eq!(preview["validated"], 1);
+        assert_eq!(preview["updated"], 0);
+        assert_eq!(digest()["decisions"], original["decisions"]);
+        assert_eq!(submit(json!([decision])).unwrap()["updated"], 1);
+        let saved = digest();
+        assert_eq!(saved["decisions"][1]["evidence"], decision["evidence"]);
+        assert_eq!(saved["decisions"][1]["source"], "agent");
+        assert_eq!(saved["evidenceRef"], row["evidenceRef"]);
+        let schema = schema("classify_units");
+        assert_eq!(
+            schema["inputSchema"]["properties"]["decisions"]["items"]["properties"]["evidence"]
+                ["items"]["properties"]["kind"]["enum"],
+            json!(["unit", "method", "table"])
+        );
+        let mut stale = decision.clone();
+        stale["fingerprint"] = json!("stale");
+        assert!(submit(json!([stale]))
+            .unwrap_err()
+            .contains("分类依据已变化"));
+        let mut change = decision.clone();
+        change["role"] = json!({"category":"data"});
+        let key = row["methods"][0]["key"].as_str().unwrap();
+        let mut method = decision.clone();
+        method["target"]["method"] = json!(key);
+        method["role"] = json!({"category":"component","layer":"function"});
+        for invalid in [
+            json!([]),
+            json!(null),
+            json!("unit"),
+            json!([{"kind":"unit","id":"missing"}]),
+            json!([{"kind":"method","id":format!("{id}#absent")}]),
+            json!([{"kind":"unknown","id":id}]),
+            json!([{"kind":"unit","id":" "}]),
+        ] {
+            method["evidence"] = invalid;
+            let error = submit(json!([change, method])).unwrap_err();
+            assert!(error.contains("decisions[1].evidence"), "{error}");
+        }
+        method.as_object_mut().unwrap().remove("evidence");
+        assert!(submit(json!([change, method]))
+            .unwrap_err()
+            .contains("decisions[1].evidence"));
+        assert_eq!(digest()["decisions"], saved["decisions"]);
+        method["evidence"] = json!([{"kind":"method","id":format!("{id}#{key}")}]);
+        assert_eq!(submit(json!([method])).unwrap()["updated"], 1);
     }
 
     #[test]
@@ -761,7 +902,9 @@ mod tests {
                     "members": [{"projectId": am["projectId"], "moduleId": am["id"], "scope": "all"}]
                 }]
             });
-            assert!(call_tool(Profile::Domain, "codial_business_domain_plan_propose", bad).is_err());
+            assert!(
+                call_tool(Profile::Domain, "codial_business_domain_plan_propose", bad).is_err()
+            );
         }
 
         let bd_prop = call_tool(

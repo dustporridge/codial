@@ -29,6 +29,9 @@ pub fn source_files(root: &Path) -> impl Iterator<Item = walkdir::Result<walkdir
                             | "venv"
                             | ".venv"
                             | "__pycache__"
+                            | ".pytest_cache"
+                            | ".mypy_cache"
+                            | ".ruff_cache"
                             | ".next"
                             | "coverage"
                     )
@@ -75,6 +78,9 @@ use codial_domain::workspace::ProfileSelection;
 fn generic(unit: &mut CodeUnit) {
     unit.exit_points.clear();
     unit.routes.clear();
+    unit.signals.proxy_ports.clear();
+    unit.signals.route_templates.clear();
+    unit.signals.path_defaults.clear();
     unit.tables.clear();
     unit.requests.clear();
     for m in &mut unit.methods {
@@ -96,43 +102,7 @@ fn generic(unit: &mut CodeUnit) {
     unit.role = role;
 }
 fn generic_role(unit: &CodeUnit) -> (&'static str, Role) {
-    let name = unit.symbol.to_lowercase();
-    if ["dto", "request", "response", "entity", "model"]
-        .iter()
-        .any(|s| name.ends_with(s))
-    {
-        ("dto", Role::Data)
-    } else if name.ends_with("controller") || name.ends_with("router") {
-        (
-            "controller",
-            Role::Component {
-                layer: Layer::Entry,
-            },
-        )
-    } else if ["service", "serviceimpl", "usecase", "facade", "page"]
-        .iter()
-        .any(|s| name.ends_with(s))
-    {
-        (
-            "service",
-            Role::Component {
-                layer: Layer::Function,
-            },
-        )
-    } else if ["repository", "repo", "client", "dao", "mapper", "api"]
-        .iter()
-        .any(|s| name.ends_with(s))
-    {
-        (
-            "repository",
-            Role::Component {
-                layer: Layer::Foundation,
-            },
-        )
-    } else if !unit.fields.is_empty()
-        && unit.methods.is_empty()
-        && unit.signals.annotations.is_empty()
-    {
+    if !unit.fields.is_empty() && unit.methods.is_empty() && unit.signals.annotations.is_empty() {
         ("dto", Role::Data)
     } else if !unit.methods.is_empty() {
         ("support", Role::Support)
@@ -159,7 +129,7 @@ pub fn scan_selected(
     id: &str,
     root: &Path,
     stacks: &[String],
-    mut cached: UnitCache,
+    cached: UnitCache,
     profiles: &ProfileSelection,
     selected: &[String],
 ) -> Result<Analysis> {
@@ -169,7 +139,12 @@ pub fn scan_selected(
         root.display()
     );
     let mut result = Analysis::default();
+    let mut files = HashMap::<String, Vec<CodeUnit>>::new();
+    for unit in cached.into_values() {
+        files.entry(unit.file.clone()).or_default().push(unit);
+    }
     let mut parsers = Parsers::new()?;
+    let mut ports = HashSet::new();
     let mut ids = HashSet::new();
     let mut mappers: HashMap<String, Vec<crate::sql::Statement>> = HashMap::new();
     let use_react = if stacks.is_empty() {
@@ -184,6 +159,25 @@ pub fn scan_selected(
             continue;
         }
         let path = entry.path();
+        if profiles.enhanced("java")
+            && (selected.is_empty() || selected.iter().any(|s| s == "java"))
+            && (stacks.is_empty() || stacks.iter().any(|s| s == "java"))
+            && matches!(
+                entry.file_name().to_str(),
+                Some("application.yml" | "application.yaml" | "application.properties")
+            )
+            && path
+                .parent()
+                .is_some_and(|p| p == root || p.ends_with("src/main/resources"))
+        {
+            if let Some(port) = fs::read_to_string(path)
+                .ok()
+                .and_then(|src| crate::syntax::spring_port(&src))
+            {
+                ports.insert(port);
+            }
+            continue;
+        }
         if path.extension().is_some_and(|ext| ext == "xml")
             && profiles.enhanced("java")
             && (stacks.is_empty() || stacks.iter().any(|s| s == "java"))
@@ -240,16 +234,20 @@ pub fn scan_selected(
         // 解析规则升级时同步增加版本，避免复用旧结构。
         let enhanced = profiles.enhanced(stack);
         let hash = format!(
-            "{}:{enhanced}:{}",
-            if stack == "java" { "v12" } else { "v11" },
+            "v15:{enhanced}:{}",
             blake3::hash(source.as_bytes()).to_hex()
         );
-        let mut unit = if let Some(hit) = cached
-            .remove(&file)
-            .filter(|u| u.source_hash == hash && u.stack == stack && u.project_id.0 == id)
-        {
-            result.reused += 1;
-            hit
+        let mut parsed = Vec::new();
+        if let Some(hit) = files.remove(&file).filter(|group| {
+            group.iter().all(|u| {
+                u.source_hash == hash
+                    && u.stack == stack
+                    && u.project_id.0 == id
+                    && u.signals.file_unit_count.unwrap_or(1) == group.len()
+            })
+        }) {
+            result.reused += hit.len();
+            parsed = hit;
         } else {
             let name = path.file_stem().unwrap_or_default().to_string_lossy();
             let mut fqn = file.rsplit_once('.').unwrap().0.to_owned();
@@ -278,7 +276,7 @@ pub fn scan_selected(
                 doc: None,
                 span: None,
             };
-            match parsers.parse(&source, &mut unit) {
+            match parsers.parse(&source, &mut unit, &mut parsed) {
                 Ok(Some(reason)) => result.parse_issues.push(ParseIssue {
                     project_id: ProjectId(id.into()),
                     file: unit.file.clone(),
@@ -298,33 +296,49 @@ pub fn scan_selected(
                     continue;
                 }
             }
-            if !enhanced {
-                generic(&mut unit);
-            } else if !matches!(stack, "vue" | "react") && unit.role == Role::Unclassified {
-                let (kind, role) = generic_role(&unit);
-                if matches!(role, Role::Component { .. } | Role::Data) {
-                    unit.kind = kind.into();
-                    unit.role = role;
+            parsed.insert(0, unit);
+            let count = parsed.len();
+            for unit in &mut parsed {
+                unit.signals.file_unit_count = (count > 1).then_some(count);
+                if !enhanced {
+                    generic(unit);
+                } else if stack == "java"
+                    && unit.role == Role::Unclassified
+                    && generic_role(unit).1 == Role::Data
+                {
+                    unit.kind = "dto".into();
+                    unit.role = Role::Data;
                 }
             }
-            unit
-        };
-        if stack == "java" {
-            unit.id = format!("{id}:java:{}", unit.fqn);
-            unit.signals.function_method = None;
-            if unit.kind == "orchestration" {
-                unit.kind = "support".into();
-                unit.role = Role::Unclassified;
+        }
+        for mut unit in parsed {
+            if stack == "java" {
+                unit.id = format!("{id}:java:{}", unit.fqn);
+                unit.signals.function_method = None;
+                if unit.kind == "orchestration" {
+                    unit.kind = "support".into();
+                    unit.role = Role::Unclassified;
+                }
             }
+            if !ids.insert(unit.id.clone()) {
+                unit.id = format!("{}${}", unit.id, unit.file);
+                ids.insert(unit.id.clone());
+            }
+            result.units.push(unit);
         }
-        if !ids.insert(unit.id.clone()) {
-            unit.id = format!("{}${}", unit.id, unit.file);
-            ids.insert(unit.id.clone());
-        }
-        result.units.push(unit);
     }
     for u in &mut result.units {
         if u.stack == "java" {
+            u.signals.server_port = if ports.len() == 1
+                && u.signals
+                    .annotations
+                    .iter()
+                    .any(|a| a == "SpringBootApplication")
+            {
+                ports.iter().next().copied()
+            } else {
+                None
+            };
             u.tables.retain(|t| t.via != "mybatis");
             u.exit_points.retain(|p| p.via != "mybatis");
             for m in &mut u.methods {
@@ -347,16 +361,22 @@ pub fn scan_selected(
         }
     }
     if !selected.is_empty() {
-        for unit in cached.into_values().filter(|u| {
+        for unit in files.into_values().flatten().filter(|u| {
             !selected.contains(&u.stack) && (stacks.is_empty() || stacks.contains(&u.stack))
         }) {
             result.reused += 1;
             result.units.push(unit);
         }
-        result.units.sort_by(|a, b| a.file.cmp(&b.file));
     }
+    sort_units(&mut result.units);
+    crate::syntax::resolve_routes(&mut result.units);
     crate::graph::connect(&mut result, &HashMap::new(), true);
     Ok(result)
+}
+
+// HashMap iteration order must not affect duplicate entry IDs or project signatures.
+pub fn sort_units(units: &mut [CodeUnit]) {
+    units.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.id.cmp(&b.id)));
 }
 
 pub fn rebuild(units: Vec<CodeUnit>, methods: &HashMap<String, Layer>) -> Analysis {
@@ -370,7 +390,7 @@ pub fn rebuild(units: Vec<CodeUnit>, methods: &HashMap<String, Layer>) -> Analys
 
 pub fn signature(units: &[CodeUnit]) -> String {
     let mut digest = blake3::Hasher::new();
-    digest.update(b"codial-graph-6");
+    digest.update(b"codial-graph-7");
     for unit in units {
         for point in &unit.exit_points {
             digest.update(point.id.as_bytes());
@@ -389,6 +409,7 @@ pub fn signature(units: &[CodeUnit]) -> String {
             digest.update(t.key.as_bytes());
             digest.update(&[0]);
         }
+        digest.update(&unit.signals.server_port.unwrap_or_default().to_le_bytes());
         for s in [&unit.id, &unit.file, &unit.source_hash] {
             digest.update(&(s.len() as u64).to_le_bytes());
             digest.update(s.as_bytes());

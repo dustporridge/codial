@@ -4,8 +4,11 @@ use regex::Regex;
 use std::{collections::HashMap, sync::LazyLock};
 use tree_sitter::{Node, Parser};
 mod frontend;
+mod proxy;
+pub(crate) use proxy::spring_port;
 mod java;
 mod python;
+pub(crate) use python::resolve_routes;
 mod spring;
 mod typescript;
 mod vue;
@@ -149,10 +152,7 @@ pub(super) fn doc_first_sentence(n: Node<'_>, source: &str) -> Option<String> {
     let mut raw = None;
     let mut prev = n.prev_sibling();
     while let Some(sib) = prev {
-        if matches!(
-            sib.kind(),
-            "block_comment" | "line_comment" | "comment"
-        ) {
+        if matches!(sib.kind(), "block_comment" | "line_comment" | "comment") {
             raw = Some(text(sib, source));
             break;
         }
@@ -188,11 +188,7 @@ pub(super) fn doc_first_sentence(n: Node<'_>, source: &str) -> Option<String> {
                 .trim()
         })
         .find(|l| !l.is_empty() && !l.starts_with('@') && !l.starts_with("http"))?;
-    let sentence = cleaned
-        .split(['。', '\n'])
-        .next()
-        .unwrap_or(cleaned)
-        .trim();
+    let sentence = cleaned.split(['。', '\n']).next().unwrap_or(cleaned).trim();
     if sentence.is_empty() {
         return None;
     }
@@ -206,16 +202,22 @@ fn is_business_literal(s: &str) -> bool {
         return false;
     }
     let lower = s.to_lowercase();
-    if ["password", "secret", "token", "apikey", "api_key", "bearer ", "select ", "insert ", "update ", "delete ", "http://", "https://"]
-        .iter()
-        .any(|bad| lower.contains(bad))
+    if [
+        "password", "secret", "token", "apikey", "api_key", "bearer ", "select ", "insert ",
+        "update ", "delete ", "http://", "https://",
+    ]
+    .iter()
+    .any(|bad| lower.contains(bad))
     {
         return false;
     }
     s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) || s.contains(' ')
 }
 
-fn extract_method_meta(n: Node<'_>, source: &str) -> (LineSpan, MethodSize, Vec<String>, Vec<String>) {
+fn extract_method_meta(
+    n: Node<'_>,
+    source: &str,
+) -> (LineSpan, MethodSize, Vec<String>, Vec<String>) {
     let start_line = n.start_position().row + 1;
     let end_line = n.end_position().row + 1;
     let span = LineSpan {
@@ -255,9 +257,7 @@ fn extract_method_meta(n: Node<'_>, source: &str) -> (LineSpan, MethodSize, Vec<
                     for x in nodes(child) {
                         if x.kind() == "object_creation_expression" {
                             let ty = field(x, "type", source);
-                            if !ty.is_empty()
-                                && !throws.iter().any(|t| t == ty)
-                                && throws.len() < 5
+                            if !ty.is_empty() && !throws.iter().any(|t| t == ty) && throws.len() < 5
                             {
                                 throws.push(ty.to_owned());
                             }
@@ -325,6 +325,21 @@ fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method
                 }
                 "call_expression" | "call" => {
                     let called = field(child, "function", source);
+                    if child.kind() == "call" {
+                        let mut ancestor = child.parent();
+                        while let Some(a) = ancestor {
+                            if matches!(
+                                a.kind(),
+                                "function_definition" | "class_definition" | "lambda"
+                            ) {
+                                break;
+                            }
+                            ancestor = a.parent();
+                        }
+                        if ancestor != Some(n) {
+                            continue;
+                        }
+                    }
                     if child.kind() == "call_expression" && frontend::nested_method(child, n) {
                         continue;
                     }
@@ -335,7 +350,11 @@ fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method
             if target.is_empty() || target.len() > 128 || target.contains([' ', '(', '\n']) {
                 continue;
             }
-            let local = matches!(owner, "" | "this" | "self");
+            let local = if child.kind() == "call" {
+                owner.is_empty()
+            } else {
+                matches!(owner, "" | "this" | "self")
+            };
             let key = owner.rsplit('.').next().unwrap_or("");
             let receiver = types
                 .get(key)
@@ -344,7 +363,13 @@ fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method
             calls.push(Call {
                 target: target.into(),
                 local,
-                owner: (!local).then(|| key.into()),
+                owner: (!local).then(|| {
+                    if child.kind() == "call" {
+                        owner.into()
+                    } else {
+                        key.into()
+                    }
+                }),
                 receiver: receiver.map(str::to_owned),
                 argument_types: if child.kind() == "method_invocation" {
                     child
@@ -357,18 +382,21 @@ fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method
                 } else {
                     vec![]
                 },
-                resolution: Some(
-                    if local || receiver.is_some() {
-                        "resolved"
-                    } else {
-                        "unresolved"
-                    }
-                    .into(),
-                ),
+                resolution: None,
+                resolved_method_id: None,
+                line: Some(child.start_position().row + 1),
             });
         }
     }
-    let returns = field(n, "type", source);
+    let returns = field(
+        n,
+        if n.kind() == "function_definition" {
+            "return_type"
+        } else {
+            "type"
+        },
+        source,
+    );
     let doc = doc_first_sentence(n, source);
     let (span, size, throws, literals) = extract_method_meta(n, source);
     Method {
@@ -423,16 +451,22 @@ impl Parsers {
             .set_language(&tree_sitter_python::LANGUAGE.into())?;
         Ok(parsers)
     }
-    pub fn parse(&mut self, src: &str, unit: &mut CodeUnit) -> Result<Option<String>> {
-        static SCRIPTS: LazyLock<Regex> =
-            LazyLock::new(|| Regex::new(r"(?is)<script\b[^>]*>(.*?)</script\s*>").unwrap());
+    pub fn parse(
+        &mut self,
+        src: &str,
+        unit: &mut CodeUnit,
+        siblings: &mut Vec<CodeUnit>,
+    ) -> Result<Option<String>> {
+        static SCRIPTS: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?is)<!--.*?-->|<script\b[^>]*>(.*?)</script\s*>").unwrap()
+        });
         let scripts;
         let source = if unit.file.ends_with(".vue") {
             // Keep SFC source rows aligned with the original file.
             let mut body = String::new();
             let mut cursor = 0;
             for c in SCRIPTS.captures_iter(src) {
-                let m = c.get(1).unwrap();
+                let Some(m) = c.get(1) else { continue };
                 body.extend(src[cursor..m.start()].chars().filter(|ch| *ch == '\n'));
                 body.push_str(m.as_str());
                 body.push(';');
@@ -451,35 +485,36 @@ impl Parsers {
         };
         let tree = parser.parse(source, None).context("语法树解析中止")?;
         let root = tree.root_node();
-        let syntax_warning = root.has_error().then(|| "语法树包含解析错误，部分声明可能不完整".to_owned());
+        let syntax_warning = root.has_error().then(|| {
+            let issue = nodes(root)
+                .find(|n| n.is_error() || n.is_missing())
+                .unwrap_or(root);
+            let line = issue.start_position().row + 1;
+            format!("第 {line} 行语法树包含解析错误，部分声明可能不完整")
+        });
         unit.span = Some(LineSpan {
             start_line: root.start_position().row + 1,
             end_line: root.end_position().row + 1,
         });
         match unit.stack.as_str() {
             "java" => {
-                java::java(root, source, unit);
-                for ty in
-                    nodes(root).filter(|c| matches!(c.kind(), "type_identifier" | "identifier"))
-                {
-                    let name = text(ty, source);
-                    if name.starts_with(char::is_uppercase) {
-                        unit.referenced_symbols.push(name.to_owned());
-                    }
-                }
+                java::java(root, source, unit, siblings);
             }
-            "python" => python::python(root, source, unit),
+            "python" => python::python(root, source, unit, siblings),
             _ => {
                 typescript::frontend(root, source, unit);
+                proxy::vite(root, source, unit);
                 vue::setup(root, source, unit);
                 if unit.file.ends_with(".vue") {
                     vue::template(src, unit, &mut self.ts, root, source);
                 }
             }
         }
-        unit.referenced_symbols.sort();
-        unit.referenced_symbols.dedup();
-        unit.methods.sort_by_key(|m| m.helper);
+        for unit in siblings.iter_mut().chain(std::iter::once(unit)) {
+            unit.referenced_symbols.sort();
+            unit.referenced_symbols.dedup();
+            unit.methods.sort_by_key(|m| m.helper);
+        }
         Ok(syntax_warning)
     }
 }

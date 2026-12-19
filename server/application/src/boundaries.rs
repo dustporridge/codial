@@ -35,6 +35,53 @@ struct Provider<'a> {
 }
 type Index<'a> = HashMap<String, Vec<Provider<'a>>>;
 
+/// Keep default development routes separate from explicit workspace bindings.
+#[derive(Default)]
+struct LocalRoutes<'a> {
+    listeners: HashMap<u64, BTreeSet<&'a str>>,
+    rules: HashMap<&'a str, Vec<(&'a str, u64)>>,
+}
+impl<'a> LocalRoutes<'a> {
+    fn collect(data: &'a Value) -> Self {
+        let mut routes = Self::default();
+        for unit in items(data, "units") {
+            let id = s(unit, "projectId");
+            let facts = &unit["signals"];
+            if let Some(port) = facts["serverPort"].as_u64() {
+                routes.listeners.entry(port).or_default().insert(id);
+            }
+            if let Some(map) = facts["proxyPorts"].as_object() {
+                for (key, port) in map {
+                    if let Some(port) = port.as_u64() {
+                        routes.rules.entry(id).or_default().push((key, port));
+                    }
+                }
+            }
+        }
+        routes
+    }
+    fn target(&self, source: &str, path: &str) -> Option<&'a str> {
+        let rules = self.rules.get(source)?;
+        let hits = rules.iter().filter(|(key, _)| {
+            path.strip_prefix(key)
+                .is_some_and(|tail| tail.is_empty() || tail.starts_with('/') || key.ends_with('/'))
+        });
+        let longest = hits.clone().map(|(key, _)| key.len()).max()?;
+        let mut ports = hits
+            .filter(|(key, _)| key.len() == longest)
+            .map(|(_, port)| port);
+        let first = ports.next()?;
+        if ports.any(|port| port != first) {
+            return None;
+        }
+        let ids = self.listeners.get(first)?;
+        if ids.len() != 1 || ids.contains(source) {
+            return None;
+        }
+        ids.first().copied()
+    }
+}
+
 fn split_url(value: &str) -> (&str, &str) {
     if let Some(rest) = value
         .strip_prefix("https://")
@@ -53,6 +100,7 @@ fn resolve<'a>(
     source: &str,
     index: &'a Index<'_>,
     config: &WorkspaceConfig,
+    local: &LocalRoutes<'_>,
 ) -> (&'static str, &'static str, Vec<&'a Provider<'a>>) {
     let op = s(point, "operation");
     let target = s(point, "target").split(['?', '#']).next().unwrap_or("");
@@ -111,8 +159,13 @@ fn resolve<'a>(
     let mut reason = "binding";
     if scopes.is_empty() {
         if service.is_empty() {
-            reason = "pathOnly";
-            scopes.push(("", path.to_owned()));
+            if let Some(id) = local.target(source, path) {
+                reason = "proxyDefault";
+                scopes.push((id, path.to_owned()));
+            } else {
+                reason = "pathOnly";
+                scopes.push(("", path.to_owned()));
+            }
         } else {
             reason = "service";
             for p in &config.projects {
@@ -161,6 +214,7 @@ fn resolve<'a>(
 }
 
 pub(super) fn derive(data: &Value, features: &[Value], config: &WorkspaceConfig) -> (Value, Value) {
+    let local = LocalRoutes::collect(data);
     let mut profiles: HashMap<&str, Profile> = config
         .projects
         .iter()
@@ -224,7 +278,7 @@ pub(super) fn derive(data: &Value, features: &[Value], config: &WorkspaceConfig)
             let profile = profiles.entry(source).or_default();
             profile.exits += 1;
             if p["kind"] == "http" {
-                let (status, reason, targets) = resolve(p, source, &index, config);
+                let (status, reason, targets) = resolve(p, source, &index, config, &local);
                 match status {
                     "matched" => profile.matched += 1,
                     "candidate" => profile.candidates += 1,
@@ -246,6 +300,7 @@ pub(super) fn derive(data: &Value, features: &[Value], config: &WorkspaceConfig)
                           "path":p["target"],"ambiguous":targets.len()>1,"status":status,"exitId":p["id"],"entryId":entry["id"]}));
                     }
                 }
+                point["linkedToFeature"] = json!(!trace.features.is_empty());
                 point["status"] = json!(status);
                 point["reason"] = json!(reason);
                 point["candidates"] = Value::Array(candidates);
@@ -334,6 +389,38 @@ mod tests {
             scan: Default::default(),
             extra: Default::default(),
         }
+    }
+
+    #[test]
+    fn proxy_scope_prefers_explicit_bindings_and_does_not_guess_between_listeners() {
+        let mut config = WorkspaceConfig {
+            name: "dev".into(),
+            projects: vec![project("web"), project("mid"), project("other")],
+            extra: Default::default(),
+        };
+        let mut data = json!({"units":[
+            {"projectId":"web","signals":{"proxyPorts":{"/api":9000}},"exitPoints":[{"id":"x","kind":"http","operation":"GET","target":"/api/list"}]},
+            {"projectId":"mid","signals":{"serverPort":9000}},
+            {"projectId":"other","signals":{}}
+        ]});
+        let features = vec![
+            json!({"id":"call","exitPointIds":["x"]}),
+            json!({"id":"a","entries":[{"id":"one","projectId":"mid","kind":"http","method":"GET","path":"/api/list"}]}),
+            json!({"id":"b","entries":[{"id":"two","projectId":"other","kind":"http","method":"GET","path":"/api/list"}]}),
+        ];
+        let (view, edges) = derive(&data, &features, &config);
+        assert_eq!(view["points"][0]["reason"], "proxyDefault");
+        assert_eq!(edges[0]["toChainId"], "a");
+        config.extra.insert(
+            "serviceBindings".into(),
+            json!([{"sourceProjectId":"web","targetProjectId":"other","prefix":"/api"}]),
+        );
+        assert_eq!(derive(&data, &features, &config).1[0]["toChainId"], "b");
+        config.extra.clear();
+        data["units"][2]["signals"]["serverPort"] = json!(9000);
+        let (view, edges) = derive(&data, &features, &config);
+        assert_eq!(view["points"][0]["status"], "candidate");
+        assert_eq!(edges.as_array().unwrap().len(), 2);
     }
 
     #[test]

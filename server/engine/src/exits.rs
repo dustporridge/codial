@@ -20,6 +20,8 @@ pub(crate) fn point(
         file: String::new(),
         line,
         service: None,
+        service_url: None,
+        raw_target: None,
     }
 }
 

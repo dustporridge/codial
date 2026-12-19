@@ -5,13 +5,13 @@ use regex::Regex;
 use std::sync::LazyLock;
 use tree_sitter::Node;
 
-pub(super) fn service(args: &str) -> Option<String> {
+pub(super) fn service(args: &str) -> (Option<String>, Option<String>) {
     static NAME: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r#"(?:^\(\s*|\b(?:name|value)\s*=\s*)"([^"]+)""#).unwrap());
     static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\burl\s*=\s*"([^"]+)""#).unwrap());
-    URL.captures(args)
-        .or_else(|| NAME.captures(args))
-        .map(|c| c[1].to_string())
+    let url = URL.captures(args).map(|c| c[1].to_string());
+    let name = NAME.captures(args).map(|c| c[1].to_string());
+    (name.or_else(|| url.clone()), url)
 }
 
 pub(super) fn other_triggers(ann: &[(&str, &str)], handler: &str, owner: &str) -> Vec<Route> {
