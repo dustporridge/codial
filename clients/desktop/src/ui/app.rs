@@ -2,6 +2,9 @@ mod agent;
 use super::composer::Composer;
 use gpui::AppContext;
 mod modules;
+mod workbench;
+mod business_domains;
+mod spec;
 use crate::{
     api::{
         CodialClient, ServerEvent, try_launch_local_server,
@@ -38,6 +41,8 @@ use std::{
 };
 
 enum AsyncMsg {
+    Document((u64,u64), &'static str, Result<serde_json::Value,String>),
+    DomainWrite(String, Result<(), String>),
     Agent(u64, agent::Update),
     Scanned(Result<(), String>),
     InitialLoaded(u64, Result<BootstrapData, String>),
@@ -90,6 +95,9 @@ fn split_ratio_mut<'a>(mut node: &'a mut PaneNode, path: &[bool]) -> Option<&'a 
 }
 
 pub struct CodialApp {
+    spec: spec::SpecPanel,
+    domains: business_domains::Browser,
+    board: workbench::State,
     agent: agent::Agent,
     agent_epoch: u64,
     composer: gpui::Entity<Composer>,
@@ -234,6 +242,9 @@ impl CodialApp {
             generation: 0,
             refresh_id: 0,
             scanning: false,
+            spec: Default::default(),
+            domains: Default::default(),
+            board: Default::default(),
             selected_feature: None,
             connected: false,
             loading: true,
@@ -452,7 +463,11 @@ impl CodialApp {
     }
 
     fn sync_selection(&mut self) {
-        if let Some((tab, center)) = self.layout.active_canvas() {
+        if self.layout.workbench_active() {
+            self.selected_node_id = self.board.focus.as_ref().map(|(id, _)| format!("module:{id}"));
+            self.selected_feature = self.board.focus.as_ref().and_then(|(_, f)| f.clone());
+            self.inspected = None;
+        } else if let Some((tab, center)) = self.layout.active_canvas() {
             self.selected_node_id = center.map(str::to_owned);
             self.selected_feature = self
                 .canvas_viewports
@@ -487,6 +502,8 @@ impl CodialApp {
 
     fn handle_async_msg(&mut self, msg: AsyncMsg, cx: &mut Context<Self>) {
         match msg {
+            AsyncMsg::Document(tag, op, result) => self.doc_response(tag, op, result),
+            AsyncMsg::DomainWrite(root, result) => self.domain_written(root, result),
             AsyncMsg::Agent(epoch, msg) => {
                 if epoch == self.agent_epoch {
                     self.handle_agent(msg, cx);
@@ -515,6 +532,11 @@ impl CodialApp {
                     self.layout = PaneLayout::default_workbench();
                     self.expanded_nodes.clear();
                     self.canvas_viewports.clear();
+                    self.board = Default::default();
+                    self.domains = Default::default();
+                    self.spec = Default::default();
+                    self.relations_cache.clear();
+                    self.unit_detail_cache.clear();
                     self.selected_node_id = None;
                     self.inspected = None;
                     self.selected_feature = None;
@@ -551,13 +573,21 @@ impl CodialApp {
                 self.health = Some(data.health);
                 self.workspace = Some(data.workspace);
                 self.workspaces = data.workspaces;
+                self.domains.sync(data.facts.workbench.as_ref());
+                self.board.sync(data.facts.workbench.as_ref());
+                let unchanged: HashSet<_> = self.facts.project_versions.iter()
+                    .filter(|(id,hash)| data.facts.project_versions.get(*id)==Some(*hash))
+                    .map(|(id,_)|id.as_str()).collect();
+                let keep: HashSet<_> = self.facts.units.iter().filter(|u|unchanged.contains(u.project_id.as_str())).map(|u|u.id.clone())
+                    .chain(self.facts.domains.domains.iter().filter(|m|unchanged.contains(m.project_id.as_str())).map(|m|format!("module:{}",m.id)))
+                    .chain(self.facts.functional_chains.iter().filter(|f|unchanged.contains(f.project_id.as_str())).map(|f|f.id.clone())).collect();
+                self.relations_cache.retain(|id,_|keep.contains(id));
+                self.unit_detail_cache.retain(|id,_|keep.contains(id));
                 self.facts = data.facts;
+                self.refresh_docs();
                 if reconnect && self.agent.initialized() {
                     self.init_agent();
                 }
-                self.relations_cache.clear();
-                self.unit_detail_cache.clear();
-
                 // Re-fetch currently focused canvas node if any, otherwise pick first core/entry unit
                 if let Some(current) = self.layout.active_canvas_center().map(str::to_string) {
                     for id in self.layout.canvas_centers() {
@@ -1010,6 +1040,7 @@ impl CodialApp {
             .gap(px(2.))
             .overflow_x_scroll();
         for (idx, tab) in group.tabs.iter().enumerate() {
+            let docs = tab.kind == TabKind::Docs;
             let is_agent = tab.kind == TabKind::Agent;
             let settings = tab.kind == TabKind::AgentSettings;
             let active = idx == group.active_tab;
@@ -1053,6 +1084,9 @@ impl CodialApp {
                             this.init_agent();
                         }
                         this.sync_selection();
+                        if docs && let Some(id)=this.selected_node_id.clone() && let Some(mid)=id.strip_prefix("module:") && this.spec.id!=mid {
+                            this.show_docs(mid,"module");
+                        }
                         cx.notify();
                     }))
                     .child(
@@ -1144,7 +1178,7 @@ impl CodialApp {
         let is_canvas_pane = group
             .tabs
             .iter()
-            .any(|t| matches!(t.kind, TabKind::Canvas { .. }));
+            .any(|t| matches!(t.kind, TabKind::Canvas { .. } | TabKind::Workbench));
         let split_default_kind = match group.active().map(|t| &t.kind) {
             Some(TabKind::ProjectTree) => TabKind::Agent,
             Some(TabKind::Agent) => TabKind::ProjectTree,
@@ -1438,10 +1472,13 @@ impl CodialApp {
 
         let body: AnyElement = match group.active() {
             Some(tab) => match &tab.kind {
+                TabKind::Workbench => self.render_canvas_tab(tab.id, None, true, cx).into_any_element(),
+                TabKind::Docs if self.spec.expanded => div().into_any_element(),
+                TabKind::Docs => self.docs_tab(cx).into_any_element(),
                 TabKind::AgentSettings => self.render_settings(cx).into_any_element(),
                 TabKind::Agent => self.render_agent(cx).into_any_element(),
                 TabKind::Canvas { center_id, .. } => self
-                    .render_canvas_tab(tab.id, center_id.as_deref(), cx)
+                    .render_canvas_tab(tab.id, center_id.as_deref(), false, cx)
                     .into_any_element(),
                 TabKind::ProjectTree => self.render_project_tree_tab(cx).into_any_element(),
                 TabKind::Inspector => {
@@ -1932,6 +1969,69 @@ impl CodialApp {
             .gap(px(4.0))
             .bg(Theme::bg_panel());
 
+        root = root.child(
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .child(
+                    div()
+                        .id("workbench-open")
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(6.))
+                        .bg(Theme::bg_card_header())
+                        .text_size(px(12.5))
+                        .text_color(Theme::accent_blue())
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Theme::bg_selected()))
+                        .child("▦")
+                        .child(
+                            div()
+                                .flex_1()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("工作台"),
+                        )
+                        .child("›")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_domain_home();
+                            this.layout.show_workbench();
+                            this.sync_selection();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .id("workspace-smart-plan")
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(6.))
+                        .bg(Theme::bg_card_header())
+                        .border_1()
+                        .border_color(Theme::border())
+                        .text_size(px(12.))
+                        .text_color(Theme::text_primary())
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Theme::bg_selected()))
+                        .child("✦")
+                        .child("智能规划")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.start_full_plan(cx);
+                            cx.notify();
+                        })),
+                ),
+        );
         let visible_projects: Vec<&TreeProjectBranch> = self
             .tree
             .iter()
@@ -2843,6 +2943,7 @@ impl CodialApp {
         &self,
         tab_id: u64,
         center_id: Option<&str>,
+        workbench: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let vp = self
@@ -2916,6 +3017,9 @@ impl CodialApp {
                 }),
             );
 
+        if workbench {
+            return self.render_board(surface, tab_id, vp, bounds, cx);
+        }
         if let Some(raw_view) = view_opt {
             let enriched_view = enrich_interface_methods(raw_view, &self.facts);
             let view = &enriched_view;
@@ -4232,6 +4336,11 @@ impl Render for CodialApp {
                     ),
             )
             .child(self.render_statusbar())
+            .when(self.spec.expanded, |d| d.child(gpui::deferred(
+                div().absolute().inset_0().bg(gpui::rgba(0x0b142a88)).p(px(32.)).occlude()
+                    .on_mouse_down(MouseButton::Left,|_,_,cx|cx.stop_propagation())
+                    .child(div().size_full().rounded(px(12.)).overflow_hidden().bg(Theme::bg_panel()).child(self.docs_tab(cx)))
+            ).with_priority(9)))
             .when(self.add_project_modal_open, |d| {
                 d.child(gpui::deferred(self.render_add_project_modal(cx)).with_priority(10))
             })

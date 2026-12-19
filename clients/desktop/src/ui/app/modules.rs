@@ -83,7 +83,8 @@ impl CodialApp {
         }
     }
 
-    fn open_module(&mut self, id: &str, title: &str, feature: Option<String>) {
+    pub(super) fn open_module(&mut self, id: &str, title: &str, feature: Option<String>) {
+        if self.layout.docs_active() && self.spec.id!=id {self.show_docs(id,"module");}
         let center = format!("module:{id}");
         self.interface_popover = None;
         self.inspected = None;
@@ -239,6 +240,7 @@ impl CodialApp {
             Some("agent") => "Agent",
             _ => "自动",
         };
+        let docs_id=m.id.clone();
         let mut group = div().flex().flex_col().child(
             div()
                 .flex()
@@ -280,6 +282,8 @@ impl CodialApp {
                             cx.notify();
                         })),
                 )
+                .child(div().id(SharedString::from(format!("docs-{docs_id}"))).text_size(px(11.)).text_color(Theme::accent_blue()).cursor_pointer().p(px(3.)).rounded(px(4.)).hover(|s|s.bg(Theme::bg_selected())).child("文档")
+                    .on_click(cx.listener(move|a,_,_,cx|{a.show_docs(&docs_id,"module");cx.notify();})))
                 .child(
                     div()
                         .text_size(px(10.))

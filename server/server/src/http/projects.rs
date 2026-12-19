@@ -146,13 +146,18 @@ pub(crate) async fn scan(State(app): State<App>, Json(options): Json<Value>) -> 
         let _guard = guard;
         let ws = app.current.blocking_read().0.clone();
         let started = std::time::Instant::now();
-        let data = Arc::new(
+        let mut data = Arc::new(
             ws.scan_with(options)
                 .map_err(|e| ApiError::from_anyhow(StatusCode::UNPROCESSABLE_ENTITY, e))?,
         );
         tracing::info!(
             elapsed_ms = started.elapsed().as_millis() as u64,
             "workspace scan finished"
+        );
+        super::incremental::publish(
+            &ws,
+            &app.current.blocking_read().1,
+            Arc::make_mut(&mut data),
         );
         app.current.blocking_write().1 = data.clone();
         app.changes.send_replace(());

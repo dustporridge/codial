@@ -98,6 +98,8 @@ pub fn describe() -> Value {
         "workspaces",
         "status",
         "units",
+        "spec",
+        "workbench",
         "facts",
         "entries",
         "chains",
@@ -124,6 +126,8 @@ pub fn describe() -> Value {
             | "graph"
             | "workspace"
             | "status"
+            | "spec"
+            | "workbench"
             | "facts"
             | "exit-points"
             | "contract-matches"
@@ -168,12 +172,14 @@ pub fn describe() -> Value {
         ("pickFile", "pick/file"),
         ("createAnnotationDoc", "annotations/doc"),
         ("createAnnotationSkill", "annotations/skill"),
-        ("proposePlan", "plan/propose"),
-        ("applyPlan", "plan/apply"),
         ("saveProfiles", "profiles"),
         ("saveIntent", "intent"),
-        ("proposeDomains", "domains"),
-        ("applyDomains", "domains/apply"),
+        ("writeSpec", "spec"),
+        ("finishSpec", "spec/finish"),
+        ("saveBusinessDomain", "business-domains/save"),
+        ("deleteBusinessDomain", "business-domains/delete"),
+        ("approveBusinessDomains", "business-domains/approve"),
+        ("discardBusinessDomains", "business-domains/discard"),
         ("classifyUnits", "classify/units"),
         ("revertClassification", "classify/revert"),
         ("upsertAnnotation", "annotations"),

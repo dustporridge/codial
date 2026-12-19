@@ -7,20 +7,21 @@
 以下基线对应提交 `c5b4c33`。本次重构保持 Rust 服务端、TypeScript 客户端和一个本机服务进程。被分析工程使用的入口层、核心层、出口层与 Codial 自身的 crate 划分分别演进。
 
 ```text
-Web / 后续桌面端 ── SDK 或 HTTP + SSE ─┐
-本机 CLI / MCP stdio ───────────────────┴─ server（适配和装配）
-                                             ├─ application → engine → domain
-                                             └─ infra（实现仓储接口）→ SQLite / 文件系统
+Web / Rust GPUI 桌面端 ── SDK 或 HTTP + SSE ─┐
+本机 CLI / MCP stdio ────────────────────────┴─ server（适配和装配）
+                                                  ├─ application → engine → domain
+                                                  └─ infra（实现仓储接口）→ SQLite / 文件系统
 ```
 
 | 模块 | 职责 | 仓库内依赖 |
 | --- | --- | --- |
 | [domain](../server/domain/src/lib.rs) | 工程配置、分类、代码单元、链路、复核规则 | 无 |
 | [engine](../server/engine/src/scan.rs) | 语法树、结构信号、引用和方法级调用图 | domain |
-| [application](../server/application/src/lib.rs) | 工作区用例、扫描编排、复核、模块视图、仓储接口 | domain、engine |
+| [application](../server/application/src/lib.rs) | 工作区用例、扫描编排、复核、结构摘要与源码摘录、模块视图、跨工程工作台投影与业务域、仓储接口 | domain、engine |
 | [infra](../server/infra/src/lib.rs) | 配置和索引文件、SQLite 读写、并发校验 | application、domain |
-| [server](../server/server/src/main.rs) | CLI、HTTP、SSE、MCP、OpenAPI 与依赖装配 | application、domain、infra |
+| [server](../server/server/src/main.rs) | CLI、HTTP、SSE、增量监听、`.codial/` 规范文档、MCP、OpenAPI 与依赖装配 | application、domain、infra |
 | [SDK](../clients/sdk/src/sdk/index.ts) | 浏览器与 Node 通用的 HTTP 客户端 | OpenAPI 类型及客户端 DTO |
+| [Desktop](../clients/desktop/README.md) | 独立 Rust GPUI 桌面工作台（关系画布、跨工程工作台/业务域、Spec/Dev 文档、ACP Agent） | HTTP + SSE |
 
 同一 Rust 进程内以库调用分析引擎。Web 宿主脚本只负责运行和打包。未来桌面或 IDE 客户端可以复用同平台服务端，或独立根据 OpenAPI 生成客户端。
 
@@ -32,7 +33,7 @@ Web / 后续桌面端 ── SDK 或 HTTP + SSE ─┐
 4. 从入口链中选择第一个核心层节点及可用的方法作为功能锚点，必要时回退到首节点。随后派生工程模块和 HTTP 关联。模块提案在确认前和生效结果分开。Agent 不能修改人工裁决。
 5. 服务端发布新的内存快照并通过 SSE 通知前端。MCP 或 CLI 独立进程修改本地工作区后由服务端检测文件变化。
 
-工作区配置位于 `codial/workspace.json`。Rust 原生分析和复核库位于 `codial/analysis.sqlite3`。全局索引默认位于用户目录 `.codial/workspaces.json`，可通过 `CODIAL_HOME` 隔离。旧版数据库不参与加载。
+工作区配置位于 `codial/workspace.json`（含单工程模块 `modules` / `moduleDrafts` 与跨工程业务域 `businessDomains` / `businessDomainDraft`）。Rust 原生分析和复核库位于 `codial/analysis.sqlite3`，最近一次增量扫描影响摘要位于 `codial/last-impact.json`。项目/工程/模块档案与 `spec`/`dev` 需求开发清单位于 `<workspace>/.codial/`。全局索引默认位于用户目录 `.codial/workspaces.json`，可通过 `CODIAL_HOME` 隔离。旧版数据库不参与加载。
 
 扫描并发上限为 4 个工程，且不超过可用并行度。目前按行持久化，启动会装载工作区快照。工程分页读取和模块聚合仍有显著的内存开销。规则、模块和客户端接口的具体覆盖范围见[验收记录](dev/Rust重构进度.md)。
 

@@ -5,37 +5,6 @@ use crate::{
 use anyhow::{bail, ensure, Context, Result};
 use codial_domain::workspace::ProfileSelection;
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
-
-fn validate_domains(facts: &Value, domains: &Value) -> Result<()> {
-    let ids: HashMap<_, _> = items(facts, "functionalChains")
-        .iter()
-        .filter_map(|f| Some((f["id"].as_str()?, f["projectId"].as_str()?)))
-        .collect();
-    let mut seen = HashSet::new();
-    let mut assigned = HashSet::new();
-    for m in domains.as_array().context("请提供模块列表")? {
-        let id = m["id"].as_str().context("模块缺少 ID")?;
-        ensure!(
-            !id.is_empty() && !id.starts_with("auto:") && seen.insert(id),
-            "模块标识重复或已保留"
-        );
-        let project = m["projectId"].as_str().context("模块缺少所属工程")?;
-        ensure!(
-            !items(m, "chainIds").is_empty(),
-            "模块必须关联至少一个功能链路"
-        );
-        for c in items(m, "chainIds") {
-            let chain = c["chainId"].as_str().context("缺少功能链路标识")?;
-            ensure!(
-                ids.get(chain).copied() == Some(project),
-                "链路不存在或不属于当前工程"
-            );
-            ensure!(assigned.insert(chain), "同一功能链路只能指定一个主模块");
-        }
-    }
-    Ok(())
-}
 
 impl Workspace {
     pub fn profiles(&self) -> Result<ProfileSelection> {
@@ -97,16 +66,12 @@ impl Workspace {
         ensure!(!self.root.as_os_str().is_empty(), "请先打开工作区");
         let mut cfg = self.config.clone();
         let response = match op {
-            "plan/propose" | "plan/apply" => {
-                let (next, _) = if op == "plan/propose" {
-                    self.configure("domains", json!({"domains":body["modules"]}), facts)?
-                } else {
-                    self.configure("domains/apply", body, facts)?
-                };
-                let mut data = facts.clone();
-                views::derive(&mut data, &next.config);
-                return Ok((next, crate::navigation::plan(&data)));
-            }
+            op if op.starts_with("business-domains/") => crate::business_domains::update(
+                &mut cfg,
+                facts,
+                &op["business-domains/".len()..],
+                &body,
+            )?,
             "profiles" => {
                 let selection: ProfileSelection = serde_json::from_value(body)?;
                 ensure!(
@@ -123,42 +88,6 @@ impl Workspace {
                 let content = body["content"].as_str().context("请提供说明")?;
                 cfg.extra.insert("intent".into(), json!(content));
                 json!({"content":content,"exists":true})
-            }
-            "domains" => {
-                let mut domains = body["domains"].clone();
-                validate_domains(facts, &domains)?;
-                for module in domains.as_array_mut().unwrap() {
-                    module["status"] = json!("proposed");
-                }
-                cfg.extra.insert("domainProposals".into(), domains.clone());
-                json!({"applied":false,"proposals":domains})
-            }
-            "domains/apply" => {
-                let by = body["confirmedBy"].as_str().context("缺少确认人")?;
-                ensure!(matches!(by, "human" | "agent"), "未知确认人");
-                let mut domains = cfg
-                    .extra
-                    .remove("domainProposals")
-                    .context("没有待确认提案")?;
-                validate_domains(facts, &domains)?;
-                if by == "agent" {
-                    ensure!(
-                        !cfg.extra
-                            .get("confirmedDomains")
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                            .any(|m| m["confirmedBy"] == "human"),
-                        "Agent 不可覆盖人工确认模块"
-                    );
-                }
-                for module in domains.as_array_mut().unwrap() {
-                    module["status"] = json!("confirmed");
-                    module["confirmedBy"] = json!(by);
-                    module["confirmedAt"] = json!(chrono::Utc::now().to_rfc3339());
-                }
-                cfg.extra.insert("confirmedDomains".into(), domains);
-                json!({"applied":true})
             }
             _ => bail!("未知配置"),
         };

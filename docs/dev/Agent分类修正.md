@@ -22,11 +22,12 @@
 
 以 Rust 的 [MCP 工具注册](../../server/server/src/mcp.rs) 为准。各层写入的对象不同，调用前检查工程和目标 ID。
 
-| 环节 | 读取 | 写入与回退 |
-| --- | --- | --- |
-| L1 基础分类 | `codial_classify_queue`、`codial_classify_explain`、`codial_units` | `codial_classify_units`、`codial_classify_revert` |
-| L2 功能链路 | `codial_chains`、`codial_links`、`codial_relations`、`codial_functional_chains` | 修正 L1 后重新计算 |
-| L3 工程业务模块 | `codial_module_plan_context`、`codial_functional_chains` | `codial_module_plan_propose`、`codial_module_plan_apply` |
+| 环节 | MCP Profile | 读取 | 写入与回退 |
+| --- | --- | --- | --- |
+| L0/L1 基础分类 | `classify` | `codial_layer_status`、`codial_classify_queue`（分页自包含摘要）、`codial_unit_digest`、`codial_source_excerpt`（受控按需摘录） | `codial_classify_units`（必传 `fingerprint` / `reason` / `evidence`）、`codial_classify_revert` |
+| L2 功能链路 | 自动派生 | `codial_functional_chains`（含 `quality` 质量计数） | 修正 L1 后重新计算 |
+| L3 工程业务模块 | `module` | `codial_layer_status`、`codial_module_plan_context`（含锚点摘要与 `quality`，不含 `anchorFile`）、`codial_unit_digest`、`codial_source_excerpt` | `codial_module_plan_propose`（必传 `evidence`）、`codial_module_plan_apply`（对象级冲突校验）、`codial_layer_feedback` |
+| L5 跨工程业务域 | `domain` | `codial_layer_status`、`codial_business_domains`、`codial_business_domain_context`、`codial_business_domain_plan_context`、`codial_contract_matches` | `codial_business_domain_plan_propose`（禁用 `auto:*`、`core`/`support`、`evidence`）、`codial_business_domain_plan_apply`、`codial_layer_feedback` |
 
 ### 方法级分类复核
 
@@ -37,9 +38,7 @@
 
 ### 模块提案与规划目标
 
-单工程调整使用[工程级 Agent 规划](./功能链路与业务模块.md#工程级-agent-规划)。移动功能时只需提交目标模块及对应链路，服务端负责从原模块移出。未应用的草稿不参与画布计算。
-
-旧工具 `codial_plan_propose` 和 `codial_propose_domains` 仍按工作区整批提交。两套流程的草稿独立，应用后都写入 `confirmedDomains`。请勿用工作区整批应用工具确认工程级提案。
+单工程调整使用[工程级 Agent 规划](./功能链路与业务模块.md#工程级-agent-规划)，应用后统一写入 `codial/workspace.json` 的 `modules`（未应用草案位于 `moduleDrafts`）。旧版整批工作区替换工具（`codial_plan_propose`、`codial_propose_domains` 等）已彻底下线。
 
 ### L4 关联复核目标
 

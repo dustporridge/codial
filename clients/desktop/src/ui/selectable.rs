@@ -23,9 +23,9 @@ thread_local! {
 pub fn install(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("ctrl-c", CopySelectedText, None),
-        KeyBinding::new("secondary-c", CopySelectedText, None),
+        KeyBinding::new("cmd-c", CopySelectedText, None),
         KeyBinding::new("ctrl-a", SelectAllBlock, None),
-        KeyBinding::new("secondary-a", SelectAllBlock, None),
+        KeyBinding::new("cmd-a", SelectAllBlock, None),
     ]);
 
     cx.on_action(|_: &CopySelectedText, cx: &mut App| {
@@ -258,6 +258,14 @@ pub fn selectable_styled_text(
 mod tests {
     use super::*;
     use gpui::FontWeight;
+
+    #[test]
+    fn keybindings_parse_validly() {
+        let _ = KeyBinding::new("ctrl-c", CopySelectedText, None);
+        let _ = KeyBinding::new("cmd-c", CopySelectedText, None);
+        let _ = KeyBinding::new("ctrl-a", SelectAllBlock, None);
+        let _ = KeyBinding::new("cmd-a", SelectAllBlock, None);
+    }
 
     #[test]
     fn merges_selection_into_base_highlights_without_overlap() {

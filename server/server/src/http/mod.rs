@@ -1,4 +1,5 @@
 mod analysis;
+pub(crate) mod incremental;
 mod database;
 mod projects;
 mod review;
@@ -169,6 +170,7 @@ async fn watch_workspace(state: App) {
         if !ws.root.as_os_str().is_empty() {
             let signature = (ws.root.clone(), codial_infra::revision(&ws.root));
             if previous.as_ref() != Some(&signature) {
+                let original = ws.clone();
                 let result = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
                     let fresh = ws.reopen()?;
                     let data = fresh.load()?;
@@ -179,7 +181,8 @@ async fn watch_workspace(state: App) {
                     let Ok(_guard) = state.scanning.clone().try_lock_owned() else {
                         continue;
                     };
-                    if !Arc::ptr_eq(&current, &state.current.read().await.1) {
+                    let (active, facts) = state.current.read().await.clone();
+                    if !Arc::ptr_eq(&current, &facts) || !Arc::ptr_eq(&original, &active) {
                         continue;
                     }
                     previous = Some(signature);
@@ -225,6 +228,7 @@ pub async fn serve(
     let facts = ws.load()?;
     let state = Service::new(ws, facts, read_only);
     tokio::spawn(watch_workspace(state.clone()));
+    tokio::spawn(incremental::watch(state.clone()));
     let router = build_router(state.clone(), web)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     #[cfg(windows)]
@@ -369,6 +373,18 @@ mod tests {
         assert_eq!(add_res.status(), StatusCode::OK);
         let projects = json_body(add_res).await;
         let project_id = projects[0]["id"].as_str().unwrap().to_owned();
+
+        let mut responses = Vec::new();
+        for uri in ["/api/workbench", "/api/facts?workbench=1", "/api/facts"] {
+            let response = router.clone().oneshot(
+                Request::builder().uri(uri).body(Body::empty()).unwrap()
+            ).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            responses.push(json_body(response).await);
+        }
+        assert_eq!(responses[0]["projects"][0]["id"], project_id);
+        assert_eq!(responses[0], responses[1]["workbench"]);
+        assert!(responses[2].get("workbench").is_none());
 
         let units_res = router
             .clone()

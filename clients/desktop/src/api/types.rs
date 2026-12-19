@@ -63,6 +63,12 @@ pub struct WorkspaceInfo {
 #[serde(rename_all = "camelCase")]
 pub struct FactsSnapshot {
     #[serde(default)]
+    pub project_versions: std::collections::HashMap<String,String>,
+    #[serde(default)]
+    pub impact: Value,
+    #[serde(default)]
+    pub workbench: Option<Workbench>,
+    #[serde(default)]
     pub chains: Vec<SourceChain>,
     #[serde(default)]
     pub domains: DomainIndex,
@@ -448,4 +454,76 @@ pub struct SourceChain {
 pub struct SourceLayer {
     pub unit_id: String,
     pub method: Option<UnitMethod>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Workbench {
+    pub revision: String,
+    pub business_domains: Vec<BusinessDomain>,
+    pub pending: Option<BusinessDraft>,
+    pub projects: Vec<BoardProject>,
+    pub modules: Vec<BoardModule>,
+    pub edges: Vec<BoardEdge>,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct BoardProject {
+    pub id: String,
+    pub name: String,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardModule {
+    #[serde(default)]
+    pub progress: Value,
+    pub id: String,
+    pub name: String,
+    pub project_id: String,
+    pub features: Vec<BoardFeature>,
+    pub entries: usize,
+    pub exits: usize,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct BoardFeature {
+    pub id: String,
+    pub name: String,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct BoardEdge {
+    pub from: String,
+    pub to: String,
+    pub label: String,
+    pub candidate: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BusinessDomain {
+    pub id: String,
+    pub name: String,
+    pub summary: String,
+    pub rationale: String,
+    pub members: Vec<BusinessMember>,
+    pub confirmed_by: String,
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BusinessMember {
+    pub project_id: String,
+    pub module_id: String,
+    pub scope: String,
+    #[serde(default = "default_member_role")]
+    pub role: String,
+    #[serde(default)]
+    pub chain_ids: Vec<String>,
+}
+fn default_member_role() -> String {
+    "core".to_owned()
+}
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BusinessDraft {
+    pub proposal_id: String,
+    pub stale: bool,
+    pub domains: Vec<BusinessDomain>,
 }

@@ -477,6 +477,7 @@ impl AcpManager {
                 scope: AcpScope::Workspace,
                 project_id: None,
                 module_id: None,
+                profile: None,
             };
             let cwd = resolve_cwd(&ws, &target);
             let prefix = build_context_prefix(&ws, &snapshot, &target);

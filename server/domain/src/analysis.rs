@@ -27,6 +27,30 @@ impl Role {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LineSpan {
+    pub start_line: usize,
+    pub end_line: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MethodSize {
+    pub lines: usize,
+    pub branches: usize,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ParseIssue {
+    pub project_id: ProjectId,
+    pub file: String,
+    pub language: String,
+    pub stage: String,
+    pub reason: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Method {
     pub name: String,
@@ -45,6 +69,16 @@ pub struct Method {
     pub requests: Vec<HttpRequest>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tables: Vec<TableRef>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<LineSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<MethodSize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub throws: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub literals: Vec<String>,
 }
 impl Method {
     pub fn key(&self) -> &str {
@@ -83,6 +117,8 @@ pub struct Call {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub argument_types: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -231,6 +267,10 @@ pub struct CodeUnit {
     pub requests: Vec<HttpRequest>,
     pub tables: Vec<TableRef>,
     pub routes: Vec<Route>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub doc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub span: Option<LineSpan>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -381,6 +421,8 @@ pub struct Analysis {
     pub links: Vec<Link>,
     pub method_edges: Vec<MethodEdge>,
     pub reused: usize,
+    #[serde(default, rename = "parseIssues", skip_serializing_if = "Vec::is_empty")]
+    pub parse_issues: Vec<ParseIssue>,
 }
 
 #[cfg(test)]

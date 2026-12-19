@@ -1,4 +1,4 @@
-use crate::query::{items, method_key, Filters};
+use crate::query::{items, Filters};
 use anyhow::{Context, Result};
 use codial_domain::review::{fingerprint, Decision, Reviews, Target};
 use serde_json::{json, Value};
@@ -181,22 +181,13 @@ pub(super) fn explain(raw: &Value, store: &Reviews, id: &str) -> Result<Value> {
     )
 }
 
-pub(super) fn queue(data: &Value, store: &Reviews, q: &Filters) -> Value {
-    let mut incoming = HashMap::new();
-    let mut outgoing = HashMap::new();
-    let mut seen = HashSet::new();
-    for link in items(data, "methodEdges") {
-        if let (Some(a), Some(b)) = (link["from"].as_str(), link["to"].as_str()) {
-            let (Some((a, _)), Some((b, _))) = (a.rsplit_once('#'), b.rsplit_once('#')) else {
-                continue;
-            };
-            if a == b || !seen.insert((a, b)) {
-                continue;
-            }
-            incoming.entry(b).or_insert_with(Vec::new).push(a);
-            outgoing.entry(a).or_insert_with(Vec::new).push(b);
-        }
-    }
+pub(super) fn queue(
+    data: &Value,
+    store: &Reviews,
+    feedback_units: &HashSet<String>,
+    q: &Filters,
+) -> Value {
+    let (mut incoming, mut outgoing) = crate::digest::unit_neighbors(data);
     let mut decisions = HashMap::new();
     for d in store.decisions.values() {
         decisions
@@ -204,7 +195,18 @@ pub(super) fn queue(data: &Value, store: &Reviews, q: &Filters) -> Value {
             .or_insert_with(Vec::new)
             .push(d);
     }
-    let mut rows = Vec::new();
+    let mode = q.get("mode").map(String::as_str).unwrap_or("review");
+    let offset = q
+        .get("offset")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(0);
+    let limit = q
+        .get("limit")
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(20)
+        .clamp(1, 50);
+
+    let mut ranked: Vec<(u8, String, Value)> = Vec::new();
     for u in items(data, "units") {
         if ["projectId", "stack"]
             .iter()
@@ -224,10 +226,12 @@ pub(super) fn queue(data: &Value, store: &Reviews, q: &Filters) -> Value {
             .iter()
             .filter_map(|d| d.target.method.as_deref())
             .collect();
-        let reason = if !stale.is_empty() {
-            "stale-override"
+        let (priority, reason) = if feedback_units.contains(id) {
+            (0u8, "upstream-feedback")
+        } else if !stale.is_empty() {
+            (1u8, "stale-override")
         } else if u["role"]["category"] == "unclassified" {
-            "unclassified"
+            (2u8, "unclassified")
         } else if (u["signals"]["component"]["review"] == true
             && u["role"]["roleSource"] == "graph")
             || matches!(
@@ -235,28 +239,75 @@ pub(super) fn queue(data: &Value, store: &Reviews, q: &Filters) -> Value {
                 Some("name" | "guess" | "framework-hint")
             )
         {
-            "low-confidence"
+            (3u8, "low-confidence")
         } else if u["methodRoles"]
             .as_object()
             .is_some_and(|m| m.values().any(|v| v["state"] == "conflicted"))
         {
-            "conflicted-methods"
+            (4u8, "conflicted-methods")
+        } else if mode == "all" {
+            (5u8, "confirmed")
         } else {
             continue;
         };
         if q.get("reasonTag").is_some_and(|v| v != reason) {
             continue;
         }
-        let methods: Vec<_> = items(u, "methods").iter().map(method_key).collect();
-        let routes: Vec<_> = items(u, "routes")
+        let methods: Vec<Value> = items(u, "methods")
             .iter()
-            .filter_map(|m| m["path"].as_str())
+            .take(16)
+            .map(crate::digest::method_compact)
             .collect();
-        rows.push(json!({"unitId":id,"projectId":u["projectId"],"file":u["file"],"stack":u["stack"],"fqn":u["fqn"],
-            "currentRole":u["role"],"reasonTag":reason,"fingerprint":*fp,"staleMethods":stale_methods,"annotations":items(&u["signals"],"annotations"),
-            "superTypes":items(&u["signals"],"superTypes"),"ioImports":items(&u["resourceUse"],"ioImports"),
-            "routes":routes,"methods":methods,"strongCallers":incoming.remove(id).unwrap_or_default(),
-            "strongCallees":outgoing.remove(id).unwrap_or_default()}));
+        let routes: Vec<String> = items(u, "routes")
+            .iter()
+            .map(|m| {
+                format!(
+                    "{} {}",
+                    m["method"].as_str().unwrap_or(""),
+                    m["path"].as_str().unwrap_or("")
+                )
+            })
+            .collect();
+        let mut row = json!({
+            "unitId": id,
+            "projectId": u["projectId"],
+            "stack": u["stack"],
+            "fqn": u["fqn"],
+            "symbol": u["symbol"],
+            "kind": u["kind"],
+            "currentRole": u["role"],
+            "reasonTag": reason,
+            "fingerprint": *fp,
+            "staleMethods": stale_methods,
+            "annotations": items(&u["signals"], "annotations"),
+            "superTypes": items(&u["signals"], "superTypes"),
+            "ioImports": items(&u["resourceUse"], "ioImports"),
+            "routes": routes,
+            "methods": methods,
+            "totalMethods": items(u, "methods").len(),
+            "strongCallers": incoming.remove(id).unwrap_or_default(),
+            "strongCallees": outgoing.remove(id).unwrap_or_default()
+        });
+        if let Some(doc) = u["doc"].as_str().filter(|s| !s.is_empty()) {
+            row["doc"] = json!(doc);
+        }
+        ranked.push((priority, id.to_owned(), row));
     }
-    Value::Array(rows)
+    ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let total = ranked.len();
+    let start = offset.min(total);
+    let end = (start + limit).min(total);
+    let page: Vec<Value> = ranked
+        .into_iter()
+        .skip(start)
+        .take(end - start)
+        .map(|(_, _, v)| v)
+        .collect();
+    json!({
+        "total": total,
+        "offset": start,
+        "limit": limit,
+        "nextOffset": (end < total).then_some(end),
+        "items": page
+    })
 }

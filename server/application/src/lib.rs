@@ -9,6 +9,9 @@ pub mod relations;
 pub mod review;
 pub mod settings;
 pub mod views;
+pub mod workbench;
+pub mod business_domains;
+pub mod digest;
 pub mod workspace;
 
 use anyhow::Result;

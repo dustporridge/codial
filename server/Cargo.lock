@@ -478,6 +478,8 @@ dependencies = [
  "agent-client-protocol",
  "anyhow",
  "axum",
+ "blake3",
+ "chrono",
  "clap",
  "codial-application",
  "codial-domain",

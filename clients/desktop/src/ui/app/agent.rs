@@ -52,7 +52,6 @@ fn rows<'a>(v: &'a Value, key: &str) -> &'a [Value] {
 enum Page {
     #[default]
     Chat,
-    Scope,
 }
 
 #[derive(Default)]
@@ -61,7 +60,6 @@ pub(super) struct Agent {
     catalog: Value,
     agent: String,
     scope: Value,
-    scope_filter: &'static str,
     history: Vec<Value>,
     history_open: bool,
     agent_menu_open: bool,
@@ -379,7 +377,75 @@ impl Agent {
     }
 }
 
+const FULL_PLAN_PROMPT: &str = "请按分层规范对当前工作区执行整体规划（禁止用本地文件/搜索工具扫描源码，仅在摘要不足时按需调用 codial_source_excerpt）：\n1. 先调用 codial_layer_status 查看各工程状态；若存在 L1 待复核项，分页读取 codial_classify_queue 并批量提交 codial_classify_units 修正基础分类；\n2. 再逐工程分页读取 codial_module_plan_context，通过 codial_module_plan_propose 规划各工程业务模块并汇报提案编号与变更；\n3. 待模块确认后，分页读取 codial_business_domain_plan_context，通过 codial_business_domain_plan_propose 规划跨工程业务域（仅引用已确认模块，区分 core/support）。\n所有提案先汇报依据与编号，等我确认后再应用。";
+const DOMAIN_PROMPT: &str = "请先调用 codial_layer_status，再分页读取 codial_business_domain_plan_context（保持 revision 一致）。仅基于已确认的 L3 业务模块（禁用 auto:*）与跨工程契约归纳业务域；主成员用 role: core（单功能全局唯一主域），共享能力用 role: support，共享模块仅选相关功能。禁止读取源码或下钻类与方法；若模块摘要不清请用 codial_layer_feedback 上报。通过 codial_business_domain_plan_propose 提交增量草案（附可校验 evidence ID），报告提案编号、依据和待确认项，先不应用。";
+
 impl CodialApp {
+    pub(super) fn spec_agent(&mut self,action:&str,cx:&mut Context<Self>)->Result<(),String>{
+        if self.agent.busy || self.agent.loading || self.agent.external_busy{return Err("Agent 忙碌中，请稍后再试".into());}
+        if !self.composer.read(cx).text.trim().is_empty(){return Err("请先处理 Agent 输入框里的草稿".into());}
+        let scope=json!({"scope":"module","projectId":self.spec.project,"moduleId":self.spec.id,"profile":"dev"});
+        if self.agent.scope!=scope {self.agent.reset_chat();}
+        self.agent.scope=scope;
+        self.agent.page=Page::Chat;
+        self.agent.close_popovers();
+        self.layout.show_agent();
+        self.init_agent();
+        let task=match action{
+            "plan"=>"先核对模块与上下游契约。基于已有需求整理验收标准，并在开发文档写明设计、测试和 Task 清单。通过 codial_spec_write 逐份保存，保持相同 change。需求不明确先询问我，等待确认后再改代码。需求说明：",
+            "build"=>"按已确认的需求和开发文档执行未完成的任务。若无进行中需求或计划，先停下确认。每完成一项运行相关测试并更新开发清单。通过 codial_change_summary 对照实际影响，必要时按工程增量扫描，复核新增功能归属。更新模块档案的状态并追加必要决策。不要代替我验收或归档。",
+            _=>"只读核对验收。用 codial_spec_check、codial_change_summary 和源码逐项核对需求、设计、测试证据和跨工程依赖，区分已实现、缺失和待验证，报告未完成项，不修改文件。"
+        };
+        let prompt=format!("请先通过 codial_spec_read 读取工程 {} 的模块 {} 及相关档案。{}",self.spec.project,self.spec.id,task);
+        self.composer.update(cx,|c,cx|c.set(prompt,cx));
+        Ok(())
+    }
+
+    pub(super) fn start_full_plan(&mut self, cx: &mut Context<Self>) {
+        if self.agent.busy || self.agent.loading || self.agent.external_busy {
+            self.agent.notice = "Agent 忙碌中，请稍后再试".into();
+            return;
+        }
+        if !self.composer.read(cx).text.trim().is_empty() {
+            self.agent.notice = "Agent 对话中有未发送的草稿，请先处理草稿".into();
+            self.agent.page = Page::Chat;
+            self.layout.show_agent();
+            return;
+        }
+        let next_scope = json!({"scope":"workspace","profile":"plan"});
+        if self.agent.scope != next_scope {
+            self.agent.reset_chat();
+        }
+        self.agent.scope = next_scope;
+        self.agent.page = Page::Chat;
+        self.agent.close_popovers();
+        self.layout.show_agent();
+        self.init_agent();
+        self.composer
+            .update(cx, |c, cx| c.set(FULL_PLAN_PROMPT.into(), cx));
+    }
+
+    pub(super) fn plan_business_domains(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        if self.agent.busy || self.agent.loading || self.agent.external_busy {
+            return Err("Agent 忙碌中，请稍后再试".into());
+        }
+        if !self.composer.read(cx).text.trim().is_empty() {
+            return Err("Agent 对话中有未发送的草稿，请先处理草稿".into());
+        }
+        let next_scope = json!({"scope":"workspace","profile":"domain"});
+        if self.agent.scope != next_scope {
+            self.agent.reset_chat();
+        }
+        self.agent.scope = next_scope;
+        self.agent.page = Page::Chat;
+        self.agent.close_popovers();
+        self.layout.show_agent();
+        self.init_agent();
+        self.composer
+            .update(cx, |c, cx| c.set(DOMAIN_PROMPT.into(), cx));
+        Ok(())
+    }
+
     pub(super) fn init_agent(&mut self) {
         self.agent.ensure_prefs_loaded();
         if self.agent.scope.is_null() {
@@ -734,42 +800,6 @@ impl CodialApp {
                 push(json!({"agentId":id,"status":"failed","message":format!("{e:#}")}));
             }
         });
-    }
-    fn agent_scope(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let mut body = column().child(caption("选择上下文后开启新对话"));
-        let mut option = |id: String, label: String, value: Value| {
-            button(id, label, value == self.agent.scope, cx, move |s, _| {
-                if !s.agent.busy && !s.agent.loading {
-                    s.agent.reset_chat();
-                    s.agent.scope = value.clone();
-                }
-            })
-        };
-        for p in &self.tree {
-            if self.agent.scope_filter == "project" {
-                body = body.child(option(
-                    format!("project-{}", p.project_id),
-                    format!("工程 · {}", p.project_name),
-                    json!({"scope":"project","projectId":p.project_id}),
-                ));
-                continue;
-            }
-            body = body.child(caption(p.project_name.clone()));
-            for m in self
-                .facts
-                .domains
-                .domains
-                .iter()
-                .filter(|m| m.project_id == p.project_id)
-            {
-                body = body.child(div().ml(px(15.)).child(option(
-                    format!("scope-{}", m.id),
-                    m.name.clone(),
-                    json!({"scope":"module","projectId":p.project_id,"moduleId":m.id}),
-                )));
-            }
-        }
-        body
     }
 
     fn render_model_popover(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -1239,36 +1269,9 @@ impl CodialApp {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("围绕代码提问"),
                 )
-                .child(caption("选择建议后可编辑，按 Enter 直接发送。"));
-            let starters = match field(&a.scope, "scope") {
-                "project" => vec![
-                    (
-                        "规划业务模块",
-                        "请分页读取 codial_module_plan_context，按核心实现方法、直接入口和直接访问表归纳工程业务模块，必要时核对源码。跳过人工锁定和证据不足的链路。用 codial_module_plan_propose 提交增量提案并报告编号与变更，先不应用。",
-                    ),
-                    (
-                        "规划并应用业务模块",
-                        "请分页读取 codial_module_plan_context，按业务语义整理功能链路，保留人工和合理归属。用 codial_module_plan_propose 提交增量调整，仅用本次返回编号调用 codial_module_plan_apply 并核验结果。",
-                    ),
-                    (
-                        "复核分类",
-                        "调用 codial_classify_queue 和 codial_classify_explain 检查本工程的待复核项，说明依据。",
-                    ),
-                ],
-                "module" => vec![(
-                    "梳理功能链路",
-                    "梳理当前模块的入口、核心实现、表和跨模块调用，说明每个功能的边界。",
-                )],
-                _ => vec![(
-                    "梳理跨工程依赖",
-                    "调用 codial_project_profile 和 codial_contract_matches 说明各工程的上下游关系。",
-                )],
-            };
-            for (label, prompt) in starters {
-                log = log.child(button(label, label, false, cx, move |s, cx| {
-                    s.composer.update(cx, |c, cx| c.set(prompt.into(), cx));
-                }));
-            }
+                .child(caption(
+                    "可从工程目录点击「✦ 智能规划」发起整体分类与规划，或直接输入问题按 Enter 发送。",
+                ));
         }
         let mut i = 0;
         while i < a.messages.len() {
@@ -1289,6 +1292,39 @@ impl CodialApp {
                     i += 1;
                 }
                 let count = tools.len();
+                let mut codial_calls = 0usize;
+                let mut excerpt_calls = 0usize;
+                let mut ext_reads = 0usize;
+                for t in &tools {
+                    let low = t.to_ascii_lowercase();
+                    if low.contains("codial_") || low.contains("codial:") {
+                        codial_calls += 1;
+                        if low.contains("source_excerpt") {
+                            excerpt_calls += 1;
+                        }
+                    } else if [
+                        "read",
+                        "grep",
+                        "glob",
+                        "find",
+                        "view_file",
+                        "list_dir",
+                        "search",
+                        "cat ",
+                    ]
+                    .iter()
+                    .any(|k| low.contains(k))
+                    {
+                        ext_reads += 1;
+                    }
+                }
+                let audit_text = if codial_calls > 0 || excerpt_calls > 0 || ext_reads > 0 {
+                    format!(
+                        "已调用 {count} 个工具 · Codial {codial_calls} · 摘录 {excerpt_calls} · 外部读源码 {ext_reads}"
+                    )
+                } else {
+                    format!("已调用 {count} 个工具")
+                };
                 let expanded = a.expanded_tool_groups.contains(&group_start);
                 let mut group_box = div()
                     .flex()
@@ -1305,11 +1341,19 @@ impl CodialApp {
                             .rounded(px(5.0))
                             .bg(Theme::bg_panel_header())
                             .border_1()
-                            .border_color(Theme::border())
+                            .border_color(if ext_reads > 0 {
+                                gpui::rgb(0xd97706)
+                            } else {
+                                Theme::border()
+                            })
                             .cursor_pointer()
                             .hover(|s| s.bg(Theme::bg_hover()))
                             .text_size(px(10.5))
-                            .text_color(Theme::text_muted())
+                            .text_color(if ext_reads > 0 {
+                                gpui::rgb(0xd97706)
+                            } else {
+                                Theme::text_muted()
+                            })
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 if !s.agent.expanded_tool_groups.remove(&group_start) {
                                     s.agent.expanded_tool_groups.insert(group_start);
@@ -1317,7 +1361,7 @@ impl CodialApp {
                                 cx.notify();
                             }))
                             .child(if expanded { "▼" } else { "▶" })
-                            .child(format!("已调用 {count} 个工具")),
+                            .child(audit_text),
                     );
                 if expanded {
                     let mut list = div()
@@ -1671,7 +1715,6 @@ impl CodialApp {
 
         let body = match a.page {
             Page::Chat => self.chat_log(cx),
-            Page::Scope => self.agent_scope(cx).p(px(10.0)),
         };
         root = root.child(
             div()
@@ -2090,31 +2133,6 @@ impl CodialApp {
                     .with_priority(7),
                 );
             }
-
-            // Compact scope & skills bar above composer
-            let current = field(&a.scope, "scope");
-            let mut scopes = line().gap(px(4.0));
-            for (key, label) in [
-                ("workspace", "@全工作区"),
-                ("project", "@工程"),
-                ("module", "@模块"),
-            ] {
-                scopes = scopes.child(button(key, label, current == key, cx, move |s, _| {
-                    if s.agent.loading || s.agent.busy {
-                        return;
-                    }
-                    if key == "workspace" {
-                        if s.agent.scope["scope"] != "workspace" {
-                            s.agent.reset_chat();
-                            s.agent.scope = json!({"scope":"workspace"});
-                        }
-                    } else {
-                        s.agent.page = Page::Scope;
-                        s.agent.scope_filter = key;
-                    }
-                }));
-            }
-            dock = dock.child(scopes);
 
             if a.settings.skills(&a.agent).next().is_some() {
                 let mut options = line().gap(px(4.0));

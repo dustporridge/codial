@@ -85,6 +85,11 @@ pub(super) fn java(root: Node<'_>, source: &str, u: &mut CodeUnit) {
         return;
     };
     u.symbol = field(decl, "name", source).to_owned();
+    u.doc = super::doc_first_sentence(decl, source);
+    u.span = Some(LineSpan {
+        start_line: decl.start_position().row + 1,
+        end_line: decl.end_position().row + 1,
+    });
     u.signals.interface = decl.kind() == "interface_declaration";
     for import in children(root)
         .into_iter()

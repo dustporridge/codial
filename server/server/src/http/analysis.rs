@@ -12,6 +12,8 @@ use std::sync::Arc;
 pub(super) fn router() -> Router<App> {
     Router::new()
         .route("/api/{resource}", get(resource))
+        .route("/api/spec", get(read_spec).post(write_spec))
+        .route("/api/spec/finish", post(finish_spec))
         .route("/api/units/{id}", get(detail))
         .route("/api/relations/{id}", get(relations))
         .route("/api/fchains/{id}/units", get(fchain_units))
@@ -21,13 +23,11 @@ pub(super) fn router() -> Router<App> {
         .route("/api/context/{id}", get(context_view))
         .route("/api/view/tree", get(view_tree))
         .route("/api/plan", get(get_plan))
-        .route("/api/plan/propose", post(propose_plan))
-        .route("/api/plan/apply", post(apply_plan))
         .route("/api/requirements", get(requirements))
         .route("/api/profiles", get(get_profiles).post(save_profiles))
         .route("/api/intent", get(get_intent).post(save_intent))
-        .route("/api/domains", get(get_domains).post(propose_domains))
-        .route("/api/domains/apply", post(apply_domains))
+        .route("/api/business-domains/{action}", post(change_business_domain))
+        .route("/api/layer-status", get(layer_status))
         .route("/api/functional-chains", get(functional_chains))
         .route("/api/exit-points", get(exit_points))
         .route("/api/contract-matches", get(contract_matches))
@@ -37,6 +37,35 @@ pub(super) fn router() -> Router<App> {
         .route("/api/drift", get(drift))
 }
 
+async fn spec_op(app: App, op: &'static str, body: Value) -> Response {
+    let write = op != "read";
+    let guard = if write {
+        Some(try_lock_mutation(&app, "工作区忙碌中")?)
+    } else {
+        None
+    };
+    run_blocking("文档操作失败", move || {
+        let _guard = guard;
+        let (ws, facts) = app.current.blocking_read().clone();
+        let out = crate::spec::handle(&ws, &facts, op, &body)
+            .map_err(|e| ApiError::from_anyhow(StatusCode::CONFLICT, e))?;
+        if write {
+            app.changes.send_replace(());
+        }
+        Ok(Json(out))
+    })
+    .await
+}
+async fn read_spec(State(app): State<App>, Query(q): Query<Filters>) -> Response {
+    spec_op(app, "read", json!(q)).await
+}
+async fn write_spec(State(app): State<App>, Json(body): Json<Value>) -> Response {
+    spec_op(app, "write", body).await
+}
+async fn finish_spec(State(app): State<App>, Json(body): Json<Value>) -> Response {
+    spec_op(app, "finish", body).await
+}
+
 async fn resource(
     State(app): State<App>,
     Path(key): Path<String>,
@@ -44,6 +73,28 @@ async fn resource(
 ) -> Response {
     let (ws, data) = app.current.read().await.clone();
     Ok(Json(match key.as_str() {
+        "workbench" if q.contains_key("businessDomainId") => {
+            let graph = codial_application::workbench::project(&data, &ws.config);
+            codial_application::business_domains::context(
+                &graph,
+                "business_domain_context",
+                &json!({"id":q["businessDomainId"]}),
+            )
+            .map_err(|e| ApiError::from_anyhow(StatusCode::NOT_FOUND, e))?
+        }
+        "workbench" => {
+            let mut g = codial_application::workbench::project(&data, &ws.config);
+            crate::spec::progress(&ws, &mut g);
+            g
+        }
+        "facts" if q.get("workbench").is_some_and(|v| v == "1") => {
+            let mut facts = data.as_ref().clone();
+            facts["workbench"] = codial_application::workbench::project(&data, &ws.config);
+            crate::spec::progress(&ws, &mut facts["workbench"]);
+            facts["impact"] = super::incremental::latest(&ws);
+            facts["projectVersions"] = json!(super::incremental::versions(&data));
+            facts
+        }
         "facts" => data.as_ref().clone(),
         "status" => ws.status(&data),
         "units" | "entries" | "chains" | "links" | "tables" | "modules" => {
@@ -138,8 +189,11 @@ async fn get_profiles(State(app): State<App>, Query(q): Query<Filters>) -> Respo
 async fn get_intent(State(app): State<App>, Query(q): Query<Filters>) -> Response {
     inspect_key(app, "intent", q).await
 }
-async fn get_domains(State(app): State<App>, Query(q): Query<Filters>) -> Response {
-    inspect_key(app, "domains", q).await
+async fn layer_status(State(app): State<App>, Query(q): Query<Filters>) -> Response {
+    let (ws, data) = app.current.read().await.clone();
+    ws.layer_status(&data, q.get("projectId").map(String::as_str))
+        .map(Json)
+        .map_err(|e| ApiError::from_anyhow(StatusCode::BAD_REQUEST, e))
 }
 async fn functional_chains(State(app): State<App>, Query(q): Query<Filters>) -> Response {
     inspect_key(app, "functional-chains", q).await
@@ -181,21 +235,24 @@ async fn configure_key(app: App, key: &'static str, body: Value) -> Response {
     .await
 }
 
-async fn propose_plan(State(app): State<App>, Json(body): Json<Value>) -> Response {
-    configure_key(app, "plan/propose", body).await
+async fn change_business_domain(
+    State(app): State<App>,
+    Path(action): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let op = match action.as_str() {
+        "save" => "business-domains/save",
+        "delete" => "business-domains/delete",
+        "approve" => "business-domains/approve",
+        "discard" => "business-domains/discard",
+        _ => return Err(ApiError::new(StatusCode::NOT_FOUND, "未知业务域操作")),
+    };
+    configure_key(app, op, body).await
 }
-async fn apply_plan(State(app): State<App>, Json(body): Json<Value>) -> Response {
-    configure_key(app, "plan/apply", body).await
-}
+
 async fn save_profiles(State(app): State<App>, Json(body): Json<Value>) -> Response {
     configure_key(app, "profiles", body).await
 }
 async fn save_intent(State(app): State<App>, Json(body): Json<Value>) -> Response {
     configure_key(app, "intent", body).await
-}
-async fn propose_domains(State(app): State<App>, Json(body): Json<Value>) -> Response {
-    configure_key(app, "domains", body).await
-}
-async fn apply_domains(State(app): State<App>, Json(body): Json<Value>) -> Response {
-    configure_key(app, "domains/apply", body).await
 }

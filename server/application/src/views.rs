@@ -359,7 +359,7 @@ pub fn derive(data: &mut Value, config: &codial_domain::workspace::WorkspaceConf
         data,
         &units,
         &features,
-        config.extra.get("confirmedDomains"),
+        config.extra.get("modules"),
     );
     let (boundaries, contracts) = crate::boundaries::derive(data, &features, config);
     index["contracts"] = contracts;

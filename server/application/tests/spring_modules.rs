@@ -70,7 +70,7 @@ fn dependencies_are_references_and_confirmed_names_survive_recalculation() {
         .any(|m| m["unitId"] == *stock_id && m["belong"] == "primary"));
     assert_eq!(items(stock, "routes").len(), 1);
     let id = release["id"].clone();
-    let cfg=serde_json::from_value(json!({"name":"test","projects":[],"confirmedDomains":[{
+    let cfg=serde_json::from_value(json!({"name":"test","projects":[],"modules":[{
         "id":"inventory","projectId":"mall","name":"库存","chainIds":[{"chainId":id,"name":"释放库存","belong":"primary"}]
     }]})).unwrap();
     views::derive(&mut data, &cfg);

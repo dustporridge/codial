@@ -6,6 +6,8 @@ pub enum SplitAxis {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TabKind {
+    Workbench,
+    Docs,
     Canvas {
         /// Optional node id centered in this canvas tab.
         center_id: Option<String>,
@@ -21,6 +23,8 @@ pub enum TabKind {
 impl TabKind {
     pub fn label(&self) -> &str {
         match self {
+            TabKind::Workbench => "工作台",
+            TabKind::Docs => "文档",
             TabKind::Canvas { title, .. } => title.as_str(),
             TabKind::ProjectTree => "工程目录",
             TabKind::Agent => "Agent 对话",
@@ -108,6 +112,10 @@ impl PaneLayout {
                     PaneTab {
                         id: tree_tab_id,
                         kind: TabKind::ProjectTree,
+                    },
+                    PaneTab {
+                        id: alloc(),
+                        kind: TabKind::Docs,
                     },
                     PaneTab {
                         id: alloc(),
@@ -229,6 +237,55 @@ impl PaneLayout {
             .map(|t| t.id)
     }
 
+    pub fn workbench_active(&self) -> bool {
+        find_pane(&self.root, self.active_pane_id)
+            .and_then(PaneGroup::active)
+            .is_some_and(|t| t.kind == TabKind::Workbench)
+    }
+
+    pub fn show_workbench(&mut self) {
+        fn locate(node: &PaneNode, board: bool) -> Option<(u64, usize)> {
+            match node {
+                PaneNode::Split { first, second, .. } => {
+                    locate(first, board).or_else(|| locate(second, board))
+                }
+                PaneNode::Leaf(g) => g
+                    .tabs
+                    .iter()
+                    .position(|t| {
+                        if board {
+                            t.kind == TabKind::Workbench
+                        } else {
+                            matches!(t.kind, TabKind::Canvas { .. })
+                        }
+                    })
+                    .map(|i| (g.id, i)),
+            }
+        }
+        if let Some((p, i)) = locate(&self.root, true) {
+            self.select_tab(p, i)
+        } else if let Some((p, _)) = locate(&self.root, false) {
+            self.add_tab(p, TabKind::Workbench)
+        } else {
+            self.split_pane(
+                self.active_pane_id,
+                SplitAxis::Horizontal,
+                TabKind::Workbench,
+            )
+        }
+    }
+    pub fn show_docs(&mut self) {
+        self.show_panel(TabKind::Docs);
+    }
+    pub fn docs_active(&self) -> bool {
+        fn visible(node: &PaneNode) -> bool {
+            match node {
+                PaneNode::Leaf(g) => g.active().is_some_and(|t| t.kind == TabKind::Docs),
+                PaneNode::Split { first, second, .. } => visible(first) || visible(second),
+            }
+        }
+        visible(&self.root)
+    }
     pub fn show_settings(&mut self) {
         self.show_panel(TabKind::AgentSettings);
     }
@@ -266,7 +323,7 @@ impl PaneLayout {
                     PaneNode::Leaf(g) => g
                         .tabs
                         .iter()
-                        .any(|t| !matches!(t.kind, TabKind::Canvas { .. }))
+                        .any(|t| !matches!(t.kind, TabKind::Canvas { .. } | TabKind::Workbench))
                         .then_some(g.id),
                 }
             }
@@ -468,6 +525,8 @@ mod tests {
     fn split_and_close_pane_preserves_tree_integrity() {
         let mut layout = PaneLayout::default_workbench();
         let initial_active = layout.active_pane_id;
+        let original_tabs = count_tabs(&layout.root);
+        assert_eq!(original_tabs, 5);
         layout.split_pane(
             initial_active,
             SplitAxis::Vertical,
@@ -481,7 +540,7 @@ mod tests {
 
         layout.close_tab(new_pane, 0);
         // After closing the only tab in the split pane, tree collapses cleanly.
-        assert_eq!(count_tabs(&layout.root), 4);
+        assert_eq!(count_tabs(&layout.root), original_tabs);
     }
 }
 
@@ -509,4 +568,18 @@ fn tree_opens_target_in_visible_canvas_and_recovers_closed_tabs() {
             .is_some()
     );
     assert_eq!(layout.active_canvas_center(), Some("four"));
+}
+
+#[test]
+fn workbench_is_reused_and_can_return_from_module() {
+    let mut layout = PaneLayout::default_workbench();
+    layout.show_workbench();
+    let count = count_tabs(&layout.root);
+    assert!(layout.workbench_active());
+    layout.focus_canvas_center("module:a".into(), "认证".into());
+    assert_eq!(layout.active_canvas_center(), Some("module:a"));
+    assert!(!layout.workbench_active());
+    layout.show_workbench();
+    assert!(layout.workbench_active());
+    assert_eq!(count_tabs(&layout.root), count);
 }

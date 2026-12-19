@@ -54,7 +54,7 @@ impl CodialClient {
         &self.base_url
     }
 
-    fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
+    pub(crate) fn get_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
         let url = format!("{}{}", self.base_url, path);
         let started = std::time::Instant::now();
         let resp = match self.agent.get(&url).call() {
@@ -106,7 +106,7 @@ impl CodialClient {
         decoded
     }
 
-    fn post_json<T: serde::de::DeserializeOwned>(
+    pub(crate) fn post_json<T: serde::de::DeserializeOwned>(
         &self,
         path: &str,
         body: &serde_json::Value,
@@ -132,6 +132,13 @@ impl CodialClient {
                     Some(&body_str),
                     &text,
                 );
+                if path.starts_with("/api/business-domains/") || path.starts_with("/api/spec") {
+                    if let Ok(error) = serde_json::from_str::<serde_json::Value>(&text) {
+                        if let Some(message) = error["error"].as_str() {
+                            return Err(anyhow!("{message}"));
+                        }
+                    }
+                }
                 return Err(anyhow!("POST {url} failed: HTTP {code}"));
             }
             Err(e) => {
@@ -234,7 +241,7 @@ impl CodialClient {
     }
 
     pub fn facts(&self) -> Result<FactsSnapshot> {
-        self.get_json("/api/facts")
+        self.get_json("/api/facts?workbench=1")
     }
 
     pub fn relations(&self, center_id: &str) -> Result<RelationView> {
@@ -352,6 +359,12 @@ fn live_workbench() -> anyhow::Result<()> {
     client.health()?;
     let ws = client.workspace()?;
     let facts = client.facts()?;
+    let board = facts.workbench.as_ref().expect("missing workbench");
+    assert_eq!(board.modules.len(), facts.domains.domains.len());
+    let ids: std::collections::HashSet<_> = board.modules.iter()
+        .flat_map(|m| m.features.iter().map(|f| &f.id)).collect();
+    assert!(board.edges.iter().all(|e| ids.contains(&e.from) && ids.contains(&e.to)));
+    println!("{} workbench edges", board.edges.len());
     let projects =
         crate::domain::project_tree::build_project_tree(&ws.workspace.unwrap().projects, &facts);
     let mut total = 0;

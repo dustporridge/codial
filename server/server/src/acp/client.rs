@@ -350,12 +350,15 @@ fn build_codial_mcp_server(
     workspace_root: &Path,
     read_only: bool,
     agent_id: &str,
+    profile: &str,
 ) -> Result<McpServer> {
     let exe = std::env::current_exe().context("无法获取当前 codial 可执行文件路径")?;
     let mut args = vec![
         "--root".to_owned(),
         workspace_root.display().to_string(),
         "mcp".to_owned(),
+        "--profile".to_owned(),
+        profile.to_owned(),
     ];
     if read_only {
         args.push("--read-only".to_owned());
@@ -967,7 +970,12 @@ async fn spawn_session_inner(
         !super::discover::legacy_codex(&cfg),
         "旧版 Codex 适配器可能返回过期模型，请打开 Agent 设置，点击升级并验证"
     );
-    let mcp_server = build_codial_mcp_server(&workspace_root, read_only, &cfg.id)?;
+    let mcp_server = build_codial_mcp_server(
+        &workspace_root,
+        read_only,
+        &cfg.id,
+        target.effective_profile(),
+    )?;
     let catalog = codial_infra::capabilities::load()?.resolve(&cfg.id);
     let mut servers = vec![mcp_server];
     let mut http = vec![];

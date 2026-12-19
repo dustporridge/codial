@@ -352,6 +352,11 @@ pub(super) fn frontend_route(u: &mut CodeUnit, path: String, name: &str) {
             helper: false,
             requests: vec![],
             tables: vec![],
+            doc: None,
+            span: None,
+            size: None,
+            throws: vec![],
+            literals: vec![],
         });
     }
     u.routes.push(Route {

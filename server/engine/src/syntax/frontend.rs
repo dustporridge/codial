@@ -146,6 +146,7 @@ fn jsx(n: Node<'_>, src: &str, u: &mut CodeUnit, facts: &mut FrontendFacts) {
                         owner: None,
                         receiver: None,
                         argument_types: vec![],
+                        resolution: None,
                     });
                 }
             }
@@ -452,6 +453,7 @@ pub(super) fn analyse(root: Node<'_>, src: &str, u: &mut CodeUnit, f: &mut Front
                                 local: owner.is_empty(),
                                 receiver: None,
                                 argument_types: vec![],
+                                resolution: None,
                             };
                             let name = scope(n, src);
                             if let Some(m) = u.methods.iter_mut().find(|m| m.name == name) {

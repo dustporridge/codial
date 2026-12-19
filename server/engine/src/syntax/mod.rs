@@ -145,6 +145,147 @@ fn argument_type(arg: Node<'_>, source: &str, types: &HashMap<&str, &str>) -> St
     }
     .into()
 }
+pub(super) fn doc_first_sentence(n: Node<'_>, source: &str) -> Option<String> {
+    let mut raw = None;
+    let mut prev = n.prev_sibling();
+    while let Some(sib) = prev {
+        if matches!(
+            sib.kind(),
+            "block_comment" | "line_comment" | "comment"
+        ) {
+            raw = Some(text(sib, source));
+            break;
+        }
+        if !sib.is_extra() {
+            break;
+        }
+        prev = sib.prev_sibling();
+    }
+    if raw.is_none() {
+        // Python docstring as first statement in body
+        if let Some(body) = n.child_by_field_name("body") {
+            if let Some(first) = body.named_child(0) {
+                if first.kind() == "expression_statement" {
+                    if let Some(s) = first.named_child(0).filter(|c| c.kind() == "string") {
+                        raw = Some(text(s, source));
+                    }
+                }
+            }
+        }
+    }
+    let cleaned = raw?
+        .lines()
+        .map(|l| {
+            l.trim()
+                .trim_start_matches("/**")
+                .trim_start_matches("/*")
+                .trim_end_matches("*/")
+                .trim_start_matches('*')
+                .trim_start_matches("//")
+                .trim_start_matches('#')
+                .trim_matches('"')
+                .trim_matches('\'')
+                .trim()
+        })
+        .find(|l| !l.is_empty() && !l.starts_with('@') && !l.starts_with("http"))?;
+    let sentence = cleaned
+        .split(['。', '\n'])
+        .next()
+        .unwrap_or(cleaned)
+        .trim();
+    if sentence.is_empty() {
+        return None;
+    }
+    let truncated: String = sentence.chars().take(120).collect();
+    Some(truncated)
+}
+
+fn is_business_literal(s: &str) -> bool {
+    let len = s.chars().count();
+    if !(4..=80).contains(&len) {
+        return false;
+    }
+    let lower = s.to_lowercase();
+    if ["password", "secret", "token", "apikey", "api_key", "bearer ", "select ", "insert ", "update ", "delete ", "http://", "https://"]
+        .iter()
+        .any(|bad| lower.contains(bad))
+    {
+        return false;
+    }
+    s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) || s.contains(' ')
+}
+
+fn extract_method_meta(n: Node<'_>, source: &str) -> (LineSpan, MethodSize, Vec<String>, Vec<String>) {
+    let start_line = n.start_position().row + 1;
+    let end_line = n.end_position().row + 1;
+    let span = LineSpan {
+        start_line,
+        end_line,
+    };
+    let lines = end_line.saturating_sub(start_line) + 1;
+    let mut branches = 0usize;
+    let mut throws = Vec::new();
+    let mut literals = Vec::new();
+
+    for c in children(n) {
+        if c.kind() == "throws" {
+            for ty in nodes(c).filter(|x| x.kind() == "type_identifier") {
+                let name = text(ty, source).to_owned();
+                if !name.is_empty() && !throws.contains(&name) && throws.len() < 5 {
+                    throws.push(name);
+                }
+            }
+        }
+    }
+
+    if let Some(body) = n.child_by_field_name("body") {
+        for child in nodes(body) {
+            match child.kind() {
+                "if_statement"
+                | "switch_expression"
+                | "switch_statement"
+                | "for_statement"
+                | "enhanced_for_statement"
+                | "while_statement"
+                | "catch_clause"
+                | "ternary_expression"
+                | "conditional_expression"
+                | "match_statement" => branches += 1,
+                "throw_statement" | "raise_statement" => {
+                    for x in nodes(child) {
+                        if x.kind() == "object_creation_expression" {
+                            let ty = field(x, "type", source);
+                            if !ty.is_empty()
+                                && !throws.iter().any(|t| t == ty)
+                                && throws.len() < 5
+                            {
+                                throws.push(ty.to_owned());
+                            }
+                        } else if matches!(x.kind(), "string_literal" | "string") {
+                            let val = literal(text(x, source)).trim();
+                            if is_business_literal(val)
+                                && !literals.iter().any(|l| l == val)
+                                && literals.len() < 5
+                            {
+                                literals.push(val.to_owned());
+                            }
+                        }
+                    }
+                }
+                "string_literal" | "string" if literals.len() < 5 => {
+                    let val = literal(text(child, source)).trim();
+                    if is_business_literal(val) && !literals.iter().any(|l| l == val) {
+                        literals.push(val.to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    (span, MethodSize { lines, branches }, throws, literals)
+}
+
 fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method {
     let params = parameters(n, source);
     let modifiers = children(n)
@@ -216,10 +357,20 @@ fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method
                 } else {
                     vec![]
                 },
+                resolution: Some(
+                    if local || receiver.is_some() {
+                        "resolved"
+                    } else {
+                        "unresolved"
+                    }
+                    .into(),
+                ),
             });
         }
     }
     let returns = field(n, "type", source);
+    let doc = doc_first_sentence(n, source);
+    let (span, size, throws, literals) = extract_method_meta(n, source);
     Method {
         key: None,
         requests,
@@ -234,6 +385,11 @@ fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method
             .into_iter()
             .map(|(s, _)| s.into())
             .collect(),
+        doc,
+        span: Some(span),
+        size: Some(size),
+        throws,
+        literals,
     }
 }
 fn literal(s: &str) -> &str {
@@ -267,7 +423,7 @@ impl Parsers {
             .set_language(&tree_sitter_python::LANGUAGE.into())?;
         Ok(parsers)
     }
-    pub fn parse(&mut self, src: &str, unit: &mut CodeUnit) -> Result<()> {
+    pub fn parse(&mut self, src: &str, unit: &mut CodeUnit) -> Result<Option<String>> {
         static SCRIPTS: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"(?is)<script\b[^>]*>(.*?)</script\s*>").unwrap());
         let scripts;
@@ -295,6 +451,11 @@ impl Parsers {
         };
         let tree = parser.parse(source, None).context("语法树解析中止")?;
         let root = tree.root_node();
+        let syntax_warning = root.has_error().then(|| "语法树包含解析错误，部分声明可能不完整".to_owned());
+        unit.span = Some(LineSpan {
+            start_line: root.start_position().row + 1,
+            end_line: root.end_position().row + 1,
+        });
         match unit.stack.as_str() {
             "java" => {
                 java::java(root, source, unit);
@@ -319,6 +480,6 @@ impl Parsers {
         unit.referenced_symbols.sort();
         unit.referenced_symbols.dedup();
         unit.methods.sort_by_key(|m| m.helper);
-        Ok(())
+        Ok(syntax_warning)
     }
 }

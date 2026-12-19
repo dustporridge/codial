@@ -239,6 +239,7 @@ impl Workspace {
                 analysis.entries.extend(result.entries);
                 analysis.chains.extend(result.chains);
                 analysis.links.extend(result.links);
+                analysis.parse_issues.extend(result.parse_issues);
             }
         }
         data["scanStats"] =
@@ -258,6 +259,7 @@ impl Workspace {
         );
         data["entries"] = serde_json::to_value(analysis.entries)?;
         data["chains"] = serde_json::to_value(analysis.chains)?;
+        data["parseIssues"] = serde_json::to_value(analysis.parse_issues)?;
         data["links"] = serde_json::to_value(analysis.links)?;
         data["projects"] = self.status(&data)["projects"].take();
         data["generatedAt"] = json!(chrono::Utc::now().to_rfc3339());
@@ -310,4 +312,18 @@ impl Workspace {
             }
         })
     }
+}
+
+/// A lightweight poll detects creates, renames and deletes without reading every source.
+pub fn source_stamp(root:&Path)->Result<String>{
+ let mut hash=blake3::Hasher::new();
+ for entry in scan::source_files(root){
+    let entry=entry?;
+    if !entry.file_type().is_file() || !matches!(entry.path().extension().and_then(|s|s.to_str()),Some("java"|"xml"|"ts"|"tsx"|"js"|"jsx"|"vue"|"py")){continue;}
+    let meta=entry.metadata()?;
+    hash.update(entry.path().as_os_str().as_encoded_bytes());
+    hash.update(&meta.len().to_le_bytes());
+    hash.update(&meta.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos().to_le_bytes());
+ }
+ Ok(hash.finalize().to_hex().to_string())
 }

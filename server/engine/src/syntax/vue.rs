@@ -160,6 +160,7 @@ pub(super) fn setup(root: Node<'_>, source: &str, unit: &mut CodeUnit) {
             local: owner.is_empty(),
             receiver: None,
             argument_types: vec![],
+            resolution: None,
         });
     }
 }
@@ -287,6 +288,7 @@ pub(super) fn template(
             local: obj.is_empty(),
             receiver: None,
             argument_types: vec![],
+            resolution: None,
         });
     }
 }

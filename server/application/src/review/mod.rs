@@ -15,7 +15,21 @@ impl Workspace {
     pub fn review_read(&self, op: &str, q: &Filters, data: &Value) -> Result<Value> {
         let store = self.repo.reviews(&self.root)?;
         match op {
-            "classify/queue" => Ok(queue(data, &store, q)),
+            "classify/queue" => {
+                let feedback_units: HashSet<String> = self
+                    .config
+                    .extra
+                    .get("layerFeedback")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|f| f["status"] != "resolved" && f["toLayer"] == "L1")
+                    .flat_map(|f| items(f, "targets"))
+                    .filter(|t| t["kind"] == "unit")
+                    .filter_map(|t| t["id"].as_str().map(str::to_owned))
+                    .collect();
+                Ok(queue(data, &store, &feedback_units, q))
+            }
             "classify/explain" => explain(
                 &self.raw()?,
                 &store,
@@ -187,6 +201,41 @@ impl Workspace {
                 let mut fingerprints = HashMap::new();
                 for mut d in decisions {
                     ensure!(d.valid(), "无效的分类或置信度");
+                    if agent {
+                        ensure!(
+                            d.fingerprint
+                                .as_deref()
+                                .is_some_and(|s| !s.trim().is_empty()),
+                            "Agent 提交分类裁决必须携带当前 fingerprint"
+                        );
+                        ensure!(
+                            d.extra
+                                .get("reason")
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.trim().is_empty()),
+                            "Agent 提交分类裁决必须填写 reason"
+                        );
+                        let evs = d
+                            .extra
+                            .get("evidence")
+                            .and_then(Value::as_array)
+                            .context("Agent 提交分类裁决必须提供 evidence 证据数组")?;
+                        ensure!(!evs.is_empty(), "evidence 证据数组不能为空");
+                        for ev in evs {
+                            let kind = ev["kind"].as_str().unwrap_or_default();
+                            let eid = ev["id"].as_str().unwrap_or_default();
+                            ensure!(
+                                !kind.is_empty() && !eid.is_empty(),
+                                "每条 evidence 必须包含非空 kind 与 id"
+                            );
+                            if kind == "unit" {
+                                ensure!(
+                                    units.contains_key(eid),
+                                    "证据中引用的代码单元不存在：{eid}"
+                                );
+                            }
+                        }
+                    }
                     let (id, &u) = units
                         .get_key_value(d.target.unit_id.as_str())
                         .context("未找到代码单元")?;
@@ -361,5 +410,78 @@ impl Workspace {
             response = json!({"annotation":response,(key):item,"filePath":self.root.join(path)});
         }
         Ok((response, data))
+    }
+
+    pub fn submit_layer_feedback(&self, args: Value, facts: &Value) -> Result<Value> {
+        ensure!(!self.root.as_os_str().is_empty(), "请先打开工作区");
+        let from_layer = args["fromLayer"].as_str().context("请指定 fromLayer")?;
+        let to_layer = args["toLayer"].as_str().context("请指定 toLayer")?;
+        ensure!(
+            matches!(from_layer, "L1" | "L2" | "L3" | "L4" | "L5"),
+            "无效的 fromLayer：{from_layer}"
+        );
+        ensure!(
+            matches!(to_layer, "L0" | "L1" | "L2" | "L3" | "L4"),
+            "无效的 toLayer：{to_layer}"
+        );
+        let issue = args["issue"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .context("请填写问题描述 issue")?;
+        let targets = args["targets"]
+            .as_array()
+            .filter(|a| !a.is_empty())
+            .context("请提供至少一个 target")?;
+        let unit_ids: HashSet<_> = items(facts, "units")
+            .iter()
+            .filter_map(|u| u["id"].as_str())
+            .collect();
+        let chain_ids: HashSet<_> = items(facts, "functionalChains")
+            .iter()
+            .filter_map(|c| c["id"].as_str())
+            .collect();
+        let module_ids: HashSet<_> = items(&facts["domains"], "domains")
+            .iter()
+            .filter_map(|m| m["id"].as_str())
+            .collect();
+        for t in targets {
+            let kind = t["kind"].as_str().unwrap_or_default();
+            let id = t["id"].as_str().unwrap_or_default();
+            let ok = match kind {
+                "unit" => unit_ids.contains(id),
+                "chain" => chain_ids.contains(id),
+                "module" => module_ids.contains(id),
+                _ => false,
+            };
+            ensure!(ok, "反馈目标不存在：{kind}:{id}");
+        }
+        let mut cfg = self.config.clone();
+        let list = cfg
+            .extra
+            .entry("layerFeedback".into())
+            .or_insert_with(|| json!([]))
+            .as_array_mut()
+            .context("无效的 layerFeedback 存储")?;
+        let now = chrono::Utc::now().to_rfc3339();
+        let id = format!(
+            "fb-{}",
+            &blake3::hash(format!("{from_layer}:{to_layer}:{issue}:{now}").as_bytes()).to_hex()
+                [..12]
+        );
+        let entry = json!({
+            "id": id,
+            "fromLayer": from_layer,
+            "toLayer": to_layer,
+            "targets": targets,
+            "issue": issue,
+            "suggestion": args.get("suggestion").cloned().unwrap_or(Value::Null),
+            "evidence": args.get("evidence").cloned().unwrap_or_else(|| json!([])),
+            "status": "open",
+            "createdAt": now
+        });
+        list.push(entry.clone());
+        self.repo.save(&self.root, &self.config, &cfg)?;
+        Ok(json!({"recorded": true, "feedback": entry}))
     }
 }

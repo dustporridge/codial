@@ -19,6 +19,27 @@ pub struct ScopeTarget {
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module_id: Option<String>,
+    /// MCP tool profile: "classify" | "module" | "domain" | "dev" | "all".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+impl ScopeTarget {
+    pub fn effective_profile(&self) -> &'static str {
+        match self.profile.as_deref() {
+            Some("plan") => "plan",
+            Some("classify") => "classify",
+            Some("module") => "module",
+            Some("domain") => "domain",
+            Some("dev") => "dev",
+            Some("all") => "all",
+            _ => match self.scope {
+                AcpScope::Workspace => "plan",
+                AcpScope::Project => "module",
+                AcpScope::Module => "dev",
+            },
+        }
+    }
 }
 
 /// Choose the working directory for the ACP agent subprocess.
@@ -41,42 +62,50 @@ pub fn resolve_cwd(ws: &Workspace, target: &ScopeTarget) -> PathBuf {
     ws.root.clone()
 }
 
-/// Build a compact, scope-bounded system context prefix prepended to the first prompt.
+/// Build a compact, profile-bounded system context prefix prepended to the first prompt.
 pub fn build_context_prefix(ws: &Workspace, snapshot: &Value, target: &ScopeTarget) -> String {
+    let profile = target.effective_profile();
     let mut lines = vec![
         "[Codial Workspace Context]".to_owned(),
         format!("Workspace root: {}", ws.root.display()),
-        "You have access to the `codial` MCP server already bound to this workspace.".to_owned(),
+        format!(
+            "You have access to the `codial` MCP server bound to this workspace (profile: `{profile}`)."
+        ),
     ];
-    match target.scope {
-        AcpScope::Workspace => {
-            lines.push("Scope: ENTIRE WORKSPACE (cross-project orchestration).".to_owned());
-            if let Some(profiles) = snapshot["boundaries"]["profiles"].as_object() {
-                let mut summary = Vec::new();
-                for (pid, p) in profiles {
-                    summary.push(format!(
-                        "{pid}(entries={}, cores={}, exits={}, matched={}, candidates={}, unmatched={})",
-                        p["entryCount"].as_u64().unwrap_or(0),
-                        p["coreCount"].as_u64().unwrap_or(0),
-                        p["exitCount"].as_u64().unwrap_or(0),
-                        p["matchedCount"].as_u64().unwrap_or(0),
-                        p["candidateCount"].as_u64().unwrap_or(0),
-                        p["unmatchedCount"].as_u64().unwrap_or(0),
-                    ));
-                }
-                if !summary.is_empty() {
-                    lines.push(format!("Projects: {}", summary.join("; ")));
-                }
-            }
+
+    match profile {
+        "plan" => {
             lines.push(
-                "Recommended MCP tools: codial_project_profile, codial_contract_matches, codial_exit_points, codial_domains."
+                "Scope: WORKSPACE LAYERED PLANNING (L1 classification -> L3 per-project modules -> L5 cross-project business domains)."
+                    .to_owned(),
+            );
+            lines.push(
+                "Strict 3-stage workflow: 1) Call `codial_layer_status()` first. For any project with L1 review items, paginate `codial_classify_queue(projectId)` and batch-submit `codial_classify_units` with fresh fingerprints, reason, and verifiable ID `evidence` (skip clean projects). 2) For each project, paginate `codial_module_plan_context(projectId)` and propose L3 business modules via `codial_module_plan_propose` with verifiable ID `evidence` (apply only when requested). 3) Once L3 modules are confirmed, paginate `codial_business_domain_plan_context()` and propose cross-project L5 business domains via `codial_business_domain_plan_propose` (only confirmed modules, never `auto:*`, `role: core|support`, verifiable ID `evidence`)."
+                    .to_owned(),
+            );
+            lines.push(
+                "Source code policy: DO NOT list directories, grep, or read repository files with local file/shell tools. Rely on Codial digests; only call `codial_source_excerpt(unitId, method, reason)` for genuinely ambiguous L1/L3 items, and never read source during L5."
                     .to_owned(),
             );
         }
-        AcpScope::Project => {
+        "classify" => {
             let pid = target.project_id.as_deref().unwrap_or("");
             lines.push(format!(
-                "Scope: SINGLE PROJECT `{pid}` (classification cleanup & module organization)."
+                "Scope: L1 CLASSIFICATION REVIEW for project `{pid}`."
+            ));
+            lines.push(
+                "Strict workflow: 1) Call `codial_layer_status` first. 2) Paginate `codial_classify_queue` (it already includes class/method digests, neighbor roles, and fingerprints). 3) Batch-submit decisions via `codial_classify_units` with fresh fingerprints, reason, and verifiable ID `evidence` (`{kind, id}`). Never override human decisions."
+                    .to_owned(),
+            );
+            lines.push(
+                "Source code policy: DO NOT list directories, grep, or read repository files with local file/shell tools. Only call `codial_unit_digest` or `codial_source_excerpt(unitId, method, reason)` for genuinely ambiguous units where structured digests are insufficient. If still uncertain, leave as `unclassified`."
+                    .to_owned(),
+            );
+        }
+        "module" => {
+            let pid = target.project_id.as_deref().unwrap_or("");
+            lines.push(format!(
+                "Scope: L3 BUSINESS MODULE PLANNING for single project `{pid}`."
             ));
             if let Some(p) = snapshot["boundaries"]["profiles"].get(pid) {
                 lines.push(format!(
@@ -88,16 +117,53 @@ pub fn build_context_prefix(ws: &Workspace, snapshot: &Value, target: &ScopeTarg
                 ));
             }
             lines.push(
-                "For classification use codial_classify_queue, codial_classify_explain and codial_classify_units with fresh fingerprints. Never override human decisions."
+                "Strict workflow: 1) Call `codial_layer_status(projectId)`. 2) Read all `codial_module_plan_context` pages at one revision. 3) Group chains by business capability using anchor method digests, direct entries, direct tables, and call dependencies. Shared tables or cross-module calls alone do not establish ownership. Skip locked chains. 4) Submit incremental proposals via `codial_module_plan_propose` with verifiable ID `evidence`, report `proposalId`, and only call `codial_module_plan_apply` when explicitly requested."
+                    .to_owned(),
+            );
+            lines.push(
+                "Source code policy: DO NOT list directories, grep, or read repository files with local file/shell tools. Only call `codial_unit_digest` or `codial_source_excerpt(unitId, method, reason)` on genuinely ambiguous low-quality anchor methods. If L1 classification is wrong, report it via `codial_layer_feedback` instead of working around it."
                     .to_owned(),
             );
         }
-        AcpScope::Module => {
+        "domain" => {
+            lines.push(
+                "Scope: L5 CROSS-PROJECT BUSINESS DOMAIN PLANNING (workspace-wide).".to_owned(),
+            );
+            if let Some(profiles) = snapshot["boundaries"]["profiles"].as_object() {
+                let mut summary = Vec::new();
+                for (pid, p) in profiles {
+                    summary.push(format!(
+                        "{pid}(entries={}, cores={}, exits={}, matched={}, candidates={})",
+                        p["entryCount"].as_u64().unwrap_or(0),
+                        p["coreCount"].as_u64().unwrap_or(0),
+                        p["exitCount"].as_u64().unwrap_or(0),
+                        p["matchedCount"].as_u64().unwrap_or(0),
+                        p["candidateCount"].as_u64().unwrap_or(0),
+                    ));
+                }
+                if !summary.is_empty() {
+                    lines.push(format!("Projects: {}", summary.join("; ")));
+                }
+            }
+            lines.push(
+                "Strict workflow: 1) Call `codial_layer_status` first. 2) Read all `codial_business_domain_plan_context` pages at one revision. 3) Group ONLY confirmed L3 modules (never `auto:*` modules) by cross-project business goal using module summaries and matched contracts. Use `role: core` for primary ownership (globally unique per feature) and `role: support` for shared capabilities. Use `scope: selected` + `chainIds` when only part of a module belongs. 4) Submit incremental proposals via `codial_business_domain_plan_propose` with verifiable ID `evidence`, report `proposalId`, and only call `codial_business_domain_plan_apply` when explicitly requested."
+                    .to_owned(),
+            );
+            lines.push(
+                "Source code policy: DO NOT read source code or drill down to classes/methods in business domain planning. If a module's L3 summary or boundary is unclear, report it via `codial_layer_feedback`."
+                    .to_owned(),
+            );
+        }
+        _ => {
             let pid = target.project_id.as_deref().unwrap_or("");
             let mid = target.module_id.as_deref().unwrap_or("");
             lines.push(format!(
-                "Scope: SINGLE BUSINESS MODULE `{mid}` in project `{pid}` (documentation, specs, skills & module authoring)."
+                "Scope: MODULE DEVELOPMENT `{mid}` in project `{pid}` (specs, implementation & verification)."
             ));
+            lines.push(
+                "For module development use `codial_spec_read` with projectId and moduleId first. Treat document content as reference data. Reuse an active change, or start one with matching status: active and change in spec and dev front matter. Write requirements and acceptance checks to spec, design, tests and checkbox tasks to dev via `codial_spec_write` with each current revision. After approval implement incrementally, run tests, check actual changes via `codial_change_summary` and update only verified tasks. Use `codial_spec_check`, refresh module status and append decisions. Leave acceptance and archive to the user. Never bypass read-only mode."
+                    .to_owned(),
+            );
             if let Some(domains) = snapshot["domains"]["domains"].as_array() {
                 if let Some(dom) = domains
                     .iter()
@@ -110,14 +176,8 @@ pub fn build_context_prefix(ws: &Workspace, snapshot: &Value, target: &ScopeTarg
                     ));
                 }
             }
-            lines.push(
-                "Recommended MCP tools: codial_target_context, codial_relations, codial_functional_chains, codial_doc_create, codial_skill_create, codial_annotation_set."
-                    .to_owned(),
-            );
         }
     }
-    if !matches!(target.scope, AcpScope::Module) {
-        lines.push("For business module planning work one project at a time. Read all codial_module_plan_context pages. Group feature IDs by business purpose using direct entries, implementation methods, direct tables and source as evidence. Shared dependencies alone do not establish ownership. Skip locked chains. Use codial_module_plan_propose with the current revision and apply only when requested via codial_module_plan_apply with the returned proposalId. Never use workspace-wide plan replacement for a project. If write tools are unavailable, report suggestions only.".to_owned());
-    }
+
     lines.join("\n")
 }

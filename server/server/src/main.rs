@@ -3,6 +3,7 @@ mod contract;
 mod http;
 mod logging;
 mod mcp;
+mod spec;
 use codial_application::{projects, query, relations, workspace};
 use codial_infra::LocalStore;
 use std::sync::Arc;
@@ -58,6 +59,9 @@ enum Command {
         /// Only advertise and run read operations.
         #[arg(long)]
         read_only: bool,
+        /// Tool exposure profile: all | classify | module | domain | dev.
+        #[arg(long, default_value = "all")]
+        profile: String,
     },
     Serve {
         #[arg(long, default_value_t = 3780)]
@@ -161,7 +165,9 @@ async fn main() -> Result<()> {
             read_only,
             ..
         } => http::serve(ws, port, web, read_only).await?,
-        Command::Mcp { read_only } => mcp::run(&ws, read_only)?,
+        Command::Mcp { read_only, profile } => {
+            mcp::run(&ws, read_only, mcp::Profile::parse(&profile))?
+        }
     }
     Ok(())
 }

@@ -1,4 +1,9 @@
-use crate::{query::items, Workspace};
+use crate::{
+    business_domains::EvidenceRef,
+    digest::method_compact,
+    query::{items, method_key},
+    Workspace,
+};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -21,20 +26,116 @@ struct Module {
     summary: String,
     rationale: String,
     chain_ids: Vec<Assignment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    evidence: Vec<EvidenceRef>,
 }
 
 fn digest(value: &Value) -> String {
     blake3::hash(value.to_string().as_bytes()).to_hex()[..32].to_owned()
 }
 
+fn chain_quality(fc: &Value, units: &HashMap<&str, &Value>) -> Value {
+    let mut unclassified = 0usize;
+    let mut low_confidence = 0usize;
+    let mut unresolved_calls = 0usize;
+    let mut seen_units = HashSet::new();
+    let mut inspect_unit = |uid: &str| {
+        if !seen_units.insert(uid.to_owned()) {
+            return;
+        }
+        let Some(u) = units.get(uid) else { return };
+        if u["role"]["category"] == "unclassified" {
+            unclassified += 1;
+        } else if matches!(
+            u["role"]["roleSource"].as_str(),
+            Some("name" | "guess" | "framework-hint")
+        ) {
+            low_confidence += 1;
+        }
+        for m in items(u, "methods") {
+            for c in items(m, "calls") {
+                if c["resolution"].as_str() == Some("unresolved") {
+                    unresolved_calls += 1;
+                }
+            }
+        }
+    };
+    if let Some(uid) = fc["anchorUnitId"].as_str() {
+        inspect_unit(uid);
+    }
+    for uid in items(fc, "unitIds").iter().filter_map(Value::as_str) {
+        inspect_unit(uid);
+    }
+    json!({
+        "unclassifiedUnits": unclassified,
+        "lowConfidenceUnits": low_confidence,
+        "unresolvedCalls": unresolved_calls
+    })
+}
+
+fn anchor_method_digest(fc: &Value, units: &HashMap<&str, &Value>) -> Value {
+    let Some(uid) = fc["anchorUnitId"].as_str() else {
+        return Value::Null;
+    };
+    let Some(u) = units.get(uid) else {
+        return Value::Null;
+    };
+    let anchor = fc["anchorMethod"].as_str().unwrap_or_default();
+    let Some(m) = items(u, "methods")
+        .iter()
+        .find(|m| method_key(m) == anchor || m["name"] == anchor)
+    else {
+        return Value::Null;
+    };
+    method_compact(m)
+}
+
 struct Snapshot<'a> {
     project: &'a str,
     chains: BTreeMap<&'a str, &'a Value>,
+    units: HashMap<&'a str, &'a Value>,
     confirmed: &'a [Value],
     revision: String,
+    l1_revision: String,
 }
 
 impl Snapshot<'_> {
+    fn validate_evidence(&self, modules: &[Module]) -> Result<()> {
+        let mut table_keys = HashSet::new();
+        for fc in self.chains.values() {
+            for t in items(fc, "directTables") {
+                if let Some(s) = t.as_str() {
+                    table_keys.insert(s);
+                } else if let Some(s) = t["key"].as_str() {
+                    table_keys.insert(s);
+                }
+            }
+        }
+        for m in modules {
+            ensure!(
+                !m.evidence.is_empty(),
+                "模块 `{}` 必须提供至少一条可校验的 evidence（chain / unit / table）",
+                m.id
+            );
+            for ev in &m.evidence {
+                let valid = match ev.kind.as_str() {
+                    "chain" | "feature" => self.chains.contains_key(ev.id.as_str()),
+                    "unit" => self.units.contains_key(ev.id.as_str()),
+                    "table" => table_keys.contains(ev.id.as_str()),
+                    _ => false,
+                };
+                ensure!(
+                    valid,
+                    "模块 `{}` 引用了无效证据：{}:{}",
+                    m.id,
+                    ev.kind,
+                    ev.id
+                );
+            }
+        }
+        Ok(())
+    }
+
     // Only submitted chains move. Other projects, untouched chains and manual
     // decisions must survive even when a project is planned in several batches.
     fn merge(&self, modules: &[Module]) -> Result<Vec<Value>> {
@@ -109,6 +210,18 @@ impl Snapshot<'_> {
         }
         Ok(result)
     }
+
+    fn chain_digests(&self, modules: &[Module]) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        for m in modules {
+            for a in &m.chain_ids {
+                if let Some(fc) = self.chains.get(a.chain_id.as_str()) {
+                    out.insert(a.chain_id.clone(), digest(fc));
+                }
+            }
+        }
+        out
+    }
 }
 
 impl Workspace {
@@ -124,10 +237,20 @@ impl Workspace {
             .filter(|fc| fc["projectId"] == project)
             .filter_map(|fc| Some((fc["id"].as_str()?, fc)))
             .collect();
+        let units: HashMap<_, _> = items(&facts, "units")
+            .iter()
+            .filter(|u| u["projectId"] == project)
+            .filter_map(|u| Some((u["id"].as_str()?, u)))
+            .collect();
+        let l1_roles: BTreeMap<&str, &Value> = units
+            .iter()
+            .map(|(id, u)| (*id, &u["role"]))
+            .collect();
+        let l1_revision = digest(&json!(l1_roles));
         let confirmed = self
             .config
             .extra
-            .get("confirmedDomains")
+            .get("modules")
             .and_then(Value::as_array)
             .map(Vec::as_slice)
             .unwrap_or_default();
@@ -135,17 +258,19 @@ impl Workspace {
             .iter()
             .filter(|m| m["projectId"] == project)
             .collect();
-        let revision = digest(&json!([project, chains, local]));
+        let revision = digest(&json!([project, l1_revision, chains, local]));
         let snap = Snapshot {
             project,
             chains,
+            units,
             confirmed,
             revision,
+            l1_revision,
         };
         let pending = self
             .config
             .extra
-            .get("modulePlanDrafts")
+            .get("moduleDrafts")
             .and_then(|v| v.get(project));
         if op == "module_plan_context" {
             let number = |k: &str, default: u64| -> Result<usize> {
@@ -155,8 +280,9 @@ impl Workspace {
                 } as usize)
             };
             let offset = number("offset", 0)?;
-            let limit = number("limit", 40)?;
-            ensure!((1..=100).contains(&limit), "limit 范围为 1 到 100");
+            let limit = number("limit", 25)?;
+            ensure!((1..=60).contains(&limit), "limit 范围为 1 到 60");
+            let filter_mode = args["filter"].as_str().unwrap_or("all");
             let owners: HashMap<_, _> = items(&facts["domains"], "domains")
                 .iter()
                 .filter(|m| m["projectId"] == project)
@@ -175,48 +301,146 @@ impl Workspace {
                         .filter_map(move |a| Some((a["chainId"].as_str()?, (m, a))))
                 })
                 .collect();
-            let rows: Vec<_> = snap
-                .chains
-                .iter()
-                .skip(offset)
-                .take(limit)
-                .map(|(id, fc)| {
-                    let current = owners.get(id).map(|(m, a)| json!({
-                    "id":m["id"], "name":m["name"], "status":m["status"],
-                    "locked":m["confirmedBy"]=="human", "featureName":a["name"], "group":a["group"]
-                }));
-                    let change = proposed.get(id).map(|(m, a)| json!({
-                    "id":m["id"], "name":m["name"], "featureName":a["name"], "group":a["group"]
-                }));
-                    let entries: Vec<_> = items(fc, "entries")
-                        .iter()
-                        .filter(|e| e["indirect"] != true)
-                        .collect();
+
+            let mut ranked: Vec<(u8, &str, Value)> = Vec::new();
+            for (&id, &fc) in &snap.chains {
+                let current_owner = owners.get(id);
+                let is_auto = current_owner
+                    .is_none_or(|(m, _)| m["id"].as_str().is_some_and(|mid| mid.starts_with("auto:")));
+                let is_unassigned = current_owner.is_none();
+                match filter_mode {
+                    "unassigned" if !is_unassigned => continue,
+                    "auto" if !is_auto => continue,
+                    _ => {}
+                }
+                let quality = chain_quality(fc, &snap.units);
+                let has_quality_issue = quality["unclassifiedUnits"].as_u64().unwrap_or(0) > 0
+                    || quality["lowConfidenceUnits"].as_u64().unwrap_or(0) > 0;
+                let priority = if is_unassigned {
+                    0u8
+                } else if is_auto {
+                    1u8
+                } else if has_quality_issue {
+                    2u8
+                } else {
+                    3u8
+                };
+                let current = current_owner.map(|(m, a)| {
                     json!({
-                        "chainId":id, "label":fc["label"], "anchorUnitId":fc["anchorUnitId"],
-                        "anchorMethod":fc["anchorMethod"], "anchorFile":fc["anchorFile"],
-                        "directEntries":entries, "directTables":fc["directTables"],
-                        "calledChainIds":fc["calledChainIds"], "current":current, "proposed":change
+                        "id": m["id"],
+                        "name": m["name"],
+                        "status": m["status"],
+                        "locked": m["confirmedBy"] == "human",
+                        "featureName": a["name"],
+                        "group": a["group"]
                     })
-                })
+                });
+                let change = proposed.get(id).map(|(m, a)| {
+                    json!({
+                        "id": m["id"],
+                        "name": m["name"],
+                        "featureName": a["name"],
+                        "group": a["group"]
+                    })
+                });
+                let entries: Vec<_> = items(fc, "entries")
+                    .iter()
+                    .filter(|e| e["indirect"] != true)
+                    .collect();
+                let row = json!({
+                    "chainId": id,
+                    "label": fc["label"],
+                    "anchorUnitId": fc["anchorUnitId"],
+                    "anchorMethod": fc["anchorMethod"],
+                    "anchorMethodDigest": anchor_method_digest(fc, &snap.units),
+                    "directEntries": entries,
+                    "directTables": fc["directTables"],
+                    "calledChainIds": fc["calledChainIds"],
+                    "quality": quality,
+                    "current": current,
+                    "proposed": change
+                });
+                ranked.push((priority, id, row));
+            }
+            ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            let total = ranked.len();
+            let end = (offset + limit).min(total);
+            let rows: Vec<Value> = ranked
+                .into_iter()
+                .skip(offset)
+                .take(end.saturating_sub(offset))
+                .map(|(_, _, r)| r)
                 .collect();
-            let end = offset + rows.len();
             let draft = pending.map(|p| {
-                let modules: Vec<_> = items(p,"modules").iter().map(|m| json!({
-                    "id":m["id"], "name":m["name"], "rationale":m["rationale"],
-                    "summary":m["summary"], "count":items(m,"chainIds").len()
-                })).collect();
-                json!({"proposalId":p["proposalId"], "stale":p["revision"]!=snap.revision, "modules":modules})
+                let modules: Vec<_> = items(p, "modules")
+                    .iter()
+                    .map(|m| {
+                        json!({
+                            "id": m["id"],
+                            "name": m["name"],
+                            "rationale": m["rationale"],
+                            "summary": m["summary"],
+                            "count": items(m, "chainIds").len()
+                        })
+                    })
+                    .collect();
+                json!({
+                    "proposalId": p["proposalId"],
+                    "stale": p["revision"] != snap.revision,
+                    "modules": modules
+                })
             });
-            return Ok(json!({
-                "projectId":project,"revision":snap.revision,"total":snap.chains.len(),
-                "nextOffset":(end<snap.chains.len()).then_some(end),"chains":rows,"pending":draft
-            }));
+            let mut out = json!({
+                "projectId": project,
+                "revision": snap.revision,
+                "l1Revision": snap.l1_revision,
+                "total": total,
+                "nextOffset": (end < total).then_some(end),
+                "chains": rows,
+                "pending": draft
+            });
+            if offset == 0 {
+                let unclassified = snap
+                    .units
+                    .values()
+                    .filter(|u| u["role"]["category"] == "unclassified")
+                    .count();
+                let low_conf = snap
+                    .units
+                    .values()
+                    .filter(|u| {
+                        matches!(
+                            u["role"]["roleSource"].as_str(),
+                            Some("name" | "guess" | "framework-hint")
+                        )
+                    })
+                    .count();
+                let existing_modules: Vec<Value> = items(&facts["domains"], "domains")
+                    .iter()
+                    .filter(|m| m["projectId"] == project)
+                    .map(|m| {
+                        json!({
+                            "id": m["id"],
+                            "name": m["name"],
+                            "summary": m["summary"],
+                            "status": m["status"],
+                            "chainCount": items(m, "chainIds").len()
+                        })
+                    })
+                    .collect();
+                out["l1Health"] = json!({
+                    "totalUnits": snap.units.len(),
+                    "unclassified": unclassified,
+                    "lowConfidence": low_conf
+                });
+                out["existingModules"] = json!(existing_modules);
+            }
+            return Ok(out);
         }
         let mut cfg = self.config.clone();
         let drafts = cfg
             .extra
-            .entry("modulePlanDrafts".into())
+            .entry("moduleDrafts".into())
             .or_insert_with(|| json!({}))
             .as_object_mut()
             .context("无效的模块草稿")?;
@@ -227,29 +451,65 @@ impl Workspace {
                     "工程已变化，请重新读取规划上下文"
                 );
                 let modules: Vec<Module> = serde_json::from_value(args["modules"].clone())?;
+                snap.validate_evidence(&modules)?;
                 snap.merge(&modules)?;
+                let chain_digests = snap.chain_digests(&modules);
                 let proposal = digest(&json!([snap.revision, modules]));
                 drafts.insert(
                     project.to_owned(),
-                    json!({"revision":snap.revision,"proposalId":proposal,"modules":modules}),
+                    json!({
+                        "revision": snap.revision,
+                        "l1Revision": snap.l1_revision,
+                        "proposalId": proposal,
+                        "chainDigests": chain_digests,
+                        "modules": modules
+                    }),
                 );
-                json!({"projectId":project,"proposalId":proposal,"applied":false,"moduleCount":modules.len(),"assigned":modules.iter().map(|m|m.chain_ids.len()).sum::<usize>()})
+                json!({
+                    "projectId": project,
+                    "proposalId": proposal,
+                    "applied": false,
+                    "moduleCount": modules.len(),
+                    "assigned": modules.iter().map(|m| m.chain_ids.len()).sum::<usize>()
+                })
             }
             "module_plan_apply" => {
                 let draft = pending.context("当前工程没有待应用的提案")?;
                 ensure!(
-                    args["proposalId"] == draft["proposalId"] && draft["revision"] == snap.revision,
-                    "提案已替换或工程已变化，请重新规划"
+                    args["proposalId"] == draft["proposalId"],
+                    "提案已替换，请重新核对 proposalId"
                 );
                 let modules: Vec<Module> = serde_json::from_value(draft["modules"].clone())?;
                 ensure!(
-                    draft["proposalId"] == digest(&json!([snap.revision, modules])),
+                    draft["proposalId"] == digest(&json!([draft["revision"], modules])),
                     "提案内容已变化"
                 );
+                // Object-level conflict check: allow applying if untouched chains changed,
+                // only reject if any chain referenced by this proposal changed or disappeared.
+                if draft["revision"] != snap.revision {
+                    let saved_digests = draft["chainDigests"]
+                        .as_object()
+                        .context("提案缺少对象级摘要，请重新规划")?;
+                    for (cid, old_hash) in saved_digests {
+                        let current_fc = snap
+                            .chains
+                            .get(cid.as_str())
+                            .with_context(|| format!("提案涉及的功能链路已不存在：{cid}"))?;
+                        ensure!(
+                            old_hash.as_str() == Some(digest(current_fc).as_str()),
+                            "提案涉及的功能链路 `{cid}` 已变化，请重新规划"
+                        );
+                    }
+                }
                 let merged = snap.merge(&modules)?;
                 drafts.remove(project);
-                cfg.extra.insert("confirmedDomains".into(), json!(merged));
-                json!({"projectId":project,"applied":true,"proposalId":draft["proposalId"],"updatedModules":modules.len()})
+                cfg.extra.insert("modules".into(), json!(merged));
+                json!({
+                    "projectId": project,
+                    "applied": true,
+                    "proposalId": draft["proposalId"],
+                    "updatedModules": modules.len()
+                })
             }
             _ => anyhow::bail!("未知模块规划操作"),
         };
@@ -272,6 +532,8 @@ mod tests {
         let snap = Snapshot {
             project: "p",
             revision: String::new(),
+            l1_revision: String::new(),
+            units: HashMap::new(),
             confirmed: saved.as_array().unwrap(),
             chains: BTreeMap::from([
                 ("a", &Value::Null),
@@ -280,10 +542,14 @@ mod tests {
             ]),
         };
         let plan = |id: &str, chain: &str| -> Module {
-            serde_json::from_value(
-                json!({"id":id,"name":"业务","summary":"说明","rationale":"依据",
-                "chainIds":[{"chainId":chain,"name":"功能"}]}),
-            )
+            serde_json::from_value(json!({
+                "id": id,
+                "name": "业务",
+                "summary": "说明",
+                "rationale": "依据",
+                "chainIds": [{"chainId": chain, "name": "功能"}],
+                "evidence": [{"kind": "chain", "id": chain}]
+            }))
             .unwrap()
         };
         for (id, chain) in [

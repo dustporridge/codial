@@ -1,5 +1,5 @@
 use crate::syntax::Parsers;
-use anyhow::{ensure, Context, Result};
+use anyhow::{ensure, Result};
 use codial_domain::{analysis::*, workspace::ProjectId};
 use std::{
     collections::{HashMap, HashSet},
@@ -8,7 +8,7 @@ use std::{
 };
 use walkdir::WalkDir;
 
-fn source_files(root: &Path) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> {
+pub fn source_files(root: &Path) -> impl Iterator<Item = walkdir::Result<walkdir::DirEntry>> {
     WalkDir::new(root)
         .sort_by_file_name()
         .into_iter()
@@ -23,6 +23,7 @@ fn source_files(root: &Path) -> impl Iterator<Item = walkdir::Result<walkdir::Di
                             | "dist"
                             | "build"
                             | "codial"
+                            | ".codial"
                             | ".idea"
                             | ".gradle"
                             | "venv"
@@ -223,12 +224,24 @@ pub fn scan_selected(
         if !selected.is_empty() && !selected.iter().any(|s| s == stack) {
             continue;
         }
-        let source = fs::read_to_string(path).with_context(|| file.clone())?;
+        let source = match fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(err) => {
+                result.parse_issues.push(ParseIssue {
+                    project_id: ProjectId(id.into()),
+                    file,
+                    language: stack.into(),
+                    stage: "read".into(),
+                    reason: err.to_string(),
+                });
+                continue;
+            }
+        };
         // 解析规则升级时同步增加版本，避免复用旧结构。
         let enhanced = profiles.enhanced(stack);
         let hash = format!(
             "{}:{enhanced}:{}",
-            if stack == "java" { "v11" } else { "v10" },
+            if stack == "java" { "v12" } else { "v11" },
             blake3::hash(source.as_bytes()).to_hex()
         );
         let mut unit = if let Some(hit) = cached
@@ -262,8 +275,29 @@ pub fn scan_selected(
                 referenced_symbols: vec![],
                 requests: vec![],
                 tables: vec![],
+                doc: None,
+                span: None,
             };
-            parsers.parse(&source, &mut unit)?;
+            match parsers.parse(&source, &mut unit) {
+                Ok(Some(reason)) => result.parse_issues.push(ParseIssue {
+                    project_id: ProjectId(id.into()),
+                    file: unit.file.clone(),
+                    language: stack.into(),
+                    stage: "syntax".into(),
+                    reason,
+                }),
+                Ok(None) => {}
+                Err(err) => {
+                    result.parse_issues.push(ParseIssue {
+                        project_id: ProjectId(id.into()),
+                        file: unit.file.clone(),
+                        language: stack.into(),
+                        stage: "parse".into(),
+                        reason: err.to_string(),
+                    });
+                    continue;
+                }
+            }
             if !enhanced {
                 generic(&mut unit);
             } else if !matches!(stack, "vue" | "react") && unit.role == Role::Unclassified {

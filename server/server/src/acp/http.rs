@@ -23,6 +23,8 @@ struct CreateSessionBody {
     #[serde(default)]
     module_id: Option<String>,
     #[serde(default)]
+    profile: Option<String>,
+    #[serde(default)]
     chat_id: Option<String>,
     #[serde(default)]
     permission_mode: Option<PermissionMode>,
@@ -45,6 +47,8 @@ struct PromptBody {
     project_id: Option<String>,
     #[serde(default)]
     module_id: Option<String>,
+    #[serde(default)]
+    profile: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -84,6 +88,8 @@ struct LoadNativeSessionBody {
     project_id: Option<String>,
     #[serde(default)]
     module_id: Option<String>,
+    #[serde(default)]
+    profile: Option<String>,
     #[serde(default)]
     permission_mode: Option<PermissionMode>,
 }
@@ -409,6 +415,7 @@ async fn load_native_session(
         scope: body.scope,
         project_id: body.project_id,
         module_id: body.module_id,
+        profile: body.profile,
     };
     let native_cwd = body
         .cwd
@@ -509,6 +516,7 @@ async fn create_session(State(app): State<App>, Json(body): Json<CreateSessionBo
         scope: body.scope,
         project_id: body.project_id,
         module_id: body.module_id,
+        profile: body.profile,
     };
     let info = app
         .acp
@@ -549,6 +557,7 @@ async fn send_prompt(
         scope,
         project_id: body.project_id.clone(),
         module_id: body.module_id.clone(),
+        profile: body.profile.clone(),
     });
     let context_prefix = target
         .as_ref()
