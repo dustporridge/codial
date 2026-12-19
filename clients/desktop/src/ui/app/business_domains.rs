@@ -171,13 +171,7 @@ impl CodialApp {
             self.domains.extra.clear();
             self.domains.outside = false;
             self.board = Default::default();
-            if let Some(g) = self.facts.workbench.as_ref()
-                && let Some(d) = self.domains.selected(g)
-            {
-                self.board
-                    .expanded
-                    .extend(d.members.iter().map(|m| m.module_id.clone()));
-            }
+            self.board.mode = self.canvas_prefs.workbench_mode;
             self.canvas_viewports.remove(&tab);
         }
         self.sync_selection();

@@ -871,6 +871,7 @@ impl CodialApp {
             .max_h(px(280.0))
             .id("model-popover-main")
             .overflow_y_scroll()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .p(px(6.0))
             .rounded(px(8.0))
             .bg(Theme::bg_popover())
@@ -1404,6 +1405,7 @@ impl CodialApp {
                                 .id(("tool-group-list", group_start))
                                 .max_h(px(148.0))
                                 .overflow_y_scroll()
+                                .on_scroll(|_, _, cx| cx.stop_propagation())
                                 .mt(px(2.0))
                                 .pl(px(10.0))
                                 .pr(px(6.0))
@@ -1562,7 +1564,7 @@ impl CodialApp {
             .child(div().h(px(1.5)).w(px(9.0)).rounded(px(0.5)).bg(ic))
             .child(div().h(px(1.5)).w_full().rounded(px(0.5)).bg(ic));
 
-        let mut header = div()
+        let header = div()
             .relative()
             .flex()
             .items_center()
@@ -1631,150 +1633,7 @@ impl CodialApp {
                             .text_color(Theme::text_primary())
                             .child(SharedString::from(title.to_owned())),
                     ),
-            )
-            .child(
-                div()
-                    .id("agent-picker-btn")
-                    .flex_none()
-                    .max_w(px(140.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(4.0))
-                    .bg(Theme::bg_card())
-                    .border_1()
-                    .border_color(if a.agent_menu_open {
-                        Theme::border_active()
-                    } else {
-                        Theme::border()
-                    })
-                    .cursor_pointer()
-                    .hover(|s| s.bg(Theme::bg_hover()))
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.agent.agent_menu_open = !s.agent.agent_menu_open;
-                        s.agent.history_open = false;
-                        s.agent.model_menu_open = false;
-                        s.agent.perm_menu_open = false;
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(11.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(Theme::text_primary())
-                            .child(SharedString::from(current_agent_name.to_owned())),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.0))
-                            .text_color(Theme::text_muted())
-                            .child("▾"),
-                    ),
             );
-
-        if a.agent_menu_open {
-            let mut menu = div()
-                .absolute()
-                .top(px(36.0))
-                .right(px(8.0))
-                .w(px(190.0))
-                .p(px(5.0))
-                .rounded(px(6.0))
-                .bg(Theme::bg_popover())
-                .border_1()
-                .border_color(Theme::border_strong())
-                .flex()
-                .flex_col()
-                .gap(px(2.0));
-            if logged_in_agents.is_empty() {
-                menu = menu.child(
-                    div()
-                        .p(px(6.0))
-                        .text_size(px(11.0))
-                        .text_color(Theme::text_muted())
-                        .child("暂无已登录 Agent"),
-                );
-            } else {
-                for (ai, ag) in logged_in_agents.iter().enumerate() {
-                    let ag_id = field(ag, "id").to_owned();
-                    let ag_name = field(ag, "name").to_owned();
-                    let selected = a.agent == ag_id;
-                    menu = menu.child(
-                        div()
-                            .id(("pick-agent", ai))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .bg(if selected {
-                                Theme::bg_selected()
-                            } else {
-                                Theme::bg_popover()
-                            })
-                            .hover(|s| s.bg(Theme::bg_hover()))
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                if !s.agent.busy && s.agent.agent != ag_id {
-                                    s.agent.agent = ag_id.clone();
-                                    s.agent.reset_chat();
-                                    s.maybe_prepare_uncached_agent();
-                                } else {
-                                    s.agent.agent_menu_open = false;
-                                }
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(11.5))
-                                    .text_color(Theme::text_primary())
-                                    .child(SharedString::from(ag_name)),
-                            )
-                            .when(selected, |d| {
-                                d.child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .text_color(Theme::accent_blue())
-                                        .child("✓"),
-                                )
-                            }),
-                    );
-                }
-            }
-            menu = menu
-                .child(div().h(px(1.0)).w_full().my(px(2.0)).bg(Theme::border()))
-                .child(
-                    div()
-                        .id("manage-agents-link")
-                        .px(px(8.0))
-                        .py(px(5.0))
-                        .rounded(px(4.0))
-                        .cursor_pointer()
-                        .text_size(px(11.0))
-                        .text_color(Theme::accent_blue())
-                        .hover(|s| s.bg(Theme::bg_hover()))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.agent.agent_menu_open = false;
-                            s.agent.settings.show_registry();
-                            s.open_settings(cx);
-                            cx.notify();
-                        }))
-                        .child("管理 Agent ↗"),
-                );
-            header = header.child(
-                gpui::deferred(
-                    menu.occlude()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-                )
-                .with_priority(7),
-            );
-        }
 
         root = root.child(header);
 
@@ -2175,6 +2034,107 @@ impl CodialApp {
                 .gap(px(6.0))
                 .flex_none();
 
+            if a.agent_menu_open {
+                let mut menu = div()
+                    .w(px(196.0))
+                    .p(px(5.0))
+                    .rounded(px(8.0))
+                    .bg(Theme::bg_popover())
+                    .border_1()
+                    .border_color(Theme::border_strong())
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0));
+                if logged_in_agents.is_empty() {
+                    menu = menu.child(
+                        div()
+                            .p(px(6.0))
+                            .text_size(px(11.0))
+                            .text_color(Theme::text_muted())
+                            .child("暂无已登录 Agent"),
+                    );
+                } else {
+                    for (ai, ag) in logged_in_agents.iter().enumerate() {
+                        let ag_id = field(ag, "id").to_owned();
+                        let ag_name = field(ag, "name").to_owned();
+                        let selected = a.agent == ag_id;
+                        menu = menu.child(
+                            div()
+                                .id(("pick-agent", ai))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .px(px(8.0))
+                                .py(px(5.0))
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .bg(if selected {
+                                    Theme::bg_selected()
+                                } else {
+                                    Theme::bg_popover()
+                                })
+                                .hover(|s| s.bg(Theme::bg_hover()))
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    if !s.agent.busy && s.agent.agent != ag_id {
+                                        s.agent.agent = ag_id.clone();
+                                        s.agent.reset_chat();
+                                        s.maybe_prepare_uncached_agent();
+                                    } else {
+                                        s.agent.agent_menu_open = false;
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .text_color(Theme::text_primary())
+                                        .child(SharedString::from(ag_name)),
+                                )
+                                .when(selected, |d| {
+                                    d.child(
+                                        div()
+                                            .text_size(px(10.5))
+                                            .text_color(Theme::accent_blue())
+                                            .child("✓"),
+                                    )
+                                }),
+                        );
+                    }
+                }
+                menu = menu
+                    .child(div().h(px(1.0)).w_full().my(px(2.0)).bg(Theme::border()))
+                    .child(
+                        div()
+                            .id("manage-agents-link")
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .text_size(px(11.0))
+                            .text_color(Theme::accent_blue())
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.agent.agent_menu_open = false;
+                                s.agent.settings.show_registry();
+                                s.open_settings(cx);
+                                cx.notify();
+                            }))
+                            .child("管理 Agent ↗"),
+                    );
+                dock = dock.child(
+                    gpui::deferred(
+                        div()
+                            .absolute()
+                            .bottom(px(42.0))
+                            .left(px(0.0))
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(menu),
+                    )
+                    .with_priority(7),
+                );
+            }
             if a.model_menu_open {
                 dock = dock.child(
                     gpui::deferred(
@@ -2369,10 +2329,60 @@ impl CodialApp {
                         .min_w_0()
                         .flex()
                         .items_center()
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id("agent-picker-btn")
+                                .flex_none()
+                                .max_w(px(110.0))
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .px(px(8.0))
+                                .py(px(4.0))
+                                .rounded(px(99.0))
+                                .bg(if a.agent_menu_open {
+                                    Theme::bg_selected()
+                                } else {
+                                    Theme::bg_panel_header()
+                                })
+                                .border_1()
+                                .border_color(if a.agent_menu_open {
+                                    Theme::border_active()
+                                } else {
+                                    Theme::border()
+                                })
+                                .cursor_pointer()
+                                .hover(|s| s.bg(Theme::bg_hover()))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.agent.agent_menu_open = !s.agent.agent_menu_open;
+                                    s.agent.history_open = false;
+                                    s.agent.model_menu_open = false;
+                                    s.agent.perm_menu_open = false;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(Theme::text_primary())
+                                        .child(SharedString::from(current_agent_name.to_owned())),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(9.5))
+                                        .text_color(Theme::text_muted())
+                                        .child("▾"),
+                                ),
+                        )
                         .child(
                             div()
                                 .id("model-popover-btn")
-                                .max_w_full()
+                                .min_w_0()
                                 .flex()
                                 .items_center()
                                 .gap(px(4.0))

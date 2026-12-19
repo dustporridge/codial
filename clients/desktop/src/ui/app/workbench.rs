@@ -9,9 +9,9 @@ const ROW: f32 = 28.;
 type Pt = (f32, f32);
 type WireKey = (String, String, bool);
 
-#[derive(Default)]
 pub(super) struct State {
-    pub(super) expanded: HashSet<String>,
+    pub(super) mode: CanvasNodeMode,
+    overrides: HashSet<String>,
     pub(super) focus: Option<(String, Option<String>)>,
     only_related: bool,
     hide_candidates: bool,
@@ -19,14 +19,55 @@ pub(super) struct State {
     hover_wire: Option<WireKey>,
     selected_wire: Option<WireKey>,
 }
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            mode: CanvasNodeMode::Minimal,
+            overrides: HashSet::new(),
+            focus: None,
+            only_related: false,
+            hide_candidates: false,
+            hover: None,
+            hover_wire: None,
+            selected_wire: None,
+        }
+    }
+}
 impl State {
+    pub(super) fn is_open(&self, id: &str) -> bool {
+        match self.mode {
+            CanvasNodeMode::Minimal => self.overrides.contains(id),
+            CanvasNodeMode::Full => !self.overrides.contains(id),
+        }
+    }
+    pub(super) fn toggle_card(&mut self, id: &str) {
+        if !self.overrides.remove(id) {
+            self.overrides.insert(id.to_owned());
+        }
+    }
+    pub(super) fn set_open(&mut self, id: &str, open: bool) {
+        let default_open = self.mode == CanvasNodeMode::Full;
+        if open == default_open {
+            self.overrides.remove(id);
+        } else {
+            self.overrides.insert(id.to_owned());
+        }
+    }
+    pub(super) fn set_mode(&mut self, mode: CanvasNodeMode) {
+        self.mode = mode;
+        self.overrides.clear();
+    }
     pub fn sync(&mut self, g: Option<&Workbench>) {
+        let mode = self.mode;
         let Some(g) = g else {
-            *self = Self::default();
+            *self = Self {
+                mode,
+                ..Self::default()
+            };
             return;
         };
         let ids: HashSet<_> = g.modules.iter().map(|m| m.id.as_str()).collect();
-        self.expanded.retain(|m| ids.contains(m.as_str()));
+        self.overrides.retain(|m| ids.contains(m.as_str()));
         if let Some((id, f)) = &self.focus {
             if !g.modules.iter().any(|m| {
                 m.id == *id
@@ -83,7 +124,7 @@ fn layout(g: &Workbench, state: &State) -> Scene {
         let Some(&lane) = lanes.get(&m.project_id) else {
             continue;
         };
-        let open = state.expanded.contains(&m.id);
+        let open = state.is_open(&m.id);
         counts[lane] += 1;
         cards[i] = (lane as f32 * LANE + (LANE - CARD) / 2., heights[lane]);
         heights[lane] += HEAD
@@ -483,7 +524,7 @@ impl CodialApp {
             if b == 0. {
                 continue;
             }
-            let open = state.expanded.contains(&m.id);
+            let open = state.is_open(&m.id);
             let lit = scene.lit.contains(&i);
             let chosen = state.focus.as_ref().is_some_and(|(id, _)| *id == m.id);
             let key = m.id.clone();
@@ -546,9 +587,7 @@ impl CodialApp {
                                 .child(if open { "▾" } else { "▸" })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    if !this.board.expanded.remove(&key) {
-                                        this.board.expanded.insert(key.clone());
-                                    }
+                                    this.board.toggle_card(&key);
                                     cx.notify();
                                 })),
                         )
@@ -618,7 +657,7 @@ impl CodialApp {
                                             if !s.domains.extra.remove(&id) {
                                                 s.domains.extra.insert(id.clone());
                                             }
-                                            s.board.expanded.insert(id.clone());
+                                            s.board.set_open(&id, true);
                                             s.board.focus = None;
                                             s.sync_selection();
                                             cx.notify();
@@ -810,8 +849,33 @@ impl CodialApp {
                     }
                 }),
             );
-        let all = !g.modules.is_empty() && g.modules.iter().all(|m| state.expanded.contains(&m.id));
-        let visible: Vec<_> = g.modules.iter().map(|m| m.id.clone()).collect();
+        let cur_board_mode = state.mode;
+        let board_mode_btn = |id: &'static str, label: &'static str, target_mode: CanvasNodeMode| {
+            let active = cur_board_mode == target_mode;
+            div()
+                .id((id, tab))
+                .flex_none()
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(4.0))
+                .cursor_pointer()
+                .text_size(px(11.0))
+                .when(active, |d| {
+                    d.bg(Theme::bg_selected())
+                        .text_color(Theme::accent_blue())
+                        .font_weight(FontWeight::SEMIBOLD)
+                })
+                .when(!active, |d| {
+                    d.text_color(Theme::text_secondary())
+                        .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                })
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.set_workbench_mode(target_mode, tab);
+                    cx.notify();
+                }))
+                .child(label)
+        };
         let left_hud = div()
             .id("board-left-hud")
             .occlude()
@@ -879,6 +943,9 @@ impl CodialApp {
             .bg(Theme::bg_popover())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(board_mode_btn("board-mode-min", "精简", CanvasNodeMode::Minimal))
+            .child(board_mode_btn("board-mode-full", "完整", CanvasNodeMode::Full))
+            .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
             .when(domain.is_some(), |d| {
                 d.child(
                     button("域外关联", self.domains.outside)
@@ -895,17 +962,6 @@ impl CodialApp {
                         })),
                 )
             })
-            .child(
-                button(if all { "折叠" } else { "展开" }, false)
-                    .flex_none()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.board.expanded.clear();
-                        if !all {
-                            this.board.expanded.extend(visible.iter().cloned());
-                        }
-                        cx.notify();
-                    })),
-            )
             .child(
                 button("仅关联", state.only_related)
                     .flex_none()
@@ -1069,7 +1125,7 @@ mod tests {
         let collapsed = layout(&g, &s);
         assert_eq!(collapsed.wires.len(), 1);
         assert_eq!(collapsed.wires[0].count, 2);
-        s.expanded.insert("a".into());
+        s.toggle_card("a");
         let open = layout(&g, &s);
         assert_eq!(open.wires.len(), 3);
         assert_ne!(open.wires[0].points[0], open.wires[2].points[0]);
@@ -1081,7 +1137,10 @@ mod tests {
         assert_eq!(filtered.wires.len(), 1);
         assert!(filtered.wires[0].active);
         assert!(filtered.features.contains("h") && !filtered.features.contains("g"));
+        s.set_mode(CanvasNodeMode::Full);
+        assert!(s.is_open("a") && s.is_open("b"));
         s.sync(Some(&Workbench::default()));
-        assert!(s.expanded.is_empty() && s.focus.is_none());
+        assert_eq!(s.mode, CanvasNodeMode::Full);
+        assert!(s.overrides.is_empty() && s.focus.is_none());
     }
 }

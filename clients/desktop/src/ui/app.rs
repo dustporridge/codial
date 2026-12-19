@@ -148,8 +148,68 @@ pub struct CodialApp {
     // Split panes & canvas viewport
     layout: PaneLayout,
     canvas_viewports: HashMap<u64, CanvasViewport>,
+    canvas_prefs: CanvasPrefs,
     dragging_canvas: Option<(u64, Point<Pixels>, f32, f32)>,
     canvas_counter: usize,
+}
+
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CanvasPrefs {
+    #[serde(default)]
+    canvas_mode: CanvasNodeMode,
+    #[serde(default = "default_canvas_show_data")]
+    show_data: bool,
+    #[serde(default)]
+    show_support: bool,
+    #[serde(default = "default_workbench_mode")]
+    workbench_mode: CanvasNodeMode,
+}
+
+fn default_canvas_show_data() -> bool {
+    true
+}
+
+fn default_workbench_mode() -> CanvasNodeMode {
+    CanvasNodeMode::Minimal
+}
+
+impl Default for CanvasPrefs {
+    fn default() -> Self {
+        Self {
+            canvas_mode: CanvasNodeMode::Full,
+            show_data: true,
+            show_support: false,
+            workbench_mode: CanvasNodeMode::Minimal,
+        }
+    }
+}
+
+fn canvas_prefs_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    Some(std::path::PathBuf::from(home).join(".codial").join("desktop-canvas-prefs.json"))
+}
+
+fn load_canvas_prefs() -> CanvasPrefs {
+    let Some(path) = canvas_prefs_path() else {
+        return CanvasPrefs::default();
+    };
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_canvas_prefs(prefs: &CanvasPrefs) {
+    let Some(path) = canvas_prefs_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(prefs) {
+        let _ = std::fs::write(path, json);
+    }
 }
 
 pub(super) fn canvas_icon_fit(ic: gpui::Rgba) -> gpui::Div {
@@ -361,11 +421,45 @@ impl CodialApp {
             unit_detail_cache: HashMap::new(),
             layout: PaneLayout::default_workbench(),
             canvas_viewports: HashMap::new(),
+            canvas_prefs: load_canvas_prefs(),
             dragging_canvas: None,
             canvas_counter: 1,
         };
+        app.board.mode = app.canvas_prefs.workbench_mode;
         app.trigger_refresh();
         app
+    }
+
+    fn default_viewport(&self) -> CanvasViewport {
+        CanvasViewport {
+            filter: crate::ui::canvas_pane::CanvasDisplayFilter {
+                mode: self.canvas_prefs.canvas_mode,
+                show_data: self.canvas_prefs.show_data,
+                show_support: self.canvas_prefs.show_support,
+            },
+            ..CanvasViewport::default()
+        }
+    }
+
+    fn viewport_for(&self, tab_id: u64) -> CanvasViewport {
+        self.canvas_viewports
+            .get(&tab_id)
+            .cloned()
+            .unwrap_or_else(|| self.default_viewport())
+    }
+
+    fn viewport_mut(&mut self, tab_id: u64) -> &mut CanvasViewport {
+        let default = self.default_viewport();
+        self.canvas_viewports.entry(tab_id).or_insert(default)
+    }
+
+    pub(super) fn set_workbench_mode(&mut self, mode: CanvasNodeMode, tab: u64) {
+        self.board.set_mode(mode);
+        self.canvas_prefs.workbench_mode = mode;
+        save_canvas_prefs(&self.canvas_prefs);
+        if let Some(v) = self.canvas_viewports.get_mut(&tab) {
+            v.initialized = false;
+        }
     }
 
     fn trigger_refresh(&mut self) {
@@ -624,6 +718,7 @@ impl CodialApp {
                     self.expanded_nodes.clear();
                     self.canvas_viewports.clear();
                     self.board = Default::default();
+                    self.board.mode = self.canvas_prefs.workbench_mode;
                     self.domains = Default::default();
                     self.spec = Default::default();
                     self.relations_cache.clear();
@@ -3177,11 +3272,7 @@ impl CodialApp {
         workbench: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let vp = self
-            .canvas_viewports
-            .get(&tab_id)
-            .cloned()
-            .unwrap_or_default();
+        let vp = self.viewport_for(tab_id);
 
         let view_opt = center_id.and_then(|id| self.relations_cache.get(id));
         let is_loading = center_id.is_some_and(|id| self.relations_loading.contains(id));
@@ -3227,7 +3318,7 @@ impl CodialApp {
             .on_scroll(cx.listener(move |this, ev: &gpui::ScrollEvent, _, cx| {
                 let origin = wheel_bounds.get().origin;
                 let delta: f32 = ev.delta.pixel_delta(px(18.)).y.into();
-                let v = this.canvas_viewports.entry(tab_id).or_default();
+                let v = this.viewport_mut(tab_id);
                 v.auto_fit = false;
                 v.zoom_at(
                     (ev.position.x - origin.x).into(),
@@ -3244,7 +3335,7 @@ impl CodialApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, _cx| {
-                    let cur = this.canvas_viewports.entry(tab_id).or_default().clone();
+                    let cur = this.viewport_mut(tab_id).clone();
                     this.dragging_canvas = Some((tab_id, ev.position, cur.pan_x, cur.pan_y));
                 }),
             );
@@ -3362,7 +3453,7 @@ impl CodialApp {
                         if drag_tab == tab_id {
                             let dx: f32 = (ev.position.x - start_pos.x).into();
                             let dy: f32 = (ev.position.y - start_pos.y).into();
-                            let entry = this.canvas_viewports.entry(tab_id).or_default();
+                            let entry = this.viewport_mut(tab_id);
                             entry.auto_fit = false;
                             entry.pan_x = orig_x + dx;
                             entry.pan_y = orig_y + dy;
@@ -3372,7 +3463,7 @@ impl CodialApp {
                         let origin = hover_bounds.get().origin;
                         let sx: f32 = (ev.position.x - origin.x).into();
                         let sy: f32 = (ev.position.y - origin.y).into();
-                        let v = this.canvas_viewports.entry(tab_id).or_default();
+                        let v = this.viewport_mut(tab_id);
                         let gx = (sx - v.pan_x) / v.zoom;
                         let gy = (sy - v.pan_y) / v.zoom;
                         let next_hover =
@@ -3400,7 +3491,7 @@ impl CodialApp {
                             let origin = click_bounds.get().origin;
                             let sx: f32 = (ev.position.x - origin.x).into();
                             let sy: f32 = (ev.position.y - origin.y).into();
-                            let v = this.canvas_viewports.entry(tab_id).or_default();
+                            let v = this.viewport_mut(tab_id);
                             let gx = (sx - v.pan_x) / v.zoom;
                             let gy = (sy - v.pan_y) / v.zoom;
                             let hit =
@@ -3605,7 +3696,7 @@ impl CodialApp {
                             }
                             window.on_next_frame(move |_, cx| {
                                 entity.update(cx, |app, cx| {
-                                    let vp = app.canvas_viewports.entry(tab_id).or_default();
+                                    let vp = app.viewport_mut(tab_id);
                                     let changed = vp.last_center != next_center;
                                     let resized = (width - vp.last_bounds.0).abs() > 2.
                                         || (height - vp.last_bounds.1).abs() > 2.
@@ -3680,7 +3771,7 @@ impl CodialApp {
                         .text_color(Theme::accent_blue())
                         .child(format!("{label}  ×"))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.canvas_viewports.entry(tab_id).or_default().feature = None;
+                            this.viewport_mut(tab_id).feature = None;
                             this.selected_feature = None;
                             cx.notify();
                         })),
@@ -3827,7 +3918,9 @@ impl CodialApp {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        let v = this.canvas_viewports.entry(tab_id).or_default();
+                        this.canvas_prefs.canvas_mode = target_mode;
+                        save_canvas_prefs(&this.canvas_prefs);
+                        let v = this.viewport_mut(tab_id);
                         v.filter.mode = target_mode;
                         v.initialized = false;
                         cx.notify();
@@ -3851,7 +3944,6 @@ impl CodialApp {
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(mode_btn("mode-min", "精简", CanvasNodeMode::Minimal))
-                .child(mode_btn("mode-std", "标准", CanvasNodeMode::Standard))
                 .child(mode_btn("mode-full", "完整", CanvasNodeMode::Full))
                 .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(Theme::border()))
                 .child(
@@ -3876,8 +3968,11 @@ impl CodialApp {
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            let v = this.canvas_viewports.entry(tab_id).or_default();
-                            v.filter.show_data = !v.filter.show_data;
+                            let next = !this.viewport_for(tab_id).filter.show_data;
+                            this.canvas_prefs.show_data = next;
+                            save_canvas_prefs(&this.canvas_prefs);
+                            let v = this.viewport_mut(tab_id);
+                            v.filter.show_data = next;
                             v.initialized = false;
                             cx.notify();
                         }))
@@ -3916,8 +4011,11 @@ impl CodialApp {
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            let v = this.canvas_viewports.entry(tab_id).or_default();
-                            v.filter.show_support = !v.filter.show_support;
+                            let next = !this.viewport_for(tab_id).filter.show_support;
+                            this.canvas_prefs.show_support = next;
+                            save_canvas_prefs(&this.canvas_prefs);
+                            let v = this.viewport_mut(tab_id);
+                            v.filter.show_support = next;
                             v.initialized = false;
                             cx.notify();
                         }))
@@ -3948,7 +4046,7 @@ impl CodialApp {
                         .hover(|d| d.bg(Theme::bg_hover()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            let v = this.canvas_viewports.entry(tab_id).or_default();
+                            let v = this.viewport_mut(tab_id);
                             v.vertical = !v.vertical;
                             v.initialized = false;
                             cx.notify();
@@ -3970,7 +4068,7 @@ impl CodialApp {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             let size = fit_bounds.get().size;
-                            let v = this.canvas_viewports.entry(tab_id).or_default();
+                            let v = this.viewport_mut(tab_id);
                             v.auto_fit = !v.auto_fit;
                             if v.auto_fit {
                                 let w: f32 = size.width.into();
@@ -4000,7 +4098,7 @@ impl CodialApp {
                             let size = zoom_out_bounds.get().size;
                             let cx_pt: f32 = f32::from(size.width) * 0.5;
                             let cy_pt: f32 = f32::from(size.height) * 0.5;
-                            let e = this.canvas_viewports.entry(tab_id).or_default();
+                            let e = this.viewport_mut(tab_id);
                             e.auto_fit = false;
                             e.zoom_at(cx_pt, cy_pt, e.zoom * 0.85);
                             cx.notify();
@@ -4030,7 +4128,7 @@ impl CodialApp {
                             let size = zoom_in_bounds.get().size;
                             let cx_pt: f32 = f32::from(size.width) * 0.5;
                             let cy_pt: f32 = f32::from(size.height) * 0.5;
-                            let e = this.canvas_viewports.entry(tab_id).or_default();
+                            let e = this.viewport_mut(tab_id);
                             e.auto_fit = false;
                             e.zoom_at(cx_pt, cy_pt, e.zoom * 1.18);
                             cx.notify();
@@ -4308,7 +4406,7 @@ impl CodialApp {
                         if drag_tab == tab_id {
                             let dx: f32 = (ev.position.x - start_pos.x).into();
                             let dy: f32 = (ev.position.y - start_pos.y).into();
-                            let entry = this.canvas_viewports.entry(tab_id).or_default();
+                            let entry = this.viewport_mut(tab_id);
                             entry.auto_fit = false;
                             entry.pan_x = orig_x + dx;
                             entry.pan_y = orig_y + dy;

@@ -10,25 +10,33 @@ pub struct PositionedNode {
     pub height: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum CanvasNodeMode {
     Minimal,
     #[default]
-    Standard,
     Full,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CanvasDisplayFilter {
+    #[serde(default)]
     pub mode: CanvasNodeMode,
+    #[serde(default = "default_show_data")]
     pub show_data: bool,
+    #[serde(default)]
     pub show_support: bool,
+}
+
+fn default_show_data() -> bool {
+    true
 }
 
 impl Default for CanvasDisplayFilter {
     fn default() -> Self {
         Self {
-            mode: CanvasNodeMode::Standard,
+            mode: CanvasNodeMode::Full,
             show_data: true,
             show_support: false,
         }
@@ -151,22 +159,13 @@ fn mount_layer_order(layer: &str) -> u8 {
 /// Split a node's methods into `(core_methods, helper_methods)` according to the
 /// active depth mode:
 /// - `Minimal`: hide all methods (class/interface name only)
-/// - `Standard`: show core methods only (`!m.helper`)
-/// - `Full`: show both core methods and helper methods (partitioned)
+/// - `Full`: show all methods (core methods + helper methods, visually partitioned)
 pub fn partition_node_methods<'a>(
     n: &'a RelationNode,
     mode: CanvasNodeMode,
 ) -> (Vec<&'a RelationMethod>, Vec<&'a RelationMethod>) {
     match mode {
         CanvasNodeMode::Minimal => (Vec::new(), Vec::new()),
-        CanvasNodeMode::Standard => {
-            let core = n
-                .siblings
-                .iter()
-                .filter(|m| n.is_contract() || !m.helper)
-                .collect();
-            (core, Vec::new())
-        }
         CanvasNodeMode::Full => {
             let mut core = Vec::new();
             let mut helpers = Vec::new();
@@ -627,7 +626,7 @@ pub fn layout_relation_view(view: &RelationView, vertical: bool) -> Diagram {
         view,
         vertical,
         CanvasDisplayFilter {
-            mode: CanvasNodeMode::Standard,
+            mode: CanvasNodeMode::Full,
             show_data: true,
             show_support: true,
         },
@@ -1331,13 +1330,12 @@ mod tests {
         );
         assert_eq!(d_full.nodes.len(), 3);
         let h_min = d_min.nodes[0].height;
-        let h_std = d_default.nodes.iter().find(|n| n.node.id == "svc").unwrap().height;
         let h_full = d_full.nodes.iter().find(|n| n.node.id == "svc").unwrap().height;
-        assert!(h_min < h_std && h_std < h_full);
+        assert!(h_min < h_full);
     }
 
     #[test]
-    fn standard_hides_helpers_and_interface_methods_are_enriched() {
+    fn full_partitions_helpers_and_interface_methods_are_enriched() {
         let view: RelationView = serde_json::from_value(serde_json::json!({
             "nodes": [
                 {
@@ -1398,9 +1396,9 @@ mod tests {
             .iter()
             .find(|n| n.id == "p:OrderServiceImpl")
             .unwrap();
-        let (std_core, std_helpers) = partition_node_methods(impl_node, CanvasNodeMode::Standard);
-        assert_eq!(std_core.len(), 1);
-        assert!(std_helpers.is_empty());
+        let (min_core, min_helpers) = partition_node_methods(impl_node, CanvasNodeMode::Minimal);
+        assert!(min_core.is_empty());
+        assert!(min_helpers.is_empty());
 
         let (full_core, full_helpers) = partition_node_methods(impl_node, CanvasNodeMode::Full);
         assert_eq!(full_core.len(), 1);
