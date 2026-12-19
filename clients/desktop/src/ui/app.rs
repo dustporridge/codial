@@ -152,6 +152,97 @@ pub struct CodialApp {
     canvas_counter: usize,
 }
 
+pub(super) fn canvas_icon_fit(ic: gpui::Rgba) -> gpui::Div {
+    div()
+        .relative()
+        .w(px(12.0))
+        .h(px(12.0))
+        .child(
+            div()
+                .absolute()
+                .left(px(1.0))
+                .top(px(1.0))
+                .w(px(3.5))
+                .h(px(3.5))
+                .border_t_1()
+                .border_l_1()
+                .border_color(ic),
+        )
+        .child(
+            div()
+                .absolute()
+                .right(px(1.0))
+                .top(px(1.0))
+                .w(px(3.5))
+                .h(px(3.5))
+                .border_t_1()
+                .border_r_1()
+                .border_color(ic),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(1.0))
+                .bottom(px(1.0))
+                .w(px(3.5))
+                .h(px(3.5))
+                .border_b_1()
+                .border_l_1()
+                .border_color(ic),
+        )
+        .child(
+            div()
+                .absolute()
+                .right(px(1.0))
+                .bottom(px(1.0))
+                .w(px(3.5))
+                .h(px(3.5))
+                .border_b_1()
+                .border_r_1()
+                .border_color(ic),
+        )
+}
+
+pub(super) fn canvas_icon_minus(ic: gpui::Rgba) -> gpui::Div {
+    div().relative().w(px(11.0)).h(px(11.0)).child(
+        div()
+            .absolute()
+            .left(px(1.5))
+            .top(px(4.75))
+            .w(px(8.0))
+            .h(px(1.5))
+            .rounded(px(0.5))
+            .bg(ic),
+    )
+}
+
+pub(super) fn canvas_icon_plus(ic: gpui::Rgba) -> gpui::Div {
+    div()
+        .relative()
+        .w(px(11.0))
+        .h(px(11.0))
+        .child(
+            div()
+                .absolute()
+                .left(px(1.5))
+                .top(px(4.75))
+                .w(px(8.0))
+                .h(px(1.5))
+                .rounded(px(0.5))
+                .bg(ic),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(4.75))
+                .top(px(1.5))
+                .w(px(1.5))
+                .h(px(8.0))
+                .rounded(px(0.5))
+                .bg(ic),
+        )
+}
+
 impl Drop for CodialApp {
     fn drop(&mut self) {
         self.sse_stop.store(true, Ordering::Relaxed);
@@ -1969,6 +2060,10 @@ impl CodialApp {
             .gap(px(4.0))
             .bg(Theme::bg_panel());
 
+        let wb_open = self.expanded_nodes.contains("workbench:domains");
+        let wb_active = self.layout.active_canvas_center() == Some("__workbench__")
+            && self.domains.canvas()
+            && self.domains.active.is_none();
         root = root.child(
             div()
                 .flex_none()
@@ -1982,15 +2077,25 @@ impl CodialApp {
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(8.))
-                        .px(px(10.))
-                        .py(px(8.))
+                        .gap(px(6.))
+                        .px(px(9.))
+                        .py(px(7.))
                         .rounded(px(6.))
-                        .bg(Theme::bg_card_header())
+                        .bg(if wb_active {
+                            Theme::bg_selected()
+                        } else {
+                            Theme::bg_card_header()
+                        })
                         .text_size(px(12.5))
                         .text_color(Theme::accent_blue())
                         .cursor_pointer()
                         .hover(|s| s.bg(Theme::bg_selected()))
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(Theme::text_muted())
+                                .child(if wb_open { "▼" } else { "▶" }),
+                        )
                         .child("▦")
                         .child(
                             div()
@@ -1999,11 +2104,9 @@ impl CodialApp {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("工作台"),
                         )
-                        .child("›")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.open_domain_home();
-                            this.layout.show_workbench();
-                            this.sync_selection();
+                            this.toggle_expand("workbench:domains".to_owned());
+                            this.enter_workbench_domain(None);
                             cx.notify();
                         })),
                 )
@@ -2015,7 +2118,7 @@ impl CodialApp {
                         .items_center()
                         .gap(px(5.))
                         .px(px(10.))
-                        .py(px(8.))
+                        .py(px(7.))
                         .rounded(px(6.))
                         .bg(Theme::bg_card_header())
                         .border_1()
@@ -2032,6 +2135,106 @@ impl CodialApp {
                         })),
                 ),
         );
+        if wb_open {
+            if let Some(wb) = self.facts.workbench.as_ref() {
+                for d in &wb.business_domains {
+                    let did = d.id.clone();
+                    let selected = self.layout.active_canvas_center() == Some("__workbench__")
+                        && self.domains.canvas()
+                        && self.domains.active.as_deref() == Some(d.id.as_str());
+                    root = root.child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!("wb-dom:{}", d.id))))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .pl(px(20.))
+                            .pr(px(8.))
+                            .py(px(4.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .bg(if selected {
+                                Theme::bg_selected()
+                            } else {
+                                Theme::bg_panel()
+                            })
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.enter_workbench_domain(Some(did.clone()));
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(Theme::accent_blue())
+                                    .child("◇"),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(if selected {
+                                        Theme::accent_blue()
+                                    } else {
+                                        Theme::text_primary()
+                                    })
+                                    .child(SharedString::from(d.name.clone())),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(Theme::text_muted())
+                                    .child(format!("{}", d.members.len())),
+                            ),
+                    );
+                }
+                let has_pending = wb.pending.is_some();
+                root = root.child(
+                    div()
+                        .id("wb-dom-manage")
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .pl(px(20.))
+                        .pr(px(8.))
+                        .py(px(4.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Theme::bg_hover()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_domain_home();
+                            this.layout.show_workbench();
+                            this.sync_selection();
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(Theme::text_muted())
+                                .child("⚙"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_size(px(11.5))
+                                .text_color(if has_pending {
+                                    Theme::accent_amber()
+                                } else {
+                                    Theme::text_muted()
+                                })
+                                .child(if has_pending {
+                                    "管理业务域 · 有待审提案"
+                                } else if wb.business_domains.is_empty() {
+                                    "管理 / 新建业务域"
+                                } else {
+                                    "管理业务域"
+                                }),
+                        ),
+                );
+            }
+        }
         let visible_projects: Vec<&TreeProjectBranch> = self
             .tree
             .iter()
@@ -2060,6 +2263,9 @@ impl CodialApp {
             let proj_key = format!("proj:{}", proj.project_id);
             let proj_open = self.expanded_nodes.contains(&proj_key);
             let proj_key_click = proj_key.clone();
+            let plan_proj_id = proj.project_id.clone();
+            let plan_proj_name = proj.project_name.clone();
+            let plan_btn_id = format!("plan-proj:{}", proj.project_id);
 
             root = root.child(
                 div()
@@ -2084,10 +2290,35 @@ impl CodialApp {
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .text_size(px(12.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(Theme::text_primary())
                             .child(SharedString::from(proj.project_name.clone())),
+                    )
+                    .child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(plan_btn_id)))
+                            .flex_none()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .text_size(px(10.5))
+                            .text_color(Theme::accent_blue())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_selected()))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.start_project_plan(
+                                    plan_proj_id.clone(),
+                                    plan_proj_name.clone(),
+                                    cx,
+                                );
+                                cx.notify();
+                            }))
+                            .child("✦ 规划"),
                     ),
             );
 
@@ -2997,6 +3228,7 @@ impl CodialApp {
                 let origin = wheel_bounds.get().origin;
                 let delta: f32 = ev.delta.pixel_delta(px(18.)).y.into();
                 let v = this.canvas_viewports.entry(tab_id).or_default();
+                v.auto_fit = false;
                 v.zoom_at(
                     (ev.position.x - origin.x).into(),
                     (ev.position.y - origin.y).into(),
@@ -3131,6 +3363,7 @@ impl CodialApp {
                             let dx: f32 = (ev.position.x - start_pos.x).into();
                             let dy: f32 = (ev.position.y - start_pos.y).into();
                             let entry = this.canvas_viewports.entry(tab_id).or_default();
+                            entry.auto_fit = false;
                             entry.pan_x = orig_x + dx;
                             entry.pan_y = orig_y + dy;
                             cx.notify();
@@ -3359,29 +3592,36 @@ impl CodialApp {
             );
             let (gw, gh) = (diagram.width, diagram.height);
             let center_changed = vp.last_center.as_deref() != center_id;
-            if (!vp.initialized || center_changed) && gw > 0. {
+            if (!vp.initialized || center_changed || vp.auto_fit) && gw > 0. {
                 let entity = cx.entity();
                 let next_center = center_id.map(str::to_string);
                 surface = surface.child(
                     canvas(
                         move |b, window, _| {
+                            let width: f32 = b.size.width.into();
+                            let height: f32 = b.size.height.into();
+                            if width <= 10. || height <= 10. {
+                                return;
+                            }
                             window.on_next_frame(move |_, cx| {
                                 entity.update(cx, |app, cx| {
                                     let vp = app.canvas_viewports.entry(tab_id).or_default();
                                     let changed = vp.last_center != next_center;
-                                    if !vp.initialized || changed {
-                                        let width: f32 = b.size.width.into();
-                                        let height: f32 = b.size.height.into();
-                                        if width > 10. && height > 10. {
-                                            vp.fit(width, height, gw, gh);
-                                            vp.initialized = true;
-                                            if changed {
-                                                vp.last_center = next_center.clone();
-                                                vp.selected_edge = None;
-                                                vp.hovered_edge = None;
-                                            }
-                                            cx.notify();
+                                    let resized = (width - vp.last_bounds.0).abs() > 2.
+                                        || (height - vp.last_bounds.1).abs() > 2.
+                                        || (gw - vp.last_content.0).abs() > 2.
+                                        || (gh - vp.last_content.1).abs() > 2.;
+                                    if !vp.initialized || changed || (vp.auto_fit && resized) {
+                                        vp.fit(width, height, gw, gh);
+                                        vp.initialized = true;
+                                        vp.last_bounds = (width, height);
+                                        vp.last_content = (gw, gh);
+                                        if changed {
+                                            vp.last_center = next_center.clone();
+                                            vp.selected_edge = None;
+                                            vp.hovered_edge = None;
                                         }
+                                        cx.notify();
                                     }
                                 })
                             });
@@ -3551,92 +3791,13 @@ impl CodialApp {
                             .border_color(ic),
                     )
             };
-            let icon_fit = div()
-                .relative()
-                .w(px(12.0))
-                .h(px(12.0))
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(1.0))
-                        .top(px(1.0))
-                        .w(px(3.5))
-                        .h(px(3.5))
-                        .border_t_1()
-                        .border_l_1()
-                        .border_color(ic),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .right(px(1.0))
-                        .top(px(1.0))
-                        .w(px(3.5))
-                        .h(px(3.5))
-                        .border_t_1()
-                        .border_r_1()
-                        .border_color(ic),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(1.0))
-                        .bottom(px(1.0))
-                        .w(px(3.5))
-                        .h(px(3.5))
-                        .border_b_1()
-                        .border_l_1()
-                        .border_color(ic),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .right(px(1.0))
-                        .bottom(px(1.0))
-                        .w(px(3.5))
-                        .h(px(3.5))
-                        .border_b_1()
-                        .border_r_1()
-                        .border_color(ic),
-                );
-            let icon_minus = div()
-                .relative()
-                .w(px(11.0))
-                .h(px(11.0))
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(1.5))
-                        .top(px(4.75))
-                        .w(px(8.0))
-                        .h(px(1.5))
-                        .rounded(px(0.5))
-                        .bg(ic),
-                );
-            let icon_plus_zoom = div()
-                .relative()
-                .w(px(11.0))
-                .h(px(11.0))
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(1.5))
-                        .top(px(4.75))
-                        .w(px(8.0))
-                        .h(px(1.5))
-                        .rounded(px(0.5))
-                        .bg(ic),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(4.75))
-                        .top(px(1.5))
-                        .w(px(1.5))
-                        .h(px(8.0))
-                        .rounded(px(0.5))
-                        .bg(ic),
-                );
+            let icon_fit = canvas_icon_fit(if vp.auto_fit {
+                Theme::accent_blue()
+            } else {
+                ic
+            });
+            let icon_minus = canvas_icon_minus(ic);
+            let icon_plus_zoom = canvas_icon_plus(ic);
 
             let fit_bounds = bounds.clone();
             let zoom_out_bounds = bounds.clone();
@@ -3804,16 +3965,20 @@ impl CodialApp {
                         .justify_center()
                         .rounded(px(4.0))
                         .cursor_pointer()
+                        .when(vp.auto_fit, |d| d.bg(Theme::bg_selected()))
                         .hover(|d| d.bg(Theme::bg_hover()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             let size = fit_bounds.get().size;
-                            this.canvas_viewports.entry(tab_id).or_default().fit(
-                                size.width.into(),
-                                size.height.into(),
-                                gw,
-                                gh,
-                            );
+                            let v = this.canvas_viewports.entry(tab_id).or_default();
+                            v.auto_fit = !v.auto_fit;
+                            if v.auto_fit {
+                                let w: f32 = size.width.into();
+                                let h: f32 = size.height.into();
+                                v.fit(w, h, gw, gh);
+                                v.last_bounds = (w, h);
+                                v.last_content = (gw, gh);
+                            }
                             cx.notify();
                         }))
                         .child(icon_fit),
@@ -3836,6 +4001,7 @@ impl CodialApp {
                             let cx_pt: f32 = f32::from(size.width) * 0.5;
                             let cy_pt: f32 = f32::from(size.height) * 0.5;
                             let e = this.canvas_viewports.entry(tab_id).or_default();
+                            e.auto_fit = false;
                             e.zoom_at(cx_pt, cy_pt, e.zoom * 0.85);
                             cx.notify();
                         }))
@@ -3865,6 +4031,7 @@ impl CodialApp {
                             let cx_pt: f32 = f32::from(size.width) * 0.5;
                             let cy_pt: f32 = f32::from(size.height) * 0.5;
                             let e = this.canvas_viewports.entry(tab_id).or_default();
+                            e.auto_fit = false;
                             e.zoom_at(cx_pt, cy_pt, e.zoom * 1.18);
                             cx.notify();
                         }))
@@ -4142,6 +4309,7 @@ impl CodialApp {
                             let dx: f32 = (ev.position.x - start_pos.x).into();
                             let dy: f32 = (ev.position.y - start_pos.y).into();
                             let entry = this.canvas_viewports.entry(tab_id).or_default();
+                            entry.auto_fit = false;
                             entry.pan_x = orig_x + dx;
                             entry.pan_y = orig_y + dy;
                             cx.notify();

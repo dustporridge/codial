@@ -292,6 +292,11 @@ pub fn update(cfg: &mut WorkspaceConfig, facts: &Value, op: &str, args: &Value) 
                 let preview = merge_domains(&current, &domains, "agent");
                 validate_core_uniqueness(&g, &preview)?;
                 let id = digest(&json!([g["revision"], domains]));
+                if args["apply"] == true {
+                    cfg.extra.remove("businessDomainDraft");
+                    cfg.extra.insert("businessDomains".into(), json!(preview));
+                    return Ok(json!({"proposalId": id, "applied": true}));
+                }
                 let draft = json!({
                     "proposalId": id,
                     "revision": g["revision"],

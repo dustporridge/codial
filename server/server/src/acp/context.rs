@@ -28,6 +28,7 @@ impl ScopeTarget {
     pub fn effective_profile(&self) -> &'static str {
         match self.profile.as_deref() {
             Some("plan") => "plan",
+            Some("project") => "project",
             Some("classify") => "classify",
             Some("module") => "module",
             Some("domain") => "domain",
@@ -35,7 +36,7 @@ impl ScopeTarget {
             Some("all") => "all",
             _ => match self.scope {
                 AcpScope::Workspace => "plan",
-                AcpScope::Project => "module",
+                AcpScope::Project => "project",
                 AcpScope::Module => "dev",
             },
         }
@@ -76,15 +77,29 @@ pub fn build_context_prefix(ws: &Workspace, snapshot: &Value, target: &ScopeTarg
     match profile {
         "plan" => {
             lines.push(
-                "Scope: WORKSPACE LAYERED PLANNING (L1 classification -> L3 per-project modules -> L5 cross-project business domains)."
+                "Scope: WORKSPACE FULL LAYERED PLANNING (all projects L1 classification -> all projects L3 modules -> L5 cross-project business domains)."
                     .to_owned(),
             );
             lines.push(
-                "Strict 3-stage workflow: 1) Call `codial_layer_status()` first. For any project with L1 review items, paginate `codial_classify_queue(projectId)` and batch-submit `codial_classify_units` with fresh fingerprints, reason, and verifiable ID `evidence` (skip clean projects). 2) For each project, paginate `codial_module_plan_context(projectId)` and propose L3 business modules via `codial_module_plan_propose` with verifiable ID `evidence` (apply only when requested). 3) Once L3 modules are confirmed, paginate `codial_business_domain_plan_context()` and propose cross-project L5 business domains via `codial_business_domain_plan_propose` (only confirmed modules, never `auto:*`, `role: core|support`, verifiable ID `evidence`)."
+                "Strict 3-stage workflow: 1) Call `codial_layer_status()` first to inspect the per-project `projects` list. For EVERY project with `l1Pending > 0`, paginate `codial_classify_queue(projectId)` and batch-submit `codial_classify_units` with fresh fingerprints, reason, and verifiable ID `evidence`. 2) For EVERY project (especially where `autoModules > 0`), paginate `codial_module_plan_context(projectId)` and submit L3 business modules via `codial_module_plan_propose` with `apply: true` (when authorized by the user prompt) and verifiable ID `evidence`, skipping human-locked chains. 3) Once ALL projects have confirmed L3 modules, paginate `codial_business_domain_plan_context()` and submit cross-project L5 business domains via `codial_business_domain_plan_propose` with `apply: true` (only confirmed modules, never `auto:*`, `role: core|support`, verifiable ID `evidence`). Finish with a concise summary of each project's modules and the resulting cross-project business domains."
                     .to_owned(),
             );
             lines.push(
                 "Source code policy: DO NOT list directories, grep, or read repository files with local file/shell tools. Rely on Codial digests; only call `codial_source_excerpt(unitId, method, reason)` for genuinely ambiguous L1/L3 items, and never read source during L5."
+                    .to_owned(),
+            );
+        }
+        "project" => {
+            let pid = target.project_id.as_deref().unwrap_or("");
+            lines.push(format!(
+                "Scope: SINGLE PROJECT `{pid}` OPTIMIZATION (L1 classification -> L3 business modules)."
+            ));
+            lines.push(
+                "Strict 2-stage workflow: 1) Call `codial_layer_status(projectId)`. If `l1Pending > 0`, paginate `codial_classify_queue(projectId)` and batch-submit `codial_classify_units` with fresh fingerprints, reason, and verifiable ID `evidence` (never override human decisions). 2) Paginate `codial_module_plan_context(projectId)` and submit L3 business modules via `codial_module_plan_propose` with `apply: true` (when authorized by the user prompt) and verifiable ID `evidence`, skipping human-locked chains. Finish with a concise summary."
+                    .to_owned(),
+            );
+            lines.push(
+                "Source code policy: DO NOT list directories, grep, or read repository files with local file/shell tools. Rely on Codial digests; only call `codial_source_excerpt(unitId, method, reason)` for genuinely ambiguous items."
                     .to_owned(),
             );
         }

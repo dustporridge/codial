@@ -1,6 +1,6 @@
 # Codial 工程架构与重构方案
 
-[产品定义与取消订单示例](./设计思路.md) · [链路、模块与匹配规则](./dev/功能链路与业务模块.md) · [开发运行](./dev/Rust服务端.md) · [打包发布](./publishing.md)
+[文档总览](./README.md) · [产品定义与取消订单示例](./设计思路.md) · [分层归纳规范](./analysis/分层归纳规范.md) · [开发运行](./server/Rust服务端.md) · [打包发布](./publishing.md)
 
 ## 1. 已有架构
 
@@ -35,7 +35,7 @@ Web / Rust GPUI 桌面端 ── SDK 或 HTTP + SSE ─┐
 
 工作区配置位于 `codial/workspace.json`（含单工程模块 `modules` / `moduleDrafts` 与跨工程业务域 `businessDomains` / `businessDomainDraft`）。Rust 原生分析和复核库位于 `codial/analysis.sqlite3`，最近一次增量扫描影响摘要位于 `codial/last-impact.json`。项目/工程/模块档案与 `spec`/`dev` 需求开发清单位于 `<workspace>/.codial/`。全局索引默认位于用户目录 `.codial/workspaces.json`，可通过 `CODIAL_HOME` 隔离。旧版数据库不参与加载。
 
-扫描并发上限为 4 个工程，且不超过可用并行度。目前按行持久化，启动会装载工作区快照。工程分页读取和模块聚合仍有显著的内存开销。规则、模块和客户端接口的具体覆盖范围见[验收记录](dev/Rust重构进度.md)。
+扫描并发上限为 4 个工程，且不超过可用并行度。目前按行持久化，启动会装载工作区快照。工程分页读取和模块聚合仍有显著的内存开销。规则、模块和客户端接口的具体覆盖范围见[验收记录](./验收记录.md)。
 
 ### 本次要解决的缺口
 
@@ -69,7 +69,7 @@ Web / Rust GPUI 桌面端 ── SDK 或 HTTP + SSE ─┐
 
 **职责与访问分开。** 一个节点保留一个主要展示职责。方法可以细化职责，内部调用点分别记录出口。直接写库的控制器保留入站注册，内联请求的页面保留核心层身份。读取响应、返回 DTO、普通函数返回都不新增出口。出口只说明存在访问行为，连接另一工程还需要目标证据。
 
-**跨工程与资源关系分开。** HTTP 或 RPC 使用调用方出口与被调用方入口建立有向边。异步发送需要保留消息通道和订阅关系。读写同一张表只说明共享资源，不能推出两个工程互相调用。详见[匹配与反查](./dev/功能链路与业务模块.md)。
+**跨工程与资源关系分开。** HTTP 或 RPC 使用调用方出口与被调用方入口建立有向边。异步发送需要保留消息通道和订阅关系。读写同一张表只说明共享资源，不能推出两个工程互相调用。详见[匹配与反查](./analysis/功能链路与业务模块.md)。
 
 ## 3. 代码边界与数据流
 
@@ -79,7 +79,7 @@ Web / Rust GPUI 桌面端 ── SDK 或 HTTP + SSE ─┐
 | `server/engine` | 在 `syntax` 提取原始位置，在 `resolve` 绑定符号，在 `graph` 关联方法与出口。将 `http_key` 演进为可测试的纯匹配函数 | 单工程扫描不打开其他仓库，不依赖工作区配置文件或 Agent |
 | `server/application` | 从 `views.rs` 分离链路投影、模块归纳、工作区匹配与画像查询。通过 `workspace.rs` 和 `review.rs` 统一触发重算 | HTTP、CLI、MCP 共用同一结果，客户端不重复做归属或匹配裁决 |
 | `server/infra` | 沿用 SQLite 工程分区，存放有版本的边界事实、引用和有效索引，独立保存人工确认 | 扫描缓存可重建，确认记录与布局不随扫描清空 |
-| `server/server` | 统一 HTTP、OpenAPI、SSE、MCP 和 CLI 适配。[ACP 客户端](./backend/acp/README.md) 管理 Agent 进程、认证与会话 | 不在协议处理器写框架分类规则 |
+| `server/server` | 统一 HTTP、OpenAPI、SSE、MCP 和 CLI 适配。[ACP 客户端](./server/acp/README.md) 管理 Agent 进程、认证与会话 | 不在协议处理器写框架分类规则 |
 | `clients/sdk`、`clients/web` | 补 DTO、查询、集中标签映射。目录、统一画布、模块工作台复用边界 ID，按选择加载详情 | 页面视角和请求视角共用事实，禁止按文件名再判职责 |
 
 ### 扫描和增量更新
@@ -100,7 +100,7 @@ Web / Rust GPUI 桌面端 ── SDK 或 HTTP + SSE ─┐
 | 支撑层、数据体 | 辅助行为、数据结构 | `category: support`、`category: data` |
 
 - 第一期统一 UI 和分类语义，保留已有序列化值、方法裁决和筛选参数。`foundation` 是出口层的兼容字段。未分类仍用 `unclassified`。若后续改 Rust 枚举名，用显式序列化映射和往返测试守住协议。
-- 保留 `/api/domains` 的 `contracts` 链路摘要和 `ambiguous` 字段。新增可选的出口引用，新查询按工程、方向、类型、状态分页。建议先设计只读的 `GET /api/projects/{id}/profile`、`GET /api/exit-points` 和 `GET /api/contract-matches`，再补同语义的 MCP 查询。以上三个路径尚未实现。
+- 跨工程契约摘要现通过 `GET /api/workbench`（含 `businessDomainId` 筛选）与 `/api/business-domains/*` 提供（旧 `/api/domains*` 与 `/api/plan/*` 已下线）。下一阶段目标是在契约中补充统一出口引用，并设计只读的 `GET /api/projects/{id}/profile`、`GET /api/exit-points` 和 `GET /api/contract-matches` 及同语义 MCP 查询（以上三个路径尚未实现）。
 - 数据结构变化时更新扫描缓存和图签名版本，重建派生数据。确认记录按目标 ID 与证据指纹校验。保留兼容读取后再考虑移除旧字段，独立编译和分发流程沿用[发布指南](./publishing.md)。
 
 ## 4. 推荐实施顺序

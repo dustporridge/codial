@@ -1,73 +1,73 @@
 # Codial
 
-Codial 在本机扫描源码，按工程展示代码分类、功能链路和业务模块。Web 与 Agent 共用独立的 Rust 服务端。当前是预览版本，已实现范围和待完成项见[验收记录](docs/dev/Rust重构进度.md)。
+Codial 在本机扫描源码工程，按 `L0 静态事实 → L1 基础分类 → L2 功能链路 → L3 业务模块 → L4 契约关联 → L5 业务域` 逐层归纳结构，供人在可视化画布中浏览，也供 ACP Agent 通过按职责裁剪的 MCP 工具低成本地优化分类、规划业务模块与跨工程业务域。
+
+当前主力客户端为纯 Rust GPU 加速桌面端（[clients/desktop](clients/desktop)，基于 GPUI 0.3），与 [clients/web](clients/web) 共用独立的本机 Rust 服务端（[server](server)）。完整现状与目录导航见 **[文档总览](docs/README.md)**，历史验证记录见 [验收记录](docs/验收记录.md)。
 
 ## 本地开发
 
-使用 Node.js 22.13 或更高版本。自行构建服务端时还需要 Rust 和本机 C/C++ 工具链。Windows 的 MSVC 目标需要 Visual Studio Build Tools 的 C++ 桌面开发组件与 Windows SDK。
+### 1. 启动 Rust 服务端
 
-首次在仓库根目录执行一次 `npm ci` 安装客户端依赖。只开发 Rust 服务端时可以跳过这一步。
+需要 Rust 与本机 C/C++ 工具链（Windows MSVC 需要 Visual Studio Build Tools 的 C++ 桌面开发组件与 Windows SDK）。
 
-**终端一** 从仓库根目录启动服务端。Cargo 会按需编译 Debug 程序。
-
-```sh
+```powershell
 cd server
 cargo run -- serve
 ```
 
-**终端二** 从仓库根目录启动 Web 界面。
+默认监听 `http://127.0.0.1:3780`，读取最近使用的工作区（首次启动初始化 `~/.codial/default`；指定仓库开发工作区可加 `--root ../.codial-home/native-dev`）。
 
-```sh
+### 2. 启动 GPUI 桌面客户端（推荐）
+
+另开终端执行：
+
+```powershell
+cd clients/desktop
+cargo run
+```
+
+也可在未启动服务端时直接打开桌面端，点击顶栏「启动本机服务端」拉起本机 `codial-server`。详见 [Codial Desktop 说明](clients/desktop/README.md) 与 [桌面客户端规范](docs/clients/桌面客户端规范.md)。
+
+### 3. 启动 Web 客户端（可选）
+
+使用 Node.js 22.13+，首次在仓库根目录执行 `npm ci`：
+
+```powershell
 cd clients/web
 npm run dev:ui
 ```
 
-打开 [Web 工作台](http://127.0.0.1:5199)。Vite 将 `/api` 转发给本机 3780 端口。修改前端可直接热更新。修改 Rust 后在终端一按 Ctrl+C，重新执行 `cargo run -- serve`。
+打开 `http://127.0.0.1:5199`（Vite 将 `/api` 代理到 `127.0.0.1:3780`）。注：Web / SDK 部分旧规划路由待同步至最新 `/api/business-domains/*` 接口，详见 [文档总览](docs/README.md#5-已知缺口与下一步)。
 
-直接启动服务端会读取最近使用的工作区。要和以前的 `npm run dev` 共用仓库内已有的开发工作区，在 `server` 目录执行 `cargo run -- serve --root ../.codial-home/native-dev`。已有本机编译产物时，仍可在 `clients/web` 用 `npm run dev` 同时启动两个进程。
+## 让 ACP Agent 一键分层规划
 
-## 让 ACP Agent 规划业务模块
+在桌面端 **Agent 设置 → ACP 接入** 下载并登录任一受支持的 ACP Agent 后，工程目录提供两处一键入口，自动按任务绑定裁剪后的 MCP Profile（默认不读源码，缺证据时受控调用 `codial_source_excerpt`，并在对话工具栏审计计数）：
 
-扫描工程后，在 Agent 面板选择「工程」并新建对话。Codial 会将当前工作区的 MCP 服务挂载到 ACP 会话。
+- **单工程「✦ 规划」**（工程目录每个工程行右侧，绑定 `project` Profile）：串联完成该工程的 L1 基础分类复核与 L3 业务模块规划，并以 `apply: true` 直接生效（人工锁定项自动受保护）。
+- **跨工程「✦ 智能规划」**（工程目录顶部工作台行，绑定 `plan` Profile）：打开全量工作台画布并展开业务域列表，串联完成所有工程的 L1 分类优化、L3 业务模块规划与 L5 跨工程业务域规划并一步应用生效。
 
-- **规划业务模块** 生成草稿并在对话中报告调整。需要确认时，可回复「应用刚才的提案」，或指定提案编号。
-- **规划并应用业务模块** 生成并应用本次提案。打开工程目录的「业务模块」查看带 Agent 标记的模块及其功能链路。
+手动或外部 MCP 接入时，按需选择 `--profile <plan|project|classify|module|domain|dev|all>` 启动 `codial mcp`：
 
-手动接入时，先用 `codial_module_plan_context` 传入 `projectId`，按 `nextOffset` 翻页直到返回 null。每页默认 40 条，最多 100 条。结合核心方法、直接入口与直接访问表判断归属。用 `codial_functional_chains` 和 `chainId` 查看完整链路。
+1. 用 `codial_layer_status` 查看各工程 `l1Pending`、`confirmedModules`、`autoModules` 与解析健康度。
+2. 单工程模块规划：分页读取 `codial_module_plan_context`，向 `codial_module_plan_propose` 提交带可校验 `evidence` ID 的增量模块提案（传 `"apply": true` 可一步校验并应用，或随后调用 `codial_module_plan_apply`）。
+3. 跨工程业务域规划：各工程完成 L3 归纳后，分页读取 `codial_business_domain_plan_context`，向 `codial_business_domain_plan_propose` 提交跨工程业务域（区分 `role: "core" | "support"`，禁止引用 `auto:*` 自动模块，支持 `"apply": true` 一步生效）。
 
-向 `codial_module_plan_propose` 提交增量提案。以下示例中的工程、版本和链路 ID 需替换为查询结果。
+完整分层契约与读写校验规则见 [分层归纳规范](docs/analysis/分层归纳规范.md) 与 [静态分析与 Agent 协作规范](docs/analysis/静态分析与Agent协作规范.md)。
 
-```json
-{
-  "projectId": "mall",
-  "revision": "<revision>",
-  "modules": [{
-    "id": "mall-orders",
-    "name": "订单管理",
-    "summary": "管理订单的创建和取消",
-    "rationale": "取消操作直接修改订单表，释放库存属于下游依赖",
-    "chainIds": [{"chainId": "<chainId>", "name": "取消订单"}]
-  }]
-}
-```
+## 生产构建与打包
 
-每个工程保留一份草稿，新提案替换该工程的旧草稿。重新查询上下文可对照每条链路的 `current` 和 `proposed`。调用 `codial_module_plan_apply` 时传入同一 `projectId` 和提交返回的 `proposalId`。应用后，未提交的链路保留原归属。人工确认的归属受保护。若链路或已有归属变化，请重新读取并规划。只读会话只提供查询工具。
-
-## 生产包
-
-```sh
+```powershell
 cd server
 cargo build --release --locked
 cd ../clients/web
 npm pack
 ```
 
-`npm pack` 自动构建 Web、SDK 和类型，校验并携带 `server/target/release` 下的本机 Rust 程序。只改 Web 可以复用原 Release。跨平台分发、离线验证和发布步骤见[构建与发布](docs/publishing.md)。
+跨平台分发、离线验证和发布步骤见 [构建与发布](docs/publishing.md)。
 
-## 文档
+## 文档导航
 
-- [设计思路](docs/设计思路.md) · [工程架构](docs/ARCHITECTURE.md) · [Rust 服务端](docs/dev/Rust服务端.md)
-- [前端分类](docs/front/README.md) · [后端分类](docs/backend/README.md)
-- [构建与发布](docs/publishing.md) · [迁移验收](docs/dev/Rust重构进度.md)
-
-Rust 版从源码重新生成分析库，不导入旧版扫描结果、标注和裁决。原工程文件保留在原处。
+- **总览与架构**：[文档总览](docs/README.md) · [设计思路](docs/设计思路.md) · [工程架构](docs/ARCHITECTURE.md) · [验收记录](docs/验收记录.md)
+- **分层分析与 Agent 协作**：[分层归纳规范](docs/analysis/分层归纳规范.md) · [静态分析与 Agent 协作规范](docs/analysis/静态分析与Agent协作规范.md) · [功能链路与业务模块](docs/analysis/功能链路与业务模块.md) · [Agent 分类修正](docs/analysis/Agent分类修正.md)
+- **客户端与画布规范**：[桌面客户端规范](docs/clients/桌面客户端规范.md) · [画布设计规范](docs/clients/画布设计规范.md) · [UML 类图基础](docs/clients/UML类图基础.md)
+- **服务端与分类规则**：[Rust 服务端](docs/server/Rust服务端.md) · [ACP 接入](docs/server/acp/README.md) · [后端分类规则](docs/rules/backend/README.md) · [前端分类规则](docs/rules/frontend/README.md) · [构建与发布](docs/publishing.md)

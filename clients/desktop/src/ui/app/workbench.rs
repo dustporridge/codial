@@ -7,6 +7,7 @@ const CARD: f32 = 264.;
 const HEAD: f32 = 60.;
 const ROW: f32 = 28.;
 type Pt = (f32, f32);
+type WireKey = (String, String, bool);
 
 #[derive(Default)]
 pub(super) struct State {
@@ -15,6 +16,8 @@ pub(super) struct State {
     only_related: bool,
     hide_candidates: bool,
     hover: Option<String>,
+    hover_wire: Option<WireKey>,
+    selected_wire: Option<WireKey>,
 }
 impl State {
     pub fn sync(&mut self, g: Option<&Workbench>) {
@@ -34,13 +37,22 @@ impl State {
             }
         }
         self.hover = None;
+        self.hover_wire = None;
+        if let Some((a, b, _)) = &self.selected_wire {
+            if !ids.contains(a.as_str()) || !ids.contains(b.as_str()) {
+                self.selected_wire = None;
+            }
+        }
     }
 }
 
 struct Wire {
+    key: WireKey,
     points: Vec<Pt>,
     candidate: bool,
     active: bool,
+    hovered: bool,
+    selected: bool,
     hint: String,
     count: usize,
 }
@@ -101,25 +113,35 @@ fn layout(g: &Workbench, state: &State) -> Scene {
         if a == b && r == t {
             continue;
         }
-        let active = state.focus.as_ref().is_some_and(|(id, f)| match f {
-            Some(id) => id == &edge.from || id == &edge.to,
-            None => id == &g.modules[a].id || id == &g.modules[b].id,
-        });
-        if active {
+        let wire_key = (
+            g.modules[a].id.clone(),
+            g.modules[b].id.clone(),
+            edge.candidate,
+        );
+        let wire_selected = state.selected_wire.as_ref() == Some(&wire_key);
+        let wire_hovered = state.hover_wire.as_ref() == Some(&wire_key);
+        let active = wire_selected
+            || state.focus.as_ref().is_some_and(|(id, f)| match f {
+                Some(id) => id == &edge.from || id == &edge.to,
+                None => id == &g.modules[a].id || id == &g.modules[b].id,
+            });
+        if active || wire_hovered {
             lit.extend([a, b]);
             features.extend([edge.from.clone(), edge.to.clone()]);
-        } else if state.only_related && state.focus.is_some() {
+        } else if state.only_related && (state.focus.is_some() || state.selected_wire.is_some()) {
             continue;
         }
         let item = groups
             .entry((a, r, b, t, edge.candidate))
-            .or_insert((false, Vec::new()));
+            .or_insert((false, false, false, Vec::new()));
         item.0 |= active;
-        item.1.push(format!("{} → {}  ·  {}", from, to, edge.label));
+        item.1 |= wire_hovered;
+        item.2 |= wire_selected;
+        item.3.push(format!("{} → {}  ·  {}", from, to, edge.label));
     }
     let mut wires = vec![];
     let mut tracks = 0;
-    for ((a, r, b, t, candidate), (active, labels)) in groups {
+    for ((a, r, b, t, candidate), (active, hovered, selected, labels)) in groups {
         let port = |i: usize, row: usize| {
             let (x, y) = cards[i];
             (
@@ -149,14 +171,17 @@ fn layout(g: &Workbench, state: &State) -> Scene {
         }
         points.push((end, v));
         wires.push(Wire {
+            key: (g.modules[a].id.clone(), g.modules[b].id.clone(), candidate),
             points,
             candidate,
             active,
+            hovered,
+            selected,
             count: labels.len(),
             hint: labels.join("   /   "),
         });
     }
-    wires.sort_by_key(|w| w.active);
+    wires.sort_by_key(|w| (w.active, w.hovered, w.selected));
     Scene {
         w: LANE * g.projects.len() as f32,
         h: heights.into_iter().fold(170., f32::max),
@@ -171,18 +196,20 @@ fn layout(g: &Workbench, state: &State) -> Scene {
 fn button(label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(label)
-        .px(px(9.))
-        .py(px(5.))
-        .rounded(px(5.))
+        .px(px(6.))
+        .py(px(2.))
+        .rounded(px(4.))
         .cursor_pointer()
-        .text_size(px(12.))
-        .text_color(if on {
-            Theme::accent_blue()
-        } else {
-            Theme::text_secondary()
+        .text_size(px(11.))
+        .when(on, |d| {
+            d.bg(Theme::bg_selected())
+                .text_color(Theme::accent_blue())
+                .font_weight(FontWeight::SEMIBOLD)
         })
-        .when(on, |d| d.bg(Theme::bg_selected()))
-        .hover(|s| s.bg(Theme::bg_hover()))
+        .when(!on, |d| {
+            d.text_color(Theme::text_secondary())
+                .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+        })
         .child(label)
 }
 
@@ -222,6 +249,7 @@ impl CodialApp {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                 cx.stop_propagation();
+                this.board.selected_wire = None;
                 this.board.focus = Some((id.clone(), feature.clone()));
                 if this.layout.docs_active() && this.spec.id != id {
                     this.show_docs(&id, "module");
@@ -262,6 +290,52 @@ impl CodialApp {
         let state = &self.board;
         let scene = layout(g, state);
         let (z, dx, dy) = (vp.zoom, vp.pan_x, vp.pan_y);
+        if state.hover_wire.is_some() {
+            surface = surface.cursor_pointer();
+        }
+        let board_key = Some(format!(
+            "workbench:{}:{}",
+            domain.map(|d| d.id.as_str()).unwrap_or("all"),
+            self.domains.outside
+        ));
+        let (gw, gh) = (scene.w, scene.h);
+        if (!vp.initialized || vp.last_center != board_key || vp.auto_fit) && gw > 0. {
+            let entity = cx.entity();
+            let next_key = board_key.clone();
+            surface = surface.child(
+                canvas(
+                    move |b, window, cx| {
+                        let w: f32 = b.size.width.into();
+                        let h: f32 = b.size.height.into();
+                        if w <= 10. || h <= 10. {
+                            return;
+                        }
+                        window.defer(cx, move |_, cx| {
+                            entity.update(cx, |app, cx| {
+                                let v = app.canvas_viewports.entry(tab).or_default();
+                                let changed = v.last_center != next_key;
+                                let resized = (w - v.last_bounds.0).abs() > 2.
+                                    || (h - v.last_bounds.1).abs() > 2.
+                                    || (gw - v.last_content.0).abs() > 2.
+                                    || (gh - v.last_content.1).abs() > 2.;
+                                if !v.initialized || changed || (v.auto_fit && resized) {
+                                    v.fit(w, h, gw, gh);
+                                    v.pan_y = v.pan_y.max(54.);
+                                    v.initialized = true;
+                                    v.last_bounds = (w, h);
+                                    v.last_content = (gw, gh);
+                                    v.last_center = next_key.clone();
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            );
+        }
         let x = |v: f32| px(dx + v * z);
         let y = |v: f32| px(dy + v * z);
         for (i, p) in g.projects.iter().enumerate() {
@@ -314,7 +388,7 @@ impl CodialApp {
                     }),
             );
         }
-        let focus = state.focus.is_some();
+        let focus = state.focus.is_some() || state.selected_wire.is_some();
         let wires = std::rc::Rc::new(scene.wires);
         let lines = wires.clone();
         surface = surface.child(
@@ -323,17 +397,39 @@ impl CodialApp {
                 move |b, lines, window, _| {
                     let pos = |(x, y): Pt| b.origin + point(px(dx + x * z), px(dy + y * z));
                     for w in lines.iter() {
+                        let emphasized = w.selected || w.hovered || w.active;
                         let mut color = if w.candidate {
                             Theme::accent_amber()
-                        } else if w.active {
+                        } else if emphasized {
                             Theme::accent_blue()
                         } else {
                             Theme::text_muted()
                         };
-                        if focus && !w.active {
+                        if focus && !emphasized {
                             color.a = 0.16;
+                        } else if !emphasized {
+                            color.a = 0.65;
                         }
-                        let mut path = PathBuilder::stroke(px(if w.active { 2.3 } else { 1.35 }));
+                        if w.hovered || w.selected {
+                            let mut halo_color = color;
+                            halo_color.a = 0.24;
+                            let mut halo = PathBuilder::stroke(px(if w.selected { 7.0 } else { 6.0 }));
+                            for pair in w.points.windows(2) {
+                                halo.move_to(pos(pair[0]));
+                                halo.line_to(pos(pair[1]));
+                            }
+                            if let Ok(hp) = halo.build() {
+                                window.paint_path(hp, halo_color);
+                            }
+                        }
+                        let stroke_w = if w.selected {
+                            2.8
+                        } else if w.hovered || w.active {
+                            2.3
+                        } else {
+                            1.4
+                        };
+                        let mut path = PathBuilder::stroke(px(stroke_w));
                         for pair in w.points.windows(2) {
                             let [(x, y), (a, b)] = [pair[0], pair[1]];
                             let len = (x - a).hypot(y - b);
@@ -626,102 +722,181 @@ impl CodialApp {
             surface = surface.child(card);
         }
         let (width, height) = (scene.w, scene.h);
+        let hit_wire = |wires: &[Wire], x: f32, y: f32, zoom: f32| -> Option<(WireKey, String)> {
+            let pad = 6. / zoom.max(0.2);
+            wires
+                .iter()
+                .rev()
+                .find(|w| {
+                    w.points.windows(2).any(|p| {
+                        let (a, b) = p[0];
+                        let (u, v) = p[1];
+                        x >= a.min(u) - pad
+                            && x <= a.max(u) + pad
+                            && y >= b.min(v) - pad
+                            && y <= b.max(v) + pad
+                    })
+                })
+                .map(|w| {
+                    (
+                        w.key.clone(),
+                        format!("{}{}", if w.candidate { "待确认 · " } else { "" }, w.hint),
+                    )
+                })
+        };
         let hover_bounds = bounds.clone();
+        let click_bounds = bounds.clone();
+        let click_wires = wires.clone();
         surface = surface
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
-                if this.dragging_canvas.is_some() {
-                    return;
+                if let Some((drag_tab, start_pos, orig_x, orig_y)) = this.dragging_canvas {
+                    if drag_tab == tab {
+                        let ddx: f32 = (e.position.x - start_pos.x).into();
+                        let ddy: f32 = (e.position.y - start_pos.y).into();
+                        let entry = this.canvas_viewports.entry(tab).or_default();
+                        entry.auto_fit = false;
+                        entry.pan_x = orig_x + ddx;
+                        entry.pan_y = orig_y + ddy;
+                        cx.notify();
+                        return;
+                    }
                 }
                 let origin = hover_bounds.get().origin;
-                let x = (f32::from(e.position.x - origin.x) - dx) / z;
-                let y = (f32::from(e.position.y - origin.y) - dy) / z;
-                let pad = 4. / z;
-                let hover = wires
-                    .iter()
-                    .rev()
-                    .find(|w| {
-                        w.points.windows(2).any(|p| {
-                            let (a, b) = p[0];
-                            let (u, v) = p[1];
-                            x >= a.min(u) - pad
-                                && x <= a.max(u) + pad
-                                && y >= b.min(v) - pad
-                                && y <= b.max(v) + pad
-                        })
-                    })
-                    .map(|w| format!("{}{}", if w.candidate { "待确认 · " } else { "" }, w.hint));
-                if this.board.hover != hover {
-                    this.board.hover = hover;
+                let v = this.canvas_viewports.entry(tab).or_default();
+                let x = (f32::from(e.position.x - origin.x) - v.pan_x) / v.zoom;
+                let y = (f32::from(e.position.y - origin.y) - v.pan_y) / v.zoom;
+                let hit = hit_wire(&wires, x, y, v.zoom);
+                let next_key = hit.as_ref().map(|(k, _)| k.clone());
+                let next_hint = hit.map(|(_, h)| h);
+                if this.board.hover != next_hint || this.board.hover_wire != next_key {
+                    this.board.hover = next_hint;
+                    this.board.hover_wire = next_key;
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.board.focus = None;
-                this.selected_feature = None;
-                this.selected_node_id = None;
-                this.inspected = None;
-                cx.notify();
-            }));
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(move |this, e: &MouseUpEvent, _, cx| {
+                    let was_click =
+                        this.dragging_canvas.is_some_and(|(drag_tab, start_pos, _, _)| {
+                            drag_tab == tab && {
+                                let ddx: f32 = (e.position.x - start_pos.x).into();
+                                let ddy: f32 = (e.position.y - start_pos.y).into();
+                                ddx.hypot(ddy) < 5.0
+                            }
+                        });
+                    this.dragging_canvas = None;
+                    if was_click {
+                        let origin = click_bounds.get().origin;
+                        let v = this.canvas_viewports.entry(tab).or_default();
+                        let x = (f32::from(e.position.x - origin.x) - v.pan_x) / v.zoom;
+                        let y = (f32::from(e.position.y - origin.y) - v.pan_y) / v.zoom;
+                        if let Some((wk, hint)) = hit_wire(&click_wires, x, y, v.zoom) {
+                            if this.board.selected_wire.as_ref() == Some(&wk) {
+                                this.board.selected_wire = None;
+                            } else {
+                                this.board.selected_wire = Some(wk);
+                                this.board.hover = Some(hint);
+                                this.board.focus = None;
+                            }
+                        } else {
+                            this.board.focus = None;
+                            this.board.selected_wire = None;
+                            this.selected_feature = None;
+                            this.selected_node_id = None;
+                            this.inspected = None;
+                        }
+                        cx.notify();
+                    }
+                }),
+            );
         let all = !g.modules.is_empty() && g.modules.iter().all(|m| state.expanded.contains(&m.id));
         let visible: Vec<_> = g.modules.iter().map(|m| m.id.clone()).collect();
-        let mut tools =
-            div()
-                .id("board-tools")
-                .absolute()
-                .left(px(10.))
-                .top(px(8.))
-                .right(px(10.))
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .p(px(4.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(Theme::border())
-                .bg(Theme::bg_panel())
-                .overflow_x_scroll()
-                .child(button("‹ 业务域", false).flex_none().on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.open_domain_home();
-                        cx.notify();
-                    },
-                )))
-                .when_some(domain, |v, d| {
-                    v.child(
-                        div()
-                            .flex_none()
-                            .text_color(Theme::accent_blue())
-                            .text_size(px(12.))
-                            .child(d.name.clone()),
-                    )
-                    .child(
-                        button("域外关联", self.domains.outside)
-                            .flex_none()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.domains.outside ^= true;
-                                this.board.focus = None;
-                                this.sync_selection();
-                                cx.notify();
-                            })),
-                    )
-                })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(|_, _, cx| cx.stop_propagation())
-                .child(
+        let left_hud = div()
+            .id("board-left-hud")
+            .occlude()
+            .absolute()
+            .left(px(12.))
+            .top(px(9.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(6.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(Theme::border())
+            .bg(Theme::bg_popover())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(button("‹ 业务域", false).flex_none().on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.open_domain_home();
+                    cx.notify();
+                },
+            )))
+            .when_some(domain, |v, d| {
+                v.child(
                     div()
                         .flex_none()
-                        .px(px(8.))
-                        .text_size(px(12.))
-                        .text_color(Theme::text_secondary())
-                        .child(format!(
-                            "{} 工程 · {} 模块",
-                            g.projects.len(),
-                            g.modules.len()
-                        )),
-                );
-        tools = tools
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(Theme::accent_blue())
+                        .text_size(px(11.5))
+                        .child(d.name.clone()),
+                )
+            })
             .child(
-                button(if all { "全部折叠" } else { "全部展开" }, false)
+                div()
+                    .flex_none()
+                    .px(px(4.))
+                    .text_size(px(11.))
+                    .text_color(Theme::text_secondary())
+                    .child(format!(
+                        "{} 工程 · {} 模块",
+                        g.projects.len(),
+                        g.modules.len()
+                    )),
+            );
+
+        let ic = Theme::text_secondary();
+        let zoom_out_bounds = bounds.clone();
+        let zoom_in_bounds = bounds.clone();
+        let fit_bounds = bounds.clone();
+        let right_hud = div()
+            .id("board-right-hud")
+            .occlude()
+            .absolute()
+            .right(px(12.))
+            .top(px(9.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .px(px(6.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(Theme::border())
+            .bg(Theme::bg_popover())
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(domain.is_some(), |d| {
+                d.child(
+                    button("域外关联", self.domains.outside)
+                        .flex_none()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.domains.outside ^= true;
+                            this.board.focus = None;
+                            this.board.selected_wire = None;
+                            if let Some(v) = this.canvas_viewports.get_mut(&tab) {
+                                v.initialized = false;
+                            }
+                            this.sync_selection();
+                            cx.notify();
+                        })),
+                )
+            })
+            .child(
+                button(if all { "折叠" } else { "展开" }, false)
                     .flex_none()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.board.expanded.clear();
@@ -732,7 +907,7 @@ impl CodialApp {
                     })),
             )
             .child(
-                button("仅选中关联", state.only_related)
+                button("仅关联", state.only_related)
                     .flex_none()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.board.only_related ^= true;
@@ -740,60 +915,139 @@ impl CodialApp {
                     })),
             )
             .child(
-                button("候选连线", !state.hide_candidates)
+                button("候选", !state.hide_candidates)
                     .flex_none()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.board.hide_candidates ^= true;
                         cx.notify();
                     })),
             )
-            .child(button("适应画布", false).flex_none().on_click(cx.listener(
-                move |this, _, _, cx| {
-                    let size = bounds.get().size;
-                    let v = this.canvas_viewports.entry(tab).or_default();
-                    v.fit(size.width.into(), size.height.into(), width, height);
-                    v.pan_y = v.pan_y.max(56.);
-                    cx.notify();
-                },
-            )))
-            .child(button("重置", false).flex_none().on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.canvas_viewports.remove(&tab);
-                    this.board = Default::default();
-                    this.domains.extra.clear();
-                    this.domains.outside = false;
-                    this.sync_selection();
-                    cx.notify();
-                },
-            )))
+            .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
             .child(
                 div()
-                    .text_color(Theme::text_muted())
+                    .id(("board-fit", tab))
+                    .w(px(22.0))
+                    .h(px(22.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .when(vp.auto_fit, |d| d.bg(Theme::bg_selected()))
+                    .hover(|d| d.bg(Theme::bg_hover()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let size = fit_bounds.get().size;
+                        let v = this.canvas_viewports.entry(tab).or_default();
+                        v.auto_fit = !v.auto_fit;
+                        if v.auto_fit {
+                            let w: f32 = size.width.into();
+                            let h: f32 = size.height.into();
+                            v.fit(w, h, width, height);
+                            v.pan_y = v.pan_y.max(54.);
+                            v.initialized = true;
+                            v.last_bounds = (w, h);
+                            v.last_content = (width, height);
+                        }
+                        cx.notify();
+                    }))
+                    .child(super::canvas_icon_fit(if vp.auto_fit {
+                        Theme::accent_blue()
+                    } else {
+                        ic
+                    })),
+            )
+            .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
+            .child(
+                div()
+                    .id(("board-zoom-out", tab))
+                    .w(px(22.0))
+                    .h(px(22.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(Theme::bg_hover()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let size = zoom_out_bounds.get().size;
+                        let v = this.canvas_viewports.entry(tab).or_default();
+                        v.auto_fit = false;
+                        v.zoom_at(
+                            f32::from(size.width) * 0.5,
+                            f32::from(size.height) * 0.5,
+                            v.zoom * 0.85,
+                        );
+                        cx.notify();
+                    }))
+                    .child(super::canvas_icon_minus(ic)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(2.))
+                    .text_color(Theme::text_secondary())
                     .text_size(px(11.))
                     .child(format!("{:.0}%", z * 100.)),
+            )
+            .child(
+                div()
+                    .id(("board-zoom-in", tab))
+                    .w(px(22.0))
+                    .h(px(22.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(Theme::bg_hover()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let size = zoom_in_bounds.get().size;
+                        let v = this.canvas_viewports.entry(tab).or_default();
+                        v.auto_fit = false;
+                        v.zoom_at(
+                            f32::from(size.width) * 0.5,
+                            f32::from(size.height) * 0.5,
+                            v.zoom * 1.18,
+                        );
+                        cx.notify();
+                    }))
+                    .child(super::canvas_icon_plus(ic)),
             );
-        let hint = if g.projects.is_empty() {
-            "请先添加工程并扫描"
-        } else if state.only_related && !focus {
-            "请选择模块或功能查看直接关联"
-        } else {
-            "单击高亮关联 · 双击进入工程画布 · 橙色虚线为候选 · 圆点表示最近扫描影响"
-        };
-        surface.child(tools).child(
-            div()
-                .absolute()
-                .bottom(px(10.))
-                .left(px(12.))
-                .right(px(12.))
-                .px(px(10.))
-                .py(px(5.))
-                .rounded(px(5.))
-                .truncate()
-                .text_size(px(11.))
-                .text_color(Theme::text_secondary())
-                .bg(Theme::bg_panel())
-                .child(state.hover.clone().unwrap_or_else(|| hint.into())),
-        )
+
+        let active_hint = state.hover.clone().or_else(|| {
+            if g.projects.is_empty() {
+                Some("请先添加工程并扫描".into())
+            } else if state.only_related && !focus {
+                Some("请选择模块、功能或连线查看直接关联".into())
+            } else {
+                None
+            }
+        });
+        surface
+            .child(left_hud)
+            .child(right_hud)
+            .when_some(active_hint, |s, hint| {
+                s.child(
+                    div()
+                        .occlude()
+                        .absolute()
+                        .bottom(px(10.))
+                        .left(px(12.))
+                        .px(px(10.))
+                        .py(px(5.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(Theme::border())
+                        .text_size(px(11.))
+                        .text_color(Theme::text_secondary())
+                        .bg(Theme::bg_panel())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(hint),
+                )
+            })
     }
 }
 

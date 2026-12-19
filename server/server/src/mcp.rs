@@ -10,6 +10,7 @@ const EXCERPT_SOFT_BUDGET: usize = 8;
 pub enum Profile {
     All,
     Plan,
+    Project,
     Classify,
     Module,
     Domain,
@@ -20,6 +21,7 @@ impl Profile {
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
             "plan" => Self::Plan,
+            "project" => Self::Project,
             "classify" => Self::Classify,
             "module" => Self::Module,
             "domain" => Self::Domain,
@@ -37,6 +39,15 @@ impl Profile {
                 "business_domains",
                 "business_domain_plan_context",
                 "contract_matches",
+                "unit_digest",
+                "source_excerpt",
+                "skill_list",
+                "skill_get",
+            ],
+            Self::Project => &[
+                "layer_status",
+                "classify_queue",
+                "module_plan_context",
                 "unit_digest",
                 "source_excerpt",
                 "skill_list",
@@ -136,6 +147,13 @@ impl Profile {
                 "business_domain_plan_apply",
                 "layer_feedback",
             ],
+            Self::Project => &[
+                "classify_units",
+                "classify_revert",
+                "module_plan_propose",
+                "module_plan_apply",
+                "layer_feedback",
+            ],
             Self::Classify => &["classify_units", "classify_revert"],
             Self::Module => &[
                 "module_plan_propose",
@@ -229,6 +247,7 @@ fn schema(name: &str) -> Value {
         "business_domain_plan_apply" => required.push("proposalId"),
         "business_domain_plan_propose" => {
             required.extend(["revision", "domains"]);
+            fields["apply"] = json!({"type":"boolean","description":"设为 true 时校验通过后一步直接应用生效，跳过单独 apply 往返"});
             fields["domains"] = json!({
                 "type":"array","minItems":1,
                 "items":{
@@ -267,6 +286,7 @@ fn schema(name: &str) -> Value {
         }
         "module_plan_propose" => {
             required.extend(["projectId", "revision", "modules"]);
+            fields["apply"] = json!({"type":"boolean","description":"设为 true 时校验通过后一步直接应用生效，跳过单独 apply 往返"});
             fields["modules"] = json!({
                 "type":"array","minItems":1,
                 "items":{

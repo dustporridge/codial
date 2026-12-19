@@ -9,7 +9,7 @@
 | Rust | `server` | `cargo run -- serve` |
 | Web | `clients/web` | `npm run dev:ui` |
 
-打开 [Web 工作台](http://127.0.0.1:5199)。请求由 Vite 转发到本机 3780 端口。若服务端使用其他端口，例如 `cargo run -- serve --port 3781`，在 Web 终端执行 `$env:CODIAL_PORT='3781'` 再启动 Vite。工作区选择和调试命令见 [Rust 服务端](dev/Rust服务端.md)。
+打开 [Web 工作台](http://127.0.0.1:5199)。请求由 Vite 转发到本机 3780 端口。若服务端使用其他端口，例如 `cargo run -- serve --port 3781`，在 Web 终端执行 `$env:CODIAL_PORT='3781'` 再启动 Vite。工作区选择和调试命令见 [Rust 服务端](./server/Rust服务端.md)。
 
 只改 Web 可以保持服务端运行。也可以先在 `server` 执行一次 `cargo build`，然后在 `clients/web` 使用 `npm run dev` 同时启动已有程序和 Vite。两种方式选其一。
 

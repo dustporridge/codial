@@ -452,26 +452,39 @@ impl Workspace {
                 );
                 let modules: Vec<Module> = serde_json::from_value(args["modules"].clone())?;
                 snap.validate_evidence(&modules)?;
-                snap.merge(&modules)?;
-                let chain_digests = snap.chain_digests(&modules);
+                let merged = snap.merge(&modules)?;
                 let proposal = digest(&json!([snap.revision, modules]));
-                drafts.insert(
-                    project.to_owned(),
+                let assigned: usize = modules.iter().map(|m| m.chain_ids.len()).sum();
+                if args["apply"] == true {
+                    drafts.remove(project);
+                    cfg.extra.insert("modules".into(), json!(merged));
                     json!({
-                        "revision": snap.revision,
-                        "l1Revision": snap.l1_revision,
+                        "projectId": project,
                         "proposalId": proposal,
-                        "chainDigests": chain_digests,
-                        "modules": modules
-                    }),
-                );
-                json!({
-                    "projectId": project,
-                    "proposalId": proposal,
-                    "applied": false,
-                    "moduleCount": modules.len(),
-                    "assigned": modules.iter().map(|m| m.chain_ids.len()).sum::<usize>()
-                })
+                        "applied": true,
+                        "moduleCount": modules.len(),
+                        "assigned": assigned
+                    })
+                } else {
+                    let chain_digests = snap.chain_digests(&modules);
+                    drafts.insert(
+                        project.to_owned(),
+                        json!({
+                            "revision": snap.revision,
+                            "l1Revision": snap.l1_revision,
+                            "proposalId": proposal,
+                            "chainDigests": chain_digests,
+                            "modules": modules
+                        }),
+                    );
+                    json!({
+                        "projectId": project,
+                        "proposalId": proposal,
+                        "applied": false,
+                        "moduleCount": modules.len(),
+                        "assigned": assigned
+                    })
+                }
             }
             "module_plan_apply" => {
                 let draft = pending.context("当前工程没有待应用的提案")?;

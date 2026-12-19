@@ -158,6 +158,11 @@ impl CodialApp {
             self.domains.notice.clear();
         }
     }
+    pub(super) fn enter_workbench_domain(&mut self, id: Option<String>) {
+        self.layout.show_workbench();
+        let tab = self.layout.active_canvas().map(|(id, _)| id).unwrap_or(0);
+        self.enter_domain(id, tab);
+    }
     fn enter_domain(&mut self, id: Option<String>, tab: u64) {
         let changed = self.domains.active != id;
         self.domains.page = Page::Canvas;

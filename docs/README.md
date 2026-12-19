@@ -1,0 +1,71 @@
+# Codial 文档导航与工程现状
+
+> 更新于 2026-12-19，基线分支 `codex/desktop-workbench`。各专题的细节以对应文档为准，本页只做总览和导航。
+
+## 1. Codial 是什么
+
+Codial 在本机扫描多个源码工程，把代码逐层归纳成**可查询、可校验的结构**，供人在画布中浏览，也供 ACP Agent 通过 MCP 低成本地读取和修正：
+
+```text
+L0 静态事实 → L1 基础分类 → L2 功能链路 → L3 业务模块 → L4 跨工程契约 → L5 业务域
+（扫描器保证精准）  （容错，可由 Agent 修正）  （自动派生）   （单工程规划）   （自动匹配）    （跨工程规划）
+```
+
+**核心约束**：每一层只依据上一层的结构化结果归纳，Agent 默认不读源码；确实缺证据时通过受控摘录 `codial_source_excerpt` 按需补查，并在对话中审计计数。完整契约见 [分层归纳规范](./analysis/分层归纳规范.md)。
+
+## 2. 工程组成
+
+```text
+clients/desktop  Rust + GPUI 桌面端（主力客户端） ─┐
+clients/web      Vue Web 端（维护中，部分接口待同步）├─ HTTP + SSE ─┐
+ACP Agent  ── codial mcp --profile <…>（stdio） ───┘              │
+                                                                   ▼
+server/  server（CLI/HTTP/SSE/MCP/ACP）→ application → engine → domain
+                                       └→ infra（SQLite / 文件 / 凭据 / Agent 安装）
+```
+
+| 位置 | 现状 |
+| --- | --- |
+| [server/](../server) | Cargo workspace，5 个 crate。Tree-sitter 解析 Java / TS / TSX / Vue / Python，Spring、MyBatis、Feign、Vue 路由、React 路由增强；L0 输出方法摘要（`doc/span/size/throws/literals/calls[].resolution`）与 `parseIssues` |
+| [clients/desktop/](../clients/desktop) | GPUI 0.3 桌面端：递归分屏、关系画布（6 槽位 + UML 连线）、跨工程工作台与业务域、ACP Agent 对话 / 设置、Spec/Dev 文档、内置调试台。macOS 可编译，需在 Mac 上验证 |
+| [clients/web/](../clients/web)、[clients/sdk/](../clients/sdk) | 早期主力客户端。SDK 仍引用已删除的 `/api/domains*`、`/api/plan/*`，需迁移到 `/api/business-domains/*` 与 `codial_module_plan_*` 后才能使用模块/业务域规划 |
+| [tests/](../tests)、[tooling/](../tooling) | 跨进程联调、npm 离线安装、性能基准与打包脚本 |
+
+## 3. 当前能力一览
+
+| 能力 | 状态 | 入口 |
+| --- | --- | --- |
+| 多工程扫描、增量监听（1.5s）、变更影响摘要 | ✅ | [Rust 服务端](./server/Rust服务端.md) |
+| L1 静态分类 + 人工 / Agent 裁决（指纹 + 理由 + 证据 ID） | ✅ | [Agent 分类修正](./analysis/Agent分类修正.md) |
+| L2 功能链路、L3 单工程业务模块（提案 / `apply: true` 一步生效 / 人工锁保护） | ✅ | [功能链路与业务模块](./analysis/功能链路与业务模块.md) |
+| L4 HTTP / 调用契约匹配 | ⚠️ 功能级摘要，统一出口 ID 与逐跳反查未完成 | [工程架构](./ARCHITECTURE.md) |
+| L5 跨工程业务域（`core / support` 角色，禁止引用 `auto:*` 模块） | ✅ | [分层归纳规范](./analysis/分层归纳规范.md) |
+| MCP Profile 裁剪（`plan / project / classify / module / domain / dev / all`） | ✅ | [静态分析与 Agent 协作规范](./analysis/静态分析与Agent协作规范.md) |
+| ACP Agent 托管安装、登录 / 登出、原生会话列表、权限三档 | ✅ | [ACP 接入](./server/acp/README.md) |
+| 桌面端一键规划：工程行「✦ 规划」、工作台行「✦ 智能规划」 | ✅ | [桌面客户端规范](./clients/桌面客户端规范.md) |
+| 账号额度 / 用量展示 | ⏸ 待主流 Agent 配齐后统一做 | — |
+| Web 端同步新接口、跨设备迁移 | ⏳ | [跨设备迁移设计](./server/工作区开发记录与跨设备迁移设计.md) |
+
+测试与历史验收数据见 [验收记录](./验收记录.md)。
+
+## 4. 文档地图
+
+| 目录 | 回答的问题 | 文档 |
+| --- | --- | --- |
+| 根目录 | 为什么这样设计、整体怎么分层、怎么发布 | [设计思路](./设计思路.md) · [工程架构](./ARCHITECTURE.md) · [验收记录](./验收记录.md) · [构建与发布](./publishing.md) |
+| [analysis/](./analysis) | Codial 如何逐层理解代码，Agent 如何参与 | [分层归纳规范](./analysis/分层归纳规范.md)（**主规范**）· [静态分析与 Agent 协作规范](./analysis/静态分析与Agent协作规范.md) · [功能链路与业务模块](./analysis/功能链路与业务模块.md) · [Agent 分类修正](./analysis/Agent分类修正.md) · [静态分类与框架扩展](./analysis/静态分类与框架扩展.md) |
+| [rules/](./rules) | 被分析工程按什么规则分到五类职责 | 后端：[通用规则](./rules/backend/README.md) · [框架增强](./rules/backend/框架增强规则.md)；前端：[通用规则](./rules/frontend/README.md) · [Web](./rules/frontend/Web.md) · [移动与桌面](./rules/frontend/移动与桌面.md) |
+| [server/](./server) | 服务端怎么运行，接口与 Agent 接入怎么用 | [Rust 服务端](./server/Rust服务端.md) · [ACP 接入](./server/acp/README.md) · [ACP 协议与接口](./server/acp/协议与接口设计.md) · [知识绑定与研发追踪](./server/知识绑定与研发追踪.md) · [跨设备迁移设计](./server/工作区开发记录与跨设备迁移设计.md) |
+| [clients/](./clients) | 客户端 UI 必须遵守的约束（开发新客户端时先读） | [桌面客户端规范](./clients/桌面客户端规范.md) · [画布设计规范](./clients/画布设计规范.md) · [UML 类图基础](./clients/UML类图基础.md) |
+| [history/](./history) | 已完成的方案与旧版实现记录，仅供追溯 | [分层归纳优化方案](./history/分层归纳优化方案.md) · [Web 画布性能优化](./history/Web画布性能优化.md) |
+
+> [!NOTE]
+> `rules/` 描述的是**被扫描工程**的前后端分类规则；Codial 自己的客户端规范在 `clients/`。旧路径 `docs/front`、`docs/backend`、`docs/dev` 已拆分到上述目录。
+
+## 5. 已知缺口与下一步
+
+1. **Web / SDK 接口同步**：移除对 `/api/domains*`、`/api/plan/*` 的调用，改用业务域与模块规划新接口，并重新生成 SDK。
+2. **L0 Java 增强**：单文件多顶层类型、内部类、构造器提取，Lombok `@Data/@Getter` 合成成员。
+3. **L4 统一出口**：`ExitPoint` / `ContractMatch` 落地，提供工程画像与逐跳影响反查（设计见 [工程架构](./ARCHITECTURE.md) §2）。
+4. **多平台**：macOS 桌面端实机验证与打包；真实外部 ACP Agent 的规划质量回归。
+5. **Agent 额度**：在模型选择浮层底部按 Agent / 模型族展示额度。

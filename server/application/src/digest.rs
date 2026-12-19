@@ -355,62 +355,96 @@ impl Workspace {
     }
 
     pub fn layer_status(&self, data: &Value, project_id: Option<&str>) -> Result<Value> {
-        let store = self.repo.reviews(&self.root)?;
-        let queue_filters = project_id
-            .map(|p| HashMap::from([("projectId".into(), p.to_owned())]))
-            .unwrap_or_default();
-        let q = self.review_read("classify/queue", &queue_filters, data)?;
-        let q_items = items(&q, "items");
+        let mut projects_summary = Vec::new();
+        let mut total_units = 0usize;
+        let mut parse_issues = 0usize;
+        let mut review_queue_total = 0u64;
         let mut unclassified = 0usize;
         let mut low_confidence = 0usize;
         let mut stale_overrides = 0usize;
         let mut conflicted_methods = 0usize;
         let mut upstream_feedback = 0usize;
-        for row in q_items {
-            match row["reasonTag"].as_str().unwrap_or_default() {
-                "unclassified" => unclassified += 1,
-                "low-confidence" => low_confidence += 1,
-                "stale-override" => stale_overrides += 1,
-                "conflicted-methods" => conflicted_methods += 1,
-                "upstream-feedback" => upstream_feedback += 1,
-                _ => {}
-            }
-        }
-        let total_units = items(data, "units")
-            .iter()
-            .filter(|u| project_id.is_none_or(|p| u["projectId"] == p))
-            .count();
-        let parse_issues = items(data, "parseIssues")
-            .iter()
-            .filter(|i| project_id.is_none_or(|p| i["projectId"] == p))
-            .count();
-        let total_chains = items(data, "functionalChains")
-            .iter()
-            .filter(|c| project_id.is_none_or(|p| c["projectId"] == p))
-            .count();
+        let mut total_chains = 0usize;
         let mut confirmed_modules = 0usize;
         let mut auto_modules = 0usize;
-        for m in items(&data["domains"], "domains") {
-            if project_id.is_some_and(|p| m["projectId"] != p) {
+        let mut module_drafts = 0usize;
+
+        for p in &self.config.projects {
+            let pid = p.id.0.as_str();
+            if project_id.is_some_and(|want| want != pid) {
                 continue;
             }
-            if m["id"].as_str().is_some_and(|id| id.starts_with("auto:")) {
-                auto_modules += 1;
-            } else {
-                confirmed_modules += 1;
+            let q = self.review_read(
+                "classify/queue",
+                &HashMap::from([
+                    ("projectId".into(), pid.to_owned()),
+                    ("limit".into(), "50".into()),
+                ]),
+                data,
+            )?;
+            let p_l1_pending = q["total"].as_u64().unwrap_or(0);
+            review_queue_total += p_l1_pending;
+            for row in items(&q, "items") {
+                match row["reasonTag"].as_str().unwrap_or_default() {
+                    "unclassified" => unclassified += 1,
+                    "low-confidence" => low_confidence += 1,
+                    "stale-override" => stale_overrides += 1,
+                    "conflicted-methods" => conflicted_methods += 1,
+                    "upstream-feedback" => upstream_feedback += 1,
+                    _ => {}
+                }
             }
+            let p_units = items(data, "units")
+                .iter()
+                .filter(|u| u["projectId"] == pid)
+                .count();
+            let p_parse = items(data, "parseIssues")
+                .iter()
+                .filter(|i| i["projectId"] == pid)
+                .count();
+            let p_chains = items(data, "functionalChains")
+                .iter()
+                .filter(|c| c["projectId"] == pid)
+                .count();
+            let mut p_confirmed = 0usize;
+            let mut p_auto = 0usize;
+            for m in items(&data["domains"], "domains") {
+                if m["projectId"] != pid {
+                    continue;
+                }
+                if m["id"].as_str().is_some_and(|id| id.starts_with("auto:")) {
+                    p_auto += 1;
+                } else {
+                    p_confirmed += 1;
+                }
+            }
+            let p_draft = self
+                .config
+                .extra
+                .get("moduleDrafts")
+                .and_then(|v| v.get(pid))
+                .is_some();
+            total_units += p_units;
+            parse_issues += p_parse;
+            total_chains += p_chains;
+            confirmed_modules += p_confirmed;
+            auto_modules += p_auto;
+            if p_draft {
+                module_drafts += 1;
+            }
+            projects_summary.push(json!({
+                "projectId": pid,
+                "name": p.name.as_deref().unwrap_or(pid),
+                "totalUnits": p_units,
+                "parseIssues": p_parse,
+                "l1Pending": p_l1_pending,
+                "totalChains": p_chains,
+                "confirmedModules": p_confirmed,
+                "autoModules": p_auto,
+                "hasPendingDraft": p_draft
+            }));
         }
-        let module_drafts = self
-            .config
-            .extra
-            .get("moduleDrafts")
-            .and_then(Value::as_object)
-            .map(|m| {
-                m.keys()
-                    .filter(|k| project_id.is_none_or(|p| k.as_str() == p))
-                    .count()
-            })
-            .unwrap_or(0);
+
         let graph = crate::workbench::project(data, &self.config);
         let business_domains = items(&graph, "businessDomains").len();
         let pending_bd = graph.get("pending");
@@ -419,21 +453,17 @@ impl Workspace {
             .extra
             .get("layerFeedback")
             .and_then(Value::as_array)
-            .map(|arr| {
-                arr.iter()
-                    .filter(|f| f["status"] != "resolved")
-                    .count()
-            })
+            .map(|arr| arr.iter().filter(|f| f["status"] != "resolved").count())
             .unwrap_or(0);
-        let _ = store;
         Ok(json!({
             "projectId": project_id,
+            "projects": projects_summary,
             "l0": {
                 "totalUnits": total_units,
                 "parseIssues": parse_issues
             },
             "l1": {
-                "reviewQueueTotal": q["total"].as_u64().unwrap_or(q_items.len() as u64),
+                "reviewQueueTotal": review_queue_total,
                 "unclassified": unclassified,
                 "lowConfidence": low_confidence,
                 "staleOverrides": stale_overrides,

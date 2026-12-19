@@ -1,10 +1,10 @@
 # Codial 静态分析与 Agent 协作规范
 
-适用范围为 Rust 服务端、ACP 接入的 Agent 和 GPUI Desktop。基线为 2026-12-19 的 `codex/desktop-workbench` 分支（已完成 MCP Profile 隔离、业务域重命名、L0 方法摘要与受控源码摘录落地）。实施记录与验收见 [分层归纳优化方案](./backend/分层归纳优化方案.md)。
+适用范围为 Rust 服务端、ACP 接入的 Agent 和 GPUI Desktop。基线为 2026-12-19 的 `codex/desktop-workbench` 分支（已完成 MCP Profile 隔离、业务域重命名、L0 方法摘要与受控源码摘录落地）。实施记录与验收见 [分层归纳优化方案](../history/分层归纳优化方案.md)。
 
 **核心约定**：Codial 扫描一次，维护可查询的声明、调用和已分类结果。Agent 围绕已有实体判断业务含义，只提交有依据的差异。人查看的画布和 Agent 获取的摘要应来自同一快照、同一组 ID。
 
-本文用「现状」标记可从代码确认的行为，用「目标」标记改造后应满足的契约。示例中的短 ID 只用于说明，实际提交必须使用查询返回值。本文沿用 [后端分层规范](./backend/分层归纳规范.md) 的 L0–L5 编号；概要、列表、详情是读取粒度，不能与分析层级混用。
+本文用「现状」标记可从代码确认的行为，用「目标」标记改造后应满足的契约。示例中的短 ID 只用于说明，实际提交必须使用查询返回值。本文沿用 [后端分层规范](./分层归纳规范.md) 的 L0–L5 编号；概要、列表、详情是读取粒度，不能与分析层级混用。
 
 ## 1. 三个问题，三个入口
 
@@ -46,7 +46,7 @@ flowchart LR
 
 ### 2.1 声明完整性与调用准确性
 
-目标是**支持范围内的声明可逐项核对，范围外的问题可见**。当前 [Java 解析器](../server/engine/src/syntax/java.rs) 在顶层类型中先找文件同名类型，找不到取首个，再读取其直接方法。不能据此声称已覆盖同文件多个类型、内部类、构造器和所有生成方法。
+目标是**支持范围内的声明可逐项核对，范围外的问题可见**。当前 [Java 解析器](../../server/engine/src/syntax/java.rs) 在顶层类型中先找文件同名类型，找不到取首个，再读取其直接方法。不能据此声称已覆盖同文件多个类型、内部类、构造器和所有生成方法。
 
 | 证据 | 可得出的结论 | 禁止推断 |
 | --- | --- | --- |
@@ -78,16 +78,17 @@ KlineController.query
 
 ## 3. 当前工具能做什么
 
-以下名称是基线代码的实际接口。接入前以当前二进制的 `tools/list`、只读模式和 [MCP 分派](../server/server/src/mcp.rs) 为准。新工具部署前禁止让提示词依赖它们。
+以下名称是基线代码的实际接口。接入前以当前二进制的 `tools/list`、只读模式和 [MCP 分派](../../server/server/src/mcp.rs) 为准。新工具部署前禁止让提示词依赖它们。
 
 | 任务 | 现状（已落地） |
 | --- | --- |
-| 概要 | `codial_layer_status` 返回 <2 KiB 全局/工程健康度（`parseIssues`、L1 待复核、L3 自动模块占比、L5 草案与待处理反馈） |
-| 整体规划（`--profile plan`） | 桌面端工程目录「✦ 智能规划」统一入口：串联 L1 基础分类 → L3 逐工程业务模块 → L5 跨工程业务域，按需调用 `codial_source_excerpt`，禁用本地源码扫描 |
+| 概要 | `codial_layer_status` 返回 <2 KiB 全局及逐工程健康度（`projects[]`、`parseIssues`、L1 待复核、L3 已确认/自动模块计数、L5 草案与待处理反馈） |
+| 整体规划（`--profile plan`） | 桌面端工作台行「✦ 智能规划」入口：串联全部工程 L1 基础分类 → L3 逐工程业务模块 → L5 跨工程业务域（`apply: true` 一步生效），按需调用 `codial_source_excerpt`，禁用本地源码扫描 |
+| 单工程规划（`--profile project`） | 桌面端工程行「✦ 规划」入口：串联目标工程的 L1 基础分类复核与 L3 业务模块规划（`apply: true` 一步生效），不暴露跨工程 L5 工具 |
 | L1（`--profile classify`） | `codial_classify_queue` 支持分页（默认 20，最大 50）与 `mode: review\|all`，移除 `file`，内嵌类/方法精简摘要及带层级的邻居；`codial_unit_digest` 提供单类完整摘要；疑难项可调用受控 `codial_source_excerpt(unitId, method?, reason)`；`codial_classify_units` 强制校验 `fingerprint`、`reason` 与 `evidence` ID |
-| L3（`--profile module`） | `codial_module_plan_context` 移除 `anchorFile`，附带锚点方法摘要、`quality`、`l1Health` 与 `existingModules`；`codial_module_plan_propose` 强制 `evidence` ID；`codial_module_plan_apply` 支持对象级摘要冲突校验；支持 `codial_layer_feedback` 上报 L1 错误 |
+| L3（`--profile module`） | `codial_module_plan_context` 移除 `anchorFile`，附带锚点方法摘要、`quality`、`l1Health` 与 `existingModules`；`codial_module_plan_propose` 强制 `evidence` ID（支持 `apply: true` 一步生效）；`codial_module_plan_apply` 支持对象级摘要冲突校验；支持 `codial_layer_feedback` 上报 L1 错误 |
 | L4 | `codial_project_profile`、`codial_exit_points`、`codial_contract_matches` 查看工程边界与匹配 |
-| L5（`--profile domain`） | `codial_business_domains`、`codial_business_domain_context`、`codial_business_domain_plan_context`（首页返回已有域与草案，不暴露类/方法/源码摘录）；`codial_business_domain_plan_propose` 禁用 `auto:*`、支持 `role: core\|support` 并校验单功能主域唯一与 `evidence` ID |
+| L5（`--profile domain`） | `codial_business_domains`、`codial_business_domain_context`、`codial_business_domain_plan_context`（首页返回已有域与草案，不暴露类/方法/源码摘录）；`codial_business_domain_plan_propose` 禁用 `auto:*`、支持 `role: core\|support` 并校验单功能主域唯一与 `evidence` ID（支持 `apply: true` 一步生效） |
 | 研发（`--profile dev`） | `codial_spec_read` / `codial_spec_write` / `codial_spec_check` / `codial_change_summary` / `codial_scan`，保留完整代码读写能力 |
 
 **可观测审计**：Desktop 工具调用折叠栏实时统计并展示 `Codial 工具调用 / 受控源码摘录 / 外部读源码` 次数，外部读源码 > 0 时高亮提示。
@@ -185,4 +186,4 @@ L3 应用并重读后，再取 L5 的独立 revision。以下为 `codial_busines
 
 首要验收是同一输入、规则、人工裁决下，增量更新与全量重建得到相同的实体、有效职责、链路及关联集合。其次检查静态事实覆盖、候选误连、引用冲突、上下文字节数、可观测源码读取次数与未决原因。未分类率下降本身不证明质量提升。
 
-**交接与实施**：已落地的改造项与测试验收详见 [分层归纳优化方案](./backend/分层归纳优化方案.md)。
+**交接与实施**：已落地的改造项与测试验收详见 [分层归纳优化方案](../history/分层归纳优化方案.md)。

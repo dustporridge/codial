@@ -1,6 +1,6 @@
 # Rust 服务端
 
-[工程分层](../ARCHITECTURE.md) · [构建与分发](../publishing.md) · [实现与验收](Rust重构进度.md)
+[文档总览](../README.md) · [工程分层](../ARCHITECTURE.md) · [构建与分发](../publishing.md) · [实现与验收](../验收记录.md)
 
 ## 从源码运行
 
@@ -42,7 +42,7 @@ cargo run -- serve --root ../.codial-home/demo
 
 ## 分析结果的职责术语
 
-[整体重构方案](../ARCHITECTURE.md)将工程内主链定义为入口层、核心层和出口层。当前接口沿用 `entry`、`function`、`foundation`，支撑层与数据体使用 `support`、`data`。已提供的 `GET /api/domains` 返回功能间的 HTTP 关联摘要，后续按出口 ID 定位的查询仍在设计中。
+[整体重构方案](../ARCHITECTURE.md)将工程内主链定义为入口层、核心层和出口层。当前接口沿用 `entry`、`function`、`foundation`，支撑层与数据体使用 `support`、`data`。跨工程契约摘要与业务域过滤统一通过 `GET /api/workbench`（及 `?businessDomainId=...`）返回，旧 `/api/domains*` 已下线；后续按统一出口 ID 定位的细粒度查询仍在设计中。
 
 ## 接口与 Agent
 
@@ -52,7 +52,7 @@ cargo run -- serve --root ../.codial-home/demo
 - 扫描返回 `scanStats.parsed` 和 `scanStats.reused`。按工程或栈扫描可传 `projects` 或 `stacks` 字符串数组。`profiles.genericOnly` 关闭框架增强。
 - `POST /api/projects` 默认只登记。Web 和 `api.addProject({ path, scan: true })` 会登记并扫描新增工程。首次扫描失败时，若配置未经其他进程修改，服务端撤销本次登记。SDK 默认扫描超时为 180 秒，其他普通请求为 30 秒。
 - 手动切换、增删工程和扫描共用进程内写锁。复核表使用版本号校验并发写入。独立 CLI 和 MCP 进程写入后，HTTP 服务会检测配置文件和数据库变动。
-- **跨工程工作台与业务域**：`GET /api/workbench`（支持 `?businessDomainId=...`）、`GET /api/layer-status` 与 `GET /api/facts?workbench=1` 输出跨工程模块、`call`/`http` 契约投影与分层健康度；`POST /api/business-domains/{save,delete,approve,discard}` 管理 `codial/workspace.json` 中的 `businessDomains` 与 `businessDomainDraft`。MCP 按 `--profile <plan|classify|module|domain|dev|all>` 裁剪工具面，提供 `codial_layer_status`、`codial_unit_digest`、`codial_source_excerpt`、`codial_layer_feedback`、`codial_business_domain*`、`codial_module_plan_*`（详见[分层归纳规范](../backend/分层归纳规范.md)与[功能链路与业务模块](./功能链路与业务模块.md)）。
+- **跨工程工作台与业务域**：`GET /api/workbench`（支持 `?businessDomainId=...`）、`GET /api/layer-status` 与 `GET /api/facts?workbench=1` 输出跨工程模块、`call`/`http` 契约投影与逐工程分层健康度；`POST /api/business-domains/{save,delete,approve,discard}` 管理 `codial/workspace.json` 中的 `businessDomains` 与 `businessDomainDraft`。MCP 按 `--profile <plan|project|classify|module|domain|dev|all>` 裁剪工具面，提供 `codial_layer_status`、`codial_unit_digest`、`codial_source_excerpt`、`codial_layer_feedback`、`codial_business_domain*`、`codial_module_plan_*`（提案工具支持 `apply: true` 一步校验并应用，详见[分层归纳规范](../analysis/分层归纳规范.md)与[功能链路与业务模块](../analysis/功能链路与业务模块.md)）。
 - **结构化档案与 Spec/Dev 追踪**：`GET/POST /api/spec` 与 `POST /api/spec/finish` 读写工作区 `.codial/` 下的 5 类 Markdown 文档（`project` / `engineering` / `module` / `spec` / `dev`），具备符号链接/重解析点安全校验、512 KiB 上限、`.spec.lock` 文件锁与 `revision` 乐观并发检查；验收归档将 `spec.md` 与 `dev.md` 快照写入 `archive/<timestamp>/` 并重置为 `idle`。MCP 提供 `codial_spec_read`、`codial_spec_check`、`codial_spec_write`。
 - **增量监听与变更影响摘要**：可写服务启动后，后台 `incremental::watch` 每 1.5 秒检查 `.codial/` 文档与各工程源码摘要，防抖后仅重扫变更工程，计算 `units / features / modules / edges / affectedModules / affectedDomains / affectedChains` 差异写入 `codial/last-impact.json` 并通过 SSE 推送变更；MCP 提供 `codial_change_summary` 读取最近一次影响摘要。
 
@@ -65,7 +65,7 @@ SQLite 文件通过只读连接提取元数据。外部数据库通过 `tbls` �
 ## 开发入口
 
 - [领域模型](../../server/domain/src/analysis.rs) 与[复核规则](../../server/domain/src/review.rs)
-- [扫描](../../server/engine/src/scan.rs)、[语言解析](../../server/engine/src/syntax.rs) 和[调用图](../../server/engine/src/graph.rs)
+- [扫描](../../server/engine/src/scan.rs)、[语言解析](../../server/engine/src/syntax/mod.rs) 和[调用图](../../server/engine/src/graph.rs)
 - [工作区用例](../../server/application/src/workspace.rs)、[复核](../../server/application/src/review/mod.rs)、[结构摘要与摘录](../../server/application/src/digest.rs)、[模块聚合](../../server/application/src/views.rs)、[工作台投影](../../server/application/src/workbench.rs) 和[业务域](../../server/application/src/business_domains.rs)
 - [SQLite](../../server/infra/src/snapshot.rs)、[原生 HTTP](../../server/server/src/http/mod.rs)、[增量监听](../../server/server/src/http/incremental.rs)、[规范文档](../../server/server/src/spec.rs) 和 [MCP](../../server/server/src/mcp.rs)
 - [Web SDK 联调](../../tests/native/server.test.mjs) 和 [npm 离线安装](../../tests/pack/smoke.mjs)

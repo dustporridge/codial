@@ -377,7 +377,7 @@ impl Agent {
     }
 }
 
-const FULL_PLAN_PROMPT: &str = "请按分层规范对当前工作区执行整体规划（禁止用本地文件/搜索工具扫描源码，仅在摘要不足时按需调用 codial_source_excerpt）：\n1. 先调用 codial_layer_status 查看各工程状态；若存在 L1 待复核项，分页读取 codial_classify_queue 并批量提交 codial_classify_units 修正基础分类；\n2. 再逐工程分页读取 codial_module_plan_context，通过 codial_module_plan_propose 规划各工程业务模块并汇报提案编号与变更；\n3. 待模块确认后，分页读取 codial_business_domain_plan_context，通过 codial_business_domain_plan_propose 规划跨工程业务域（仅引用已确认模块，区分 core/support）。\n所有提案先汇报依据与编号，等我确认后再应用。";
+const FULL_PLAN_PROMPT: &str = "请对当前工作区执行全量分层规划并直接应用生效（跳过人工锁定项，禁止用本地文件/搜索工具扫描源码，仅在摘要不足时按需调用 codial_source_excerpt）：\n1. 先调用 codial_layer_status 查看 `projects` 列表；逐工程清零 L1 待复核项（分页读取 codial_classify_queue 并批量提交 codial_classify_units）；\n2. 逐工程分页读取 codial_module_plan_context，调用 codial_module_plan_propose（带 `apply: true` 与可校验 evidence ID）完成所有工程的业务模块规划并直接生效；\n3. 全部工程模块生效后，分页读取 codial_business_domain_plan_context，调用 codial_business_domain_plan_propose（带 `apply: true` 与可校验 evidence ID，仅引用已确认模块，区分 core/support）直接生成跨工程业务域。\n全程一步到位无需中途停下等待确认；完成后简洁汇报各工程的模块划分与最终跨工程业务域。";
 const DOMAIN_PROMPT: &str = "请先调用 codial_layer_status，再分页读取 codial_business_domain_plan_context（保持 revision 一致）。仅基于已确认的 L3 业务模块（禁用 auto:*）与跨工程契约归纳业务域；主成员用 role: core（单功能全局唯一主域），共享能力用 role: support，共享模块仅选相关功能。禁止读取源码或下钻类与方法；若模块摘要不清请用 codial_layer_feedback 上报。通过 codial_business_domain_plan_propose 提交增量草案（附可校验 evidence ID），报告提案编号、依据和待确认项，先不应用。";
 
 impl CodialApp {
@@ -419,10 +419,43 @@ impl CodialApp {
         self.agent.scope = next_scope;
         self.agent.page = Page::Chat;
         self.agent.close_popovers();
+        self.expanded_nodes.insert("workbench:domains".to_owned());
+        self.enter_workbench_domain(None);
         self.layout.show_agent();
         self.init_agent();
         self.composer
             .update(cx, |c, cx| c.set(FULL_PLAN_PROMPT.into(), cx));
+    }
+
+    pub(super) fn start_project_plan(
+        &mut self,
+        project_id: String,
+        project_name: String,
+        cx: &mut Context<Self>,
+    ) {
+        if self.agent.busy || self.agent.loading || self.agent.external_busy {
+            self.agent.notice = "Agent 忙碌中，请稍后再试".into();
+            return;
+        }
+        if !self.composer.read(cx).text.trim().is_empty() {
+            self.agent.notice = "Agent 对话中有未发送的草稿，请先处理草稿".into();
+            self.agent.page = Page::Chat;
+            self.layout.show_agent();
+            return;
+        }
+        let next_scope = json!({"scope":"project","projectId":project_id,"profile":"project"});
+        if self.agent.scope != next_scope {
+            self.agent.reset_chat();
+        }
+        self.agent.scope = next_scope;
+        self.agent.page = Page::Chat;
+        self.agent.close_popovers();
+        self.layout.show_agent();
+        self.init_agent();
+        let prompt = format!(
+            "请对工程「{project_name}」（projectId: `{project_id}`）执行基础分类优化与业务模块规划并直接应用生效（跳过人工锁定项，禁止用本地文件/搜索工具扫描源码，仅在摘要不足时按需调用 codial_source_excerpt）：\n1. 先调用 codial_layer_status(projectId: \"{project_id}\")；若存在 L1 待复核项，分页读取 codial_classify_queue 并批量提交 codial_classify_units；\n2. 再分页读取 codial_module_plan_context(projectId: \"{project_id}\")，调用 codial_module_plan_propose（带 `apply: true` 与可校验 evidence ID）完成本工程全部业务模块规划并直接生效。\n完成后简洁汇报修正的分类与划分的业务模块。"
+        );
+        self.composer.update(cx, |c, cx| c.set(prompt, cx));
     }
 
     pub(super) fn plan_business_domains(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
