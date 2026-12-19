@@ -389,6 +389,7 @@ impl CodialApp {
         self.agent.scope=scope;
         self.agent.page=Page::Chat;
         self.agent.close_popovers();
+        self.sidebar_collapsed = false;
         self.layout.show_agent();
         self.init_agent();
         let task=match action{
@@ -409,7 +410,8 @@ impl CodialApp {
         if !self.composer.read(cx).text.trim().is_empty() {
             self.agent.notice = "Agent 对话中有未发送的草稿，请先处理草稿".into();
             self.agent.page = Page::Chat;
-            self.layout.show_agent();
+            self.sidebar_collapsed = false;
+        self.layout.show_agent();
             return;
         }
         let next_scope = json!({"scope":"workspace","profile":"plan"});
@@ -421,6 +423,7 @@ impl CodialApp {
         self.agent.close_popovers();
         self.expanded_nodes.insert("workbench:domains".to_owned());
         self.enter_workbench_domain(None);
+        self.sidebar_collapsed = false;
         self.layout.show_agent();
         self.init_agent();
         self.composer
@@ -440,7 +443,8 @@ impl CodialApp {
         if !self.composer.read(cx).text.trim().is_empty() {
             self.agent.notice = "Agent 对话中有未发送的草稿，请先处理草稿".into();
             self.agent.page = Page::Chat;
-            self.layout.show_agent();
+            self.sidebar_collapsed = false;
+        self.layout.show_agent();
             return;
         }
         let next_scope = json!({"scope":"project","projectId":project_id,"profile":"project"});
@@ -450,6 +454,7 @@ impl CodialApp {
         self.agent.scope = next_scope;
         self.agent.page = Page::Chat;
         self.agent.close_popovers();
+        self.sidebar_collapsed = false;
         self.layout.show_agent();
         self.init_agent();
         let prompt = format!(
@@ -472,6 +477,7 @@ impl CodialApp {
         self.agent.scope = next_scope;
         self.agent.page = Page::Chat;
         self.agent.close_popovers();
+        self.sidebar_collapsed = false;
         self.layout.show_agent();
         self.init_agent();
         self.composer

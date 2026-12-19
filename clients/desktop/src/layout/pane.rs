@@ -13,8 +13,6 @@ pub enum TabKind {
         center_id: Option<String>,
         title: String,
     },
-    ProjectTree,
-    #[allow(dead_code)]
     Inspector,
     Agent,
     AgentSettings,
@@ -26,7 +24,6 @@ impl TabKind {
             TabKind::Workbench => "工作台",
             TabKind::Docs => "文档",
             TabKind::Canvas { title, .. } => title.as_str(),
-            TabKind::ProjectTree => "工程目录",
             TabKind::Agent => "Agent 对话",
             TabKind::AgentSettings => "Agent 设置",
             TabKind::Inspector => "节点详情",
@@ -77,8 +74,9 @@ pub struct PaneLayout {
 }
 
 impl PaneLayout {
-    /// Default Codial workbench layout:
-    /// Left (74%): Canvas pane | Right (26%): ProjectTree + Agent tabs.
+    /// Default Codial workbench layout (center + right tool panes;
+    /// the ProjectTree directory lives in the dedicated fixed left sidebar):
+    /// Center (72%): Canvas pane | Right (28%): Inspector + Agent + Docs + AgentSettings tabs.
     pub fn default_workbench() -> Self {
         let mut next_id = 1u64;
         let mut alloc = || {
@@ -90,11 +88,11 @@ impl PaneLayout {
         let canvas_pane_id = alloc();
         let canvas_tab_id = alloc();
         let right_pane_id = alloc();
-        let tree_tab_id = alloc();
+        let inspector_tab_id = alloc();
 
         let root = PaneNode::Split {
             axis: SplitAxis::Horizontal,
-            ratio: 0.74,
+            ratio: 0.72,
             first: Box::new(PaneNode::Leaf(PaneGroup {
                 id: canvas_pane_id,
                 tabs: vec![PaneTab {
@@ -110,16 +108,16 @@ impl PaneLayout {
                 id: right_pane_id,
                 tabs: vec![
                     PaneTab {
-                        id: tree_tab_id,
-                        kind: TabKind::ProjectTree,
-                    },
-                    PaneTab {
-                        id: alloc(),
-                        kind: TabKind::Docs,
+                        id: inspector_tab_id,
+                        kind: TabKind::Inspector,
                     },
                     PaneTab {
                         id: alloc(),
                         kind: TabKind::Agent,
+                    },
+                    PaneTab {
+                        id: alloc(),
+                        kind: TabKind::Docs,
                     },
                     PaneTab {
                         id: alloc(),
@@ -289,12 +287,8 @@ impl PaneLayout {
     pub fn show_settings(&mut self) {
         self.show_panel(TabKind::AgentSettings);
     }
-    #[allow(dead_code)]
     pub fn show_agent(&mut self) {
         self.show_panel(TabKind::Agent);
-    }
-    pub fn show_tree(&mut self) {
-        self.show_panel(TabKind::ProjectTree);
     }
     #[allow(dead_code)]
     pub fn show_inspector(&mut self) {

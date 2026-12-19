@@ -114,6 +114,9 @@ pub struct CodialApp {
     tree_scroll: gpui::ScrollHandle,
     tree_anchor: gpui::ScrollAnchor,
     reveal_target: Option<String>,
+    left_sidebar_width: f32,
+    left_sidebar_collapsed: bool,
+    left_resizing: Option<(f32, f32)>,
     sidebar_width: f32,
     sidebar_collapsed: bool,
     pane_add_menu: Option<u64>,
@@ -383,6 +386,9 @@ impl CodialApp {
             tree_anchor: gpui::ScrollAnchor::for_handle(tree_scroll.clone()),
             tree_scroll,
             reveal_target: None,
+            left_sidebar_width: 260.,
+            left_sidebar_collapsed: false,
+            left_resizing: None,
             sidebar_width: 340.,
             sidebar_collapsed: false,
             pane_add_menu: None,
@@ -1366,8 +1372,8 @@ impl CodialApp {
             .iter()
             .any(|t| matches!(t.kind, TabKind::Canvas { .. } | TabKind::Workbench));
         let split_default_kind = match group.active().map(|t| &t.kind) {
-            Some(TabKind::ProjectTree) => TabKind::Agent,
-            Some(TabKind::Agent) => TabKind::ProjectTree,
+            Some(TabKind::Inspector) => TabKind::Agent,
+            Some(TabKind::Agent) => TabKind::Inspector,
             _ => TabKind::Agent,
         };
         let split_h_kind = split_default_kind.clone();
@@ -1593,7 +1599,7 @@ impl CodialApp {
                     .gap(px(2.0))
                     .child(
                         div()
-                            .id(("pane-add-tree", pane_id))
+                            .id(("pane-add-inspector", pane_id))
                             .px(px(8.0))
                             .py(px(5.0))
                             .rounded(px(4.0))
@@ -1603,10 +1609,10 @@ impl CodialApp {
                             .hover(|s| s.bg(Theme::bg_hover()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.pane_add_menu = None;
-                                this.layout.add_tab(pane_id, TabKind::ProjectTree);
+                                this.layout.add_tab(pane_id, TabKind::Inspector);
                                 cx.notify();
                             }))
-                            .child("工程目录"),
+                            .child("节点详情"),
                     )
                     .child(
                         div()
@@ -1625,6 +1631,23 @@ impl CodialApp {
                                 cx.notify();
                             }))
                             .child("Agent 对话"),
+                    )
+                    .child(
+                        div()
+                            .id(("pane-add-docs", pane_id))
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .text_size(px(11.5))
+                            .text_color(Theme::text_primary())
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pane_add_menu = None;
+                                this.layout.add_tab(pane_id, TabKind::Docs);
+                                cx.notify();
+                            }))
+                            .child("文档"),
                     )
                     .child(
                         div()
@@ -1666,7 +1689,6 @@ impl CodialApp {
                 TabKind::Canvas { center_id, .. } => self
                     .render_canvas_tab(tab.id, center_id.as_deref(), false, cx)
                     .into_any_element(),
-                TabKind::ProjectTree => self.render_project_tree_tab(cx).into_any_element(),
                 TabKind::Inspector => {
                     if self.inspected.is_none()
                         && self
@@ -4460,11 +4482,90 @@ impl CodialApp {
                     .unwrap_or_else(|| "拖拽画布平移 · 点击节点切换中心".into()),
             ))
     }
+    fn render_left_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let ic = Theme::text_secondary();
+        let icon_collapse_left = div()
+            .relative()
+            .w(px(13.0))
+            .h(px(11.0))
+            .rounded(px(2.0))
+            .border_1()
+            .border_color(ic)
+            .child(
+                div()
+                    .absolute()
+                    .left(px(3.5))
+                    .top(px(0.0))
+                    .bottom(px(0.0))
+                    .w(px(1.0))
+                    .bg(ic),
+            );
+
+        div()
+            .w(px(self.left_sidebar_width))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .min_h_0()
+            .bg(Theme::bg_panel())
+            .child(
+                div()
+                    .h(px(34.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px(px(10.0))
+                    .bg(Theme::bg_panel_header())
+                    .border_b_1()
+                    .border_color(Theme::border())
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::text_primary())
+                            .child("工程目录"),
+                    )
+                    .child(
+                        div()
+                            .id("collapse-left-sidebar-btn")
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.left_sidebar_collapsed = true;
+                                cx.notify();
+                            }))
+                            .child(icon_collapse_left),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(self.render_project_tree_tab(cx)),
+            )
+    }
 }
 
 impl Render for CodialApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let width: f32 = window.bounds().size.width.into();
+        let total_width: f32 = window.bounds().size.width.into();
+        let left_occupied = if self.left_sidebar_collapsed {
+            28.0
+        } else {
+            self.left_sidebar_width + 4.0
+        };
+        let main_width = (total_width - left_occupied).max(1.0);
         if let PaneNode::Split {
             axis: SplitAxis::Horizontal,
             ratio,
@@ -4473,7 +4574,7 @@ impl Render for CodialApp {
         } = &mut self.layout.root
             && matches!(second.as_ref(),PaneNode::Leaf(g) if g.tabs.iter().any(|t|!matches!(t.kind,TabKind::Canvas{..})))
         {
-            *ratio = (1. - (self.sidebar_width + 4.) / width.max(1.)).clamp(0.28, 0.9);
+            *ratio = (1. - (self.sidebar_width + 4.) / main_width).clamp(0.28, 0.9);
         }
         div()
             .flex()
@@ -4492,6 +4593,12 @@ impl Render for CodialApp {
                 },
             ))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if let Some((start_x, init_w)) = this.left_resizing {
+                    let cur: f32 = ev.position.x.into();
+                    this.left_sidebar_width = (init_w + (cur - start_x)).clamp(180.0, 440.0);
+                    cx.notify();
+                    return;
+                }
                 if let Some(resize) = &this.resizing {
                     let cur: f32 = match resize.axis {
                         SplitAxis::Horizontal => ev.position.x.into(),
@@ -4507,7 +4614,13 @@ impl Render for CodialApp {
                         *ratio = next_ratio;
                         if is_root_h {
                             let width: f32 = window.bounds().size.width.into();
-                            this.sidebar_width = ((1. - next_ratio) * width - 4.).max(260.);
+                            let left_occ = if this.left_sidebar_collapsed {
+                                28.0
+                            } else {
+                                this.left_sidebar_width + 4.0
+                            };
+                            let span = (width - left_occ).max(1.0);
+                            this.sidebar_width = ((1. - next_ratio) * span - 4.).max(260.);
                         }
                         cx.notify();
                     }
@@ -4515,7 +4628,10 @@ impl Render for CodialApp {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| this.resizing = None),
+                cx.listener(|this, _, _, _| {
+                    this.resizing = None;
+                    this.left_resizing = None;
+                }),
             )
             .child(self.render_topbar(cx))
             .child(
@@ -4523,82 +4639,170 @@ impl Render for CodialApp {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
+                    .flex()
+                    .flex_row()
                     .overflow_hidden()
-                    .child(
-                        if self.sidebar_collapsed {
-                            if let PaneNode::Split {
-                                axis: SplitAxis::Horizontal,
-                                first,
-                                ..
-                            } = &self.layout.root
-                            {
-                                let ic = Theme::text_secondary();
-                                let icon_expand = div()
-                                    .relative()
-                                    .w(px(13.0))
-                                    .h(px(11.0))
-                                    .rounded(px(2.0))
-                                    .border_1()
-                                    .border_color(ic)
-                                    .child(
-                                        div()
-                                            .absolute()
-                                            .right(px(3.5))
-                                            .top(px(0.0))
-                                            .bottom(px(0.0))
-                                            .w(px(1.0))
-                                            .bg(ic),
-                                    );
+                    .child(if self.left_sidebar_collapsed {
+                        let ic = Theme::text_secondary();
+                        let icon_expand_left = div()
+                            .relative()
+                            .w(px(13.0))
+                            .h(px(11.0))
+                            .rounded(px(2.0))
+                            .border_1()
+                            .border_color(ic)
+                            .child(
                                 div()
+                                    .absolute()
+                                    .left(px(3.5))
+                                    .top(px(0.0))
+                                    .bottom(px(0.0))
+                                    .w(px(1.0))
+                                    .bg(ic),
+                            );
+                        div()
+                            .w(px(28.0))
+                            .h_full()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .pt(px(7.0))
+                            .bg(Theme::bg_panel_header())
+                            .border_r_1()
+                            .border_color(Theme::border())
+                            .child(
+                                div()
+                                    .id("expand-left-sidebar-btn")
+                                    .w(px(22.0))
+                                    .h(px(22.0))
                                     .flex()
-                                    .flex_row()
-                                    .size_full()
-                                    .min_w_0()
-                                    .min_h_0()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .min_h_0()
-                                            .child(self.render_pane_node(first, vec![false], cx)),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(28.0))
-                                            .h_full()
-                                            .flex_none()
-                                            .flex()
-                                            .flex_col()
-                                            .items_center()
-                                            .pt(px(7.0))
-                                            .bg(Theme::bg_panel_header())
-                                            .border_l_1()
-                                            .border_color(Theme::border())
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(Theme::bg_hover()))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.left_sidebar_collapsed = false;
+                                        cx.notify();
+                                    }))
+                                    .child(icon_expand_left),
+                            )
+                            .into_any_element()
+                    } else {
+                        let init_w = self.left_sidebar_width;
+                        div()
+                            .flex()
+                            .flex_row()
+                            .h_full()
+                            .flex_none()
+                            .child(self.render_left_sidebar(cx))
+                            .child(
+                                div()
+                                    .id("left-sidebar-divider")
+                                    .w(px(4.0))
+                                    .h_full()
+                                    .flex_none()
+                                    .cursor_col_resize()
+                                    .bg(Theme::border())
+                                    .hover(|s| s.bg(Theme::accent_blue()))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, ev: &MouseDownEvent, _, _| {
+                                            this.left_resizing = Some((ev.position.x.into(), init_w));
+                                        }),
+                                    ),
+                            )
+                            .into_any_element()
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(
+                                if self.sidebar_collapsed {
+                                    if let PaneNode::Split {
+                                        axis: SplitAxis::Horizontal,
+                                        first,
+                                        ..
+                                    } = &self.layout.root
+                                    {
+                                        let ic = Theme::text_secondary();
+                                        let icon_expand = div()
+                                            .relative()
+                                            .w(px(13.0))
+                                            .h(px(11.0))
+                                            .rounded(px(2.0))
+                                            .border_1()
+                                            .border_color(ic)
                                             .child(
                                                 div()
-                                                    .id("expand-sidebar-btn")
-                                                    .w(px(22.0))
-                                                    .h(px(22.0))
+                                                    .absolute()
+                                                    .right(px(3.5))
+                                                    .top(px(0.0))
+                                                    .bottom(px(0.0))
+                                                    .w(px(1.0))
+                                                    .bg(ic),
+                                            );
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .size_full()
+                                            .min_w_0()
+                                            .min_h_0()
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .min_h_0()
+                                                    .child(self.render_pane_node(
+                                                        first,
+                                                        vec![false],
+                                                        cx,
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w(px(28.0))
+                                                    .h_full()
+                                                    .flex_none()
                                                     .flex()
+                                                    .flex_col()
                                                     .items_center()
-                                                    .justify_center()
-                                                    .rounded(px(4.0))
-                                                    .cursor_pointer()
-                                                    .hover(|s| s.bg(Theme::bg_hover()))
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.sidebar_collapsed = false;
-                                                        cx.notify();
-                                                    }))
-                                                    .child(icon_expand),
-                                            ),
-                                    )
-                                    .into_any_element()
-                            } else {
-                                self.render_pane_node(&self.layout.root, Vec::new(), cx)
-                            }
-                        } else {
-                            self.render_pane_node(&self.layout.root, Vec::new(), cx)
-                        },
+                                                    .pt(px(7.0))
+                                                    .bg(Theme::bg_panel_header())
+                                                    .border_l_1()
+                                                    .border_color(Theme::border())
+                                                    .child(
+                                                        div()
+                                                            .id("expand-sidebar-btn")
+                                                            .w(px(22.0))
+                                                            .h(px(22.0))
+                                                            .flex()
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .rounded(px(4.0))
+                                                            .cursor_pointer()
+                                                            .hover(|s| s.bg(Theme::bg_hover()))
+                                                            .on_click(cx.listener(
+                                                                |this, _, _, cx| {
+                                                                    this.sidebar_collapsed = false;
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                            .child(icon_expand),
+                                                    ),
+                                            )
+                                            .into_any_element()
+                                    } else {
+                                        self.render_pane_node(&self.layout.root, Vec::new(), cx)
+                                    }
+                                } else {
+                                    self.render_pane_node(&self.layout.root, Vec::new(), cx)
+                                },
+                            ),
                     ),
             )
             .child(self.render_statusbar())

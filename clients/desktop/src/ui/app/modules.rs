@@ -43,7 +43,7 @@ impl CodialApp {
         if !reveal {
             return;
         }
-        self.layout.show_tree();
+        self.left_sidebar_collapsed = false;
         self.interface_popover = None;
         let base = id.split('#').next().unwrap_or(id);
         for project in &self.tree {

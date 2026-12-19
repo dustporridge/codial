@@ -112,6 +112,7 @@ fn export_config(root: Option<&str>, name: &str, launch: usize) -> String {
 }
 impl CodialApp {
     pub(in crate::ui::app) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_collapsed = false;
         self.layout.show_settings();
         if self.agent.settings.search.is_none() {
             let input = cx.new(|cx| Composer::field(String::new(), "搜索 Agent…", 38., cx));
