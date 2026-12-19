@@ -26,37 +26,43 @@ pub fn toggle(window: &mut Window, cx: &mut App) {
 }
 
 pub fn handle_f12(window: &mut Window, cx: &mut App) {
-    let is_double = LAST_F12.with(|cell| {
+    let outcome = LAST_F12.with(|cell| {
         let now = Instant::now();
         let mut guard = cell.borrow_mut();
-        if let Some(prev) = *guard
-            && now.duration_since(prev).as_millis() <= 380
-        {
-            *guard = None;
-            return true;
+        if let Some(prev) = *guard {
+            let elapsed = now.duration_since(prev).as_millis();
+            if elapsed < 30 {
+                // Ignore duplicate bubble within the same keystroke dispatch.
+                return 0u8;
+            }
+            if elapsed <= 450 {
+                *guard = None;
+                return 2u8;
+            }
         }
         *guard = Some(now);
-        false
+        1u8
     });
 
-    if is_double {
-        toggle(window, cx);
-        return;
-    }
-
-    if INSPECTOR_OPEN.get() && !window.is_inspector_picking(cx) {
-        ACTIVE_TAB.set(0);
-        PENDING_START_PICK.set(true);
-        window.refresh();
+    match outcome {
+        0 => {}
+        2 => {
+            toggle(window, cx);
+        }
+        _ => {
+            if INSPECTOR_OPEN.get() {
+                ACTIVE_TAB.set(0);
+                if !window.is_inspector_picking(cx) {
+                    PENDING_START_PICK.set(true);
+                }
+                window.refresh();
+            }
+        }
     }
 }
 
 pub fn install(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("ctrl-alt-i", ToggleDevTools, None),
-        KeyBinding::new("ctrl-shift-i", ToggleDevTools, None),
-        KeyBinding::new("f12", DevToolsF12, None),
-    ]);
+    cx.bind_keys([KeyBinding::new("f12", DevToolsF12, None)]);
 
     cx.register_inspector_element::<DivInspectorState, _, _>(|_window, _cx| {
         |_id: InspectorElementId,
@@ -496,9 +502,11 @@ fn render_devtools(
         .border_color(Theme::border_strong())
         .text_color(Theme::text_primary())
         .on_action(cx.listener(|_, _: &ToggleDevTools, window, cx| {
+            cx.stop_propagation();
             toggle(window, cx);
         }))
         .on_action(cx.listener(|_, _: &DevToolsF12, window, cx| {
+            cx.stop_propagation();
             handle_f12(window, cx);
         }))
         .child(header)

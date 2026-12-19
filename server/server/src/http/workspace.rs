@@ -55,8 +55,21 @@ async fn manage_action(app: App, action: &'static str, body: Value) -> Response 
         let change = ws
             .manage(action, body)
             .map_err(|e| ApiError::from_anyhow(StatusCode::BAD_REQUEST, e))?;
-        if let Some((next, facts)) = change.active {
+        if let Some((mut next, mut facts)) = change.active {
+            if !app.read_only && next.heal_orphans().unwrap_or(false) {
+                if let Ok(reloaded) = next.load() {
+                    facts = reloaded;
+                }
+            }
+            let outdated = if app.read_only {
+                Vec::new()
+            } else {
+                next.outdated_parser_projects(&facts)
+            };
             *app.current.blocking_write() = (Arc::new(next), Arc::new(facts));
+            if !outdated.is_empty() {
+                super::spawn_parser_upgrade_scan(app.clone(), outdated);
+            }
         }
         app.changes.send_replace(());
         Ok(Json(change.response))

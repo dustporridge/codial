@@ -34,6 +34,7 @@ impl Profile {
         match self {
             Self::Plan => &[
                 "layer_status",
+                "sync_state",
                 "classify_queue",
                 "module_plan_context",
                 "business_domains",
@@ -48,6 +49,7 @@ impl Profile {
             ],
             Self::Project => &[
                 "layer_status",
+                "sync_state",
                 "classify_queue",
                 "module_plan_context",
                 "unit_digest",
@@ -59,6 +61,7 @@ impl Profile {
             ],
             Self::Classify => &[
                 "layer_status",
+                "sync_state",
                 "classify_queue",
                 "unit_digest",
                 "method_context",
@@ -69,6 +72,7 @@ impl Profile {
             ],
             Self::Module => &[
                 "layer_status",
+                "sync_state",
                 "module_plan_context",
                 "unit_digest",
                 "method_context",
@@ -79,6 +83,7 @@ impl Profile {
             ],
             Self::Domain => &[
                 "layer_status",
+                "sync_state",
                 "business_domains",
                 "business_domain_context",
                 "business_domain_plan_context",
@@ -88,6 +93,7 @@ impl Profile {
             ],
             Self::Dev => &[
                 "layer_status",
+                "sync_state",
                 "spec_read",
                 "spec_check",
                 "change_summary",
@@ -108,6 +114,7 @@ impl Profile {
             ],
             Self::All => &[
                 "layer_status",
+                "sync_state",
                 "skill_list",
                 "skill_get",
                 "status",
@@ -156,6 +163,7 @@ impl Profile {
                 "module_plan_propose",
                 "module_plan_apply",
                 "business_domain_plan_propose",
+                "business_domain_plan_patch",
                 "business_domain_plan_apply",
                 "layer_feedback",
             ],
@@ -170,6 +178,7 @@ impl Profile {
             Self::Module => &["module_plan_propose", "module_plan_apply", "layer_feedback"],
             Self::Domain => &[
                 "business_domain_plan_propose",
+                "business_domain_plan_patch",
                 "business_domain_plan_apply",
                 "layer_feedback",
             ],
@@ -187,6 +196,7 @@ impl Profile {
                 "classify_revert",
                 "spec_write",
                 "business_domain_plan_propose",
+                "business_domain_plan_patch",
                 "business_domain_plan_apply",
                 "module_plan_propose",
                 "module_plan_apply",
@@ -220,7 +230,7 @@ fn schema(name: &str) -> Value {
     let mut fields = json!({});
     let mut required = vec![];
     match name {
-        "layer_status" => {
+        "layer_status" | "sync_state" => {
             fields["projectId"] = string.clone();
         }
         "method_context" | "unresolved_calls" => {
@@ -304,9 +314,44 @@ fn schema(name: &str) -> Value {
                 }
             });
         }
+        "business_domain_plan_patch" => {
+            required.push("revision");
+            fields["addMembers"] = json!({
+                "type":"array",
+                "items":{
+                    "type":"object","additionalProperties":false,
+                    "required":["domainId","member"],
+                    "properties":{
+                        "domainId":string,
+                        "member":{
+                            "type":"object","additionalProperties":false,
+                            "required":["projectId","moduleId","scope"],
+                            "properties":{
+                                "projectId":string,
+                                "moduleId":string,
+                                "scope":{"enum":["all","selected"]},
+                                "role":{"enum":["core","support"]},
+                                "chainIds":{"type":"array","items":string}
+                            }
+                        }
+                    }
+                }
+            });
+            fields["removeMembers"] = json!({
+                "type":"array",
+                "items":{
+                    "type":"object","additionalProperties":false,
+                    "required":["domainId","projectId","moduleId"],
+                    "properties":{"domainId":string,"projectId":string,"moduleId":string}
+                }
+            });
+            fields["removeDomainIds"] = json!({"type":"array","items":string});
+            fields["upsertDomains"] = json!({"type":"array","items":{"type":"object"}});
+        }
         "business_domain_plan_context" => {
             fields["offset"] = json!({"type":"integer","minimum":0});
             fields["limit"] = json!({"type":"integer","minimum":1,"maximum":50});
+            fields["filter"] = json!({"enum":["all","unassigned","dirty"],"description":"增量规划优先传 unassigned 或 dirty，避免全量拉取已确认模块"});
         }
         "module_plan_context" => {
             required.push("projectId");
@@ -445,6 +490,7 @@ fn schema(name: &str) -> Value {
     let read = Profile::All.read_tools().contains(&name);
     let description = match name {
         "layer_status" => "读取各层健康度概要（<2KB）：解析问题、L1 待复核数、L3 自动模块数、L5 草案与待处理反馈。规划前第一步先调用。",
+        "sync_state" => "读取分层增量同步状态（L1 未分类/过期裁决、L3 未归属与自动继承链路、L5 未归属模块与标脏业务域及推荐增量动作）。按需增量规划前优先调用。",
         "method_context"=>"按 unitId 和完整方法键读取声明、签名及调用点。direction 选择 incoming 或 outgoing，按 calls.nextOffset 翻页。",
         "unresolved_calls"=>"按工程分页查看未确定唯一目标的调用点。可能包含外部依赖，不能直接认定为解析错误。",
         "unit_digest" => "按 unitId 读取单个类的完整结构摘要（类/方法注释首句、签名、注解、调用解析状态、读写表、规模、带层级的上下游邻居及判定依据），替代读源码。",
@@ -458,6 +504,7 @@ fn schema(name: &str) -> Value {
         "business_domain_context" => "按业务域 id 查看工程、成员、域内功能关系及失效引用。",
         "business_domain_plan_context" => "按模块分页读取跨工程业务域规划证据与出边，保持 revision 一致，按 nextOffset 翻页至 null。不读取类、方法与源码。",
         "business_domain_plan_propose" => "提交增量业务域提案，替换上一份草案。仅引用已确认模块（禁用 auto:*），核心成员用 role: core（单功能全局唯一主域），共享能力用 role: support，必填可校验 evidence ID。",
+        "business_domain_plan_patch" => "对跨工程业务域执行局部增量补丁（addMembers / removeMembers / upsertDomains / removeDomainIds），无需重传未受影响的业务域，自动清除 dirty 标记并校验 core 唯一性。",
         "business_domain_plan_apply" => "仅在用户明确要求应用时，按 proposalId 应用指定业务域草案，保留未提及项与人工项。",
         "module_plan_context" => "分页读取工程功能、锚点方法摘要、链路质量、L1 健康度、人工锁和待应用提案。按 nextOffset 翻页至 null，优先处理未归属/自动链路。",
         "module_plan_propose" => "用最新 revision 提交工程级业务模块增量提案。按业务职责归纳核心实现方法，必填可校验 evidence ID。每条链路仅一个主归属，跳过 locked。返回 proposalId，尚未应用。",
@@ -514,6 +561,7 @@ fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
     };
     Ok(match name {
         "layer_status" => ws.layer_status(&ws.load()?, args["projectId"].as_str())?,
+        "sync_state" => ws.sync_state(&ws.load()?, args["projectId"].as_str())?,
         "method_context" | "unresolved_calls" => {
             codial_application::facts::query(&ws.load()?, &args, name == "unresolved_calls")?
         }
@@ -551,6 +599,9 @@ fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
         "business_domain_plan_propose" => {
             ws.configure("business-domains/propose", args, &ws.load()?)?
                 .1
+        }
+        "business_domain_plan_patch" => {
+            ws.configure("business-domains/patch", args, &ws.load()?)?.1
         }
         "business_domain_plan_apply" => {
             ws.configure("business-domains/apply", args, &ws.load()?)?.1

@@ -28,6 +28,7 @@ pub(super) fn router() -> Router<App> {
         .route("/api/intent", get(get_intent).post(save_intent))
         .route("/api/business-domains/{action}", post(change_business_domain))
         .route("/api/layer-status", get(layer_status))
+        .route("/api/sync-state", get(sync_state))
         .route("/api/functional-chains", get(functional_chains))
         .route("/api/exit-points", get(exit_points))
         .route("/api/contract-matches", get(contract_matches))
@@ -192,6 +193,12 @@ async fn get_intent(State(app): State<App>, Query(q): Query<Filters>) -> Respons
 async fn layer_status(State(app): State<App>, Query(q): Query<Filters>) -> Response {
     let (ws, data) = app.current.read().await.clone();
     ws.layer_status(&data, q.get("projectId").map(String::as_str))
+        .map(Json)
+        .map_err(|e| ApiError::from_anyhow(StatusCode::BAD_REQUEST, e))
+}
+async fn sync_state(State(app): State<App>, Query(q): Query<Filters>) -> Response {
+    let (ws, data) = app.current.read().await.clone();
+    ws.sync_state(&data, q.get("projectId").map(String::as_str))
         .map(Json)
         .map_err(|e| ApiError::from_anyhow(StatusCode::BAD_REQUEST, e))
 }

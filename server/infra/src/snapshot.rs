@@ -162,3 +162,28 @@ pub fn commit(
     tx.commit()?;
     Ok(())
 }
+
+pub fn purge_project(mut db: Connection, project_id: &str) -> Result<()> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let has_rows: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='analysis_rows')",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_rows {
+        tx.execute("DELETE FROM analysis_rows WHERE project_id=?", [project_id])?;
+    }
+    let has_sigs: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_signatures')",
+        [],
+        |r| r.get(0),
+    )?;
+    if has_sigs {
+        tx.execute(
+            "DELETE FROM project_signatures WHERE project_id=?",
+            [project_id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}

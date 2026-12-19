@@ -10,6 +10,10 @@ fn default_role() -> String {
     "core".to_owned()
 }
 
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct EvidenceRef {
@@ -29,6 +33,8 @@ struct Domain {
     members: Vec<Member>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     evidence: Vec<EvidenceRef>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    dirty: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -78,18 +84,123 @@ fn l3_completion(g: &Value) -> Vec<Value> {
     rows
 }
 
-pub fn decorate(mut g: Value, cfg: &WorkspaceConfig) -> Value {
-    g["businessDomains"] = cfg
+fn filter_domains_for_projects(domains: &[Value], valid_projects: &HashSet<&str>) -> (Vec<Value>, bool) {
+    let mut out = Vec::with_capacity(domains.len());
+    let mut changed = false;
+    for raw in domains {
+        let mut d = raw.clone();
+        let mut removed_projects = HashSet::new();
+        let mut removed_modules = HashSet::new();
+        let orig_members = items(&d, "members").len();
+        if let Some(members) = d["members"].as_array_mut() {
+            members.retain(|m| {
+                let pid = m["projectId"].as_str().unwrap_or_default();
+                let keep = valid_projects.contains(pid);
+                if !keep {
+                    if !pid.is_empty() {
+                        removed_projects.insert(pid.to_owned());
+                    }
+                    if let Some(mid) = m["moduleId"].as_str() {
+                        removed_modules.insert(mid.to_owned());
+                    }
+                }
+                keep
+            });
+        }
+        let after_members = items(&d, "members");
+        let member_removed = after_members.len() != orig_members;
+        let has_core = after_members
+            .iter()
+            .any(|m| m["role"].as_str().unwrap_or("core") != "support");
+        if after_members.is_empty() || !has_core {
+            changed = true;
+            continue;
+        }
+        if member_removed {
+            changed = true;
+            if let Some(evs) = d["evidence"].as_array_mut() {
+                evs.retain(|ev| {
+                    let id = ev["id"].as_str().unwrap_or_default();
+                    if removed_modules.contains(id) {
+                        return false;
+                    }
+                    !removed_projects.iter().any(|pid| {
+                        id.starts_with(&format!("{pid}:"))
+                            || id.starts_with(&format!("fc:{pid}:"))
+                            || id.starts_with(&format!("auto:{pid}:"))
+                    })
+                });
+            }
+            d["dirty"] = json!(true);
+        }
+        out.push(d);
+    }
+    (out, changed)
+}
+
+fn draft_references_removed_project(draft: &Value, valid_projects: &HashSet<&str>) -> bool {
+    items(draft, "domains").iter().any(|d| {
+        items(d, "members").iter().any(|m| {
+            let pid = m["projectId"].as_str().unwrap_or_default();
+            !valid_projects.contains(pid)
+        })
+    })
+}
+
+/// Remove references to deleted projects from persisted business domains and drafts.
+/// Domains that lose all `core` members are removed automatically; surviving domains
+/// that lost members are marked `dirty: true`.
+pub fn prune_projects(cfg: &mut WorkspaceConfig, valid_projects: &HashSet<&str>) -> bool {
+    let mut changed = false;
+    if let Some(domains) = cfg
         .extra
         .get("businessDomains")
+        .and_then(Value::as_array)
         .cloned()
-        .unwrap_or(json!([]));
+    {
+        let (filtered, mutated) = filter_domains_for_projects(&domains, valid_projects);
+        if mutated {
+            cfg.extra.insert("businessDomains".into(), json!(filtered));
+            changed = true;
+        }
+    }
+    if let Some(draft) = cfg.extra.get("businessDomainDraft") {
+        if draft_references_removed_project(draft, valid_projects) {
+            cfg.extra.remove("businessDomainDraft");
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub fn decorate(mut g: Value, cfg: &WorkspaceConfig) -> Value {
+    let valid_owned: HashSet<String> = items(&g, "projects")
+        .iter()
+        .filter_map(|p| p["id"].as_str().map(str::to_owned))
+        .collect();
+    let valid_projects: HashSet<&str> = valid_owned.iter().map(String::as_str).collect();
+    let raw_domains = cfg
+        .extra
+        .get("businessDomains")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let (domains, _) = if valid_projects.is_empty() && cfg.projects.is_empty() {
+        (raw_domains.to_vec(), false)
+    } else {
+        filter_domains_for_projects(raw_domains, &valid_projects)
+    };
+    g["businessDomains"] = json!(domains);
     g["l3Completion"] = json!(l3_completion(&g));
     let revision = digest(&g);
     g["revision"] = json!(revision);
     if let Some(p) = cfg.extra.get("businessDomainDraft") {
-        g["pending"] = p.clone();
-        g["pending"]["stale"] = json!(p["revision"] != revision);
+        let stale_project =
+            !valid_projects.is_empty() && draft_references_removed_project(p, &valid_projects);
+        if !stale_project {
+            g["pending"] = p.clone();
+            g["pending"]["stale"] = json!(p["revision"] != revision);
+        }
     }
     g
 }
@@ -256,6 +367,9 @@ fn merge_domains(existing: &[Value], incoming: &Value, by: &str) -> Vec<Value> {
     for d in incoming.as_array().cloned().unwrap_or_default() {
         let mut d = d;
         d["confirmedBy"] = json!(by);
+        if let Some(obj) = d.as_object_mut() {
+            obj.remove("dirty");
+        }
         if let Some(v) = merged.iter_mut().find(|v| v["id"] == d["id"]) {
             *v = d;
         } else {
@@ -305,6 +419,119 @@ pub fn update(cfg: &mut WorkspaceConfig, facts: &Value, op: &str, args: &Value) 
                 cfg.extra.insert("businessDomainDraft".into(), draft);
                 return Ok(json!({"proposalId": id, "applied": false}));
             }
+        }
+        "patch" => {
+            ensure!(
+                args["revision"] == g["revision"],
+                "工作台已变化，请刷新后重试"
+            );
+            let mut preview = current.clone();
+            let mut touched_domains = HashSet::new();
+
+            for rem_id in items(args, "removeDomainIds").iter().filter_map(Value::as_str) {
+                if let Some(existing) = preview.iter().find(|d| d["id"] == rem_id) {
+                    ensure!(
+                        existing["confirmedBy"] == "agent",
+                        "不可删除人工业务域 {}",
+                        existing["name"].as_str().unwrap_or(rem_id)
+                    );
+                }
+                preview.retain(|d| d["id"] != rem_id);
+            }
+
+            for rm in items(args, "removeMembers") {
+                let dom_id = rm["domainId"].as_str().context("removeMembers 缺少 domainId")?;
+                let pid = rm["projectId"].as_str().context("removeMembers 缺少 projectId")?;
+                let mid = rm["moduleId"].as_str().context("removeMembers 缺少 moduleId")?;
+                let dom = preview
+                    .iter_mut()
+                    .find(|d| d["id"] == dom_id)
+                    .with_context(|| format!("业务域不存在：{dom_id}"))?;
+                ensure!(
+                    dom["confirmedBy"] == "agent",
+                    "不可修改人工业务域 {}",
+                    dom["name"].as_str().unwrap_or(dom_id)
+                );
+                if let Some(members) = dom["members"].as_array_mut() {
+                    members.retain(|m| !(m["projectId"] == pid && m["moduleId"] == mid));
+                }
+                if let Some(obj) = dom.as_object_mut() {
+                    obj.remove("dirty");
+                }
+                touched_domains.insert(dom_id.to_owned());
+            }
+
+            preview.retain(|d| {
+                let dom_id = d["id"].as_str().unwrap_or_default();
+                if !touched_domains.contains(dom_id) {
+                    return true;
+                }
+                items(d, "members")
+                    .iter()
+                    .any(|m| m["role"].as_str().unwrap_or("core") != "support")
+            });
+
+            let modules_map: HashMap<_, _> = items(&g, "modules")
+                .iter()
+                .map(|m| (m["id"].as_str().unwrap_or_default(), m))
+                .collect();
+
+            for add in items(args, "addMembers") {
+                let dom_id = add["domainId"].as_str().context("addMembers 缺少 domainId")?;
+                let member: Member = serde_json::from_value(add["member"].clone())?;
+                ensure!(
+                    !member.module_id.starts_with("auto:"),
+                    "业务域不可引用未确认的自动模块 `{}`",
+                    member.module_id
+                );
+                ensure!(
+                    matches!(member.role.as_str(), "core" | "support"),
+                    "成员角色无效：{}",
+                    member.role
+                );
+                let module = modules_map
+                    .get(member.module_id.as_str())
+                    .context("模块不存在，请刷新")?;
+                ensure!(
+                    module["projectId"] == member.project_id,
+                    "模块与工程不匹配：{}",
+                    member.module_id
+                );
+                let dom = preview
+                    .iter_mut()
+                    .find(|d| d["id"] == dom_id)
+                    .with_context(|| format!("业务域不存在：{dom_id}"))?;
+                ensure!(
+                    dom["confirmedBy"] == "agent",
+                    "不可修改人工业务域 {}",
+                    dom["name"].as_str().unwrap_or(dom_id)
+                );
+                let member_val = serde_json::to_value(&member)?;
+                let members = dom["members"].as_array_mut().context("业务域缺少 members")?;
+                if let Some(existing) = members
+                    .iter_mut()
+                    .find(|m| m["moduleId"] == member.module_id && m["projectId"] == member.project_id)
+                {
+                    *existing = member_val;
+                } else {
+                    members.push(member_val);
+                }
+                if let Some(obj) = dom.as_object_mut() {
+                    obj.remove("dirty");
+                }
+            }
+
+            let upserts = items(args, "upsertDomains");
+            if !upserts.is_empty() {
+                let checked = validate(&g, &json!(upserts), true)?;
+                preview = merge_domains(&preview, &checked, "agent");
+            }
+
+            validate_core_uniqueness(&g, &preview)?;
+            let id = digest(&json!([g["revision"], preview]));
+            cfg.extra.remove("businessDomainDraft");
+            cfg.extra.insert("businessDomains".into(), json!(preview));
+            return Ok(json!({"proposalId": id, "applied": true, "domainCount": preview.len()}));
         }
         "apply" | "approve" | "discard" => {
             let draft = g.get("pending").context("没有待确认提案")?;
@@ -395,7 +622,30 @@ pub fn context(g: &Value, op: &str, args: &Value) -> Result<Value> {
         }));
     }
     // business_domain_plan_context: paginate confirmed modules first, do not repeat domains/pending after page 0
-    let mut modules: Vec<&Value> = items(g, "modules").iter().collect();
+    let filter_mode = args["filter"].as_str().unwrap_or("all");
+    let assigned_modules: HashSet<&str> = items(g, "businessDomains")
+        .iter()
+        .flat_map(|d| items(d, "members"))
+        .filter_map(|m| m["moduleId"].as_str())
+        .collect();
+    let dirty_modules: HashSet<&str> = items(g, "businessDomains")
+        .iter()
+        .filter(|d| d["dirty"] == true)
+        .flat_map(|d| items(d, "members"))
+        .filter_map(|m| m["moduleId"].as_str())
+        .collect();
+    let mut modules: Vec<&Value> = items(g, "modules")
+        .iter()
+        .filter(|m| {
+            let mid = m["id"].as_str().unwrap_or_default();
+            let is_auto = mid.starts_with("auto:");
+            match filter_mode {
+                "unassigned" => !is_auto && !assigned_modules.contains(mid),
+                "dirty" => dirty_modules.contains(mid),
+                _ => true,
+            }
+        })
+        .collect();
     modules.sort_by_key(|m| {
         let is_auto = m["id"].as_str().is_some_and(|id| id.starts_with("auto:"));
         (
@@ -431,6 +681,10 @@ pub fn context(g: &Value, op: &str, args: &Value) -> Result<Value> {
             e["sourceModuleId"]
                 .as_str()
                 .is_some_and(|id| page_ids.contains(id))
+                || (filter_mode != "all"
+                    && e["targetModuleId"]
+                        .as_str()
+                        .is_some_and(|id| page_ids.contains(id)))
         })
         .collect();
     let mut out = json!({

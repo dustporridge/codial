@@ -15,6 +15,7 @@ pub struct PositionedNode {
 pub enum CanvasNodeMode {
     Minimal,
     #[default]
+    Standard,
     Full,
 }
 
@@ -36,7 +37,7 @@ fn default_show_data() -> bool {
 impl Default for CanvasDisplayFilter {
     fn default() -> Self {
         Self {
-            mode: CanvasNodeMode::Full,
+            mode: CanvasNodeMode::Standard,
             show_data: true,
             show_support: false,
         }
@@ -159,6 +160,7 @@ fn mount_layer_order(layer: &str) -> u8 {
 /// Split a node's methods into `(core_methods, helper_methods)` according to the
 /// active depth mode:
 /// - `Minimal`: hide all methods (class/interface name only)
+/// - `Standard`: show all methods actually used in the current relation (core + helper)
 /// - `Full`: show all methods (core methods + helper methods, visually partitioned)
 pub fn partition_node_methods<'a>(
     n: &'a RelationNode,
@@ -166,6 +168,28 @@ pub fn partition_node_methods<'a>(
 ) -> (Vec<&'a RelationMethod>, Vec<&'a RelationMethod>) {
     match mode {
         CanvasNodeMode::Minimal => (Vec::new(), Vec::new()),
+        CanvasNodeMode::Standard => {
+            let mut core = Vec::new();
+            let mut helpers = Vec::new();
+            for m in &n.siblings {
+                if !m.on_chain && !m.active {
+                    continue;
+                }
+                if n.is_contract() || !m.helper {
+                    core.push(m);
+                } else {
+                    helpers.push(m);
+                }
+            }
+            if core.is_empty() && helpers.is_empty() {
+                for m in &n.siblings {
+                    if n.is_contract() || !m.helper {
+                        core.push(m);
+                    }
+                }
+            }
+            (core, helpers)
+        }
         CanvasNodeMode::Full => {
             let mut core = Vec::new();
             let mut helpers = Vec::new();
@@ -200,58 +224,72 @@ pub fn enrich_interface_methods(view: &RelationView, facts: &FactsSnapshot) -> R
         }
     }
 
+    let mut used_method_ids: HashSet<&str> = HashSet::new();
+    for e in &view.edges {
+        if e.from.contains('#') {
+            used_method_ids.insert(e.from.as_str());
+        }
+        if e.to.contains('#') {
+            used_method_ids.insert(e.to.as_str());
+        }
+    }
+
     let enrich_node = |n: &RelationNode| -> RelationNode {
         let mut out = n.clone();
         let unit = unit_by_id.get(n.id.as_str()).copied();
         let is_iface = out.is_contract() || unit.is_some_and(|u| u.is_java_interface());
-        if !is_iface {
-            return out;
-        }
-        if out.unit_kind.as_deref() != Some("contract") {
-            out.unit_kind = Some("contract".into());
-        }
-        if out.siblings.is_empty() {
-            if let Some(u) = unit {
-                if !u.methods.is_empty() {
-                    out.siblings = u
-                        .methods
-                        .iter()
-                        .enumerate()
-                        .map(|(order, m)| {
-                            let name = m.method_key().to_string();
-                            RelationMethod {
+        if is_iface {
+            if out.unit_kind.as_deref() != Some("contract") {
+                out.unit_kind = Some("contract".into());
+            }
+            if out.siblings.is_empty() {
+                if let Some(u) = unit {
+                    if !u.methods.is_empty() {
+                        out.siblings = u
+                            .methods
+                            .iter()
+                            .enumerate()
+                            .map(|(order, m)| {
+                                let name = m.method_key().to_string();
+                                RelationMethod {
+                                    id: format!("{}#{name}", out.id),
+                                    unit_id: out.id.clone(),
+                                    name,
+                                    order,
+                                    on_chain: false,
+                                    active: false,
+                                    helper: false,
+                                }
+                            })
+                            .collect();
+                    }
+                }
+                if out.siblings.is_empty() {
+                    if let Some(methods) = binding_methods.get(out.id.as_str()) {
+                        out.siblings = methods
+                            .values()
+                            .enumerate()
+                            .map(|(order, name)| RelationMethod {
                                 id: format!("{}#{name}", out.id),
                                 unit_id: out.id.clone(),
-                                name,
+                                name: name.clone(),
                                 order,
                                 on_chain: false,
                                 active: false,
                                 helper: false,
-                            }
-                        })
-                        .collect();
+                            })
+                            .collect();
+                    }
                 }
             }
-            if out.siblings.is_empty() {
-                if let Some(methods) = binding_methods.get(out.id.as_str()) {
-                    out.siblings = methods
-                        .values()
-                        .enumerate()
-                        .map(|(order, name)| RelationMethod {
-                            id: format!("{}#{name}", out.id),
-                            unit_id: out.id.clone(),
-                            name: name.clone(),
-                            order,
-                            on_chain: false,
-                            active: false,
-                            helper: false,
-                        })
-                        .collect();
-                }
+            for m in &mut out.siblings {
+                m.helper = false;
             }
         }
         for m in &mut out.siblings {
-            m.helper = false;
+            if used_method_ids.contains(m.id.as_str()) {
+                m.on_chain = true;
+            }
         }
         out
     };

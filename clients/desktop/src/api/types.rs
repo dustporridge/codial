@@ -505,6 +505,8 @@ pub struct BusinessDomain {
     pub rationale: String,
     pub members: Vec<BusinessMember>,
     pub confirmed_by: String,
+    #[serde(default)]
+    pub dirty: bool,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

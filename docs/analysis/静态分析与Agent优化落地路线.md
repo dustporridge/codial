@@ -2,7 +2,7 @@
 
 更新于 2026-12-19。适用 Vue 3、Java / Spring、Python / FastAPI。本文记录工作区交接状态和实施顺序。设计原则见[静态分析与 Agent 协作规范](静态分析与Agent协作规范.md)，验收口径见[源码事实与分析验收](源码事实与分析验收.md)。
 
-**当前进展（2026-12-19）**：已完成 P1 独立进程 MCP 回归、P2 三框架基准与五步缓存矩阵、P3 统一事实查询（`candidate` 候选集、`reason`、`snapshot_changed` 与 `domain` Profile 隔离）、P4 Java / Spring DI（`@Qualifier`/`@Resource`/构造器注入/`@Primary`/多实现与重载候选）、P5 Vue 3 渲染与 emit 隔离反例、P6 Python / FastAPI（嵌套 `include_router` 前缀传播、类继承方法解析、`Depends` 分离）以及 P8 四工程工作台端到端与四组反例验收。解析缓存版本已升至 `v17`。剩余长期增强项为 **P7 方法职责独立复核记录** 与真实业务仓库的脱敏标注。
+**当前进展（2026-12-19）**：已完成 P1 独立进程 MCP 回归、P2 三框架反例与五步缓存一致性矩阵、P3 统一事实查询（`candidate` 候选集、`reason` 失败原因、`snapshot_changed` 跨页校验与 `domain` Profile 隔离），以及 P4 Java / Spring DI（`@Qualifier`、`@Resource(name=...)`、构造器注入限定符传导、`@Primary`、多实现/重载候选保留）。解析缓存版本已升至 `v16`。下一阶段可推进 P5 Vue 3 / P6 Python 深度反例、P7 方法职责独立复核，或 P8 四工程工作台端到端验收。
 
 ## 一、当前进度
 
@@ -10,15 +10,12 @@
 | --- | --- | --- |
 | P0 证据解析 | ✅ 从类型化的 `Decision.evidence` 取值。队列、摘要提供 `evidenceRef`，校验 unit、method、table 与直接邻接（`unrelated_evidence` / `invalid_evidence`） | 后续可为间接证据提供可核验的逐跳路径 |
 | P1 分类复核 | ✅ 全队列原因统计、ID 游标、人工锁提示、方法/调用/邻居截断提示（`totalStrongCallers/Callees` + `*Truncated`）、`validateOnly`、全分支 `structuredContent.error` 一致性、`tests/native/classify-evidence.test.mjs` 独立进程 4 组回归全通过 | 结合真实外部 Agent 实测端到端恢复 |
-| P2 质量基准 | ✅ `fact_baseline.rs` 覆盖三语言 TP/FP/FN/Precision/Recall、禁止边断言、五步缓存一致性矩阵（冷扫/复用/改被调方/删目标/新增同名多实现）及三框架反例 | 抽取 frontend/backend/quantor/collector 脱敏真实工程样本 |
+| P2 质量基准 | ✅ `fact_baseline.rs` 覆盖三语言 TP/FP/FN/Precision/Recall、禁止边断言、五步缓存一致性矩阵（冷扫/复用/改被调方/删目标/新增同名多实现）及 Vue 共享 API / Python 同名模块反例 | 抽取 frontend/backend/quantor/collector 脱敏真实工程样本 |
 | P3 统一事实查询 | ✅ `Call` 支持 `resolution: resolved\|candidate\|unresolved`、`candidates` 候选集与 `reason`；`facts.rs` 返回 `candidate` 统计、候选与原因，支持 `snapshot_changed` 跨页校验，`domain` Profile 隔离已验 | 尚缺大工程性能压测与快照级索引复用 |
-| P4 Java / Spring | ✅ 构造器与字段 `@Qualifier` / `@Resource(name=...)` / `@Primary` / `@Service("bean")` 绑定、无限定多实现与歧义重载保留 `candidate` 候选集（并保留 `via: "declared"` 接口契约边）、Controller 路径组合、MyBatis/Feign 回归 | 泛型复杂类型推断与真实 `backend` 工程基线对照 |
-| P5 Vue 3 | ✅ 共享 API 文件隔离、组件渲染与 `emit` 注册不伪造业务调用、composable / Pinia / Axios 回归 | 复杂动态路由与高阶包装组件样例 |
-| P6 Python / FastAPI | ✅ 嵌套多级 `include_router` 前缀传递（含缓存幂等）、类继承方法解析（`self.base_method()`）、`Depends` 依赖注册与显式调用分离、同名模块接收者隔离（缓存 `v17`） | 复杂动态依赖工厂与真实 `quantor` / `collector` 基线对照 |
-| P7 方法职责复核 | 画布已支持核心/辅助方法区分与折叠（精简/标准/完整） | 方法职责独立复核存储模型（按功能 ID + 方法 ID 独立裁决） |
-| P8 四工程工作台 | ✅ `workbench_four_projects.rs` 覆盖 `frontend → backend → quantor / collector` 逐跳验收及四组反例（同路径不同服务、移除目标工程、修改前端代理端口、未归类中间类 `QuantBridge`） | 结合真实四工程运行 `inspect_contracts` 与桌面画布目视核验 |
+| P4 Java / Spring | ✅ 构造器与字段 `@Qualifier` / `@Resource(name=...)` / `@Primary` / `@Service("bean")` 绑定、无限定多实现与歧义重载保留 `candidate` 候选集（不伪造单边）、Controller 路径组合、MyBatis/Feign 回归（缓存 `v16`） | 泛型复杂类型推断与真实 `backend` 工程基线对照 |
+| P5～P8 | 已有 Vue 3 / FastAPI 解析、功能链路、业务模块、工作台等实现 | 按 P5 Vue 3 → P6 Python/FastAPI → P7 方法职责独立复核 → P8 四工程工作台验收推进 |
 
-本轮 Rust 服务端工作区测试通过 **83 项**（忽略 1 项），独立进程 MCP 回归 `tests/native/classify-evidence.test.mjs` **4/4 通过**。已有运行进程不会自动采用本次代码，验证新调用点、嵌套路由与候选集时请重启服务端并使用新二进制重新扫描。
+本轮 Rust 服务端工作区测试通过 **82 项**（忽略 1 项），独立进程 MCP 回归 `tests/native/classify-evidence.test.mjs` **4/4 通过**。已有运行进程不会自动采用本次代码，验证新调用点与候选集时请重启服务端并使用新二进制重新扫描。
 
 ## 二、长期边界
 

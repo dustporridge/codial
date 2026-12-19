@@ -152,6 +152,13 @@ impl AnalysisStore for LocalStore {
             signatures,
         )
     }
+    fn purge_project(&self, root: &Path, project_id: &str) -> Result<()> {
+        let path = root.join("codial/analysis.sqlite3");
+        if !path.try_exists()? {
+            return Ok(());
+        }
+        snapshot::purge_project(open_sqlite_rw(&path)?, project_id)
+    }
 }
 
 pub(crate) fn open_sqlite_readonly(path: &Path) -> Result<Connection> {

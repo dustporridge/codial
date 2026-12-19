@@ -174,16 +174,16 @@ fn default_canvas_show_data() -> bool {
 }
 
 fn default_workbench_mode() -> CanvasNodeMode {
-    CanvasNodeMode::Minimal
+    CanvasNodeMode::Standard
 }
 
 impl Default for CanvasPrefs {
     fn default() -> Self {
         Self {
-            canvas_mode: CanvasNodeMode::Full,
+            canvas_mode: CanvasNodeMode::Standard,
             show_data: true,
             show_support: false,
-            workbench_mode: CanvasNodeMode::Minimal,
+            workbench_mode: CanvasNodeMode::Standard,
         }
     }
 }
@@ -2299,6 +2299,18 @@ impl CodialApp {
                                     })
                                     .child(SharedString::from(d.name.clone())),
                             )
+                            .when(d.dirty, |el| {
+                                el.child(
+                                    div()
+                                        .px(px(5.))
+                                        .py(px(1.))
+                                        .rounded(px(4.))
+                                        .bg(Theme::layer_lane_bg("foundation"))
+                                        .text_size(px(10.))
+                                        .text_color(Theme::accent_amber())
+                                        .child("待复核"),
+                                )
+                            })
                             .child(
                                 div()
                                     .text_size(px(10.5))
@@ -3966,6 +3978,7 @@ impl CodialApp {
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(mode_btn("mode-min", "精简", CanvasNodeMode::Minimal))
+                .child(mode_btn("mode-std", "标准", CanvasNodeMode::Standard))
                 .child(mode_btn("mode-full", "完整", CanvasNodeMode::Full))
                 .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(Theme::border()))
                 .child(
@@ -4584,11 +4597,13 @@ impl Render for CodialApp {
             .text_color(Theme::text_primary())
             .on_action(cx.listener(
                 |_, _: &crate::ui::devtools::ToggleDevTools, window, cx| {
+                    cx.stop_propagation();
                     crate::ui::devtools::toggle(window, cx);
                 },
             ))
             .on_action(cx.listener(
                 |_, _: &crate::ui::devtools::DevToolsF12, window, cx| {
+                    cx.stop_propagation();
                     crate::ui::devtools::handle_f12(window, cx);
                 },
             ))

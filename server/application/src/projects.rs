@@ -1,7 +1,9 @@
 use crate::Workspace;
 use anyhow::{ensure, Context, Result};
-use codial_domain::workspace::{ProjectConfig, ProjectId, ScanSettings};
+use codial_domain::workspace::{ProjectConfig, ProjectId, ScanSettings, WorkspaceConfig};
 use serde::Deserialize;
+use serde_json::Value;
+use std::collections::HashSet;
 
 #[derive(Deserialize)]
 pub struct AddProject {
@@ -108,12 +110,136 @@ impl Workspace {
     pub fn update_projects(&self, change: Change) -> Result<Self> {
         ensure!(!self.root.as_os_str().is_empty(), "请先打开工作区");
         let mut cfg = self.config.clone();
-        match change {
-            Change::Add(input) => cfg.projects.push(self.build_project(input)?),
-            Change::Remove(input) => cfg.remove(&input.id)?,
-        }
+        let removed_id = match change {
+            Change::Add(input) => {
+                cfg.projects.push(self.build_project(input)?);
+                None
+            }
+            Change::Remove(input) => {
+                cfg.remove(&input.id)?;
+                prune_workspace_config(&mut cfg);
+                Some(input.id)
+            }
+        };
         let next = Self::from_config(self.root.clone(), cfg, self.repo.clone())?;
         self.repo.save(&self.root, &self.config, &next.config)?;
+        if let Some(pid) = removed_id {
+            let _ = next.purge_project_reviews(&pid);
+            let _ = self.repo.purge_project(&self.root, &pid);
+        }
         Ok(next)
     }
+
+    /// Clean up orphaned references (modules, drafts, business domains, reviews)
+    /// left behind by previously removed projects, persisting to disk if changed.
+    pub fn heal_orphans(&mut self) -> Result<bool> {
+        if self.root.as_os_str().is_empty() {
+            return Ok(false);
+        }
+        let mut cfg = self.config.clone();
+        let config_changed = prune_workspace_config(&mut cfg);
+        if config_changed {
+            let next = Self::from_config(self.root.clone(), cfg, self.repo.clone())?;
+            self.repo.save(&self.root, &self.config, &next.config)?;
+            self.config = next.config;
+            self.projects = next.projects;
+        }
+        let valid_projects: HashSet<&str> =
+            self.config.projects.iter().map(|p| p.id.0.as_str()).collect();
+        let reviews_changed = self.prune_orphan_reviews(&valid_projects).unwrap_or(false);
+        Ok(config_changed || reviews_changed)
+    }
+
+    fn purge_project_reviews(&self, project_id: &str) -> Result<bool> {
+        let mut store = self.repo.reviews(&self.root)?;
+        let prefix = format!("{project_id}:");
+        let before_decisions = store.decisions.len();
+        store
+            .decisions
+            .retain(|_, d| !d.target.unit_id.starts_with(&prefix));
+        let before_notes = store.notes.len();
+        store.notes.retain(|_, note| {
+            let id = note["target"]["id"].as_str().unwrap_or_default();
+            id != project_id
+                && !id.starts_with(&prefix)
+                && !id.starts_with(&format!("fc:{prefix}"))
+                && !id.starts_with(&format!("auto:{prefix}"))
+        });
+        let changed =
+            store.decisions.len() != before_decisions || store.notes.len() != before_notes;
+        if changed {
+            self.repo.save_reviews(&self.root, &store)?;
+        }
+        Ok(changed)
+    }
+
+    fn prune_orphan_reviews(&self, valid_projects: &HashSet<&str>) -> Result<bool> {
+        let mut store = self.repo.reviews(&self.root)?;
+        let before_decisions = store.decisions.len();
+        store.decisions.retain(|_, d| {
+            match d.target.unit_id.split_once(':') {
+                Some((pid, _)) => valid_projects.contains(pid),
+                None => true,
+            }
+        });
+        let changed = store.decisions.len() != before_decisions;
+        if changed {
+            self.repo.save_reviews(&self.root, &store)?;
+        }
+        Ok(changed)
+    }
+}
+
+/// Deterministically remove L3 modules, module drafts, domain proposals, and L5
+/// business-domain references belonging to projects no longer in `cfg.projects`.
+pub fn prune_workspace_config(cfg: &mut WorkspaceConfig) -> bool {
+    let valid_projects: HashSet<String> = cfg.projects.iter().map(|p| p.id.0.clone()).collect();
+    let valid_refs: HashSet<&str> = valid_projects.iter().map(String::as_str).collect();
+    let mut changed = false;
+
+    if let Some(modules) = cfg.extra.get_mut("modules").and_then(Value::as_array_mut) {
+        let before = modules.len();
+        modules.retain(|m| {
+            m["projectId"]
+                .as_str()
+                .is_some_and(|pid| valid_refs.contains(pid))
+        });
+        if modules.len() != before {
+            changed = true;
+        }
+    }
+
+    if let Some(drafts) = cfg
+        .extra
+        .get_mut("moduleDrafts")
+        .and_then(Value::as_object_mut)
+    {
+        let before = drafts.len();
+        drafts.retain(|pid, _| valid_refs.contains(pid.as_str()));
+        if drafts.len() != before {
+            changed = true;
+        }
+    }
+
+    if let Some(proposals) = cfg
+        .extra
+        .get_mut("domainProposals")
+        .and_then(Value::as_array_mut)
+    {
+        let before = proposals.len();
+        proposals.retain(|p| {
+            p["projectId"]
+                .as_str()
+                .is_some_and(|pid| valid_refs.contains(pid))
+        });
+        if proposals.len() != before {
+            changed = true;
+        }
+    }
+
+    if crate::business_domains::prune_projects(cfg, &valid_refs) {
+        changed = true;
+    }
+
+    changed
 }

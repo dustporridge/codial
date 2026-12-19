@@ -8,6 +8,7 @@ pub mod registry;
 pub mod relations;
 pub mod review;
 pub mod settings;
+pub mod sync_state;
 pub mod views;
 pub mod workbench;
 pub mod business_domains;
@@ -47,6 +48,9 @@ pub trait AnalysisStore: Send + Sync {
         config: &WorkspaceConfig,
         signatures: &BTreeMap<String, String>,
     ) -> Result<()>;
+    fn purge_project(&self, _root: &Path, _project_id: &str) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// 分类复核、标注与知识资产持久化端口。

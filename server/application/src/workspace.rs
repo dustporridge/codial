@@ -270,6 +270,41 @@ impl Workspace {
         crate::views::derive(&mut data, &self.config);
         Ok(data)
     }
+    pub fn sync_state(&self, data: &Value, project_id: Option<&str>) -> Result<Value> {
+        let reviews = self.repo.reviews(&self.root)?;
+        Ok(crate::sync_state::summarize(
+            data,
+            &self.config,
+            &reviews,
+            project_id,
+        ))
+    }
+
+    /// Return project IDs whose cached units were produced by an older parser version
+    /// and whose source directories currently exist on disk.
+    pub fn outdated_parser_projects(&self, data: &Value) -> Vec<String> {
+        let prefix = format!("{}:", scan::PARSER_VERSION);
+        let existing: HashSet<&str> = self
+            .projects
+            .iter()
+            .filter(|p| p.exists)
+            .map(|p| p.id.0.as_str())
+            .collect();
+        let mut outdated = std::collections::BTreeSet::new();
+        for u in data["units"].as_array().into_iter().flatten() {
+            let Some(pid) = u["projectId"].as_str() else {
+                continue;
+            };
+            if !existing.contains(pid) {
+                continue;
+            }
+            let hash = u["sourceHash"].as_str().unwrap_or_default();
+            if !hash.starts_with(&prefix) {
+                outdated.insert(pid.to_owned());
+            }
+        }
+        outdated.into_iter().collect()
+    }
     pub fn status(&self, data: &Value) -> Value {
         let count = |key: &str| data[key].as_array().map_or(0, Vec::len);
         let mut unit_counts = std::collections::HashMap::<&str, usize>::new();

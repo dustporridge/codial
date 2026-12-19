@@ -219,14 +219,62 @@ pub(crate) fn build_router(state: App, web: Option<PathBuf>) -> anyhow::Result<R
     Ok(router)
 }
 
+pub(super) fn spawn_parser_upgrade_scan(app: App, projects: Vec<String>) {
+    if projects.is_empty() || app.read_only {
+        return;
+    }
+    tokio::spawn(async move {
+        let Ok(guard) = app.scanning.clone().try_lock_owned() else {
+            return;
+        };
+        tracing::info!(
+            ?projects,
+            "detected outdated parser cache, running background upgrade scan"
+        );
+        let app_bg = app.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            let _guard = guard;
+            let (ws, prev) = app_bg.current.blocking_read().clone();
+            let options = codial_domain::workspace::ScanOptions {
+                projects,
+                ..Default::default()
+            };
+            let mut next = ws.scan_with(options)?;
+            incremental::publish(&ws, &prev, &mut next);
+            *app_bg.current.blocking_write() = (ws, Arc::new(next));
+            app_bg.changes.send_replace(());
+            Ok::<_, anyhow::Error>(())
+        })
+        .await;
+        match res {
+            Ok(Ok(())) => tracing::info!("background parser upgrade scan finished"),
+            Ok(Err(err)) => tracing::warn!(%err, "background parser upgrade scan failed"),
+            Err(err) => tracing::warn!(%err, "background parser upgrade scan task panicked"),
+        }
+    });
+}
+
 pub async fn serve(
-    ws: Workspace,
+    mut ws: Workspace,
     port: u16,
     web: Option<PathBuf>,
     read_only: bool,
 ) -> anyhow::Result<()> {
+    if !read_only {
+        if let Err(err) = ws.heal_orphans() {
+            tracing::warn!(%err, "failed to heal orphaned workspace references on startup");
+        }
+    }
     let facts = ws.load()?;
+    let outdated = if read_only {
+        Vec::new()
+    } else {
+        ws.outdated_parser_projects(&facts)
+    };
     let state = Service::new(ws, facts, read_only);
+    if !outdated.is_empty() {
+        spawn_parser_upgrade_scan(state.clone(), outdated);
+    }
     tokio::spawn(watch_workspace(state.clone()));
     tokio::spawn(incremental::watch(state.clone()));
     let router = build_router(state.clone(), web)?;

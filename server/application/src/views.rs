@@ -213,6 +213,32 @@ fn group(
             assignments.insert(text(link, "chainId"), module);
         }
     }
+    // Deterministic L3 inheritance: if every confirmed chain anchored on a class
+    // belongs to a single confirmed module, newly added chains on the same anchor
+    // class automatically inherit that module without invoking an Agent.
+    let mut anchor_owners: HashMap<(&str, &str), Option<&Value>> = HashMap::new();
+    for fc in features {
+        let project = text(fc, "projectId");
+        let anchor = text(fc, "anchorUnitId");
+        if anchor.is_empty() {
+            continue;
+        }
+        let Some(module) = assignments
+            .get(text(fc, "id"))
+            .copied()
+            .filter(|m| m["projectId"] == project && !text(m, "id").starts_with("auto:"))
+        else {
+            continue;
+        };
+        anchor_owners
+            .entry((project, anchor))
+            .and_modify(|slot| {
+                if slot.is_some_and(|prev| prev["id"] != module["id"]) {
+                    *slot = None;
+                }
+            })
+            .or_insert(Some(module));
+    }
     let roots: HashSet<_> = features
         .iter()
         .filter(|fc| fc["stack"] == "java")
@@ -229,14 +255,24 @@ fn group(
         let project = text(fc, "projectId");
         let base = module_name(fc, unit);
         let (name, evidence) = spring::module(fc, unit, base, &roots);
-        let saved = assignments
+        let explicit = assignments
             .get(text(fc, "id"))
+            .copied()
             .filter(|m| m["projectId"] == project);
+        let inherited = if explicit.is_none() {
+            anchor_owners
+                .get(&(project, text(fc, "anchorUnitId")))
+                .copied()
+                .flatten()
+        } else {
+            None
+        };
+        let saved = explicit.or(inherited);
         let id = saved
             .map(|m| text(m, "id").to_owned())
             .unwrap_or_else(|| format!("auto:{project}:{}", name.to_lowercase()));
         let group = groups.entry(id.clone()).or_insert_with(|| {
-            let mut r = saved.map(|m| (**m).clone()).unwrap_or_else(
+            let mut r = saved.map(|m| m.clone()).unwrap_or_else(
                 || json!({"id":id,"name":name,"projectId":project,"status":"automatic"}),
             );
             r["chainIds"] = json!([]);
@@ -244,20 +280,28 @@ fn group(
             r["routes"] = json!([]);
             r
         });
-        let source = if saved.is_some() {
-            "confirmed"
+        let (source, reason) = if explicit.is_some() {
+            ("confirmed", "已确认的功能归属")
+        } else if inherited.is_some() {
+            ("inherited", "同锚点类已有唯一确认模块，自动继承归属")
         } else {
-            "anchor"
+            ("anchor", evidence)
         };
-        decisions[text(fc, "id")] = json!({"moduleId":id,"evidence":[format!("{} {}",source,text(fc,"label"))],"reason":if saved.is_some() {"已确认的功能归属"} else {evidence}});
-        let assignment = saved
+        decisions[text(fc, "id")] = json!({"moduleId":id,"evidence":[format!("{} {}",source,text(fc,"label"))],"reason":reason});
+        let assignment = explicit
             .and_then(|m| {
                 items(m, "chainIds")
                     .iter()
                     .find(|c| c["chainId"] == fc["id"])
             })
             .cloned()
-            .unwrap_or_else(|| json!({"chainId":fc["id"],"belong":"primary"}));
+            .unwrap_or_else(|| {
+                if inherited.is_some() {
+                    json!({"chainId":fc["id"],"belong":"primary","inherited":true})
+                } else {
+                    json!({"chainId":fc["id"],"belong":"primary"})
+                }
+            });
         group["chainIds"].as_array_mut().unwrap().push(assignment);
         if fc["unitIds"].is_array() {
             let owned: HashSet<_> = items(fc, "ownedUnitIds")

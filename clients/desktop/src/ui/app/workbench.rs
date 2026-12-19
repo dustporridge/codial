@@ -2,7 +2,7 @@ use super::*;
 use crate::api::types::{BoardModule, Workbench};
 use std::collections::BTreeMap;
 
-const LANE: f32 = 340.;
+const LANE: f32 = 410.;
 const CARD: f32 = 264.;
 const HEAD: f32 = 60.;
 const ROW: f32 = 28.;
@@ -14,6 +14,7 @@ pub(super) struct State {
     overrides: HashSet<String>,
     pub(super) focus: Option<(String, Option<String>)>,
     only_related: bool,
+    show_internal: bool,
     hide_candidates: bool,
     hover: Option<String>,
     hover_wire: Option<WireKey>,
@@ -22,10 +23,11 @@ pub(super) struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
-            mode: CanvasNodeMode::Minimal,
+            mode: CanvasNodeMode::Standard,
             overrides: HashSet::new(),
             focus: None,
             only_related: false,
+            show_internal: false,
             hide_candidates: false,
             hover: None,
             hover_wire: None,
@@ -34,11 +36,22 @@ impl Default for State {
     }
 }
 impl State {
-    pub(super) fn is_open(&self, id: &str) -> bool {
-        match self.mode {
-            CanvasNodeMode::Minimal => self.overrides.contains(id),
-            CanvasNodeMode::Full => !self.overrides.contains(id),
+    /// Whether a module card is showing *all* features (Full) vs *used* features (Standard)
+    /// vs collapsed (Minimal), honoring per-card toggle overrides.
+    pub(super) fn card_mode(&self, id: &str) -> CanvasNodeMode {
+        let toggled = self.overrides.contains(id);
+        match (self.mode, toggled) {
+            (CanvasNodeMode::Minimal, false) => CanvasNodeMode::Minimal,
+            (CanvasNodeMode::Minimal, true) => CanvasNodeMode::Full,
+            (CanvasNodeMode::Standard, false) => CanvasNodeMode::Standard,
+            (CanvasNodeMode::Standard, true) => CanvasNodeMode::Full,
+            (CanvasNodeMode::Full, false) => CanvasNodeMode::Full,
+            (CanvasNodeMode::Full, true) => CanvasNodeMode::Minimal,
         }
+    }
+    #[cfg(test)]
+    pub(super) fn is_open(&self, id: &str) -> bool {
+        self.card_mode(id) != CanvasNodeMode::Minimal
     }
     pub(super) fn toggle_card(&mut self, id: &str) {
         if !self.overrides.remove(id) {
@@ -46,7 +59,7 @@ impl State {
         }
     }
     pub(super) fn set_open(&mut self, id: &str, open: bool) {
-        let default_open = self.mode == CanvasNodeMode::Full;
+        let default_open = self.mode != CanvasNodeMode::Minimal;
         if open == default_open {
             self.overrides.remove(id);
         } else {
@@ -91,6 +104,7 @@ struct Wire {
     key: WireKey,
     points: Vec<Pt>,
     candidate: bool,
+    internal: bool,
     active: bool,
     hovered: bool,
     selected: bool,
@@ -98,7 +112,11 @@ struct Wire {
     count: usize,
 }
 struct Scene {
+    /// Display column -> original `g.projects` index (topologically ordered left-to-right).
+    lane_order: Vec<usize>,
     cards: Vec<Pt>,
+    /// Visible feature indices (into `g.modules[i].features`) per module according to active mode.
+    visible_features: Vec<Vec<usize>>,
     counts: Vec<usize>,
     w: f32,
     h: f32,
@@ -107,53 +125,277 @@ struct Scene {
     features: HashSet<String>,
 }
 
-fn layout(g: &Workbench, state: &State) -> Scene {
-    let mut heights = vec![64.; g.projects.len()];
-    let mut counts = vec![0; g.projects.len()];
-    let mut cards = vec![(0., 0.); g.modules.len()];
-    let mut ports = HashMap::new();
-    let mut lit = HashSet::new();
-    let mut features = HashSet::new();
-    let lanes: HashMap<_, _> = g
+fn sample_cubic(p0: Pt, c1: Pt, c2: Pt, p3: Pt, steps: usize) -> Vec<Pt> {
+    let mut pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let u = 1.0 - t;
+        let x = u * u * u * p0.0
+            + 3.0 * u * u * t * c1.0
+            + 3.0 * u * t * t * c2.0
+            + t * t * t * p3.0;
+        let y = u * u * u * p0.1
+            + 3.0 * u * u * t * c1.1
+            + 3.0 * u * t * t * c2.1
+            + t * t * t * p3.1;
+        pts.push((x, y));
+    }
+    pts
+}
+
+/// Topologically sort projects left-to-right (upstream callers on left, downstream providers on right).
+fn compute_lane_order(g: &Workbench, active_edges: &[&crate::api::types::BoardEdge]) -> Vec<usize> {
+    let n = g.projects.len();
+    if n <= 1 {
+        return (0..n).collect();
+    }
+    let proj_idx: HashMap<&str, usize> = g
         .projects
         .iter()
         .enumerate()
-        .map(|(i, p)| (&p.id, i))
+        .map(|(i, p)| (p.id.as_str(), i))
         .collect();
-    for (i, m) in g.modules.iter().enumerate() {
-        let Some(&lane) = lanes.get(&m.project_id) else {
+    let feat_proj: HashMap<&str, usize> = g
+        .modules
+        .iter()
+        .filter_map(|m| {
+            let pi = *proj_idx.get(m.project_id.as_str())?;
+            Some(m.features.iter().map(move |f| (f.id.as_str(), pi)))
+        })
+        .flatten()
+        .collect();
+
+    let mut out_adj: Vec<HashSet<usize>> = vec![HashSet::new(); n];
+    let mut in_deg = vec![0usize; n];
+    let mut edge_weight = vec![(0usize, 0usize); n]; // (out, in)
+    for e in active_edges {
+        let (Some(&a), Some(&b)) = (feat_proj.get(e.from.as_str()), feat_proj.get(e.to.as_str()))
+        else {
             continue;
         };
-        let open = state.is_open(&m.id);
-        counts[lane] += 1;
-        cards[i] = (lane as f32 * LANE + (LANE - CARD) / 2., heights[lane]);
-        heights[lane] += HEAD
-            + if m.progress.is_null() { 0. } else { 36. }
-            + 20.
-            + if open {
-                ROW * m.features.len() as f32
-            } else {
-                0.
-            };
-        for (j, f) in m.features.iter().enumerate() {
-            ports.insert(&f.id, (i, if open { j + 1 } else { 0 }, &f.name));
-        }
-        if state.focus.as_ref().is_some_and(|(id, _)| id == &m.id) {
-            lit.insert(i);
-        }
-    }
-    let mut groups = BTreeMap::new();
-    for edge in &g.edges {
-        if state.hide_candidates && edge.candidate {
+        if a == b {
             continue;
         }
-        let (Some(&(a, r, from)), Some(&(b, t, to))) = (ports.get(&edge.from), ports.get(&edge.to))
+        edge_weight[a].0 += 1;
+        edge_weight[b].1 += 1;
+        if out_adj[a].insert(b) {
+            in_deg[b] += 1;
+        }
+    }
+
+    // Kahn's topological layering with longest-path depth; cycles fall back to net flow.
+    let mut depth = vec![0usize; n];
+    let mut deg = in_deg.clone();
+    let mut queue: std::collections::VecDeque<usize> = (0..n)
+        .filter(|&i| deg[i] == 0 && (edge_weight[i].0 > 0 || edge_weight[i].1 > 0))
+        .collect();
+    let mut visited = vec![false; n];
+    while let Some(u) = queue.pop_front() {
+        visited[u] = true;
+        for &v in &out_adj[u] {
+            depth[v] = depth[v].max(depth[u] + 1);
+            deg[v] = deg[v].saturating_sub(1);
+            if deg[v] == 0 {
+                queue.push_back(v);
+            }
+        }
+    }
+    let max_depth = depth.iter().copied().max().unwrap_or(0);
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| {
+        let isolated_a = edge_weight[a].0 == 0 && edge_weight[a].1 == 0;
+        let isolated_b = edge_weight[b].0 == 0 && edge_weight[b].1 == 0;
+        let rank_a = if isolated_a {
+            max_depth + 2
+        } else if visited[a] {
+            depth[a]
+        } else {
+            max_depth + 1
+        };
+        let rank_b = if isolated_b {
+            max_depth + 2
+        } else if visited[b] {
+            depth[b]
+        } else {
+            max_depth + 1
+        };
+        let flow_a = edge_weight[a].1 as isize - edge_weight[a].0 as isize;
+        let flow_b = edge_weight[b].1 as isize - edge_weight[b].0 as isize;
+        rank_a
+            .cmp(&rank_b)
+            .then_with(|| flow_a.cmp(&flow_b))
+            .then_with(|| a.cmp(&b))
+    });
+    order
+}
+
+fn layout(g: &Workbench, state: &State) -> Scene {
+    let allow_internal = state.show_internal || g.projects.len() <= 1;
+    let feat_to_mod: HashMap<&str, usize> = g
+        .modules
+        .iter()
+        .enumerate()
+        .flat_map(|(mi, m)| m.features.iter().map(move |f| (f.id.as_str(), mi)))
+        .collect();
+
+    // 1. Pre-filter edges (candidates + cross-project vs internal).
+    let active_edges: Vec<&crate::api::types::BoardEdge> = g
+        .edges
+        .iter()
+        .filter(|e| {
+            if state.hide_candidates && e.candidate {
+                return false;
+            }
+            let (Some(&ma), Some(&mb)) =
+                (feat_to_mod.get(e.from.as_str()), feat_to_mod.get(e.to.as_str()))
+            else {
+                return false;
+            };
+            let internal = g.modules[ma].project_id == g.modules[mb].project_id;
+            !internal || allow_internal
+        })
+        .collect();
+
+    // 2. Collect features actually used by active edges (for Standard mode).
+    let mut used_features: HashSet<&str> = HashSet::new();
+    let mut mod_neighbors: Vec<Vec<usize>> = vec![Vec::new(); g.modules.len()];
+    for e in &active_edges {
+        used_features.insert(e.from.as_str());
+        used_features.insert(e.to.as_str());
+        if let (Some(&ma), Some(&mb)) =
+            (feat_to_mod.get(e.from.as_str()), feat_to_mod.get(e.to.as_str()))
+        {
+            mod_neighbors[ma].push(mb);
+            mod_neighbors[mb].push(ma);
+        }
+    }
+
+    // 3. Determine visible features per module according to Minimal / Standard / Full.
+    let visible_features: Vec<Vec<usize>> = g
+        .modules
+        .iter()
+        .map(|m| match state.card_mode(&m.id) {
+            CanvasNodeMode::Minimal => Vec::new(),
+            CanvasNodeMode::Full => (0..m.features.len()).collect(),
+            CanvasNodeMode::Standard => m
+                .features
+                .iter()
+                .enumerate()
+                .filter(|(_, f)| used_features.contains(f.id.as_str()))
+                .map(|(idx, _)| idx)
+                .collect(),
+        })
+        .collect();
+
+    // 4. Topological lane order (upstream left -> downstream right).
+    let lane_order = compute_lane_order(g, &active_edges);
+    let mut proj_col: HashMap<&str, usize> = HashMap::new();
+    for (col, &orig_idx) in lane_order.iter().enumerate() {
+        proj_col.insert(g.projects[orig_idx].id.as_str(), col);
+    }
+
+    // 5. Group modules into columns and run 3-pass barycenter ordering to minimize crossings.
+    let mut cols: Vec<Vec<usize>> = vec![Vec::new(); lane_order.len()];
+    for (mi, m) in g.modules.iter().enumerate() {
+        if let Some(&col) = proj_col.get(m.project_id.as_str()) {
+            cols[col].push(mi);
+        }
+    }
+    for col_mods in &mut cols {
+        col_mods.sort_by_key(|&mi| (mod_neighbors[mi].is_empty(), mi));
+    }
+    let mut mod_rank = vec![0.0f32; g.modules.len()];
+    let update_ranks = |cols: &[Vec<usize>], mod_rank: &mut [f32]| {
+        for col_mods in cols {
+            for (pos, &mi) in col_mods.iter().enumerate() {
+                mod_rank[mi] = pos as f32;
+            }
+        }
+    };
+    update_ranks(&cols, &mut mod_rank);
+    for pass in 0..4 {
+        let iter_cols: Vec<usize> = if pass % 2 == 0 {
+            (0..cols.len()).collect()
+        } else {
+            (0..cols.len()).rev().collect()
+        };
+        for c in iter_cols {
+            let mut scored: Vec<(bool, f32, usize)> = cols[c]
+                .iter()
+                .map(|&mi| {
+                    let mut sum = 0.0f32;
+                    let mut cnt = 0usize;
+                    for &nb in &mod_neighbors[mi] {
+                        if g.modules[nb].project_id != g.modules[mi].project_id {
+                            sum += mod_rank[nb];
+                            cnt += 1;
+                        }
+                    }
+                    if cnt == 0 {
+                        (true, mod_rank[mi], mi)
+                    } else {
+                        (false, sum / cnt as f32, mi)
+                    }
+                })
+                .collect();
+            scored.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.total_cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+            cols[c] = scored.into_iter().map(|(_, _, mi)| mi).collect();
+            update_ranks(&cols, &mut mod_rank);
+        }
+    }
+
+    // 6. Place module cards and register feature ports.
+    let mut heights = vec![68.; lane_order.len()];
+    let mut counts = vec![0; lane_order.len()];
+    let mut cards = vec![(0., 0.); g.modules.len()];
+    let mut mod_col = vec![0usize; g.modules.len()];
+    let mut ports: HashMap<&str, (usize, usize, &str)> = HashMap::new();
+    let mut lit = HashSet::new();
+    let mut features = HashSet::new();
+
+    for (col, col_mods) in cols.iter().enumerate() {
+        for &mi in col_mods {
+            let m = &g.modules[mi];
+            let vis = &visible_features[mi];
+            counts[col] += 1;
+            mod_col[mi] = col;
+            cards[mi] = (col as f32 * LANE + (LANE - CARD) / 2., heights[col]);
+            heights[col] += HEAD
+                + if m.progress.is_null() { 0. } else { 36. }
+                + 22.
+                + ROW * vis.len() as f32;
+            let vis_pos: HashMap<usize, usize> = vis
+                .iter()
+                .enumerate()
+                .map(|(row_idx, &feat_idx)| (feat_idx, row_idx + 1))
+                .collect();
+            for (feat_idx, f) in m.features.iter().enumerate() {
+                let row = vis_pos.get(&feat_idx).copied().unwrap_or(0);
+                ports.insert(&f.id, (mi, row, &f.name));
+            }
+            if state.focus.as_ref().is_some_and(|(id, _)| id == &m.id) {
+                lit.insert(mi);
+            }
+        }
+    }
+
+    // 7. Group edges between `(a, r, b, t, candidate, internal)`.
+    let mut groups: BTreeMap<(usize, usize, usize, usize, bool, bool), (bool, bool, bool, Vec<String>)> =
+        BTreeMap::new();
+    for edge in &active_edges {
+        let (Some(&(a, r, from)), Some(&(b, t, to))) =
+            (ports.get(edge.from.as_str()), ports.get(edge.to.as_str()))
         else {
             continue;
         };
         if a == b && r == t {
             continue;
         }
+        let internal = g.modules[a].project_id == g.modules[b].project_id;
         let wire_key = (
             g.modules[a].id.clone(),
             g.modules[b].id.clone(),
@@ -173,48 +415,125 @@ fn layout(g: &Workbench, state: &State) -> Scene {
             continue;
         }
         let item = groups
-            .entry((a, r, b, t, edge.candidate))
+            .entry((a, r, b, t, edge.candidate, internal))
             .or_insert((false, false, false, Vec::new()));
         item.0 |= active;
         item.1 |= wire_hovered;
         item.2 |= wire_selected;
         item.3.push(format!("{} → {}  ·  {}", from, to, edge.label));
     }
-    let mut wires = vec![];
-    let mut tracks = 0;
-    for ((a, r, b, t, candidate), (active, hovered, selected, labels)) in groups {
-        let port = |i: usize, row: usize| {
-            let (x, y) = cards[i];
-            (
-                x,
-                y + if row == 0 {
-                    HEAD / 2.
-                } else {
-                    HEAD + (row as f32 - 0.5) * ROW
-                },
-            )
-        };
-        let (x, y) = port(a, r);
-        let (u, v) = port(b, t);
-        // Route long links above the cards so intermediary lanes stay readable.
-        let dir = if x <= u { 1. } else { -1. };
-        let start = if dir > 0. { x + CARD } else { x };
-        let end = if x == u || dir < 0. { u + CARD } else { u };
-        let gap = 14. + (wires.len() % 5) as f32 * 5.;
-        let bend = start + dir * gap;
-        let mut points = vec![(start, y), (bend, y)];
-        if (x - u).abs() > LANE + 1. {
-            let top = 44. + (tracks % 5) as f32 * 3.;
-            tracks += 1;
-            points.extend([(bend, top), (end - dir * gap, top), (end - dir * gap, v)]);
+
+    // 8. Port fanning: spread multiple collapsed (row == 0) wires cleanly across card header height.
+    let base_y = |mi: usize, row: usize| -> f32 {
+        let (_, y) = cards[mi];
+        if row == 0 {
+            y + HEAD / 2.
         } else {
-            points.push((bend, v));
+            y + HEAD + (row as f32 - 0.5) * ROW
         }
-        points.push((end, v));
+    };
+    let entries: Vec<_> = groups.into_iter().collect();
+    let mut out_slots: HashMap<(usize, i8), Vec<(f32, usize)>> = HashMap::new();
+    let mut in_slots: HashMap<(usize, i8), Vec<(f32, usize)>> = HashMap::new();
+    for (idx, ((a, r, b, t, _, _), _)) in entries.iter().enumerate() {
+        let xa = cards[*a].0;
+        let xb = cards[*b].0;
+        let out_side: i8 = if xa <= xb { 1 } else { -1 };
+        let in_side: i8 = if xa == xb || xa > xb { 1 } else { -1 };
+        if *r == 0 {
+            out_slots
+                .entry((*a, out_side))
+                .or_default()
+                .push((base_y(*b, *t), idx));
+        }
+        if *t == 0 {
+            in_slots
+                .entry((*b, in_side))
+                .or_default()
+                .push((base_y(*a, *r), idx));
+        }
+    }
+    let mut out_offset = vec![0.0f32; entries.len()];
+    let mut in_offset = vec![0.0f32; entries.len()];
+    let assign_fan = |slots: HashMap<(usize, i8), Vec<(f32, usize)>>, offsets: &mut [f32]| {
+        for (_, mut list) in slots {
+            if list.len() <= 1 {
+                continue;
+            }
+            list.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            let span = (HEAD - 20.0).min((list.len() - 1) as f32 * 8.0);
+            let step = span / (list.len() - 1) as f32;
+            for (rank, (_, idx)) in list.into_iter().enumerate() {
+                offsets[idx] = -span / 2.0 + rank as f32 * step;
+            }
+        }
+    };
+    assign_fan(out_slots, &mut out_offset);
+    assign_fan(in_slots, &mut in_offset);
+
+    // 9. Route wires using smooth cubic Bezier curves.
+    let mut wires = Vec::with_capacity(entries.len());
+    let mut long_tracks = 0usize;
+    for (idx, ((a, r, b, t, candidate, internal), (active, hovered, selected, labels))) in
+        entries.into_iter().enumerate()
+    {
+        let (xa, _) = cards[a];
+        let (xb, _) = cards[b];
+        let ya = base_y(a, r) + out_offset[idx];
+        let yb = base_y(b, t) + in_offset[idx];
+        let col_diff = mod_col[a].abs_diff(mod_col[b]);
+
+        let points = if col_diff == 0 {
+            // Same-lane internal link: smooth right-side C-curve.
+            let sx = xa + CARD;
+            let ex = xb + CARD;
+            let bulge = (32.0 + (ya - yb).abs() * 0.16).clamp(32.0, 96.0);
+            sample_cubic((sx, ya), (sx + bulge, ya), (ex + bulge, yb), (ex, yb), 14)
+        } else if col_diff == 1 {
+            // Adjacent lanes: clean horizontal-tangent S-curve.
+            let dir = if xa < xb { 1.0 } else { -1.0 };
+            let sx = if dir > 0.0 { xa + CARD } else { xa };
+            let ex = if dir > 0.0 { xb } else { xb + CARD };
+            let dx = (ex - sx).abs();
+            let handle = (dx * 0.46).clamp(36.0, 110.0);
+            sample_cubic(
+                (sx, ya),
+                (sx + dir * handle, ya),
+                (ex - dir * handle, yb),
+                (ex, yb),
+                16,
+            )
+        } else {
+            // Multi-lane skip: arched curve above cards with distinct vertical clearance.
+            let dir = if xa < xb { 1.0 } else { -1.0 };
+            let sx = if dir > 0.0 { xa + CARD } else { xa };
+            let ex = if dir > 0.0 { xb } else { xb + CARD };
+            let track_y = 46.0 + (long_tracks as f32) * 8.0;
+            long_tracks += 1;
+            let mid_x = (sx + ex) * 0.5;
+            let mut pts = sample_cubic(
+                (sx, ya),
+                (sx + dir * 44.0, ya),
+                (sx + dir * 28.0, track_y),
+                (mid_x, track_y),
+                10,
+            );
+            let tail = sample_cubic(
+                (mid_x, track_y),
+                (ex - dir * 28.0, track_y),
+                (ex - dir * 44.0, yb),
+                (ex, yb),
+                10,
+            );
+            pts.extend(tail.into_iter().skip(1));
+            pts
+        };
+
         wires.push(Wire {
             key: (g.modules[a].id.clone(), g.modules[b].id.clone(), candidate),
             points,
             candidate,
+            internal,
             active,
             hovered,
             selected,
@@ -224,10 +543,12 @@ fn layout(g: &Workbench, state: &State) -> Scene {
     }
     wires.sort_by_key(|w| (w.active, w.hovered, w.selected));
     Scene {
+        lane_order,
+        cards,
+        visible_features,
+        counts,
         w: LANE * g.projects.len() as f32,
         h: heights.into_iter().fold(170., f32::max),
-        cards,
-        counts,
         wires,
         lit,
         features,
@@ -379,14 +700,15 @@ impl CodialApp {
         }
         let x = |v: f32| px(dx + v * z);
         let y = |v: f32| px(dy + v * z);
-        for (i, p) in g.projects.iter().enumerate() {
-            let n = scene.counts[i];
+        for (col, &orig_idx) in scene.lane_order.iter().enumerate() {
+            let p = &g.projects[orig_idx];
+            let n = scene.counts[col];
             surface = surface.child(
                 div()
                     .absolute()
-                    .left(x(i as f32 * LANE + 3.))
+                    .left(x(col as f32 * LANE + 6.))
                     .top(y(0.))
-                    .w(px((LANE - 6.) * z))
+                    .w(px((LANE - 12.) * z))
                     .h(px(scene.h * z))
                     .rounded(px(9. * z))
                     .border_1()
@@ -443,13 +765,21 @@ impl CodialApp {
                             Theme::accent_amber()
                         } else if emphasized {
                             Theme::accent_blue()
-                        } else {
+                        } else if w.internal {
                             Theme::text_muted()
+                        } else {
+                            Theme::accent_blue()
                         };
                         if focus && !emphasized {
-                            color.a = 0.16;
+                            color.a = 0.09;
                         } else if !emphasized {
-                            color.a = 0.65;
+                            color.a = if w.candidate {
+                                0.45
+                            } else if w.internal {
+                                0.28
+                            } else {
+                                0.34
+                            };
                         }
                         if w.hovered || w.selected {
                             let mut halo_color = color;
@@ -467,17 +797,20 @@ impl CodialApp {
                             2.8
                         } else if w.hovered || w.active {
                             2.3
+                        } else if w.internal {
+                            1.2
                         } else {
-                            1.4
+                            1.5
                         };
                         let mut path = PathBuilder::stroke(px(stroke_w));
+                        let dashed = w.candidate || w.internal;
                         for pair in w.points.windows(2) {
                             let [(x, y), (a, b)] = [pair[0], pair[1]];
                             let len = (x - a).hypot(y - b);
                             if len < 0.1 {
                                 continue;
                             }
-                            if w.candidate {
+                            if dashed {
                                 let mut k = 0.;
                                 let at =
                                     |f: f32| pos((x + (a - x) * f / len, y + (b - y) * f / len));
@@ -491,11 +824,18 @@ impl CodialApp {
                                 path.line_to(pos((a, b)));
                             }
                         }
-                        let &(x, y) = w.points.last().unwrap();
-                        let sign = (w.points[w.points.len() - 2].0 - x).signum();
-                        path.move_to(pos((x + sign * 7., y - 4.)));
-                        path.line_to(pos((x, y)));
-                        path.line_to(pos((x + sign * 7., y + 4.)));
+                        let &(ex, ey) = w.points.last().unwrap();
+                        let &(px0, py0) = &w.points[w.points.len().saturating_sub(2)];
+                        let dx_arr = px0 - ex;
+                        let dy_arr = py0 - ey;
+                        let arr_len = dx_arr.hypot(dy_arr).max(0.001);
+                        let ux = dx_arr / arr_len;
+                        let uy = dy_arr / arr_len;
+                        let nx = -uy;
+                        let ny = ux;
+                        path.move_to(pos((ex + ux * 7. + nx * 3.8, ey + uy * 7. + ny * 3.8)));
+                        path.line_to(pos((ex, ey)));
+                        path.line_to(pos((ex + ux * 7. - nx * 3.8, ey + uy * 7. - ny * 3.8)));
                         if let Ok(p) = path.build() {
                             window.paint_path(p, color);
                         }
@@ -506,16 +846,32 @@ impl CodialApp {
             .size_full(),
         );
         for w in wires.iter().filter(|w| w.count > 1) {
-            let (a, b) = w.points[1];
+            let mid = w.points[w.points.len() / 2];
+            let emphasized = w.selected || w.hovered || w.active;
+            if focus && !emphasized {
+                continue;
+            }
             surface = surface.child(
                 div()
                     .absolute()
-                    .left(x(a - 6.))
-                    .top(y(b - 9.))
-                    .px(px(3. * z))
+                    .left(x(mid.0 - 9.))
+                    .top(y(mid.1 - 8.))
+                    .px(px(4. * z))
+                    .py(px(1. * z))
+                    .rounded(px(8. * z))
+                    .border_1()
+                    .border_color(if emphasized {
+                        Theme::accent_blue()
+                    } else {
+                        Theme::border()
+                    })
                     .bg(Theme::bg_panel())
                     .text_size(px(10. * z))
-                    .text_color(Theme::text_secondary())
+                    .text_color(if emphasized {
+                        Theme::accent_blue()
+                    } else {
+                        Theme::text_secondary()
+                    })
                     .child(w.count.to_string()),
             );
         }
@@ -524,7 +880,8 @@ impl CodialApp {
             if b == 0. {
                 continue;
             }
-            let open = state.is_open(&m.id);
+            let vis_indices = &scene.visible_features[i];
+            let open = !vis_indices.is_empty();
             let lit = scene.lit.contains(&i);
             let chosen = state.focus.as_ref().is_some_and(|(id, _)| *id == m.id);
             let key = m.id.clone();
@@ -666,26 +1023,25 @@ impl CodialApp {
                             },
                         ),
                 );
-            if open {
-                for f in &m.features {
-                    let hot = scene.features.contains(&f.id);
-                    card = card.child(
-                        self.board_row(m, Some(f.id.clone()), hot, z, cx)
-                            .h(px(ROW * z))
-                            .border_t_1()
-                            .border_color(Theme::border())
-                            .child(
-                                div()
-                                    .text_color(if hot {
-                                        Theme::accent_blue()
-                                    } else {
-                                        Theme::text_muted()
-                                    })
-                                    .child("ƒ"),
-                            )
-                            .child(div().flex_1().truncate().child(f.name.clone())),
-                    );
-                }
+            for &feat_idx in vis_indices {
+                let f = &m.features[feat_idx];
+                let hot = scene.features.contains(&f.id);
+                card = card.child(
+                    self.board_row(m, Some(f.id.clone()), hot, z, cx)
+                        .h(px(ROW * z))
+                        .border_t_1()
+                        .border_color(Theme::border())
+                        .child(
+                            div()
+                                .text_color(if hot {
+                                    Theme::accent_blue()
+                                } else {
+                                    Theme::text_muted()
+                                })
+                                .child("ƒ"),
+                        )
+                        .child(div().flex_1().truncate().child(f.name.clone())),
+                );
             }
             if !m.progress.is_null() {
                 let p = &m.progress;
@@ -944,6 +1300,7 @@ impl CodialApp {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(board_mode_btn("board-mode-min", "精简", CanvasNodeMode::Minimal))
+            .child(board_mode_btn("board-mode-std", "标准", CanvasNodeMode::Standard))
             .child(board_mode_btn("board-mode-full", "完整", CanvasNodeMode::Full))
             .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
             .when(domain.is_some(), |d| {
@@ -967,6 +1324,14 @@ impl CodialApp {
                     .flex_none()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.board.only_related ^= true;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                button("同工程", state.show_internal)
+                    .flex_none()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.board.show_internal ^= true;
                         cx.notify();
                     })),
             )
@@ -1122,13 +1487,26 @@ mod tests {
     fn aggregation_focus_and_partial_expansion() {
         let g = sample();
         let mut s = State::default();
+        // Default is Standard: only features used by active cross-project edges are shown.
+        let std_scene = layout(&g, &s);
+        assert_eq!(std_scene.lane_order, vec![0, 1]);
+        assert_eq!(std_scene.visible_features[0], vec![0, 1]);
+        assert_eq!(std_scene.visible_features[1], vec![0]);
+        assert_eq!(std_scene.wires.len(), 2);
+
+        // Minimal collapses cards and aggregates the 2 cross-project edges into 1 wire.
+        s.set_mode(CanvasNodeMode::Minimal);
         let collapsed = layout(&g, &s);
         assert_eq!(collapsed.wires.len(), 1);
         assert_eq!(collapsed.wires[0].count, 2);
+
+        // Enabling internal edges + expanding card "a" reveals all 3 edges with distinct ports.
+        s.show_internal = true;
         s.toggle_card("a");
         let open = layout(&g, &s);
         assert_eq!(open.wires.len(), 3);
         assert_ne!(open.wires[0].points[0], open.wires[2].points[0]);
+
         s.focus = Some(("a".into(), Some("f".into())));
         s.only_related = true;
         s.hide_candidates = true;
@@ -1137,6 +1515,7 @@ mod tests {
         assert_eq!(filtered.wires.len(), 1);
         assert!(filtered.wires[0].active);
         assert!(filtered.features.contains("h") && !filtered.features.contains("g"));
+
         s.set_mode(CanvasNodeMode::Full);
         assert!(s.is_open("a") && s.is_open("b"));
         s.sync(Some(&Workbench::default()));

@@ -112,6 +112,10 @@ fn generic_role(unit: &CodeUnit) -> (&'static str, Role) {
 }
 
 pub type UnitCache = HashMap<String, CodeUnit>;
+/// Parser cache format version. Bump whenever AST / signal / route extraction changes
+/// so stale SQLite snapshots are automatically detected and re-scanned.
+pub const PARSER_VERSION: &str = "v17";
+
 pub fn project(id: &str, root: &Path, stacks: &[String]) -> Result<Analysis> {
     cached_project(id, root, stacks, UnitCache::new())
 }
@@ -234,7 +238,7 @@ pub fn scan_selected(
         // 解析规则升级时同步增加版本，避免复用旧结构。
         let enhanced = profiles.enhanced(stack);
         let hash = format!(
-            "v17:{enhanced}:{}",
+            "{PARSER_VERSION}:{enhanced}:{}",
             blake3::hash(source.as_bytes()).to_hex()
         );
         let mut parsed = Vec::new();
