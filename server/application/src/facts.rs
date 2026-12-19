@@ -19,6 +19,7 @@ pub struct Facts<'a> {
     incoming: HashMap<&'a str, Vec<usize>>,
     outgoing: HashMap<String, Vec<usize>>,
     unresolved: Vec<usize>,
+    candidate: usize,
     unknown: usize,
     references: Vec<&'a Value>,
 }
@@ -56,7 +57,11 @@ impl<'a> Facts<'a> {
             }) {
                 index.incoming.entry(target).or_default().push(i);
             } else {
-                index.unknown += usize::from(s.call["resolution"] != "unresolved");
+                match s.call["resolution"].as_str() {
+                    Some("candidate") => index.candidate += 1,
+                    Some("unresolved") => {}
+                    _ => index.unknown += 1,
+                }
                 index.unresolved.push(i);
             }
         }
@@ -83,7 +88,8 @@ impl<'a> Facts<'a> {
             "ambiguousMethodIds":self.methods.values().filter(|v|v.len()>1).count(),
             "unitReferences":self.references.len(),"callSites":self.sites.len(),
             "resolved":self.sites.len()-self.unresolved.len(),
-            "unresolved":self.unresolved.len()-self.unknown,"unknown":self.unknown})
+            "candidate":self.candidate,
+            "unresolved":self.unresolved.len()-self.unknown-self.candidate,"unknown":self.unknown})
     }
     fn page(&self, ids: &[usize], args: &Value) -> Value {
         let offset = (args["offset"].as_u64().unwrap_or(0) as usize).min(ids.len());
@@ -92,21 +98,54 @@ impl<'a> Facts<'a> {
         let rows:Vec<_>=ids[offset..end].iter().map(|&i|{
             let site=&self.sites[i];
             let c=site.call;
-            let reason=match c["resolution"].as_str(){
-                Some("unresolved")=>Some("no_unique_static_target"),
-                Some("resolved") if c["resolvedMethodId"].as_str().is_some_and(|id|self.methods.get(id).is_some_and(|v|v.len()==1))=>None,
-                Some("resolved")=>Some("missing_or_ambiguous_declaration"),
-                _=>Some("missing_resolution")
+            let resolved_ok = c["resolution"] == "resolved"
+                && c["resolvedMethodId"].as_str().is_some_and(|id|self.methods.get(id).is_some_and(|v|v.len()==1));
+            let reason = if resolved_ok {
+                None
+            } else {
+                c["reason"].as_str().or_else(|| match c["resolution"].as_str(){
+                    Some("candidate")=>Some("multiple_candidates"),
+                    Some("unresolved")=>Some("no_unique_static_target"),
+                    Some("resolved")=>Some("missing_or_ambiguous_declaration"),
+                    _=>Some("missing_resolution")
+                })
             };
+            let resolution = if resolved_ok {
+                "resolved"
+            } else {
+                c["resolution"].as_str().unwrap_or("unknown")
+            };
+            let candidates = items(c, "candidates");
             json!({"unitId":site.unit,"caller":site.caller,"ordinal":site.ordinal,"line":c["line"],
                 "owner":c["owner"],"receiver":c["receiver"],"target":c["target"],"argumentTypes":c["argumentTypes"],
-                "resolvedMethodId":if reason.is_none(){&c["resolvedMethodId"]}else{&Value::Null},"reason":reason})
+                "resolution":resolution,
+                "resolvedMethodId":if resolved_ok{&c["resolvedMethodId"]}else{&Value::Null},
+                "candidates":candidates,
+                "reason":reason})
         }).collect();
         json!({"items":rows,"total":ids.len(),"nextOffset":(end<ids.len()).then_some(end)})
     }
 }
 
 pub fn query(data: &Value, args: &Value, unresolved: bool) -> Result<Value> {
+    if let Some(expected_snapshot) = args["snapshot"].as_str().filter(|s| !s.is_empty()) {
+        let current = data["generatedAt"].as_str().unwrap_or_default();
+        if current != expected_snapshot {
+            let tool = if unresolved {
+                "codial_unresolved_calls"
+            } else {
+                "codial_method_context"
+            };
+            return Err(
+                anyhow::anyhow!("快照已更新（{expected_snapshot} -> {current}），请从 offset 0 重新读取")
+                    .context(crate::review::ReviewIssue(
+                        "snapshot_changed",
+                        "snapshot".into(),
+                        tool,
+                    )),
+            );
+        }
+    }
     let uid = args["unitId"].as_str().unwrap_or_default();
     let project = if unresolved {
         args["projectId"].as_str()

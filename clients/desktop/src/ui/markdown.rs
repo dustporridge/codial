@@ -1,6 +1,6 @@
 use crate::{
     theme::Theme,
-    ui::selectable::{selectable_styled_text, selectable_text},
+    ui::selectable::{BlockFormat, selectable_styled_text_with_format},
 };
 use gpui::{
     Context, ElementId, FontWeight, HighlightStyle, InteractiveElement, ParentElement,
@@ -336,9 +336,22 @@ pub fn parse_inline_styled(input: &str) -> (String, Vec<(Range<usize>, Highlight
     (out, styles)
 }
 
-fn selectable_inline(id: String, text: &str) -> gpui::Stateful<gpui::Div> {
+fn selectable_inline_fmt(
+    id: String,
+    text: &str,
+    sep_before: &'static str,
+    copy_prefix: impl Into<String>,
+) -> gpui::Stateful<gpui::Div> {
     let (plain, styles) = parse_inline_styled(text);
-    selectable_styled_text(id, plain, styles)
+    selectable_styled_text_with_format(
+        id,
+        plain,
+        styles,
+        BlockFormat {
+            sep_before,
+            copy_prefix: copy_prefix.into(),
+        },
+    )
 }
 
 fn estimate_col_width(header: &str, col_idx: usize, rows: &[Vec<String>]) -> f32 {
@@ -386,7 +399,7 @@ pub fn render_markdown<T: 'static>(
                     _ => 12.5,
                 };
                 root = root.child(
-                    selectable_inline(format!("md-h-{msg_idx}-{bi}"), &text)
+                    selectable_inline_fmt(format!("md-h-{msg_idx}-{bi}"), &text, "\n\n", "")
                         .pt(px(4.0))
                         .text_size(px(size))
                         .font_weight(FontWeight::SEMIBOLD)
@@ -409,7 +422,12 @@ pub fn render_markdown<T: 'static>(
                     .border_color(Theme::border());
                 for (ci, h) in headers.iter().enumerate() {
                     head_row = head_row.child(
-                        selectable_inline(format!("md-th-{msg_idx}-{bi}-{ci}"), h)
+                        selectable_inline_fmt(
+                            format!("md-th-{msg_idx}-{bi}-{ci}"),
+                            h,
+                            if ci == 0 { "\n\n" } else { "\t" },
+                            "",
+                        )
                             .w(px(col_widths[ci]))
                             .flex_none()
                             .px(px(7.0))
@@ -441,7 +459,12 @@ pub fn render_markdown<T: 'static>(
                         });
                     for (ci, cell) in row.iter().enumerate() {
                         tr = tr.child(
-                            selectable_inline(format!("md-td-{msg_idx}-{bi}-{ri}-{ci}"), cell)
+                            selectable_inline_fmt(
+                                format!("md-td-{msg_idx}-{bi}-{ri}-{ci}"),
+                                cell,
+                                if ci == 0 { "\n" } else { "\t" },
+                                "",
+                            )
                                 .w(px(col_widths[ci]))
                                 .flex_none()
                                 .px(px(7.0))
@@ -598,7 +621,15 @@ pub fn render_markdown<T: 'static>(
                                 ),
                         )
                         .child(
-                            selectable_text(format!("md-code-{msg_idx}-{bi}"), code)
+                            selectable_styled_text_with_format(
+                                format!("md-code-{msg_idx}-{bi}"),
+                                code,
+                                Vec::new(),
+                                BlockFormat {
+                                    sep_before: "\n\n",
+                                    copy_prefix: String::new(),
+                                },
+                            )
                                 .p(px(8.0))
                                 .text_size(px(11.5))
                                 .line_height(px(17.0))
@@ -617,7 +648,12 @@ pub fn render_markdown<T: 'static>(
                         .pl(px(pad_left))
                         .child(div().text_color(Theme::text_muted()).child(bullet))
                         .child(
-                            selectable_inline(format!("md-li-{msg_idx}-{bi}"), &text)
+                            selectable_inline_fmt(
+                                format!("md-li-{msg_idx}-{bi}"),
+                                &text,
+                                "\n",
+                                format!("{}{bullet} ", "  ".repeat(indent)),
+                            )
                                 .flex_1()
                                 .min_w_0(),
                         ),
@@ -637,7 +673,12 @@ pub fn render_markdown<T: 'static>(
                                 .child(format!("{num}.")),
                         )
                         .child(
-                            selectable_inline(format!("md-ol-{msg_idx}-{bi}"), &text)
+                            selectable_inline_fmt(
+                                format!("md-ol-{msg_idx}-{bi}"),
+                                &text,
+                                "\n",
+                                format!("{}{num}. ", "  ".repeat(indent)),
+                            )
                                 .flex_1()
                                 .min_w_0(),
                         ),
@@ -645,7 +686,7 @@ pub fn render_markdown<T: 'static>(
             }
             MdBlock::Quote { text } => {
                 root = root.child(
-                    selectable_inline(format!("md-q-{msg_idx}-{bi}"), &text)
+                    selectable_inline_fmt(format!("md-q-{msg_idx}-{bi}"), &text, "\n", "> ")
                         .pl(px(8.0))
                         .py(px(2.0))
                         .border_l_2()
@@ -658,7 +699,8 @@ pub fn render_markdown<T: 'static>(
             }
             MdBlock::Paragraph { text } => {
                 root = root.child(
-                    selectable_inline(format!("md-p-{msg_idx}-{bi}"), &text).min_w_0(),
+                    selectable_inline_fmt(format!("md-p-{msg_idx}-{bi}"), &text, "\n\n", "")
+                        .min_w_0(),
                 );
             }
         }

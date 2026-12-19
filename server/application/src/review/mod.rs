@@ -293,13 +293,22 @@ impl Workspace {
                     )
                 };
                 if agent {
-                    for (index, row) in body["decisions"]
-                        .as_array_mut()
-                        .context("请提供裁决列表")?
-                        .iter_mut()
-                        .enumerate()
-                    {
-                        if !row["evidence"].is_array() {
+                    let rows = body["decisions"].as_array_mut().with_context(|| {
+                        ReviewIssue(
+                            "missing_decisions",
+                            "decisions".into(),
+                            "codial_classify_units",
+                        )
+                    })?;
+                    for (index, row) in rows.iter_mut().enumerate() {
+                        let fields = row.as_object_mut().with_context(|| {
+                            ReviewIssue(
+                                "invalid_decision",
+                                format!("decisions[{index}]"),
+                                "codial_classify_units",
+                            )
+                        })?;
+                        if !fields.get("evidence").is_some_and(Value::is_array) {
                             return Err(anyhow::anyhow!(
                                 "decisions[{index}].evidence 需要非空数组"
                             )
@@ -309,7 +318,6 @@ impl Workspace {
                                 "invalid_evidence",
                             )));
                         }
-                        let fields = row.as_object_mut().context("无效的 Agent 裁决")?;
                         fields.insert("source".into(), json!("agent"));
                         fields.entry("confidence").or_insert(json!(0.95));
                         fields.entry("step").or_insert(json!("agent:classify"));
@@ -391,15 +399,28 @@ impl Workspace {
                         )?;
                     }
                     if let Some(name) = &d.target.method {
-                        ensure!(d.role["category"] == "component", "方法分类必须指定层级");
-                        ensure!(
-                            items(u, "methods")
-                                .iter()
-                                .filter(|m| method_key(m) == name)
-                                .count()
-                                == 1,
-                            "未找到唯一方法，重载方法请使用含参数类型的完整标识"
-                        );
+                        if d.role["category"] != "component" {
+                            return Err(anyhow::anyhow!("方法分类必须指定层级").context(issue(
+                                index,
+                                "role",
+                                "invalid_method_role",
+                            )));
+                        }
+                        if items(u, "methods")
+                            .iter()
+                            .filter(|m| method_key(m) == name)
+                            .count()
+                            != 1
+                        {
+                            return Err(anyhow::anyhow!(
+                                "未找到唯一方法，重载方法请使用含参数类型的完整标识"
+                            )
+                            .context(issue(
+                                index,
+                                "target.method",
+                                "invalid_method_key",
+                            )));
+                        }
                     }
                     let fp = fingerprints
                         .entry(*id)

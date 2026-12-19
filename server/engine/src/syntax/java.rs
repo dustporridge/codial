@@ -92,6 +92,87 @@ pub(super) fn java(root: Node<'_>, source: &str, u: &mut CodeUnit, siblings: &mu
     declaration(root, decl, source, u);
 }
 
+fn annotation_string_arg(args: &str, keys: &[&str]) -> Option<String> {
+    for key in keys {
+        if let Some(pos) = args.find(key) {
+            let rest = args[pos + key.len()..].trim_start();
+            if let Some(after_eq) = rest.strip_prefix('=') {
+                if let Some(val) = after_eq.split('"').nth(1).filter(|s| !s.is_empty()) {
+                    return Some(val.to_string());
+                }
+            }
+        }
+    }
+    if !args.contains('=') {
+        if let Some(val) = args.split('"').nth(1).filter(|s| !s.is_empty()) {
+            return Some(val.to_string());
+        }
+    }
+    None
+}
+
+fn qualifier_from_annotations(anns: &[(&str, &str)]) -> Option<String> {
+    for &(name, args) in anns {
+        if name == "Qualifier" {
+            if let Some(v) = annotation_string_arg(args, &["value"]) {
+                return Some(v);
+            }
+        } else if name == "Resource" {
+            if let Some(v) = annotation_string_arg(args, &["name"]) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+fn extract_constructor_qualifiers(
+    ctor: Node<'_>,
+    source: &str,
+    fields: &[Parameter],
+    out: &mut std::collections::BTreeMap<String, String>,
+) {
+    let Some(params_node) = ctor.child_by_field_name("parameters") else {
+        return;
+    };
+    let mut param_qualifiers = HashMap::new();
+    for p in children(params_node)
+        .into_iter()
+        .filter(|c| c.kind() == "formal_parameter")
+    {
+        let anns = annotations(p, source);
+        if let Some(q) = qualifier_from_annotations(&anns) {
+            let pname = field(p, "name", source);
+            if !pname.is_empty() {
+                param_qualifiers.insert(pname.to_string(), q);
+            }
+        }
+    }
+    if param_qualifiers.is_empty() {
+        return;
+    }
+    let field_names: std::collections::HashSet<&str> =
+        fields.iter().map(|f| f.name.as_str()).collect();
+    if let Some(body) = ctor.child_by_field_name("body") {
+        for n in nodes(body).filter(|n| n.kind() == "assignment_expression") {
+            let lhs = field(n, "left", source).trim();
+            let rhs = field(n, "right", source).trim();
+            if let Some(q) = param_qualifiers.get(rhs) {
+                let target_field = lhs.strip_prefix("this.").unwrap_or(lhs);
+                if field_names.contains(target_field) {
+                    out.entry(target_field.to_string())
+                        .or_insert_with(|| q.clone());
+                }
+            }
+        }
+    }
+    for (pname, q) in param_qualifiers {
+        if field_names.contains(pname.as_str()) {
+            out.entry(pname).or_insert(q);
+        }
+    }
+}
+
 fn declaration(root: Node<'_>, decl: Node<'_>, source: &str, u: &mut CodeUnit) {
     for ty in nodes(decl).filter(|c| matches!(c.kind(), "type_identifier" | "identifier")) {
         let name = text(ty, source);
@@ -136,6 +217,15 @@ fn declaration(root: Node<'_>, decl: Node<'_>, source: &str, u: &mut CodeUnit) {
     let annotations = annotations(decl, source);
     u.signals.annotations = annotations.iter().map(|(s, _)| s.to_string()).collect();
     for &(name, args) in &annotations {
+        if matches!(
+            name,
+            "Service" | "Component" | "Repository" | "Controller" | "RestController" | "Qualifier"
+        ) && u.signals.bean_name.is_none()
+        {
+            if let Some(bean) = annotation_string_arg(args, &["value", "name"]) {
+                u.signals.bean_name = Some(bean);
+            }
+        }
         if matches!(name, "TableName" | "Table" | "Document") {
             if let Some(key) = args.split('"').nth(1).filter(|s| !s.is_empty()) {
                 u.tables.push(TableRef {
@@ -215,12 +305,18 @@ fn declaration(root: Node<'_>, decl: Node<'_>, source: &str, u: &mut CodeUnit) {
         .filter(|c| c.kind() == "field_declaration")
     {
         let ty = field(member, "type", source);
+        let field_anns = super::annotations(member, source);
+        let qualifier = qualifier_from_annotations(&field_anns);
         for var in children(member)
             .into_iter()
             .filter(|c| c.kind() == "variable_declarator")
         {
+            let fname = field(var, "name", source);
+            if let Some(q) = &qualifier {
+                u.signals.field_qualifiers.insert(fname.into(), q.clone());
+            }
             u.fields.push(Parameter {
-                name: field(var, "name", source).into(),
+                name: fname.into(),
                 ty: ty.into(),
             });
         }
@@ -229,6 +325,11 @@ fn declaration(root: Node<'_>, decl: Node<'_>, source: &str, u: &mut CodeUnit) {
         .into_iter()
         .filter(|c| matches!(c.kind(), "method_declaration" | "constructor_declaration"))
         .collect();
+    for &member in &methods {
+        if member.kind() == "constructor_declaration" {
+            extract_constructor_qualifiers(member, source, &u.fields, &mut u.signals.field_qualifiers);
+        }
+    }
     let mut counts = HashMap::new();
     for &member in &methods {
         *counts.entry(field(member, "name", source)).or_insert(0) += 1;

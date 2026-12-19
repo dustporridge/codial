@@ -320,6 +320,8 @@ pub(super) fn queue(
                 )
             })
             .collect();
+        let (callers, total_callers) = incoming.remove(id).unwrap_or_default();
+        let (callees, total_callees) = outgoing.remove(id).unwrap_or_default();
         let mut row = json!({
             "unitId": id,
             "evidenceRef": {"kind":"unit","id":id},
@@ -341,8 +343,12 @@ pub(super) fn queue(
             "routes": routes,
             "methods": methods,
             "totalMethods": items(u, "methods").len(),
-            "strongCallers": incoming.remove(id).unwrap_or_default(),
-            "strongCallees": outgoing.remove(id).unwrap_or_default()
+            "strongCallers": callers,
+            "totalStrongCallers": total_callers,
+            "strongCallersTruncated": total_callers > 12,
+            "strongCallees": callees,
+            "totalStrongCallees": total_callees,
+            "strongCalleesTruncated": total_callees > 12
         });
         if let Some(doc) = u["doc"].as_str().filter(|s| !s.is_empty()) {
             row["doc"] = json!(doc);

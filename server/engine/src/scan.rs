@@ -234,7 +234,7 @@ pub fn scan_selected(
         // 解析规则升级时同步增加版本，避免复用旧结构。
         let enhanced = profiles.enhanced(stack);
         let hash = format!(
-            "v15:{enhanced}:{}",
+            "v17:{enhanced}:{}",
             blake3::hash(source.as_bytes()).to_hex()
         );
         let mut parsed = Vec::new();

@@ -1397,31 +1397,50 @@ impl CodialApp {
                             .child(audit_text),
                     );
                 if expanded {
-                    let mut list = div()
-                        .pl(px(14.0))
-                        .pr(px(6.0))
-                        .py(px(3.0))
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0));
-                    for (ti, tool_name) in tools.into_iter().enumerate() {
-                        list = list.child(
-                            div()
+                    let list = crate::ui::selectable::with_selection_group(
+                        format!("tools-{group_start}"),
+                        || {
+                            let mut list = div()
+                                .id(("tool-group-list", group_start))
+                                .max_h(px(148.0))
+                                .overflow_y_scroll()
+                                .mt(px(2.0))
+                                .pl(px(10.0))
+                                .pr(px(6.0))
+                                .py(px(4.0))
+                                .rounded(px(4.0))
+                                .bg(Theme::bg_canvas())
+                                .border_1()
+                                .border_color(Theme::border())
                                 .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .text_size(px(10.5))
-                                .text_color(Theme::text_secondary())
-                                .child(div().text_color(Theme::text_muted()).child("•"))
-                                .child(
-                                    crate::ui::selectable::selectable_text(
-                                        format!("tool-name-{group_start}-{ti}"),
-                                        tool_name,
-                                    )
-                                    .min_w_0(),
-                                ),
-                        );
-                    }
+                                .flex_col()
+                                .gap(px(2.0));
+                            for (ti, tool_name) in tools.into_iter().enumerate() {
+                                list = list.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(5.0))
+                                        .text_size(px(10.5))
+                                        .text_color(Theme::text_secondary())
+                                        .child(div().text_color(Theme::text_muted()).child("•"))
+                                        .child(
+                                            crate::ui::selectable::selectable_styled_text_with_format(
+                                                format!("tool-name-{group_start}-{ti}"),
+                                                tool_name,
+                                                Vec::new(),
+                                                crate::ui::selectable::BlockFormat {
+                                                    sep_before: "\n",
+                                                    copy_prefix: "• ".into(),
+                                                },
+                                            )
+                                            .min_w_0(),
+                                        ),
+                                );
+                            }
+                            list
+                        },
+                    );
                     group_box = group_box.child(list);
                 }
                 log = log.child(group_box);
@@ -1434,31 +1453,44 @@ impl CodialApp {
             let content = text.clone();
             if is_user {
                 // User input: proportional left margin (18%) and natural shrink-wrapped width
+                let bubble = crate::ui::selectable::with_selection_group(
+                    format!("msg-{msg_idx}"),
+                    || {
+                        crate::ui::selectable::selectable_styled_text_with_format(
+                            format!("chat-user-{msg_idx}"),
+                            content,
+                            Vec::new(),
+                            crate::ui::selectable::BlockFormat {
+                                sep_before: "\n\n",
+                                copy_prefix: String::new(),
+                            },
+                        )
+                        .max_w_full()
+                        .rounded(px(8.0))
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .bg(Theme::bg_selected())
+                        .border_1()
+                        .border_color(Theme::border())
+                        .text_size(px(12.5))
+                        .line_height(px(19.0))
+                        .text_color(Theme::text_primary())
+                    },
+                );
                 log = log.child(
                     div()
                         .w_full()
                         .flex()
                         .justify_end()
                         .pl(gpui::relative(0.18))
-                        .child(
-                            crate::ui::selectable::selectable_text(
-                                format!("chat-user-{msg_idx}"),
-                                content,
-                            )
-                            .max_w_full()
-                            .rounded(px(8.0))
-                            .px(px(10.0))
-                            .py(px(7.0))
-                            .bg(Theme::bg_selected())
-                            .border_1()
-                            .border_color(Theme::border())
-                            .text_size(px(12.5))
-                            .line_height(px(19.0))
-                            .text_color(Theme::text_primary()),
-                        ),
+                        .child(bubble),
                 );
             } else {
-                // Agent reply: full-width left-aligned native Markdown (selectable via Ctrl+C)
+                // Agent reply: full-width left-aligned native Markdown (cross-block selectable via Ctrl+C)
+                let md_view = crate::ui::selectable::with_selection_group(
+                    format!("msg-{msg_idx}"),
+                    || crate::ui::markdown::render_markdown(msg_idx, text, cx),
+                );
                 log = log.child(
                     div()
                         .w_full()
@@ -1475,7 +1507,7 @@ impl CodialApp {
                                 .text_color(Theme::text_muted())
                                 .child("Agent"),
                         )
-                        .child(crate::ui::markdown::render_markdown(msg_idx, text, cx)),
+                        .child(md_view),
                 );
             }
         }
@@ -1746,9 +1778,14 @@ impl CodialApp {
 
         root = root.child(header);
 
-        let body = match a.page {
-            Page::Chat => self.chat_log(cx),
-        };
+        let scroll_handle = (a.page == Page::Chat).then(|| a.scroll.clone());
+        let body = crate::ui::selectable::selectable_scope(
+            "agent-chat",
+            scroll_handle,
+            || match a.page {
+                Page::Chat => self.chat_log(cx),
+            },
+        );
         root = root.child(
             div()
                 .id(("agent-body", a.page as usize))

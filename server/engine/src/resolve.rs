@@ -13,6 +13,46 @@ fn unique<T: Copy>(values: Option<&Vec<T>>) -> Option<T> {
     }
 }
 
+pub enum CallResolution {
+    Resolved {
+        unit: usize,
+        method: Option<usize>,
+    },
+    Candidate {
+        declared_unit: Option<usize>,
+        candidates: Vec<(usize, usize)>,
+        reason: &'static str,
+    },
+    Unresolved {
+        reason: &'static str,
+    },
+}
+
+enum JavaImpl {
+    Single(usize),
+    Ambiguous(Vec<usize>),
+}
+
+enum MethodMatch {
+    Resolved(usize),
+    Ambiguous(Vec<usize>),
+    NotFound,
+}
+
+fn decapitalize(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        None => String::new(),
+        Some(first) => first.to_lowercase().collect::<String>() + chars.as_str(),
+    }
+}
+
+fn bean_name_matches(u: &CodeUnit, qualifier: &str) -> bool {
+    u.signals.bean_name.as_deref() == Some(qualifier)
+        || u.symbol == qualifier
+        || decapitalize(&u.symbol) == qualifier
+}
+
 pub struct Resolver<'a> {
     units: &'a [CodeUnit],
     symbols: Index<'a>,
@@ -90,21 +130,50 @@ impl<'a> Resolver<'a> {
         unique(self.symbols.get(&("java", name)))
     }
 
-    fn java_impl(&self, ty: usize) -> Option<usize> {
-        let impls = self.implementations.get(&ty)?;
+    fn java_impl_with_qualifier(&self, ty: usize, qualifier: Option<&str>) -> JavaImpl {
+        let Some(impls) = self.implementations.get(&ty) else {
+            return JavaImpl::Single(ty);
+        };
         match impls.as_slice() {
-            [one] => Some(*one),
+            [] => JavaImpl::Single(ty),
+            [one] => JavaImpl::Single(*one),
             many => {
-                let mut primary = many.iter().copied().filter(|&i| {
-                    self.units[i]
-                        .signals
-                        .annotations
+                if let Some(q) = qualifier {
+                    let matched: Vec<usize> = many
                         .iter()
-                        .any(|a| a == "Primary")
-                });
-                let first = primary.next()?;
-                primary.next().is_none().then_some(first)
+                        .copied()
+                        .filter(|&i| bean_name_matches(&self.units[i], q))
+                        .collect();
+                    if matched.len() == 1 {
+                        return JavaImpl::Single(matched[0]);
+                    }
+                    if matched.len() > 1 {
+                        return JavaImpl::Ambiguous(matched);
+                    }
+                }
+                let primary: Vec<usize> = many
+                    .iter()
+                    .copied()
+                    .filter(|&i| {
+                        self.units[i]
+                            .signals
+                            .annotations
+                            .iter()
+                            .any(|a| a == "Primary")
+                    })
+                    .collect();
+                if primary.len() == 1 {
+                    return JavaImpl::Single(primary[0]);
+                }
+                JavaImpl::Ambiguous(many.to_vec())
             }
+        }
+    }
+
+    fn java_impl(&self, ty: usize) -> Option<usize> {
+        match self.java_impl_with_qualifier(ty, None) {
+            JavaImpl::Single(i) if i != ty => Some(i),
+            _ => None,
         }
     }
 
@@ -260,46 +329,158 @@ impl<'a> Resolver<'a> {
         self.component(u, path, &route.handler)
     }
 
-    pub fn call(&self, i: usize, call: &Call) -> Option<(usize, Option<usize>)> {
+    pub fn call_resolution(&self, i: usize, call: &Call) -> CallResolution {
         let u = &self.units[i];
         if u.stack == "python" {
-            return self.python_call(i, call);
+            return match self.python_call(i, call) {
+                Some((unit, method)) => CallResolution::Resolved { unit, method },
+                None => CallResolution::Unresolved {
+                    reason: "no_unique_static_target",
+                },
+            };
         }
         if call.local && u.methods.iter().any(|m| m.name == call.target) {
-            return method(u, &call.target, call).map(|m| (i, Some(m)));
+            return match method_detail(u, &call.target, call) {
+                MethodMatch::Resolved(m) => CallResolution::Resolved {
+                    unit: i,
+                    method: Some(m),
+                },
+                MethodMatch::Ambiguous(ms) => CallResolution::Candidate {
+                    declared_unit: Some(i),
+                    candidates: ms.into_iter().map(|m| (i, m)).collect(),
+                    reason: "ambiguous_overload",
+                },
+                MethodMatch::NotFound => CallResolution::Unresolved {
+                    reason: "no_unique_static_target",
+                },
+            };
         }
         let mut name = call.target.as_str();
-        let to = if u.stack == "java" {
-            let ty = call.receiver.as_deref()?;
-            self.symbol(u, ty)?
-        } else {
-            let import = u
-                .signals
-                .imports
-                .iter()
-                .find(|v| call.owner.as_deref().unwrap_or(&call.target) == v.local)?;
-            if call.local && !matches!(import.imported.as_str(), "default" | "*") {
-                name = &import.imported;
-            }
-            let module = self.module(u, &import.source)?;
-            if call.local && import.imported == "default" {
-                name = self.units[module]
-                    .signals
-                    .frontend
-                    .as_ref()?
-                    .default_export
-                    .as_deref()?;
-            }
-            module
+        if u.stack == "java" {
+            let Some(ty) = call.receiver.as_deref() else {
+                return CallResolution::Unresolved {
+                    reason: "external_or_unknown_receiver",
+                };
+            };
+            let Some(ty_idx) = self.java_type(u, ty) else {
+                return CallResolution::Unresolved {
+                    reason: "external_or_unknown_receiver",
+                };
+            };
+            let qualifier = call
+                .owner
+                .as_deref()
+                .and_then(|owner| u.signals.field_qualifiers.get(owner))
+                .map(String::as_str);
+            return match self.java_impl_with_qualifier(ty_idx, qualifier) {
+                JavaImpl::Single(to) => {
+                    let target = &self.units[to];
+                    match method_detail(target, name, call) {
+                        MethodMatch::Resolved(m) => CallResolution::Resolved {
+                            unit: to,
+                            method: Some(m),
+                        },
+                        MethodMatch::Ambiguous(ms) => CallResolution::Candidate {
+                            declared_unit: Some(to),
+                            candidates: ms.into_iter().map(|m| (to, m)).collect(),
+                            reason: "ambiguous_overload",
+                        },
+                        MethodMatch::NotFound => CallResolution::Resolved {
+                            unit: to,
+                            method: None,
+                        },
+                    }
+                }
+                JavaImpl::Ambiguous(impls) => {
+                    let mut cands = Vec::new();
+                    for imp in impls {
+                        match method_detail(&self.units[imp], name, call) {
+                            MethodMatch::Resolved(m) => cands.push((imp, m)),
+                            MethodMatch::Ambiguous(ms) => {
+                                cands.extend(ms.into_iter().map(|m| (imp, m)));
+                            }
+                            MethodMatch::NotFound => {}
+                        }
+                    }
+                    if cands.is_empty() {
+                        CallResolution::Unresolved {
+                            reason: "multiple_implementations",
+                        }
+                    } else {
+                        CallResolution::Candidate {
+                            declared_unit: Some(ty_idx),
+                            candidates: cands,
+                            reason: "multiple_implementations",
+                        }
+                    }
+                }
+            };
+        }
+
+        let Some(import) = u
+            .signals
+            .imports
+            .iter()
+            .find(|v| call.owner.as_deref().unwrap_or(&call.target) == v.local)
+        else {
+            return CallResolution::Unresolved {
+                reason: "no_unique_static_target",
+            };
         };
-        if u.stack != "java" && !self.units[to].methods.iter().any(|m| m.name == name) {
-            return self.reexported(to, name).map(|(j, m)| (j, Some(m)));
+        if call.local && !matches!(import.imported.as_str(), "default" | "*") {
+            name = &import.imported;
+        }
+        let Some(to) = self.module(u, &import.source) else {
+            return CallResolution::Unresolved {
+                reason: "external_or_unknown_receiver",
+            };
+        };
+        if call.local && import.imported == "default" {
+            let Some(def) = self.units[to]
+                .signals
+                .frontend
+                .as_ref()
+                .and_then(|f| f.default_export.as_deref())
+            else {
+                return CallResolution::Unresolved {
+                    reason: "no_unique_static_target",
+                };
+            };
+            name = def;
+        }
+        if !self.units[to].methods.iter().any(|m| m.name == name) {
+            return match self.reexported(to, name) {
+                Some((j, m)) => CallResolution::Resolved {
+                    unit: j,
+                    method: Some(m),
+                },
+                None => CallResolution::Unresolved {
+                    reason: "no_unique_static_target",
+                },
+            };
         }
         let target = &self.units[to];
-        match method(target, name, call) {
-            Some(m) => Some((to, Some(m))),
-            None if !target.methods.iter().any(|m| m.name == name) => Some((to, None)),
-            None => None,
+        match method_detail(target, name, call) {
+            MethodMatch::Resolved(m) => CallResolution::Resolved {
+                unit: to,
+                method: Some(m),
+            },
+            MethodMatch::Ambiguous(ms) => CallResolution::Candidate {
+                declared_unit: Some(to),
+                candidates: ms.into_iter().map(|m| (to, m)).collect(),
+                reason: "ambiguous_overload",
+            },
+            MethodMatch::NotFound => CallResolution::Resolved {
+                unit: to,
+                method: None,
+            },
+        }
+    }
+
+    pub fn call(&self, i: usize, call: &Call) -> Option<(usize, Option<usize>)> {
+        match self.call_resolution(i, call) {
+            CallResolution::Resolved { unit, method } => Some((unit, method)),
+            CallResolution::Candidate { .. } | CallResolution::Unresolved { .. } => None,
         }
     }
 }
@@ -327,22 +508,39 @@ fn alias_roots(file: &str) -> Vec<&str> {
 }
 
 fn method(u: &CodeUnit, name: &str, call: &Call) -> Option<usize> {
-    let mut candidates = u.methods.iter().enumerate().filter(|(_, m)| m.name == name);
-    let (first, _) = candidates.next()?;
-    if candidates.next().is_none() {
-        return Some(first);
+    match method_detail(u, name, call) {
+        MethodMatch::Resolved(i) => Some(i),
+        MethodMatch::Ambiguous(_) | MethodMatch::NotFound => None,
     }
-    if u.stack != "java" {
-        return None;
-    }
-    let mut same_arity = u
+}
+
+fn method_detail(u: &CodeUnit, name: &str, call: &Call) -> MethodMatch {
+    let by_name: Vec<usize> = u
         .methods
         .iter()
         .enumerate()
-        .filter(|(_, m)| m.name == name && m.params.len() == call.argument_types.len());
-    let (i, _) = same_arity.next()?;
-    if same_arity.next().is_none() {
-        return Some(i);
+        .filter(|(_, m)| m.name == name)
+        .map(|(i, _)| i)
+        .collect();
+    if by_name.is_empty() {
+        return MethodMatch::NotFound;
+    }
+    if by_name.len() == 1 {
+        return MethodMatch::Resolved(by_name[0]);
+    }
+    if u.stack != "java" {
+        return MethodMatch::Ambiguous(by_name);
+    }
+    let same_arity: Vec<usize> = by_name
+        .iter()
+        .copied()
+        .filter(|&i| u.methods[i].params.len() == call.argument_types.len())
+        .collect();
+    if same_arity.is_empty() {
+        return MethodMatch::Ambiguous(by_name);
+    }
+    if same_arity.len() == 1 {
+        return MethodMatch::Resolved(same_arity[0]);
     }
     let matches = |m: &Method| {
         m.params.iter().zip(&call.argument_types).all(|(p, arg)| {
@@ -352,9 +550,16 @@ fn method(u: &CodeUnit, name: &str, call: &Call) -> Option<usize> {
                     && !(p.ty.contains('.') && arg.contains('.')))
         })
     };
-    let mut exact = u.methods.iter().enumerate().filter(|(_, m)| {
-        m.name == name && m.params.len() == call.argument_types.len() && matches(m)
-    });
-    let (i, _) = exact.next()?;
-    exact.next().is_none().then_some(i)
+    let exact: Vec<usize> = same_arity
+        .iter()
+        .copied()
+        .filter(|&i| matches(&u.methods[i]))
+        .collect();
+    if exact.len() == 1 {
+        MethodMatch::Resolved(exact[0])
+    } else if !exact.is_empty() {
+        MethodMatch::Ambiguous(exact)
+    } else {
+        MethodMatch::Ambiguous(same_arity)
+    }
 }

@@ -224,7 +224,11 @@ fn schema(name: &str) -> Value {
             fields["projectId"] = string.clone();
         }
         "method_context" | "unresolved_calls" => {
-            fields = json!({"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}});
+            fields = json!({
+                "offset":{"type":"integer","minimum":0},
+                "limit":{"type":"integer","minimum":1,"maximum":50},
+                "snapshot":{"type":"string","description":"可选，翻页时传入首页返回的 snapshot 以校验快照未变化"}
+            });
             if name == "method_context" {
                 fields["unitId"] = string.clone();
                 fields["method"] = string.clone();

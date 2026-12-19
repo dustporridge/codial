@@ -53,12 +53,20 @@ fn method_digest(unit_id: &str, m: &Value, offset: usize, limit: usize) -> Value
                 }
                 _ => c["target"].as_str().unwrap_or("").to_owned(),
             };
-            json!({
+            let mut entry = json!({
                 "target": target,
                 "resolution": c["resolution"].as_str().unwrap_or("unknown"),
                 "resolvedMethodId":c["resolvedMethodId"],
                 "line":c["line"]
-            })
+            });
+            let cands = items(c, "candidates");
+            if !cands.is_empty() {
+                entry["candidates"] = json!(cands);
+            }
+            if let Some(reason) = c["reason"].as_str() {
+                entry["reason"] = json!(reason);
+            }
+            entry
         })
         .collect();
     let tables: Vec<&str> = items(m, "tables")
@@ -154,13 +162,18 @@ pub fn method_compact(m: &Value) -> Value {
     obj
 }
 
-pub fn unit_neighbors(data: &Value) -> (HashMap<String, Vec<Value>>, HashMap<String, Vec<Value>>) {
+pub fn unit_neighbors(
+    data: &Value,
+) -> (
+    HashMap<String, (Vec<Value>, usize)>,
+    HashMap<String, (Vec<Value>, usize)>,
+) {
     let units: HashMap<&str, &Value> = items(data, "units")
         .iter()
         .filter_map(|u| Some((u["id"].as_str()?, u)))
         .collect();
-    let mut incoming: HashMap<String, Vec<Value>> = HashMap::new();
-    let mut outgoing: HashMap<String, Vec<Value>> = HashMap::new();
+    let mut incoming: HashMap<String, (Vec<Value>, usize)> = HashMap::new();
+    let mut outgoing: HashMap<String, (Vec<Value>, usize)> = HashMap::new();
     let mut seen = HashSet::new();
     let brief = |id: &str| -> Value {
         if let Some(u) = units.get(id) {
@@ -181,11 +194,13 @@ pub fn unit_neighbors(data: &Value) -> (HashMap<String, Vec<Value>>, HashMap<Str
             if a == b || !seen.insert((a, b)) {
                 continue;
             }
-            let inc = incoming.entry(b.to_owned()).or_default();
+            let (inc, inc_total) = incoming.entry(b.to_owned()).or_default();
+            *inc_total += 1;
             if inc.len() < 12 {
                 inc.push(brief(a));
             }
-            let out = outgoing.entry(a.to_owned()).or_default();
+            let (out, out_total) = outgoing.entry(a.to_owned()).or_default();
+            *out_total += 1;
             if out.len() < 12 {
                 out.push(brief(b));
             }
@@ -262,6 +277,8 @@ impl Workspace {
                 data,
             )
             .ok();
+        let (callers, total_callers) = incoming.remove(unit_id).unwrap_or_default();
+        let (callees, total_callees) = outgoing.remove(unit_id).unwrap_or_default();
         let mut out = json!({
             "unitId": unit_id,
             "evidenceRef": {"kind":"unit","id":unit_id},
@@ -279,8 +296,12 @@ impl Workspace {
             "methods": methods,
             "totalMethods": total_methods,
             "truncated": truncated,"nextMethodOffset":(end<total_methods).then_some(end),
-            "strongCallers": incoming.remove(unit_id).unwrap_or_default(),
-            "strongCallees": outgoing.remove(unit_id).unwrap_or_default(),
+            "strongCallers": callers,
+            "totalStrongCallers": total_callers,
+            "strongCallersTruncated": total_callers > 12,
+            "strongCallees": callees,
+            "totalStrongCallees": total_callees,
+            "strongCalleesTruncated": total_callees > 12,
         });
         if let Some(doc) = u["doc"].as_str().filter(|s| !s.is_empty()) {
             out["doc"] = json!(doc);

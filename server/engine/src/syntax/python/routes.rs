@@ -1,5 +1,5 @@
 //! Extract decorator paths separately from declaration ownership and call binding.
-use super::{children, field, literal, nodes, text, CodeUnit, Layer, Node, Role, Route};
+use super::{children, field, literal, nodes, text, CodeUnit, Layer, Node, Role, Route, RouterMount};
 use std::collections::{HashMap, HashSet};
 fn keyword<'a>(call: Node<'_>, name: &str, src: &'a str) -> Option<&'a str> {
     let args = call.child_by_field_name("arguments")?;
@@ -51,22 +51,161 @@ pub(super) fn prefixes<'a>(
             }
         }
     }
+    // Extract FastAPI `parent.include_router(child, prefix=...)` mounts
+    for call in nodes(root).filter(|n| n.kind() == "call") {
+        let func = field(call, "function", src);
+        let Some((parent, "include_router")) = func.rsplit_once('.') else {
+            continue;
+        };
+        let Some(args) = call.child_by_field_name("arguments") else {
+            continue;
+        };
+        let child = keyword(call, "router", src).or_else(|| {
+            children(args)
+                .into_iter()
+                .find(|n| !matches!(n.kind(), "keyword_argument" | "comment"))
+                .map(|n| text(n, src))
+        });
+        let Some(child) = child.filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let mount_prefix = keyword(call, "prefix", src)
+            .map(|p| {
+                let v = p.strip_prefix('f').unwrap_or(p);
+                if v.starts_with(['\'', '"']) {
+                    literal(v).to_owned()
+                } else {
+                    "*".to_owned()
+                }
+            })
+            .unwrap_or_default();
+        let parent_prefix = result.get(parent).map(String::as_str).unwrap_or("");
+        let combined = join_prefix(parent_prefix, &mount_prefix);
+        u.signals.router_mounts.push(RouterMount {
+            parent: parent.to_owned(),
+            child: child.to_owned(),
+            prefix: combined,
+        });
+    }
     result
+}
+
+fn join_prefix(a: &str, b: &str) -> String {
+    let a = a.trim_end_matches('/');
+    let b = b.trim();
+    if a.is_empty() {
+        b.to_owned()
+    } else if b.is_empty() {
+        a.to_owned()
+    } else if b.starts_with('/') {
+        format!("{a}{b}")
+    } else {
+        format!("{a}/{b}")
+    }
+}
+
+fn resolve_py_module(from_file: &str, raw: &str) -> Option<String> {
+    let module = from_file.strip_suffix(".py")?.replace('/', ".");
+    let depth = raw.bytes().take_while(|c| *c == b'.').count();
+    if depth == 0 {
+        return Some(raw.to_owned());
+    }
+    let mut base = module.as_str();
+    for _ in 0..depth {
+        base = base.rsplit_once('.')?.0;
+    }
+    Some(
+        format!("{base}.{}", &raw[depth..])
+            .trim_end_matches('.')
+            .to_owned(),
+    )
+}
+
+fn resolve_child_unit(
+    u: &CodeUnit,
+    child: &str,
+    by_module: &HashMap<String, usize>,
+) -> Option<usize> {
+    let (head, tail) = child.split_once('.').unwrap_or((child, ""));
+    let imp = u.signals.imports.iter().find(|b| b.local == head)?;
+    let mut base = resolve_py_module(&u.file, &imp.source)?;
+    if imp.imported != "*" {
+        // `from pkg.items import router` -> module is `pkg.items`
+        // `from pkg import items` + `items.router` -> module is `pkg.items`
+        let candidate_direct = base.clone();
+        if tail.is_empty() {
+            if let Some(&idx) = by_module
+                .get(&candidate_direct)
+                .or_else(|| by_module.get(&format!("src.{candidate_direct}")))
+            {
+                return Some(idx);
+            }
+        }
+        base.push('.');
+        base.push_str(&imp.imported);
+    }
+    by_module
+        .get(&base)
+        .or_else(|| by_module.get(&format!("src.{base}")))
+        .copied()
 }
 
 /// Re-evaluate templates even on cache hits. Conflicting defaults never resolve.
 pub(crate) fn resolve_routes(units: &mut [CodeUnit]) {
     let mut defaults = HashMap::<String, HashSet<String>>::new();
-    for u in units.iter() {
+    let mut by_module = HashMap::<String, usize>::new();
+    for (idx, u) in units.iter().enumerate() {
         for (key, val) in &u.signals.path_defaults {
             defaults.entry(key.clone()).or_default().insert(val.clone());
         }
+        if u.stack == "python" && u.kind != "class" {
+            if let Some(m) = u.file.strip_suffix(".py") {
+                by_module.insert(m.replace('/', "."), idx);
+            }
+        }
     }
-    for u in units
-        .iter_mut()
-        .filter(|u| !u.signals.route_templates.is_empty())
-    {
+    // Collect mount edges (parent_unit_idx -> (child_unit_idx, prefix))
+    let mut mount_edges: Vec<(usize, usize, String)> = Vec::new();
+    for (idx, u) in units.iter().enumerate() {
+        for mount in &u.signals.router_mounts {
+            if let Some(child_idx) = resolve_child_unit(u, &mount.child, &by_module) {
+                if child_idx != idx {
+                    mount_edges.push((idx, child_idx, mount.prefix.clone()));
+                }
+            }
+        }
+    }
+    // Compute accumulated mount prefix for each Python module (bounded depth to guard cycles)
+    let mut incoming_prefix: HashMap<usize, String> = HashMap::new();
+    for _ in 0..8 {
+        let mut changed = false;
+        for (parent_idx, child_idx, edge_prefix) in &mount_edges {
+            let parent_acc = incoming_prefix
+                .get(parent_idx)
+                .map(String::as_str)
+                .unwrap_or("");
+            let next = join_prefix(parent_acc, edge_prefix);
+            if !next.is_empty()
+                && incoming_prefix
+                    .get(child_idx)
+                    .map(String::as_str)
+                    != Some(next.as_str())
+            {
+                incoming_prefix.insert(*child_idx, next);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    for (idx, u) in units.iter_mut().enumerate() {
+        if u.signals.route_templates.is_empty() {
+            continue;
+        }
         u.routes.clone_from(&u.signals.route_templates);
+        let mount_pfx = incoming_prefix.get(&idx).map(String::as_str).unwrap_or("");
         for route in &mut u.routes {
             if let Some((key, tail)) = route
                 .path
@@ -82,6 +221,9 @@ pub(crate) fn resolve_routes(units: &mut [CodeUnit]) {
                     Some(base) => format!("{}{}", base.trim_end_matches('/'), tail),
                     None => format!("*{tail}"),
                 };
+            }
+            if !mount_pfx.is_empty() {
+                route.path = join_prefix(mount_pfx, &route.path);
             }
         }
     }
@@ -137,14 +279,12 @@ pub(super) fn record(
     }
 }
 
-pub(super) fn finalize(u: &mut CodeUnit, prefixes: &HashMap<&str, String>) {
+pub(super) fn finalize(u: &mut CodeUnit, _prefixes: &HashMap<&str, String>) {
     if !u.routes.is_empty() {
         u.kind = "router".into();
         u.role = Role::Component {
             layer: Layer::Entry,
         };
-        if !prefixes.is_empty() {
-            u.signals.route_templates.clone_from(&u.routes);
-        }
+        u.signals.route_templates.clone_from(&u.routes);
     }
 }

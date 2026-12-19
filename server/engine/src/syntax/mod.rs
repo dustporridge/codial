@@ -384,6 +384,8 @@ fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method
                 },
                 resolution: None,
                 resolved_method_id: None,
+                candidates: Vec::new(),
+                reason: None,
                 line: Some(child.start_position().row + 1),
             });
         }

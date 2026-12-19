@@ -161,6 +161,8 @@ fn jsx(n: Node<'_>, src: &str, u: &mut CodeUnit, facts: &mut FrontendFacts) {
                         argument_types: vec![],
                         resolution: None,
                         resolved_method_id: None,
+                        candidates: Vec::new(),
+                        reason: None,
                         line: None,
                     });
                 }
@@ -475,6 +477,8 @@ pub(super) fn analyse(root: Node<'_>, src: &str, u: &mut CodeUnit, f: &mut Front
                                 argument_types: vec![],
                                 resolution: None,
                                 resolved_method_id: None,
+                                candidates: Vec::new(),
+                                reason: None,
                                 line: Some(callback.start_position().row + 1),
                             };
                             let name = scope(n, src);

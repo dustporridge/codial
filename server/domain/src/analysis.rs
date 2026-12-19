@@ -125,6 +125,10 @@ pub struct Call {
         skip_serializing_if = "Option::is_none"
     )]
     pub resolved_method_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
 }
@@ -219,6 +223,14 @@ pub struct ComponentInfo {
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct RouterMount {
+    pub parent: String,
+    pub child: String,
+    pub prefix: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct Signals {
     /// Local development routing evidence, independent from classification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -228,6 +240,15 @@ pub struct Signals {
     /// A cache hit must contain every declaration from the same parse.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_unit_count: Option<usize>,
+    /// Explicit Spring bean name from @Service/@Component/@Repository/@Qualifier("...").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bean_name: Option<String>,
+    /// DI qualifier per field name from @Qualifier/@Resource(name=...) or constructor injection.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub field_qualifiers: std::collections::BTreeMap<String, String>,
+    /// FastAPI router mounts (`app.include_router(child, prefix=...)`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub router_mounts: Vec<RouterMount>,
     /// File-local evidence retained for incremental cross-file route resolution.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub path_defaults: std::collections::BTreeMap<String, String>,

@@ -90,6 +90,66 @@ impl Resolver<'_> {
                 }
             }
         };
-        method(&self.units[j], target, call).map(|m| (j, Some(m)))
+        if let Some(m) = method(&self.units[j], target, call) {
+            return Some((j, Some(m)));
+        }
+        // Walk Python class inheritance chain for inherited methods (with cycle guard)
+        let mut stack: Vec<usize> = vec![j];
+        let mut seen = std::collections::HashSet::from([j]);
+        while let Some(cur) = stack.pop() {
+            let cur_unit = &self.units[cur];
+            let cur_mod = cur_unit.file.strip_suffix(".py").unwrap_or("").replace('/', ".");
+            for base_name in &cur_unit.signals.super_types {
+                let resolved_base = {
+                    let (head, tail) = base_name.split_once('.').unwrap_or((base_name, ""));
+                    if let Some(b) = cur_unit.signals.imports.iter().find(|b| b.local == head) {
+                        let depth = b.source.bytes().take_while(|c| *c == b'.').count();
+                        let src_mod = if depth == 0 {
+                            Some(b.source.clone())
+                        } else {
+                            let mut base_mod = cur_mod.as_str();
+                            let mut ok = true;
+                            for _ in 0..depth {
+                                if let Some((parent, _)) = base_mod.rsplit_once('.') {
+                                    base_mod = parent;
+                                } else {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                            ok.then(|| {
+                                format!("{base_mod}.{}", &b.source[depth..])
+                                    .trim_end_matches('.')
+                                    .into()
+                            })
+                        };
+                        src_mod.and_then(|mut path| {
+                            if b.imported != "*" {
+                                path.push('.');
+                                path.push_str(&b.imported);
+                            }
+                            if !tail.is_empty() {
+                                path.push('.');
+                                path.push_str(tail);
+                            }
+                            find(&path)
+                        })
+                    } else if tail.is_empty() {
+                        find(&format!("{cur_mod}.{head}"))
+                    } else {
+                        None
+                    }
+                };
+                if let Some(base_idx) = resolved_base {
+                    if seen.insert(base_idx) {
+                        if let Some(m) = method(&self.units[base_idx], target, call) {
+                            return Some((base_idx, Some(m)));
+                        }
+                        stack.push(base_idx);
+                    }
+                }
+            }
+        }
+        None
     }
 }

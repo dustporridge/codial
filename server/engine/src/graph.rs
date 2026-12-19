@@ -42,6 +42,8 @@ struct Graph {
     renders: HashMap<usize, Vec<Render>>,
     writes: HashSet<Position>,
     resolved_calls: HashMap<(Position, usize), (usize, usize)>,
+    candidate_calls: HashMap<(Position, usize), (Vec<(usize, usize)>, &'static str)>,
+    unresolved_reasons: HashMap<(Position, usize), &'static str>,
     client_matches: HashMap<(usize, usize), Option<String>>,
 }
 fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<MethodEdge>) -> Graph {
@@ -52,6 +54,8 @@ fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<Metho
     let mut renders = HashMap::<usize, Vec<Render>>::new();
     let mut writes = HashSet::new();
     let mut resolved_calls = HashMap::new();
+    let mut candidate_calls = HashMap::new();
+    let mut unresolved_reasons = HashMap::new();
     let mut client_matches = HashMap::new();
     for (i, u) in units.iter().enumerate() {
         let mut seen = HashSet::new();
@@ -137,20 +141,70 @@ fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<Metho
             }
         }
         for (site, call) in u.signals.setup_calls.iter().enumerate() {
-            if let Some(end) = resolver.call(i, call) {
-                if let Some(j) = end.1 {
-                    resolved_calls.insert(((i, None), site), (end.0, j));
+            match resolver.call_resolution(i, call) {
+                crate::resolve::CallResolution::Resolved { unit, method } => {
+                    let end = (unit, method);
+                    if let Some(j) = method {
+                        resolved_calls.insert(((i, None), site), (unit, j));
+                    }
+                    link(unit, "call");
+                    edges.entry((i, None)).or_default().push(end);
                 }
-                link(end.0, "call");
-                edges.entry((i, None)).or_default().push(end);
+                crate::resolve::CallResolution::Candidate {
+                    declared_unit,
+                    candidates,
+                    reason,
+                } => {
+                    if let Some(du) = declared_unit {
+                        link(du, "call");
+                    }
+                    candidate_calls.insert(((i, None), site), (candidates, reason));
+                }
+                crate::resolve::CallResolution::Unresolved { reason } => {
+                    unresolved_reasons.insert(((i, None), site), reason);
+                }
             }
         }
         for (m, method) in u.methods.iter().enumerate() {
             let start = (i, Some(m));
             let mut targets = HashSet::new();
             for (site, call) in method.calls.iter().enumerate() {
-                let Some(end) = resolver.call(i, call) else {
-                    continue;
+                let end = match resolver.call_resolution(i, call) {
+                    crate::resolve::CallResolution::Resolved { unit, method } => (unit, method),
+                    crate::resolve::CallResolution::Candidate {
+                        declared_unit,
+                        candidates,
+                        reason,
+                    } => {
+                        if let Some(du) = declared_unit {
+                            link(du, "call");
+                            if reason == "multiple_implementations" && units[du].signals.interface {
+                                if let Some(dm) = units[du]
+                                    .methods
+                                    .iter()
+                                    .position(|dm| dm.name == call.target)
+                                {
+                                    let declared_end = (du, Some(dm));
+                                    if start != declared_end && targets.insert(declared_end) {
+                                        edges.entry(start).or_default().push(declared_end);
+                                        if let Some(mut edge) =
+                                            method_edge(units, start, declared_end)
+                                        {
+                                            edge.via = "declared".into();
+                                            edge.declared_contract_id = Some(units[du].id.clone());
+                                            method_edges.push(edge);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        candidate_calls.insert((start, site), (candidates, reason));
+                        continue;
+                    }
+                    crate::resolve::CallResolution::Unresolved { reason } => {
+                        unresolved_reasons.insert((start, site), reason);
+                        continue;
+                    }
                 };
                 if let Some(j) = end.1 {
                     resolved_calls.insert((start, site), (end.0, j));
@@ -191,6 +245,8 @@ fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<Metho
         writes,
         client_matches,
         resolved_calls,
+        candidate_calls,
+        unresolved_reasons,
     }
 }
 impl Graph {
@@ -491,18 +547,32 @@ pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>, infer:
         for (i, u) in result.units.iter_mut().enumerate() {
             let annotate = |owner: Option<usize>, calls: &mut [Call]| {
                 for (site, call) in calls.iter_mut().enumerate() {
-                    call.resolved_method_id = graph
-                        .resolved_calls
-                        .get(&((i, owner), site))
-                        .map(|&(unit, method)| targets[unit][method].clone());
-                    call.resolution = Some(
-                        if call.resolved_method_id.is_some() {
-                            "resolved"
-                        } else {
-                            "unresolved"
-                        }
-                        .into(),
-                    );
+                    let key = ((i, owner), site);
+                    if let Some(&(unit, method)) = graph.resolved_calls.get(&key) {
+                        call.resolved_method_id = Some(targets[unit][method].clone());
+                        call.resolution = Some("resolved".into());
+                        call.candidates.clear();
+                        call.reason = None;
+                    } else if let Some((cands, reason)) = graph.candidate_calls.get(&key) {
+                        let mut ids: Vec<String> = cands
+                            .iter()
+                            .map(|&(unit, method)| targets[unit][method].clone())
+                            .collect();
+                        ids.sort();
+                        ids.dedup();
+                        call.resolved_method_id = None;
+                        call.resolution = Some("candidate".into());
+                        call.candidates = ids;
+                        call.reason = Some((*reason).into());
+                    } else {
+                        call.resolved_method_id = None;
+                        call.resolution = Some("unresolved".into());
+                        call.candidates.clear();
+                        call.reason = graph
+                            .unresolved_reasons
+                            .get(&key)
+                            .map(|r| (*r).to_string());
+                    }
                 }
             };
             annotate(None, &mut u.signals.setup_calls);
