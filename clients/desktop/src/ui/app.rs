@@ -18,7 +18,7 @@ use crate::{
     ui::{
         canvas_pane::{
             CanvasNodeMode, CanvasViewport, enrich_interface_methods,
-            layout_relation_view_filtered, partition_node_methods,
+            layout_relation_view_filtered, partition_node_fields, partition_node_methods,
         },
         inspector_pane::render_inspector_body,
         tree_pane::InterfacePopoverState,
@@ -2152,9 +2152,21 @@ impl CodialApp {
             .flex()
             .flex_col()
             .overflow_y_scroll()
-            .p(px(8.0))
-            .gap(px(4.0))
+            .px(px(0.0))
+            .py(px(2.0))
+            .gap(px(0.0))
             .bg(Theme::bg_panel());
+
+        let indent_guide = |level: usize| {
+            div()
+                .absolute()
+                .left(px(14.0 + (level.saturating_sub(1) as f32) * 12.0))
+                .top_0()
+                .bottom_0()
+                .w(px(1.0))
+                .bg(Theme::border())
+                .opacity(0.45)
+        };
 
         let wb_open = self.expanded_nodes.contains("workbench:domains");
         let wb_active = self.layout.active_canvas_center() == Some("__workbench__")
@@ -2163,36 +2175,46 @@ impl CodialApp {
         root = root.child(
             div()
                 .flex_none()
+                .w_full()
+                .h(px(24.0))
                 .flex()
                 .items_center()
-                .gap(px(6.))
+                .pl(px(8.0))
+                .pr(px(6.0))
+                .gap(px(4.0))
+                .bg(if wb_active {
+                    Theme::bg_selected()
+                } else {
+                    Theme::bg_panel()
+                })
+                .hover(|s| s.bg(Theme::bg_hover()))
                 .child(
                     div()
                         .id("workbench-open")
                         .flex_1()
                         .min_w_0()
+                        .h_full()
                         .flex()
                         .items_center()
-                        .gap(px(6.))
-                        .px(px(9.))
-                        .py(px(7.))
-                        .rounded(px(6.))
-                        .bg(if wb_active {
-                            Theme::bg_selected()
-                        } else {
-                            Theme::bg_card_header()
-                        })
-                        .text_size(px(12.5))
+                        .gap(px(4.0))
+                        .text_size(px(12.0))
                         .text_color(Theme::accent_blue())
                         .cursor_pointer()
-                        .hover(|s| s.bg(Theme::bg_selected()))
                         .child(
                             div()
-                                .text_size(px(10.))
+                                .w(px(14.0))
+                                .flex_none()
+                                .text_size(px(10.0))
                                 .text_color(Theme::text_muted())
-                                .child(if wb_open { "▼" } else { "▶" }),
+                                .child(if wb_open { "▾" } else { "▸" }),
                         )
-                        .child("▦")
+                        .child(
+                            div()
+                                .w(px(14.0))
+                                .flex_none()
+                                .text_size(px(11.0))
+                                .child("▦"),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -2210,17 +2232,14 @@ impl CodialApp {
                     div()
                         .id("workspace-smart-plan")
                         .flex_none()
+                        .h(px(18.0))
                         .flex()
                         .items_center()
-                        .gap(px(5.))
-                        .px(px(10.))
-                        .py(px(7.))
-                        .rounded(px(6.))
-                        .bg(Theme::bg_card_header())
-                        .border_1()
-                        .border_color(Theme::border())
-                        .text_size(px(12.))
-                        .text_color(Theme::text_primary())
+                        .gap(px(3.0))
+                        .px(px(6.0))
+                        .rounded(px(3.0))
+                        .text_size(px(10.5))
+                        .text_color(Theme::accent_blue())
                         .cursor_pointer()
                         .hover(|s| s.bg(Theme::bg_selected()))
                         .child("✦")
@@ -2241,13 +2260,15 @@ impl CodialApp {
                     root = root.child(
                         div()
                             .id(ElementId::Name(SharedString::from(format!("wb-dom:{}", d.id))))
+                            .relative()
+                            .flex_none()
+                            .w_full()
+                            .h(px(22.0))
                             .flex()
                             .items_center()
-                            .gap(px(6.))
-                            .pl(px(20.))
-                            .pr(px(8.))
-                            .py(px(4.))
-                            .rounded(px(4.))
+                            .gap(px(5.0))
+                            .pl(px(20.0))
+                            .pr(px(8.0))
                             .cursor_pointer()
                             .bg(if selected {
                                 Theme::bg_selected()
@@ -2259,9 +2280,12 @@ impl CodialApp {
                                 this.enter_workbench_domain(Some(did.clone()));
                                 cx.notify();
                             }))
+                            .child(indent_guide(1))
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .w(px(14.0))
+                                    .flex_none()
+                                    .text_size(px(11.0))
                                     .text_color(Theme::accent_blue())
                                     .child("◇"),
                             )
@@ -2270,7 +2294,7 @@ impl CodialApp {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(12.))
+                                    .text_size(px(12.0))
                                     .text_color(if selected {
                                         Theme::accent_blue()
                                     } else {
@@ -2281,18 +2305,17 @@ impl CodialApp {
                             .when(d.dirty, |el| {
                                 el.child(
                                     div()
-                                        .px(px(5.))
-                                        .py(px(1.))
-                                        .rounded(px(4.))
+                                        .px(px(4.0))
+                                        .rounded(px(3.0))
                                         .bg(Theme::layer_lane_bg("foundation"))
-                                        .text_size(px(10.))
+                                        .text_size(px(9.5))
                                         .text_color(Theme::accent_amber())
                                         .child("待复核"),
                                 )
                             })
                             .child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(px(10.0))
                                     .text_color(Theme::text_muted())
                                     .child(format!("{}", d.members.len())),
                             ),
@@ -2302,13 +2325,15 @@ impl CodialApp {
                 root = root.child(
                     div()
                         .id("wb-dom-manage")
+                        .relative()
+                        .flex_none()
+                        .w_full()
+                        .h(px(22.0))
                         .flex()
                         .items_center()
-                        .gap(px(6.))
-                        .pl(px(20.))
-                        .pr(px(8.))
-                        .py(px(4.))
-                        .rounded(px(4.))
+                        .gap(px(5.0))
+                        .pl(px(20.0))
+                        .pr(px(8.0))
                         .cursor_pointer()
                         .hover(|s| s.bg(Theme::bg_hover()))
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -2317,15 +2342,19 @@ impl CodialApp {
                             this.sync_selection();
                             cx.notify();
                         }))
+                        .child(indent_guide(1))
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .w(px(14.0))
+                                .flex_none()
+                                .text_size(px(10.5))
                                 .text_color(Theme::text_muted())
                                 .child("⚙"),
                         )
                         .child(
                             div()
                                 .flex_1()
+                                .truncate()
                                 .text_size(px(11.5))
                                 .text_color(if has_pending {
                                     Theme::accent_amber()
@@ -2378,12 +2407,14 @@ impl CodialApp {
             root = root.child(
                 div()
                     .id(ElementId::Name(SharedString::from(proj_key.clone())))
+                    .flex_none()
+                    .w_full()
+                    .h(px(24.0))
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
-                    .px(px(6.0))
-                    .py(px(4.0))
-                    .rounded(px(4.0))
+                    .gap(px(4.0))
+                    .pl(px(8.0))
+                    .pr(px(6.0))
                     .cursor_pointer()
                     .hover(|s| s.bg(Theme::bg_hover()))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2392,9 +2423,11 @@ impl CodialApp {
                     }))
                     .child(
                         div()
+                            .w(px(14.0))
+                            .flex_none()
                             .text_size(px(10.0))
                             .text_color(Theme::text_muted())
-                            .child(if proj_open { "▼" } else { "▶" }),
+                            .child(if proj_open { "▾" } else { "▸" }),
                     )
                     .child(
                         div()
@@ -2410,9 +2443,11 @@ impl CodialApp {
                         div()
                             .id(ElementId::Name(SharedString::from(plan_btn_id)))
                             .flex_none()
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
+                            .h(px(18.0))
+                            .flex()
+                            .items_center()
+                            .px(px(5.0))
+                            .rounded(px(3.0))
                             .text_size(px(10.5))
                             .text_color(Theme::accent_blue())
                             .cursor_pointer()
@@ -2448,33 +2483,39 @@ impl CodialApp {
                 root = root.child(
                     div()
                         .id(ElementId::Name(SharedString::from(cat_key.clone())))
+                        .relative()
+                        .flex_none()
+                        .w_full()
+                        .h(px(22.0))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .pl(px(14.0))
-                        .pr(px(6.0))
-                        .py(px(3.0))
-                        .rounded(px(4.0))
+                        .pl(px(32.0))
+                        .pr(px(8.0))
                         .cursor_pointer()
                         .hover(|s| s.bg(Theme::bg_hover()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_expand(cat_key_click.clone());
                             cx.notify();
                         }))
+                        .child(indent_guide(1))
+                        .child(indent_guide(2))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(6.0))
+                                .gap(px(4.0))
                                 .child(
                                     div()
+                                        .w(px(14.0))
+                                        .flex_none()
                                         .text_size(px(10.0))
                                         .text_color(cat_color)
-                                        .child(if cat_open { "▼" } else { "▶" }),
+                                        .child(if cat_open { "▾" } else { "▸" }),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(11.0))
+                                        .text_size(px(11.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(Theme::text_secondary())
                                         .child(Theme::layer_label(cat.category)),
@@ -2507,13 +2548,15 @@ impl CodialApp {
                             "row-{}",
                             unit.unit_id
                         ))))
+                        .relative()
+                        .flex_none()
+                        .w_full()
+                        .h(px(22.0))
                         .flex()
                         .items_center()
                         .justify_between()
-                        .pl(px(30.0))
-                        .pr(px(6.0))
-                        .py(px(3.5))
-                        .rounded(px(4.0))
+                        .pl(px(44.0))
+                        .pr(px(8.0))
                         .cursor_pointer()
                         .bg(if is_selected {
                             Theme::bg_selected()
@@ -2525,11 +2568,14 @@ impl CodialApp {
                             this.select_node(unit_id_click.clone(), unit_label_click.clone());
                             cx.notify();
                         }))
+                        .child(indent_guide(1))
+                        .child(indent_guide(2))
+                        .child(indent_guide(3))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(5.0))
+                                .gap(px(4.0))
                                 .min_w_0()
                                 .flex_1()
                                 .overflow_hidden()
@@ -2552,7 +2598,11 @@ impl CodialApp {
                                         .min_w_0()
                                         .truncate()
                                         .text_size(px(12.0))
-                                        .text_color(Theme::text_primary())
+                                        .text_color(if is_selected {
+                                            Theme::accent_blue()
+                                        } else {
+                                            Theme::text_primary()
+                                        })
                                         .child(SharedString::from(unit.label.clone())),
                                 ),
                         );
@@ -3994,8 +4044,8 @@ impl CodialApp {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .rounded(px(6.0))
                     .bg(Theme::bg_card())
-                    .when(in_selected_edge, |d| d.border_2())
-                    .when(!in_selected_edge, |d| d.border_1())
+                    .when(in_selected_edge || in_feature, |d| d.border_2())
+                    .when(!in_selected_edge && !in_feature, |d| d.border_1())
                     .border_color(if in_selected_edge {
                         accent
                     } else if inspected {
@@ -4060,6 +4110,68 @@ impl CodialApp {
                                     ),
                             ),
                     );
+
+                let (visible_fields, hidden_fields) = partition_node_fields(n, vp.filter.mode);
+                if !visible_fields.is_empty() {
+                    let mut fbox = div()
+                        .flex()
+                        .flex_col()
+                        .px(px(8.0 * zoom))
+                        .py(px(3.0 * zoom));
+                    for f in visible_fields {
+                        fbox = fbox.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(6.0 * zoom))
+                                .h(px(20.0 * zoom))
+                                .px(px(4.0 * zoom))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0 * zoom))
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_size(px(9.5 * zoom))
+                                                .text_color(accent)
+                                                .child("•"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.5 * zoom))
+                                                .text_color(Theme::text_primary())
+                                                .truncate()
+                                                .child(f.name.clone()),
+                                        ),
+                                )
+                                .when(!f.ty.is_empty(), |row| {
+                                    row.child(
+                                        div()
+                                            .text_size(px(9.5 * zoom))
+                                            .text_color(Theme::text_muted())
+                                            .truncate()
+                                            .child(f.ty.clone()),
+                                    )
+                                }),
+                        );
+                    }
+                    if hidden_fields > 0 {
+                        fbox = fbox.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .h(px(18.0 * zoom))
+                                .px(px(4.0 * zoom))
+                                .text_size(px(9.5 * zoom))
+                                .text_color(Theme::text_muted())
+                                .child(format!("… 另有 {hidden_fields} 个字段")),
+                        );
+                    }
+                    card = card.child(fbox);
+                }
 
                 let (core_methods, helper_methods) = partition_node_methods(n, vp.filter.mode);
 

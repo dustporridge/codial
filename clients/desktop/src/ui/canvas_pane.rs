@@ -1,4 +1,6 @@
-use crate::api::types::{FactsSnapshot, RelationMethod, RelationNode, RelationView};
+use crate::api::types::{
+    FactsSnapshot, RelationField, RelationMethod, RelationNode, RelationView,
+};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
 #[derive(Debug, Clone)]
@@ -160,7 +162,7 @@ fn mount_layer_order(layer: &str) -> u8 {
 /// Split a node's methods into `(core_methods, helper_methods)` according to the
 /// active depth mode:
 /// - `Minimal`: hide all methods (class/interface name only)
-/// - `Standard`: show all methods actually used in the current relation (core + helper)
+/// - `Standard`: show core methods only (hide internal helper methods)
 /// - `Full`: show all methods (core methods + helper methods, visually partitioned)
 pub fn partition_node_methods<'a>(
     n: &'a RelationNode,
@@ -169,26 +171,12 @@ pub fn partition_node_methods<'a>(
     match mode {
         CanvasNodeMode::Minimal => (Vec::new(), Vec::new()),
         CanvasNodeMode::Standard => {
-            let mut core = Vec::new();
-            let mut helpers = Vec::new();
-            for m in &n.siblings {
-                if !m.on_chain && !m.active {
-                    continue;
-                }
-                if n.is_contract() || !m.helper {
-                    core.push(m);
-                } else {
-                    helpers.push(m);
-                }
-            }
-            if core.is_empty() && helpers.is_empty() {
-                for m in &n.siblings {
-                    if n.is_contract() || !m.helper {
-                        core.push(m);
-                    }
-                }
-            }
-            (core, helpers)
+            let core = n
+                .siblings
+                .iter()
+                .filter(|m| n.is_contract() || !m.helper)
+                .collect();
+            (core, Vec::new())
         }
         CanvasNodeMode::Full => {
             let mut core = Vec::new();
@@ -303,21 +291,52 @@ pub fn enrich_interface_methods(view: &RelationView, facts: &FactsSnapshot) -> R
     }
 }
 
+/// Select visible fields for data-layer cards according to the active depth mode:
+/// - `Minimal`: hide all fields (class/type name only)
+/// - `Standard`: show up to 6 fields with a compact overflow count
+/// - `Full`: show all declared fields
+pub fn partition_node_fields<'a>(
+    n: &'a RelationNode,
+    mode: CanvasNodeMode,
+) -> (Vec<&'a RelationField>, usize) {
+    if n.effective_layer() != "data" || n.fields.is_empty() {
+        return (Vec::new(), 0);
+    }
+    match mode {
+        CanvasNodeMode::Minimal => (Vec::new(), 0),
+        CanvasNodeMode::Standard => {
+            const STANDARD_CAP: usize = 6;
+            let visible: Vec<_> = n.fields.iter().take(STANDARD_CAP).collect();
+            let hidden = n.fields.len().saturating_sub(STANDARD_CAP);
+            (visible, hidden)
+        }
+        CanvasNodeMode::Full => (n.fields.iter().collect(), 0),
+    }
+}
+
 fn card_height(n: &RelationNode, mode: CanvasNodeMode) -> f32 {
     let (core, helpers) = partition_node_methods(n, mode);
+    let (fields, hidden_fields) = partition_node_fields(n, mode);
     let base = if n.is_contract() { 60.0 } else { 44.0 };
+    let field_h = if fields.is_empty() {
+        0.0
+    } else {
+        let rows = fields.len() as f32 * 20.0;
+        let more = if hidden_fields > 0 { 18.0 } else { 0.0 };
+        rows + more + 6.0
+    };
     let core_h = core.len() as f32 * 22.0;
     let helper_h = if helpers.is_empty() {
         0.0
     } else {
         18.0 + helpers.len() as f32 * 20.0
     };
-    let pad = if !core.is_empty() || !helpers.is_empty() {
+    let method_pad = if !core.is_empty() || !helpers.is_empty() {
         6.0
     } else {
         0.0
     };
-    base + core_h + helper_h + pad
+    base + field_h + core_h + helper_h + method_pad
 }
 
 fn resolve_node_id<'a>(

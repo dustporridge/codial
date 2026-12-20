@@ -348,7 +348,39 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
             selected.extend([owner, contract]);
         }
     }
-    let node = |u: &Value| make_node(u, uid, &resolved, &up, &HashSet::new());
+    let mut used_methods: HashSet<String> = HashSet::new();
+    for e in list(data, "methodEdges") {
+        let (Some(from), Some(to)) = (e["from"].as_str(), e["to"].as_str()) else {
+            continue;
+        };
+        let (Some((from_u, _)), Some((to_u, _))) = (from.rsplit_once('#'), to.rsplit_once('#'))
+        else {
+            continue;
+        };
+        if selected.contains(from_u) && selected.contains(to_u) {
+            used_methods.insert(from.to_owned());
+            used_methods.insert(to.to_owned());
+        }
+    }
+    let snapshot_used: Vec<String> = used_methods.iter().cloned().collect();
+    for mid in snapshot_used {
+        if let Some((owner, name)) = mid.rsplit_once('#') {
+            if let Some(u) = units.get(owner) {
+                for b in bindings(u) {
+                    if let Some(c) = b["unitId"]
+                        .as_str()
+                        .filter(|id| selected.contains(id) && units.get(id).is_some_and(|cu| is_contract(cu)))
+                    {
+                        if let Some(ck) = b["methods"][name].as_str() {
+                            used_methods.insert(format!("{c}#{ck}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let visible_methods: HashSet<&str> = used_methods.iter().map(String::as_str).collect();
+    let node = |u: &Value| make_node(u, uid, &resolved, &up, &visible_methods);
     let nodes: Vec<_> = list(data, "units")
         .iter()
         .filter(|u| u["id"].as_str().is_some_and(|v| selected.contains(v)))
@@ -362,9 +394,205 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
     edges.extend(implementations.into_iter().map(|(a,b)| json!({
         "from":a,"to":b,"kind":"implements","via":"implements","direction":if b==uid {"in"}else{"out"}
     })));
+    let visible_nodes: HashSet<&str> = nodes
+        .iter()
+        .filter_map(|n| n["id"].as_str())
+        .collect();
+    let method_focus = build_method_focus(data, &units, uid, &visible_nodes);
     Some(
-        json!({"center":node(center),"nodes":nodes,"edges":edges,"groups":[],"entries":entries,"tables":[],"relatedChains":related}),
+        json!({"center":node(center),"nodes":nodes,"edges":edges,"groups":[],"entries":entries,"tables":[],"relatedChains":related,"featureFocus":method_focus}),
     )
+}
+
+/// Build per-method call-chain focus index (`unitId#methodKey -> {nodes, methods, edges}`)
+/// for single-unit views so clicking a method in the inspector highlights its chain
+/// in-place on the current canvas without switching center or resetting viewport.
+fn build_method_focus(
+    data: &Value,
+    units: &HashMap<&str, &Value>,
+    uid: &str,
+    visible_nodes: &HashSet<&str>,
+) -> Value {
+    use std::collections::BTreeSet;
+    let Some(center) = units.get(uid) else {
+        return json!({});
+    };
+    let center_methods = list(center, "methods");
+    if center_methods.is_empty() {
+        return json!({});
+    }
+
+    let mut downstream: HashMap<&str, Vec<(&str, Option<&str>)>> = HashMap::new();
+    let mut upstream: HashMap<&str, Vec<(&str, Option<&str>)>> = HashMap::new();
+    for e in list(data, "methodEdges") {
+        let (Some(from), Some(to)) = (e["from"].as_str(), e["to"].as_str()) else {
+            continue;
+        };
+        let via = e["declaredContractId"]
+            .as_str()
+            .filter(|id| units.get(id).is_some_and(|u| is_contract(u)));
+        downstream.entry(from).or_default().push((to, via));
+        upstream.entry(to).or_default().push((from, via));
+    }
+
+    let mut focus = serde_json::Map::new();
+    for m in center_methods {
+        let mkey = crate::query::method_key(m);
+        let seed = format!("{uid}#{mkey}");
+        let mut f_nodes: BTreeSet<String> = BTreeSet::from([uid.to_owned()]);
+        let mut f_methods: BTreeSet<String> = BTreeSet::from([seed.clone()]);
+        let mut f_edges: BTreeSet<(String, String)> = BTreeSet::new();
+
+        // Seed contract/impl method equivalents for the selected method
+        let mut extra_seeds: Vec<String> = Vec::new();
+        for b in bindings(center) {
+            if let Some(c) = b["unitId"]
+                .as_str()
+                .filter(|id| visible_nodes.contains(id) && units.get(id).is_some_and(|u| is_contract(u)))
+            {
+                if let Some(ck) = b["methods"][mkey].as_str() {
+                    let cmid = format!("{c}#{ck}");
+                    f_nodes.insert(c.to_owned());
+                    f_methods.insert(cmid.clone());
+                    f_edges.insert((uid.to_owned(), c.to_owned()));
+                    extra_seeds.push(cmid);
+                }
+            }
+        }
+        if is_contract(center) {
+            for (&owner, u) in units {
+                if !visible_nodes.contains(owner) {
+                    continue;
+                }
+                for b in bindings(u) {
+                    if b["unitId"] != uid {
+                        continue;
+                    }
+                    if let Some(map) = b["methods"].as_object() {
+                        for (impl_k, contract_k) in map {
+                            if contract_k.as_str() == Some(mkey) {
+                                let imid = format!("{owner}#{impl_k}");
+                                f_nodes.insert(owner.to_owned());
+                                f_methods.insert(imid.clone());
+                                f_edges.insert((owner.to_owned(), uid.to_owned()));
+                                extra_seeds.push(imid);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Downstream BFS
+        let mut seen_down: HashSet<String> = HashSet::new();
+        let mut q_down: VecDeque<String> = VecDeque::new();
+        for s in std::iter::once(seed.clone()).chain(extra_seeds.iter().cloned()) {
+            if seen_down.insert(s.clone()) {
+                q_down.push_back(s);
+            }
+        }
+        while let Some(cur) = q_down.pop_front() {
+            let Some((cur_u, _)) = cur.rsplit_once('#') else {
+                continue;
+            };
+            let Some(outs) = downstream.get(cur.as_str()) else {
+                continue;
+            };
+            for &(to, via) in outs {
+                let Some((to_u, _)) = to.rsplit_once('#') else {
+                    continue;
+                };
+                let dest_u = via.filter(|id| visible_nodes.contains(id)).unwrap_or(to_u);
+                if !visible_nodes.contains(dest_u) && !visible_nodes.contains(to_u) {
+                    continue;
+                }
+                if visible_nodes.contains(dest_u) {
+                    f_nodes.insert(dest_u.to_owned());
+                    if cur_u != dest_u {
+                        f_edges.insert((cur_u.to_owned(), dest_u.to_owned()));
+                    }
+                }
+                if visible_nodes.contains(to_u) {
+                    f_nodes.insert(to_u.to_owned());
+                    f_methods.insert(to.to_owned());
+                    if via.is_some() && dest_u != to_u {
+                        f_edges.insert((to_u.to_owned(), dest_u.to_owned()));
+                    }
+                }
+                if seen_down.insert(to.to_owned()) {
+                    q_down.push_back(to.to_owned());
+                }
+            }
+        }
+
+        // Upstream BFS
+        let mut seen_up: HashSet<String> = HashSet::new();
+        let mut q_up: VecDeque<String> = VecDeque::new();
+        for s in std::iter::once(seed.clone()).chain(extra_seeds.into_iter()) {
+            if seen_up.insert(s.clone()) {
+                q_up.push_back(s);
+            }
+        }
+        while let Some(cur) = q_up.pop_front() {
+            let Some((cur_u, _)) = cur.rsplit_once('#') else {
+                continue;
+            };
+            let Some(ins) = upstream.get(cur.as_str()) else {
+                continue;
+            };
+            for &(from, via) in ins {
+                let Some((from_u, _)) = from.rsplit_once('#') else {
+                    continue;
+                };
+                if !visible_nodes.contains(from_u) {
+                    continue;
+                }
+                let dest_u = via.filter(|id| visible_nodes.contains(id)).unwrap_or(cur_u);
+                f_nodes.insert(from_u.to_owned());
+                f_methods.insert(from.to_owned());
+                if visible_nodes.contains(dest_u) {
+                    f_nodes.insert(dest_u.to_owned());
+                    if from_u != dest_u {
+                        f_edges.insert((from_u.to_owned(), dest_u.to_owned()));
+                    }
+                    if via.is_some() && dest_u != cur_u {
+                        f_edges.insert((cur_u.to_owned(), dest_u.to_owned()));
+                    }
+                }
+                if seen_up.insert(from.to_owned()) {
+                    q_up.push_back(from.to_owned());
+                }
+            }
+        }
+
+        // Also include matching contract method IDs for any reached impl methods
+        let reached_methods: Vec<String> = f_methods.iter().cloned().collect();
+        for mid in reached_methods {
+            if let Some((owner, name)) = mid.rsplit_once('#') {
+                if let Some(u) = units.get(owner) {
+                    for b in bindings(u) {
+                        if let Some(c) = b["unitId"]
+                            .as_str()
+                            .filter(|id| visible_nodes.contains(id) && units.get(id).is_some_and(|cu| is_contract(cu)))
+                        {
+                            if let Some(ck) = b["methods"][name].as_str() {
+                                f_nodes.insert(c.to_owned());
+                                f_methods.insert(format!("{c}#{ck}"));
+                                f_edges.insert((owner.to_owned(), c.to_owned()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let edges_arr: Vec<[String; 2]> = f_edges.into_iter().map(|(a, b)| [a, b]).collect();
+        focus.insert(
+            seed,
+            json!({"nodes": f_nodes, "methods": f_methods, "edges": edges_arr}),
+        );
+    }
+    Value::Object(focus)
 }
 
 fn bindings(u: &Value) -> &[Value] {
@@ -596,6 +824,12 @@ fn method_projection(
     let mut view = json!({"center":node(units.get(uid)?),"nodes":boxes,"edges":edges,"groups":[],"tables":[],"entries":entries,"relatedChains":related});
     if module {
         view["featureFocus"] = focus;
+    } else {
+        let visible_nodes: HashSet<&str> = boxes
+            .iter()
+            .filter_map(|n| n["id"].as_str())
+            .collect();
+        view["featureFocus"] = build_method_focus(data, units, uid, &visible_nodes);
     }
     Some(view)
 }

@@ -246,6 +246,15 @@ pub struct RelationMethod {
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct RelationField {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default, rename = "type")]
+    pub ty: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct RelationNode {
     #[serde(default)]
     pub id: String,
@@ -267,6 +276,8 @@ pub struct RelationNode {
     pub depth: i32,
     #[serde(default)]
     pub direction: Option<String>,
+    #[serde(default)]
+    pub fields: Vec<RelationField>,
     #[serde(default)]
     pub siblings: Vec<RelationMethod>,
 }

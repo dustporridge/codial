@@ -71,14 +71,22 @@ fn crud_operation(name: &str) -> Option<&'static str> {
 pub(crate) fn bind_generic_crud(units: &mut [CodeUnit]) {
     for u in units.iter_mut().filter(|u| u.stack == "java") {
         u.exit_points.retain(|p| p.via != "crud");
+        u.methods
+            .retain(|m| !m.annotations.iter().any(|a| a == "inherited:crud"));
     }
     let mut repo_tables: HashMap<usize, Vec<String>> = HashMap::new();
+    let mut repo_interfaces: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let mut caller_exits: Vec<(usize, String, &'static str, String)> = Vec::new();
+    let mut repo_invoked: std::collections::BTreeMap<(usize, String), &'static str> =
+        std::collections::BTreeMap::new();
     {
         let resolver = crate::resolve::Resolver::new(units);
         for (i, u) in units.iter().enumerate() {
             if u.stack != "java" || u.signals.entity_types.is_empty() {
                 continue;
+            }
+            if u.signals.interface {
+                repo_interfaces.insert(i);
             }
             let mut tables = Vec::new();
             for entity_ty in &u.signals.entity_types {
@@ -94,7 +102,7 @@ pub(crate) fn bind_generic_crud(units: &mut [CodeUnit]) {
                 repo_tables.insert(i, tables);
             }
         }
-        if repo_tables.is_empty() {
+        if repo_tables.is_empty() && repo_interfaces.is_empty() {
             return;
         }
         for (i, u) in units.iter().enumerate() {
@@ -109,9 +117,11 @@ pub(crate) fn bind_generic_crud(units: &mut [CodeUnit]) {
                     let Some(target_idx) = resolver.symbol(u, receiver) else {
                         continue;
                     };
-                    let Some(tables) = repo_tables.get(&target_idx) else {
+                    let tables = repo_tables.get(&target_idx);
+                    let is_repo_iface = repo_interfaces.contains(&target_idx);
+                    if tables.is_none() && !is_repo_iface {
                         continue;
-                    };
+                    }
                     // Explicit methods on the mapper itself (with @Select or XML) are handled directly.
                     if units[target_idx]
                         .methods
@@ -123,23 +133,71 @@ pub(crate) fn bind_generic_crud(units: &mut [CodeUnit]) {
                     let Some(op) = crud_operation(&call.target) else {
                         continue;
                     };
-                    for table in tables {
-                        caller_exits.push((i, m.key().to_owned(), op, table.clone()));
+                    if is_repo_iface {
+                        repo_invoked
+                            .entry((target_idx, call.target.clone()))
+                            .or_insert(op);
+                    }
+                    if let Some(tables) = tables {
+                        for table in tables {
+                            caller_exits.push((i, m.key().to_owned(), op, table.clone()));
+                        }
                     }
                 }
             }
         }
     }
-    for (repo_idx, tables) in repo_tables {
-        let u = &mut units[repo_idx];
+    for (repo_idx, tables) in &repo_tables {
+        let u = &mut units[*repo_idx];
         for key in tables {
-            if !u.tables.iter().any(|t| t.key == key) {
+            if !u.tables.iter().any(|t| t.key == *key) {
                 u.tables.push(TableRef {
-                    key,
+                    key: key.clone(),
                     via: "orm".into(),
                     belong: "primary".into(),
                 });
             }
+        }
+    }
+    for ((repo_idx, method_name), op) in repo_invoked {
+        let tables = repo_tables.get(&repo_idx).cloned().unwrap_or_default();
+        let u = &mut units[repo_idx];
+        if !u.methods.iter().any(|m| m.name == method_name) {
+            let method_tables: Vec<TableRef> = tables
+                .iter()
+                .map(|key| TableRef {
+                    key: key.clone(),
+                    via: "crud".into(),
+                    belong: "primary".into(),
+                })
+                .collect();
+            u.methods.push(codial_domain::analysis::Method {
+                name: method_name.clone(),
+                key: None,
+                params: Vec::new(),
+                annotations: vec!["inherited:crud".into()],
+                calls: Vec::new(),
+                visibility: "public".into(),
+                returns: None,
+                helper: false,
+                requests: Vec::new(),
+                tables: method_tables,
+                doc: None,
+                span: None,
+                size: None,
+                throws: Vec::new(),
+                literals: Vec::new(),
+            });
+        }
+        for table in &tables {
+            u.exit_points.push(crate::exits::point(
+                ExitKind::Table,
+                "crud",
+                &method_name,
+                op,
+                Some(table),
+                0,
+            ));
         }
     }
     for (caller_idx, method_key, op, table) in caller_exits {

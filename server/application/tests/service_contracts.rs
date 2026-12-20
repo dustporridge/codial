@@ -87,7 +87,7 @@ fn service_contract_projection() {
 }
 
 #[test]
-fn inherited_repository_calls_keep_the_mapper_without_inventing_methods() {
+fn inherited_repository_calls_synthesize_invoked_crud_methods_and_method_focus() {
     let data = scan(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/contracts"));
     let implementation = unit(&data, "KlineServiceImpl");
     let mapper = unit(&data, "StockMapper");
@@ -95,9 +95,24 @@ fn inherited_repository_calls_keep_the_mapper_without_inventing_methods() {
     assert!(items(&view, "edges")
         .iter()
         .any(|e| e["from"] == implementation && e["to"] == mapper));
-    assert!(!items(&data, "methodEdges")
+    assert!(items(&data, "methodEdges")
         .iter()
         .any(|e| e["to"] == format!("{mapper}#selectOne")));
+
+    let class_view = relations::project(&data, &implementation).unwrap();
+    let focus = &class_view["featureFocus"][format!("{implementation}#extra")];
+    assert!(
+        focus["nodes"]
+            .as_array()
+            .is_some_and(|ns| ns.iter().any(|n| n == &mapper)),
+        "method focus should highlight downstream mapper node"
+    );
+    assert!(
+        focus["methods"]
+            .as_array()
+            .is_some_and(|ms| ms.iter().any(|m| m == &format!("{mapper}#selectOne"))),
+        "method focus should highlight synthesized CRUD method"
+    );
 }
 
 #[test]

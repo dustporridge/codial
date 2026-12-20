@@ -458,7 +458,7 @@ impl CodialApp {
                         div()
                             .text_size(px(10.))
                             .text_color(Theme::text_muted())
-                            .child("点击聚焦画布"),
+                            .child("点击高亮链路"),
                     ),
             );
 
@@ -477,12 +477,13 @@ impl CodialApp {
                 let mkey = m.method_key();
                 let mid = format!("{}#{}", unit.id, mkey);
                 let active = inspected_id == mid;
-                let mtitle = format!("{unit_label}.{mkey}");
                 let display = if mkey.contains('(') {
                     mkey.to_owned()
                 } else {
                     format!("{mkey}()")
                 };
+                let unit_id_click = unit.id.clone();
+                let unit_label_click = unit_label.clone();
                 let mid_click = mid.clone();
                 g = g.child(
                     div()
@@ -501,7 +502,11 @@ impl CodialApp {
                         })
                         .hover(|s| s.bg(Theme::bg_hover()))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_node(mid_click.clone(), mtitle.clone());
+                            this.focus_method_in_canvas(
+                                &unit_id_click,
+                                &unit_label_click,
+                                &mid_click,
+                            );
                             cx.notify();
                         }))
                         .child(
@@ -999,6 +1004,66 @@ impl CodialApp {
         self.fetch_relations_if_needed(&center);
     }
 
+    /// Highlight a method's call chain in-place on the active canvas without
+    /// replacing the canvas center or resetting pan/zoom. Clicking the same
+    /// method again clears the highlight.
+    pub(super) fn focus_method_in_canvas(
+        &mut self,
+        unit_id: &str,
+        unit_label: &str,
+        method_id: &str,
+    ) {
+        let cur_center = self.layout.active_canvas_center().map(str::to_owned);
+        let can_highlight_in_place = cur_center.as_deref().is_some_and(|cid| {
+            cid == unit_id
+                || self
+                    .relations_cache
+                    .get(cid)
+                    .is_some_and(|v| v.feature_focus.contains_key(method_id))
+        });
+
+        let (target_center, target_title, reset_vp) = if can_highlight_in_place {
+            let cid = cur_center.unwrap_or_else(|| unit_id.to_owned());
+            (cid, unit_label.to_owned(), false)
+        } else {
+            (unit_id.to_owned(), unit_label.to_owned(), true)
+        };
+
+        if let Some(tab) = self
+            .layout
+            .focus_canvas_center(target_center.clone(), target_title)
+        {
+            let default_vp = self.default_viewport();
+            let vp = self.viewport_mut(tab);
+            if reset_vp {
+                *vp = default_vp;
+            }
+            if vp.feature.as_deref() == Some(method_id) {
+                vp.feature = None;
+                self.inspected = Some(unit_id.to_owned());
+            } else {
+                vp.feature = Some(method_id.to_owned());
+                vp.selected_edge = None;
+                self.inspected = Some(method_id.to_owned());
+            }
+        }
+        if reset_vp {
+            self.fetch_relations_if_needed(&target_center);
+        }
+        self.fetch_detail_if_needed(unit_id);
+    }
+
+    fn tree_guide(level: usize) -> gpui::Div {
+        div()
+            .absolute()
+            .left(px(14.0 + (level.saturating_sub(1) as f32) * 12.0))
+            .top_0()
+            .bottom_0()
+            .w(px(1.0))
+            .bg(Theme::border())
+            .opacity(0.45)
+    }
+
     fn section(
         &self,
         key: String,
@@ -1009,23 +1074,33 @@ impl CodialApp {
         let open = self.expanded_nodes.contains(&key);
         div()
             .id(SharedString::from(key.clone()))
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(px(22.0))
             .flex()
             .items_center()
-            .gap(px(8.))
-            .pl(px(12.))
-            .pr(px(8.))
-            .py(px(5.))
-            .rounded(px(4.))
+            .gap(px(4.0))
+            .pl(px(20.0))
+            .pr(px(8.0))
             .cursor_pointer()
             .hover(|s| s.bg(Theme::bg_hover()))
-            .text_size(px(12.))
+            .text_size(px(12.0))
             .text_color(Theme::text_primary())
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(if open { "▾" } else { "▸" })
-            .child(div().flex_1().child(name))
+            .font_weight(FontWeight::MEDIUM)
+            .child(Self::tree_guide(1))
             .child(
                 div()
-                    .text_size(px(11.))
+                    .w(px(14.0))
+                    .flex_none()
+                    .text_size(px(10.0))
+                    .text_color(Theme::text_muted())
+                    .child(if open { "▾" } else { "▸" }),
+            )
+            .child(div().flex_1().truncate().child(name))
+            .child(
+                div()
+                    .text_size(px(10.0))
                     .text_color(Theme::text_muted())
                     .child(count.to_string()),
             )
@@ -1051,9 +1126,10 @@ impl CodialApp {
         let key = format!("modules:{pid}");
         let mut body = div()
             .flex_none()
+            .w_full()
             .flex()
             .flex_col()
-            .gap(px(2.))
+            .gap(px(0.0))
             .child(self.section(key.clone(), "业务模块", modules.len(), cx));
         if self.expanded_nodes.contains(&key) {
             let mut remaining: Vec<_> = self
@@ -1134,22 +1210,29 @@ impl CodialApp {
         };
         let docs_id = m.id.clone();
         div()
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(px(22.0))
             .flex()
             .items_center()
-            .pl(px(30.))
-            .pr(px(6.))
-            .gap(px(5.))
-            .rounded(px(4.))
-            .text_size(px(12.))
+            .pl(px(32.0))
+            .pr(px(8.0))
+            .gap(px(5.0))
+            .text_size(px(12.0))
             .when(active, |d| d.bg(Theme::bg_selected()))
             .hover(|s| s.bg(Theme::bg_hover()))
+            .child(Self::tree_guide(1))
+            .child(Self::tree_guide(2))
             .child(
                 div()
                     .id(SharedString::from(format!("open-{id}")))
                     .flex_1()
                     .min_w_0()
+                    .h_full()
+                    .flex()
+                    .items_center()
                     .truncate()
-                    .py(px(5.))
                     .cursor_pointer()
                     .text_color(if active {
                         Theme::accent_blue()
@@ -1165,11 +1248,11 @@ impl CodialApp {
             .child(
                 div()
                     .id(SharedString::from(format!("docs-{docs_id}")))
-                    .text_size(px(11.))
+                    .text_size(px(10.5))
                     .text_color(Theme::accent_blue())
                     .cursor_pointer()
-                    .p(px(3.))
-                    .rounded(px(4.))
+                    .px(px(4.0))
+                    .rounded(px(3.0))
                     .hover(|s| s.bg(Theme::bg_selected()))
                     .child("文档")
                     .on_click(cx.listener(move |a, _, _, cx| {
@@ -1179,7 +1262,7 @@ impl CodialApp {
             )
             .child(
                 div()
-                    .text_size(px(10.))
+                    .text_size(px(10.0))
                     .text_color(if source == "Agent" {
                         Theme::accent_purple()
                     } else {
@@ -1189,8 +1272,8 @@ impl CodialApp {
             )
             .child(
                 div()
-                    .text_size(px(11.))
-                    .text_color(Theme::text_secondary())
+                    .text_size(px(10.0))
+                    .text_color(Theme::text_muted())
                     .child(features.len().to_string()),
             )
     }
@@ -1217,17 +1300,28 @@ impl CodialApp {
                 "feature-{}-{id}",
                 m.map_or("", |m| m.id.as_str())
             )))
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(px(22.0))
             .flex()
             .items_center()
-            .gap(px(7.))
-            .pl(px(48.))
-            .py(px(4.))
-            .rounded(px(4.))
+            .gap(px(4.0))
+            .pl(px(32.0))
+            .pr(px(8.0))
             .cursor_pointer()
             .when(selected, |d| d.bg(Theme::bg_selected()))
             .hover(|d| d.bg(Theme::bg_hover()))
-            .text_size(px(12.))
-            .child(div().text_color(Theme::accent_green()).child("ƒ"))
+            .text_size(px(12.0))
+            .child(Self::tree_guide(1))
+            .child(Self::tree_guide(2))
+            .child(
+                div()
+                    .w(px(14.0))
+                    .flex_none()
+                    .text_color(Theme::accent_green())
+                    .child("ƒ"),
+            )
             .child(
                 div()
                     .flex_1()
