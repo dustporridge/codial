@@ -58,6 +58,47 @@ fn resolve(targets: &[Target], key: &Value) -> Result<Target> {
         .cloned()
         .context("关联对象已变化，请重新选择")
 }
+fn resolve_nodes(targets: &[Target], body: &Value) -> Result<Nodes> {
+    if let Some(nodes) = body.get("associations") {
+        ensure!(
+            body.get("owner").is_none() && body.get("impacts").is_none(),
+            "不能同时提交两种节点格式"
+        );
+        let mut associations = Vec::new();
+        let mut seen = BTreeSet::new();
+        for node in nodes.as_array().context("关联节点必须为数组")? {
+            let target = resolve(targets, &node["scope"])?;
+            ensure!(
+                seen.insert(target.scope.clone()),
+                "同一节点只能指定一个角色"
+            );
+            let role = serde_json::from_value(node["role"].clone())
+                .context("节点角色应为 core、collaborator 或 reference")?;
+            associations.push(Association { target, role });
+        }
+        Ok(Nodes::Current { associations })
+    } else if body.get("owner").is_some() {
+        let owner = resolve(targets, &body["owner"])?;
+        let mut seen = BTreeSet::from([owner.scope.clone()]);
+        let mut impacts = Vec::new();
+        for s in body["impacts"].as_array().context("缺少影响范围")? {
+            let target = resolve(targets, s)?;
+            if seen.insert(target.scope.clone()) {
+                impacts.push(target)
+            }
+        }
+        Ok(Nodes::Legacy { owner, impacts })
+    } else {
+        ensure!(
+            body["action"] == "create" && body.get("impacts").is_none(),
+            "请明确提交关联节点"
+        );
+        Ok(Nodes::Current {
+            associations: vec![],
+        })
+    }
+}
+
 pub fn command(
     store: &dyn SpecStore,
     targets: &[Target],
@@ -82,19 +123,9 @@ pub fn command(
             !title.is_empty() && title.len() <= 512,
             "请填写标题（最多 512 字节）"
         );
-        let owner = resolve(targets, &body["owner"])?;
-        let mut seen = BTreeSet::from([owner.scope.clone()]);
-        let mut impacts = vec![];
-        for s in body["impacts"].as_array().context("缺少影响范围")? {
-            let t = resolve(targets, s)?;
-            if seen.insert(t.scope.clone()) {
-                impacts.push(t)
-            }
-        }
         let definition = Definition {
             title: title.into(),
-            owner,
-            impacts,
+            nodes: resolve_nodes(targets, &body)?,
             spec: body["spec"].as_str().context("缺少需求")?.into(),
             execution: body["execution"].as_str().context("缺少计划")?.into(),
         };
@@ -117,7 +148,9 @@ pub fn command(
         } else if let Some(source) = body["source"].as_str() {
             ensure!(
                 store
-                    .legacy(&record.definition.owner.scope)?
+                    .legacy(&serde_json::from_value(
+                        body.get("sourceScope").unwrap_or(&body["owner"]).clone()
+                    )?)?
                     .iter()
                     .any(|v| v["source"] == source),
                 "来源已变化"
@@ -128,6 +161,14 @@ pub fn command(
     } else {
         previous.clone().context("无效操作")?
     };
+    if action == "associate" {
+        ensure!(
+            !matches!(r.stage, Stage::Archived | Stage::Cancelled),
+            "已归档或已取消的记录不可修改"
+        );
+        ensure!(body.get("associations").is_some(), "缺少节点列表");
+        r.definition.nodes = resolve_nodes(targets, &body)?;
+    }
     if action == "progress" {
         r.evidence = serde_json::from_value(body["evidence"].clone())?;
         let done = serde_json::from_value(body["done"].clone())?;
@@ -138,14 +179,14 @@ pub fn command(
         r.done = done;
     }
     if matches!(action, "confirm" | "start" | "accept") {
-        for t in std::iter::once(&r.definition.owner).chain(&r.definition.impacts) {
+        for t in r.definition.nodes.associations().iter() {
             ensure!(
-                targets.iter().any(|x| x.scope == t.scope),
+                targets.iter().any(|x| x.scope == t.target.scope),
                 "范围已失效，请重新绑定"
             );
         }
     }
-    if action != "create" {
+    if !matches!(action, "create" | "associate") {
         r.advance(action).map_err(anyhow::Error::msg)?
     }
     r.revision += 1;

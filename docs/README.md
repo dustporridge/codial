@@ -46,7 +46,7 @@ server/  server（CLI/HTTP/SSE/MCP/ACP）→ application → engine → domain
 | 桌面端一键规划：工程行「✦ 规划」、工作台行「✦ 智能规划」 | ✅ | [桌面客户端规范](./clients/桌面客户端规范.md) |
 | L1–L4 解耦分类体系与外挂专家模型路由（`hierarchy` / `UnitClassifyInput v1` / `export-classify`） | ✅ 已落地 | [分类体系与解耦架构简介](./classifier/分类体系与解耦架构简介.md) |
 | 账号额度 / 用量展示 | ⏸ 待主流 Agent 配齐后统一做 | — |
-| Spec 驱动开发 | GPUI 桌面端已支持四种归属与人工验收 | [产品规则](./classifier/驱动开发与四级关联设计.md) · [工程落地方案](./server/Spec驱动开发落地方案.md) |
+| Spec 驱动开发 | GPUI 桌面端已支持工作区 Spec 目录、节点多对多关联与人工验收 | [产品规则](./classifier/驱动开发与四级关联设计.md) · [工程落地方案](./server/Spec驱动开发落地方案.md) |
 | Web 端同步新接口、跨设备迁移 | ⏳ | [跨设备迁移设计](./server/工作区开发记录与跨设备迁移设计.md) |
 
 分析指标、已知限制和测试命令见 [源码事实与分析验收](./analysis/源码事实与分析验收.md)。
@@ -71,3 +71,5 @@ server/  server（CLI/HTTP/SSE/MCP/ACP）→ application → engine → domain
 1. 优先建立跨语言的声明与调用基准，补齐 Java 嵌套与合成成员、Python 复杂分派、TypeScript 与 Vue 间接调用。阶段与验收条件见 [工程架构 §4](./ARCHITECTURE.md)。
 2. 完善方法职责复核、功能链路、跨工程契约反查和 Agent 规划。每次调整上层结果都要验证底层事实保持稳定。
 3. 并行维护 Web / SDK 的业务域与模块接口、macOS 实机验证与打包、ACP 规划质量和用量展示。
+
+[桌面端 Spec 目录与 Agent 对话](./clients/Spec关联协作.md) 说明多节点关联、会话绑定、提案确认与回归场景。

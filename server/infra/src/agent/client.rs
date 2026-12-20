@@ -156,6 +156,8 @@ enum SessionCommand {
 type PendingPermissions = Arc<Mutex<HashMap<String, oneshot::Sender<RequestPermissionOutcome>>>>;
 
 pub struct AcpSession {
+    pub spec_mode: bool,
+    pub workspace_root: PathBuf,
     pub capabilities: serde_json::Value,
     pub latest: Arc<std::sync::Mutex<std::collections::BTreeMap<String, serde_json::Value>>>,
     pub session_id: String,
@@ -970,6 +972,9 @@ async fn spawn_session_inner(
         !super::discover::legacy_codex(&cfg),
         "旧版 Codex 适配器可能返回过期模型，请打开 Agent 设置，点击升级并验证"
     );
+    let spec_mode = target.effective_profile() == "spec";
+    let read_only = read_only || spec_mode;
+    let session_workspace = workspace_root.clone();
     let mcp_server = build_codial_mcp_server(
         &workspace_root,
         read_only,
@@ -1075,6 +1080,9 @@ async fn spawn_session_inner(
                             .kind
                             .as_ref()
                             .map(|k| format!("{k:?}"));
+                        if spec_mode && !should_auto_approve(PermissionMode::Auto,true,kind_str.as_deref()){
+                            return responder.respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled));
+                        }
                         let current_mode = *mode_ref.lock().unwrap_or_else(|e| e.into_inner());
                         if should_auto_approve(current_mode, read_only, kind_str.as_deref()) {
                             let auto_opt = req
@@ -1093,6 +1101,9 @@ async fn spawn_session_inner(
                                     ),
                                 ));
                             }
+                        }
+                        if spec_mode{
+                            return responder.respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled));
                         }
                         // ACP titles are untrusted display text, never an authorization identity.
                         let request_id =
@@ -1235,7 +1246,11 @@ async fn spawn_session_inner(
                             inner_busy.store(true, Ordering::Relaxed);
                             let full_prompt = if first_turn {
                                 first_turn = false;
-                                let prefix = turn_prefix.as_deref().unwrap_or(&context_prefix);
+                                let combined;
+                                let prefix = if spec_mode {
+                                    combined=format!("{}\n\n{}",context_prefix,turn_prefix.as_deref().unwrap_or_default());
+                                    &combined
+                                } else {turn_prefix.as_deref().unwrap_or(&context_prefix)};
                                 format!("{prefix}\n\n[User Request]\n{content}")
                             } else if let Some(prefix) = turn_prefix {
                                 format!("{prefix}\n\n[User Request]\n{content}")
@@ -1311,6 +1326,8 @@ async fn spawn_session_inner(
             let _ = crate::acp_config::save_agent_capabilities(&cfg.id, config_options, modes);
             Ok((
                 Arc::new(AcpSession {
+                    spec_mode,
+                    workspace_root: session_workspace,
                     capabilities,
                     latest,
                     session_id,

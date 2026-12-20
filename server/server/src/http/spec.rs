@@ -10,15 +10,45 @@ use codial_infra::spec::LocalSpecs;
 use serde_json::{json, Value};
 
 pub(super) fn router() -> Router<App> {
-    Router::new().route("/api/specs", get(query).post(change))
+    Router::new()
+        .route("/api/specs", get(query).post(change))
+        .route("/api/specs/link", axum::routing::post(link))
+}
+async fn link(State(app): State<App>, Json(body): Json<Value>) -> Response {
+    if !body.is_object() {
+        return Err(super::error(StatusCode::BAD_REQUEST, "需要协作对象"));
+    }
+    if matches!(body["action"].as_str(), Some("bind" | "resume" | "unlink")) {
+        if let Some(cid) = body["chatId"].as_str().filter(|c| !c.is_empty()) {
+            if app
+                .acp
+                .find_session_by_chat(cid)
+                .await
+                .is_some_and(|s| s.busy)
+            {
+                return Err(super::error(
+                    StatusCode::CONFLICT,
+                    "请等待会话完成后再切换关联",
+                ));
+            }
+        }
+    }
+    let closing = (body["action"] == "unlink")
+        .then(|| body["chatId"].as_str().map(String::from))
+        .flatten();
+    let result = operate(app.clone(), body, true, true).await?;
+    if let Some(id) = closing {
+        app.acp.close_chat_sessions(&id).await
+    }
+    Ok(result)
 }
 async fn query(State(app): State<App>, Query(q): Query<Value>) -> Response {
-    operate(app, q, false).await
+    operate(app, q, false, false).await
 }
 async fn change(State(app): State<App>, Json(body): Json<Value>) -> Response {
-    operate(app, body, true).await
+    operate(app, body, true, false).await
 }
-async fn operate(app: App, body: Value, write: bool) -> Response {
+async fn operate(app: App, body: Value, write: bool, linked: bool) -> Response {
     let guard = if write {
         Some(try_lock_mutation(&app, "工作区忙碌中")?)
     } else {
@@ -43,6 +73,14 @@ async fn operate(app: App, body: Value, write: bool) -> Response {
             } else {
                 LocalSpecs::open(&ws.root)?
             };
+            if linked {
+                let targets = if matches!(body["action"].as_str(), Some("confirm" | "start")) {
+                    spec::scopes(&ws, &facts)
+                } else {
+                    Vec::new()
+                };
+                return codial_application::spec_agent::collaborate(&store, &body, &targets);
+            }
             if write {
                 return spec::command(&store, &spec::scopes(&ws, &facts), body, store.new_id()?);
             }

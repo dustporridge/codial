@@ -1,12 +1,28 @@
-use super::agent::button;
 use super::*;
+use super::{agent::button, specs::inspector::Selection};
 use crate::api::types::{BusinessModule, Feature};
 use std::collections::HashSet;
 
 impl CodialApp {
+    pub(super) fn render_inspector_panel(
+        &self,
+        _tab: u64,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(Theme::bg_panel())
+            .child(self.node_structure(cx))
+            .into_any_element()
+    }
+
     /// Renders the 4-tier bidirectional lineage & detail inspector for any selected
     /// Class (CodeUnit), FeatureChain, BusinessModule, or BusinessDomain.
-    pub(super) fn render_inspector_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn node_structure(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         // 1) Class / Method inspected
         if let Some(inspected_id) = self.inspected.as_deref() {
             let base_id = inspected_id.split('#').next().unwrap_or(inspected_id);
@@ -18,40 +34,87 @@ impl CodialApp {
             let crumb = self.unit_breadcrumb(base_id, &unit_label, cx);
             let methods = self.unit_methods_box(inspected_id, detail, cx);
             return div()
-                .id("inspector-unit-wrap")
+                .id(SharedString::from(format!("inspector-unit-{base_id}")))
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .size_full()
                 .bg(Theme::bg_panel())
                 .child(div().px(px(12.)).pt(px(10.)).child(crumb))
-                .child(render_inspector_body(Some(inspected_id), detail))
-                .when_some(methods, |d, m| d.child(div().px(px(12.)).pb(px(14.)).child(m)))
+                .when(methods.is_none(), |d| {
+                    d.child(render_inspector_body(Some(inspected_id), detail))
+                })
+                .when_some(methods, |d, m| {
+                    d.child(div().flex_none().px(px(12.)).pb(px(14.)).child(m))
+                })
                 .into_any_element();
         }
 
-        // 2) Feature Chain or Business Module selected
-        if self
-            .selected_node_id
-            .as_ref()
-            .is_some_and(|id| id.starts_with("module:"))
-        {
-            return self.module_inspector(cx).into_any_element();
-        }
-
-        // 3) Business Domain active in workbench
-        if let Some(did) = self.domains.active.as_deref() {
-            if let Some(dom) = self
+        let project = match self.inspector_selection() {
+            Selection::Module(_) => return self.module_inspector(cx).into_any_element(),
+            Selection::Domain(did) => {
+                if let Some(domain) = self
+                    .facts
+                    .workbench
+                    .as_ref()
+                    .and_then(|wb| wb.business_domains.iter().find(|d| d.id == did))
+                {
+                    return self.domain_inspector(domain, cx).into_any_element();
+                }
+                return specs::hint("业务域已变更，请重新选择")
+                    .p(px(12.))
+                    .into_any_element();
+            }
+            Selection::Project(id) => Some(id),
+            _ => None,
+        };
+        let mut list = div()
+            .id(SharedString::from(format!(
+                "overview-{}",
+                project.as_deref().unwrap_or_default()
+            )))
+            .p(px(12.))
+            .size_full()
+            .overflow_y_scroll()
+            .text_size(px(12.));
+        if let Some(pid) = project.as_deref() {
+            let name = self
+                .tree
+                .iter()
+                .find(|p| p.project_id == pid)
+                .map(|p| p.project_name.as_str())
+                .unwrap_or(pid);
+            list = list.child(specs::hint(format!("工程 · {name}")));
+            for m in self
                 .facts
-                .workbench
-                .as_ref()
-                .and_then(|wb| wb.business_domains.iter().find(|d| d.id == did))
+                .domains
+                .domains
+                .iter()
+                .filter(|m| m.project_id == pid)
             {
-                return self.domain_inspector(dom, cx).into_any_element();
+                let (id, name) = (m.id.clone(), m.name.clone());
+                list = list.child(specs::row().mt(px(5.)).child(button(
+                    format!("overview-{id}"),
+                    name.clone(),
+                    false,
+                    cx,
+                    move |s, _| s.open_module(&id, &name, None),
+                )));
+            }
+        } else {
+            list = list.child(specs::hint(self.current_workspace_name()));
+            for p in &self.tree {
+                let pid = p.project_id.clone();
+                list = list.child(specs::row().mt(px(5.)).child(button(
+                    format!("overview-{pid}"),
+                    p.project_name.clone(),
+                    false,
+                    cx,
+                    move |s, _| s.inspect_overview(Some(pid.clone())),
+                )));
             }
         }
-
-        render_inspector_body(None, None).into_any_element()
+        list.into_any_element()
     }
 
     fn unit_breadcrumb(
@@ -144,7 +207,7 @@ impl CodialApp {
             b_ctx.cmp(&a_ctx).then_with(|| b_core.cmp(&a_core))
         });
 
-        self.render_hierarchy_breadcrumb(&dom_scores, &modules, Some(unit_label), "unit", cx)
+        self.render_hierarchy_breadcrumb(&dom_scores,&modules,Some(unit_label),"unit",cx)
     }
 
     /// Renders a 3-segment breadcrumb (`业务域 (+N) / 业务模块 (+N) / 具体类`)
@@ -312,7 +375,7 @@ impl CodialApp {
         if dom_open && domains.len() > 1 {
             let mut menu = div()
                 .id(SharedString::from(format!("crumb-dom-menu-{scope_tag}")))
-                .max_h(px(180.))
+                .max_h(px(124.))
                 .overflow_y_scroll()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .flex()
@@ -366,7 +429,7 @@ impl CodialApp {
         if mod_open && modules.len() > 1 {
             let mut menu = div()
                 .id(SharedString::from(format!("crumb-mod-menu-{scope_tag}")))
-                .max_h(px(180.))
+                .max_h(px(124.))
                 .overflow_y_scroll()
                 .on_scroll(|_, _, cx| cx.stop_propagation())
                 .flex()
@@ -537,14 +600,7 @@ impl CodialApp {
             g
         };
 
-        let mut scroll = div()
-            .id(SharedString::from(format!("insp-methods-scroll-{}", unit.id)))
-            .h(px(280.))
-            .overflow_y_scroll()
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .flex()
-            .flex_col()
-            .gap(px(6.));
+        let mut scroll = div().flex_none().flex().flex_col().gap(px(6.));
         if !primary.is_empty() {
             scroll = scroll.child(render_group("核心方法", &primary, false, cx));
         }
@@ -556,7 +612,10 @@ impl CodialApp {
 
     pub(super) fn module_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let mut d = div()
-            .id("inspector-module-scroll")
+            .id(SharedString::from(format!(
+                "inspector-{}",
+                self.selected_node_id.as_deref().unwrap_or_default()
+            )))
             .overflow_y_scroll()
             .size_full()
             .p(px(12.))
@@ -574,7 +633,6 @@ impl CodialApp {
             .iter()
             .find(|m| self.selected_node_id == Some(format!("module:{}", m.id)))
         {
-            let mid = m.id.clone();
             let mut doms: Vec<(&crate::api::types::BusinessDomain, String)> = self
                 .facts
                 .workbench
@@ -597,36 +655,8 @@ impl CodialApp {
                 b_ctx.cmp(&a_ctx).then_with(|| b_core.cmp(&a_core))
             });
 
-            let scope = serde_json::json!({"kind":"module","projectId":m.project_id,"moduleId":m.id});
             // Top breadcrumb: 业务域 (+N) / 业务模块
             d = d.child(self.render_hierarchy_breadcrumb(&doms, &[m], None, "module", cx));
-
-            d = d.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .text_color(Theme::text_primary())
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{} / {}", m.project_id, m.name)),
-                    )
-                    .child(button(format!("insp-mod-spec-{mid}"),"Spec 开发",false,cx,move|a,_|a.open_specs(scope.clone())))
-                    .child(button(
-                        format!("insp-mod-doc-{mid}"),
-                        "模块档案",
-                        false,
-                        cx,
-                        move |a, _| a.show_docs(&mid, "module"),
-                    )),
-            );
-
-            if let Some(summary) = m.summary.as_deref().filter(|s| !s.trim().is_empty()) {
-                d = d.child(div().text_size(px(12.)).child(summary.to_owned()));
-            }
 
             // Feature chains list inside right-pane Inspector (click to focus canvas)
             let mut feature_index = HashMap::new();
@@ -686,10 +716,7 @@ impl CodialApp {
                         }),
                 );
             let mut fc_scroll = div()
-                .id(SharedString::from(format!("insp-fc-scroll-{}", m.id)))
-                .h(px(280.))
-                .overflow_y_scroll()
-                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .flex_none()
                 .flex()
                 .flex_col()
                 .gap(px(3.));
@@ -759,63 +786,7 @@ impl CodialApp {
                     );
                 }
             }
-            d = d.child(fc_box.child(fc_scroll));
-
-            // Mounted domain spec/dev tasks on this module
-            if let Some(bm) = self
-                .facts
-                .workbench
-                .as_ref()
-                .and_then(|wb| {
-                    wb.modules
-                        .iter()
-                        .find(|bm| bm.id == m.id && bm.project_id == m.project_id)
-                })
-            {
-                if !bm.mounted_specs.is_empty() {
-                    let mut mbox = div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .p(px(8.))
-                        .rounded(px(6.))
-                        .bg(Theme::bg_card())
-                        .border_1()
-                        .border_color(Theme::border())
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(Theme::accent_blue())
-                                .child("挂载的业务域开发任务"),
-                        );
-                    for ms in &bm.mounted_specs {
-                        let did = ms["domainId"].as_str().unwrap_or("").to_owned();
-                        let dname = ms["domainName"].as_str().unwrap_or("").to_owned();
-                        let title = ms["title"].as_str().unwrap_or("进行中需求").to_owned();
-                        let done = ms["done"].as_u64().unwrap_or(0);
-                        let total = ms["total"].as_u64().unwrap_or(0);
-                        mbox = mbox.child(button(
-                            format!("mounted-spec-{did}"),
-                            format!("{dname} · {title} ({done}/{total})"),
-                            false,
-                            cx,
-                            move |a, _| a.show_domain_docs(&did, "dev"),
-                        ));
-                    }
-                    d = d.child(mbox);
-                }
-            }
-
-            d = d.child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(Theme::text_muted())
-                    .child(format!(
-                        "{} 条功能链路 · 单击画布类/方法查看向上归属，双击在目录定位。",
-                        m.chain_ids.len()
-                    )),
-            );
+            d = d.child(fc_box.flex_none().child(fc_scroll));
         }
         d
     }
@@ -825,11 +796,8 @@ impl CodialApp {
         dom: &crate::api::types::BusinessDomain,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let did_doc = dom.id.clone();
-        let did_spec = dom.id.clone();
-        let did_dev = dom.id.clone();
-        let mut d = div()
-            .id("inspector-domain-scroll")
+        let d = div()
+            .id(SharedString::from(format!("inspector-domain-{}", dom.id)))
             .overflow_y_scroll()
             .size_full()
             .p(px(12.))
@@ -845,27 +813,7 @@ impl CodialApp {
                     .text_color(Theme::text_primary())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("业务域 · {}", dom.name)),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(5.))
-                    .child(button("dom-insp-doc", "业务域档案", false, cx, move |a, _| {
-                        a.show_domain_docs(&did_doc, "domain")
-                    }))
-                    .child(button("dom-insp-spec", "Spec 开发", true, cx, move |a, _| {
-                        a.open_specs(serde_json::json!({"kind":"domain","domainId":did_spec}))
-                    }))
-                    .child(button("dom-insp-dev", "旧版开发", false, cx, move |a, _| {
-                        a.show_domain_docs(&did_dev, "dev")
-                    })),
             );
-
-        if !dom.summary.trim().is_empty() {
-            d = d.child(div().child(dom.summary.clone()));
-        }
-
         let mem_box = div()
             .flex()
             .flex_col()
@@ -882,14 +830,7 @@ impl CodialApp {
                     .text_color(Theme::text_secondary())
                     .child(format!("模块清单 ({})", dom.members.len())),
             );
-        let mut mem_scroll = div()
-            .id(SharedString::from(format!("insp-dom-mem-scroll-{}", dom.id)))
-            .h(px(280.))
-            .overflow_y_scroll()
-            .on_scroll(|_, _, cx| cx.stop_propagation())
-            .flex()
-            .flex_col()
-            .gap(px(3.));
+        let mut mem_scroll = div().flex_none().flex().flex_col().gap(px(3.));
         for mem in &dom.members {
             let mid = mem.module_id.clone();
             let mname = self
@@ -900,7 +841,11 @@ impl CodialApp {
                 .find(|m| m.id == mem.module_id)
                 .map(|m| m.name.clone())
                 .unwrap_or_else(|| mem.module_id.clone());
-            let tag = if mem.role == "support" { "支撑" } else { "核心" };
+            let tag = if mem.role == "support" {
+                "支撑"
+            } else {
+                "核心"
+            };
             let mname_jump = mname.clone();
             mem_scroll = mem_scroll.child(
                 div()
@@ -944,7 +889,7 @@ impl CodialApp {
                     ),
             );
         }
-        d.child(mem_box.child(mem_scroll))
+        d.child(mem_box.flex_none().child(mem_scroll))
     }
 
     pub(super) fn inspect_card(
@@ -984,7 +929,6 @@ impl CodialApp {
     }
 
     pub(super) fn open_module(&mut self, id: &str, title: &str, feature: Option<String>) {
-        if self.layout.docs_active() && self.spec.id!=id {self.show_docs(id,"module");}
         let center = format!("module:{id}");
         self.interface_popover = None;
         self.inspected = None;

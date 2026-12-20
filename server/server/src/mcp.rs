@@ -17,6 +17,7 @@ pub enum Profile {
     Module,
     Domain,
     Dev,
+    Spec,
 }
 
 impl Profile {
@@ -28,12 +29,22 @@ impl Profile {
             "module" => Self::Module,
             "domain" => Self::Domain,
             "dev" => Self::Dev,
+            "spec" => Self::Spec,
             _ => Self::All,
         }
     }
 
     fn read_tools(self) -> &'static [&'static str] {
         match self {
+            Self::Spec => &[
+                "spec_get",
+                "spec_context",
+                "project_profile",
+                "functional_chains",
+                "business_domain_context",
+                "contract_matches",
+                "relations",
+            ],
             Self::Plan => &[
                 "layer_status",
                 "sync_state",
@@ -159,6 +170,7 @@ impl Profile {
 
     fn write_tools(self) -> &'static [&'static str] {
         match self {
+            Self::Spec => &[],
             Self::Plan => &[
                 "review_responsibility",
                 "classify_units",
@@ -217,6 +229,17 @@ impl Profile {
 }
 
 fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
+    if matches!(name, "spec_get" | "spec_context") {
+        use codial_application::spec::SpecStore;
+        let store = codial_infra::spec::LocalSpecs::read_only(&ws.root)?
+            .ok_or_else(|| anyhow::anyhow!("未找到 Spec 管理库"))?;
+        let r = store.current(args["specId"].as_str().unwrap_or_default())?;
+        return if name == "spec_context" {
+            store.spec_context(ws, &ws.load()?, &r)
+        } else {
+            Ok(json!(r))
+        };
+    }
     if matches!(name, "skill_list" | "skill_get") {
         let id = std::env::var("CODIAL_AGENT_ID").unwrap_or_default();
         let catalog = codial_infra::capabilities::load()?.resolve(&id);
@@ -457,6 +480,11 @@ mod tests {
                 .filter_map(|t| t["name"].as_str().map(str::to_owned))
                 .collect()
         };
+        let spec = list(Profile::Spec, false);
+        assert_eq!(spec, list(Profile::Spec, true));
+        assert!(spec.contains(&"codial_spec_get".to_owned()));
+        assert!(spec.contains(&"codial_spec_context".to_owned()));
+        assert!(!spec.contains(&"codial_spec_write".to_owned()));
         let all_rw = list(Profile::All, false);
         assert!(!all_rw.iter().any(|n| n.contains("work_domain")));
         assert!(!all_rw

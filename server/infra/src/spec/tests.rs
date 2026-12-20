@@ -121,3 +121,50 @@ fn readonly_does_not_bootstrap_and_edit_invalidates_confirmation() -> Result<()>
     assert_eq!(ro.current(initial["id"].as_str().unwrap())?.revision, 3);
     Ok(())
 }
+
+#[test]
+fn workspace_spec_can_link_multiple_cores_without_losing_history() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let store = LocalSpecs::open(tmp.path())?;
+    let t = targets();
+    let raw =
+        json!({"action":"create","title":"unbound","spec":"- AC1 ready","execution":"- T1 plan"});
+    let empty = run(&store, raw)?;
+    assert_eq!(empty["definition"]["associations"], json!([]));
+    let old = run(&store, create(1))?;
+    let confirmed = step(&store, &old, "confirm")?;
+    let nodes = json!([
+        {"scope":t[3].scope,"role":"core"},{"scope":t[4].scope,"role":"core"},
+        {"scope":t[1].scope,"role":"collaborator"},{"scope":t[2].scope,"role":"reference"}
+    ]);
+    let mut req = json!({"action":"associate","id":old["id"],"revision":confirmed["revision"],"associations":nodes});
+    let updated = run(&store, req.clone())?;
+    assert_eq!(updated["stage"], "confirmed");
+    assert_eq!(updated["definition"]["associations"][3]["label"], "example");
+    assert!(run(&store, req.clone()).is_err());
+    req["revision"] = updated["revision"].clone();
+    for invalid in [
+        json!([nodes[0], nodes[0]]),
+        json!([{"scope":t[0].scope,"role":"invalid"}]),
+        json!([{"scope":{"kind":"domain","domainId":"missing"},"role":"core"}]),
+    ] {
+        req["associations"] = invalid;
+        assert!(run(&store, req.clone()).is_err());
+    }
+    let id = old["id"].as_str().unwrap();
+    assert_eq!(
+        store.version(id, 1)?.definition.nodes.associations().len(),
+        2
+    );
+    assert_eq!(store.current(id)?.definition.nodes.associations().len(), 4);
+    assert_eq!(
+        store.list()?.iter().find(|v| v["id"] == id).unwrap()["associations"]
+            .as_array()
+            .unwrap()
+            .len(),
+        4
+    );
+    req["associations"] = json!([]);
+    assert_eq!(run(&store, req)?["definition"]["associations"], json!([]));
+    Ok(())
+}

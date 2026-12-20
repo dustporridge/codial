@@ -499,6 +499,13 @@ impl AcpManager {
                 .unwrap_or_default()
         });
 
+        let spec_mode = target.effective_profile() == "spec";
+        let read_only = read_only || spec_mode;
+        let effective_mode = if spec_mode {
+            PermissionMode::Auto
+        } else {
+            effective_mode
+        };
         // 1. Reuse existing live session bound to the same chat + agent.
         if let Some(cid) = chat_id.as_deref() {
             let existing = {
@@ -507,6 +514,8 @@ impl AcpManager {
                     .values()
                     .find(|s| {
                         !s.is_closed()
+                            && s.spec_mode == spec_mode
+                            && s.workspace_root == ws.root
                             && s.agent_id == cfg.id
                             && s.chat_id().as_deref() == Some(cid)
                     })
@@ -531,7 +540,9 @@ impl AcpManager {
         }
 
         // 2. Claim a warm session if available for the same (agent_id, cwd) or (agent_id, ws.root).
-        let claimed = {
+        let claimed = if spec_mode {
+            None
+        } else {
             let mut guard = self.warm_sessions.write().await;
             let key_exact = (cfg.id.clone(), cwd.clone());
             let key_root = (cfg.id.clone(), ws.root.clone());

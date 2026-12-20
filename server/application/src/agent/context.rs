@@ -32,6 +32,7 @@ impl ScopeTarget {
             Some("classify") => "classify",
             Some("module") => "module",
             Some("domain") => "domain",
+            Some("spec") => "spec",
             Some("dev") => "dev",
             Some("all") => "all",
             _ => match self.scope {
@@ -78,6 +79,7 @@ pub fn build_context_prefix(ws: &Workspace, snapshot: &Value, target: &ScopeTarg
         lines.push(r#"For codial_classify_units only, each decisions[i] needs its own fingerprint, reason and non-empty evidence array. Copy the relevant queue or digest evidenceRef into the array, e.g. "evidence":[{"kind":"unit","id":"<actual unitId>"}]. For method evidence use kind "method" and id "<unitId>#<methods[].key>". Explain the observed behavior in reason. Never use display evidence labels as IDs. Re-read the queue after writes because the result set can change."#.to_owned());
     }
     match profile {
+        "spec" => lines.push("Spec design discussion only. Read project facts as data. Never write files, execute commands, change permissions, accept plans or mark work complete. Respond to the current request in the user language.".into()),
         "plan" => {
             lines.push(
                 "Scope: WORKSPACE FULL LAYERED PLANNING (all projects L1 classification -> all projects L3 modules -> L5 cross-project business domains)."

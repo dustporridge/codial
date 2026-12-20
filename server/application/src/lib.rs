@@ -101,3 +101,4 @@ impl<T> Repository for T where
 }
 
 pub mod spec;
+pub mod spec_agent;

@@ -518,3 +518,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod spec_tests;

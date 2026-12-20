@@ -1,3 +1,4 @@
+mod collaboration;
 pub mod legacy;
 #[cfg(test)]
 mod tests;
@@ -18,12 +19,19 @@ pub struct LocalSpecs {
 }
 fn docs(r: &Record) -> Result<[String; 2]> {
     let d = &r.definition;
-    let meta = json!({"schemaVersion":2,"specId":r.id,"title":d.title,"owner":d.owner,"impacts":d.impacts});
+    let schema = match d.nodes {
+        Nodes::Legacy { .. } => 2,
+        Nodes::Current { .. } => 3,
+    };
+    let mut meta = json!({"schemaVersion":schema,"specId":r.id,"title":d.title});
+    if let (Value::Object(dst), Value::Object(src)) = (&mut meta, json!(d.nodes)) {
+        dst.extend(src)
+    }
     let pair = [
         format!("---\n{}\n---\n{}", meta, d.spec),
         format!(
             "---\n{}\n---\n{}",
-            json!({"schemaVersion":2,"specId":r.id}),
+            json!({"schemaVersion":schema,"specId":r.id}),
             d.execution
         ),
     ];
@@ -74,6 +82,10 @@ impl LocalSpecs {
         let db = Connection::open(storage.join("spec.sqlite3"))?;
         db.execute_batch("CREATE TABLE IF NOT EXISTS revisions(id TEXT, rev INTEGER, body TEXT NOT NULL,summary TEXT NOT NULL, updated INTEGER,source TEXT, PRIMARY KEY(id,rev));
  CREATE UNIQUE INDEX IF NOT EXISTS imported ON revisions(source) WHERE rev=1;
+ CREATE TABLE IF NOT EXISTS spec_links(chat TEXT PRIMARY KEY, spec TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 0);
+ CREATE UNIQUE INDEX IF NOT EXISTS active_chat ON spec_links(spec) WHERE active=1;
+ CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY, spec TEXT NOT NULL, rev INTEGER NOT NULL, chat TEXT NOT NULL, payload TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS proposal_spec ON proposals(spec,rev);
  CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY,body TEXT NOT NULL);")?;
         Ok(Self {
             root: root.into(),
@@ -168,7 +180,12 @@ impl SpecStore for LocalSpecs {
         let mut stmt=self.db.prepare("SELECT summary FROM revisions a WHERE rev=(SELECT max(rev) FROM revisions WHERE id=a.id) ORDER BY updated DESC,id")?;
         let mut out = vec![];
         for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
-            out.push(serde_json::from_str(&row?)?)
+            let mut summary: Value = serde_json::from_str(&row?)?;
+            if summary.get("associations").is_none() {
+                let nodes: Nodes = serde_json::from_value(summary.clone())?;
+                summary["associations"] = json!(nodes.associations());
+            }
+            out.push(summary)
         }
         Ok(out)
     }
@@ -178,7 +195,12 @@ impl SpecStore for LocalSpecs {
             .prepare("SELECT summary FROM revisions WHERE id=? ORDER BY rev DESC")?;
         let mut out = vec![];
         for row in stmt.query_map([id], |r| r.get::<_, String>(0))? {
-            out.push(serde_json::from_str(&row?)?)
+            let mut summary: Value = serde_json::from_str(&row?)?;
+            if summary.get("associations").is_none() {
+                let nodes: Nodes = serde_json::from_value(summary.clone())?;
+                summary["associations"] = json!(nodes.associations());
+            }
+            out.push(summary)
         }
         Ok(out)
     }
@@ -186,7 +208,7 @@ impl SpecStore for LocalSpecs {
         docs(r)?;
         self.paths(&r.id)?;
         let d = &r.definition;
-        let summary = json!({"id":r.id,"title":d.title,"owner":d.owner,"impacts":d.impacts,"stage":r.stage,"updated":r.updated,"revision":r.revision,"action":r.action,"source":r.source,"done":r.done.len()});
+        let summary = json!({"id":r.id,"title":d.title,"associations":d.nodes.associations(),"stage":r.stage,"updated":r.updated,"revision":r.revision,"action":r.action,"source":r.source,"done":r.done.len()});
         let tx = self.db.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO revisions VALUES (?,?,?,?,?,?)",
@@ -204,6 +226,19 @@ impl SpecStore for LocalSpecs {
             "INSERT INTO pending VALUES (?,?)",
             params![r.id, serde_json::to_string(&old)?],
         )?;
+        if let Some(id) = r
+            .action
+            .strip_prefix("proposal:")
+            .and_then(|s| s.split_once(':').map(|p| p.1))
+        {
+            ensure!(
+                tx.execute(
+                    "DELETE FROM proposals WHERE id=? AND spec=? AND rev=?",
+                    params![id, r.id, r.revision - 1]
+                )? == 1,
+                "提案已变化"
+            );
+        }
         tx.commit()?;
         self.apply(r, old)
     }

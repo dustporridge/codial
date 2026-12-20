@@ -18,6 +18,10 @@ pub(super) fn schema(name: &str) -> Value {
     let mut fields = json!({});
     let mut required = vec![];
     match name {
+        "spec_get" | "spec_context" => {
+            fields["specId"] = string.clone();
+            required.push("specId");
+        }
         "layer_status" | "sync_state" => {
             fields["projectId"] = string.clone();
         }
@@ -279,7 +283,8 @@ pub(super) fn schema(name: &str) -> Value {
             fields[*key] = string.clone();
         }
     }
-    let read = Profile::All.read_tools().contains(&name);
+    let read =
+        Profile::All.read_tools().contains(&name) || Profile::Spec.read_tools().contains(&name);
     let description = match name {
         "layer_status" => "读取各层健康度概要（<2KB）：解析问题、L1 待复核数、L3 自动模块数、L5 草案与待处理反馈。规划前第一步先调用。",
         "sync_state" => "读取分层增量同步状态（L1 未分类/过期裁决、L3 未归属与自动继承链路、L5 未归属模块与标脏业务域及推荐增量动作）。按需增量规划前优先调用。",
@@ -289,6 +294,8 @@ pub(super) fn schema(name: &str) -> Value {
         "source_excerpt" => "受控按需源码摘录：仅在结构化摘要不足以判断时调用。按 unitId + method 返回最多 80 行精确方法切片，必填 reason，禁止用于批量扫描源码。",
         "layer_feedback" => "上行反馈：上层分析发现下层分类/链路/模块错误时提交结构化反馈，进入下层复核队列，不在上层强行绕过。",
         "change_summary" => "读取最近一次代码扫描的单元、链路、模块、契约变化及受影响的业务域，按需复核新增功能归属。",
+        "spec_get" => "读取独立 Spec 的当前确认状态、需求设计和开发验证文档。",
+        "spec_context" => "按独立 specId 读取关联工程知识与功能摘要，仅供设计讨论。",
         "spec_read" => "获取项目、工程、模块档案，需求、开发文档及各自 revision、当前功能、业务域和依赖。",
         "spec_check" => "核对当前模块任务、验收清单、代码功能和依赖。仅汇报清单，不代表测试通过。",
         "spec_write" => "按 spec_read 对应文档 revision 保存 Markdown。档案保留三节，决策只追加。需求 spec 和开发 dev 用 status: active、相同 change 和 Markdown 复选框。验收归档由用户确认。",

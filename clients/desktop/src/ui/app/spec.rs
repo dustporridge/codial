@@ -86,17 +86,24 @@ fn editable(v: &Value, k: &str) -> String {
 }
 impl CodialApp {
     pub(super) fn show_docs(&mut self, id: &str, k: &str) {
-        self.sidebar_collapsed = false;
-        self.layout.show_docs();
         if self.spec.editor.is_some() || self.spec.busy {
             self.spec.message = "请先完成当前文档的保存或取消编辑".into();
             return;
         }
-        let Some(m) = self.facts.domains.domains.iter().find(|m| m.id == id) else {
+        let Some(project_id) = self
+            .facts
+            .domains
+            .domains
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| m.project_id.clone())
+        else {
             return;
         };
+        self.spec.expanded = true;
+        self.open_bottom_panel(BottomPanelTab::Docs);
         self.spec.id = id.into();
-        self.spec.project = m.project_id.clone();
+        self.spec.project = project_id;
         self.spec.domain_id.clear();
         self.spec.kind = k.into();
         self.spec.data = Value::Null;
@@ -104,8 +111,6 @@ impl CodialApp {
         self.request_doc("read", json!({}));
     }
     pub(super) fn show_domain_docs(&mut self, domain_id: &str, k: &str) {
-        self.sidebar_collapsed = false;
-        self.layout.show_docs();
         if self.spec.editor.is_some() || self.spec.busy {
             self.spec.message = "请先完成当前文档的保存或取消编辑".into();
             return;
@@ -118,6 +123,8 @@ impl CodialApp {
         {
             return;
         }
+        self.spec.expanded = true;
+        self.open_bottom_panel(BottomPanelTab::Docs);
         self.spec.id.clear();
         self.spec.project.clear();
         self.spec.domain_id = domain_id.into();
@@ -216,7 +223,7 @@ impl CodialApp {
             json!({"kind":k,"revision":self.spec.data["docs"][k]["revision"],"content":content}),
         );
     }
-    pub(super) fn docs_tab(&self, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn legacy_documents(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = &self.spec;
         let mut root = div()
             .size_full()
@@ -232,8 +239,14 @@ impl CodialApp {
                 .size_full()
                 .p(px(14.))
                 .overflow_y_scroll()
-                .child(button("open-specs","Spec 开发 · 全部记录",false,cx,|a,_| a.open_specs(Value::Null)))
-                .child(note("选择业务域（需求与开发）或模块（档案）"));
+                .child(
+                    row()
+                        .child(note("选择业务域（需求与开发）或模块（档案）"))
+                        .child(button("close-legacy-docs", "收起", false, cx, |a, _| {
+                            a.spec.expanded = false;
+                            a.bottom_panel_open = false;
+                        })),
+                );
             let domains = self
                 .facts
                 .workbench
@@ -297,13 +310,14 @@ impl CodialApp {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(header_title),
                 )
-                .child(button(
-                    "spec-size",
-                    if p.expanded { "收起" } else { "放大" },
-                    false,
-                    cx,
-                    |a, _| a.spec.expanded ^= true,
-                )),
+                .child(button("spec-size", "收起", false, cx, |a, _| {
+                    if a.spec.editor.is_none() {
+                        a.spec.expanded = false;
+                        a.bottom_panel_open = false;
+                    } else {
+                        a.spec.message = "请先保存或取消编辑".into()
+                    }
+                })),
         );
         if p.editor.is_none() && !p.busy {
             let mut nav = row();
@@ -336,14 +350,17 @@ impl CodialApp {
                     },
                 ));
             }
-            head = head.child(nav.child(button("spec-manager","开发记录",false,cx,|a,cx|{
-                let p=&a.spec;
-                let scope=if !p.domain_id.is_empty(){json!({"kind":"domain","domainId":p.domain_id})}
-                else if p.kind=="engineering"{json!({"kind":"project","projectId":p.project})}
-                else if p.kind=="project"{json!({"kind":"workspace"})}
-                else{json!({"kind":"module","projectId":p.project,"moduleId":p.id})};
-                a.spec.expanded=false; a.open_specs(scope);cx.notify();
-            })));
+            nav = nav.child(button(
+                "archive-picker",
+                "切换档案",
+                false,
+                cx,
+                |a, _| {
+                    a.spec.id.clear();
+                    a.spec.domain_id.clear();
+                },
+            ));
+            head = head.child(nav);
         }
         if !p.message.is_empty() {
             head = head.child(
@@ -384,7 +401,11 @@ impl CodialApp {
                     cx,
                     |a, cx| {
                         let text = editable(&a.spec.data, &a.spec.kind);
-                        let height = if a.spec.expanded { 570. } else { 380. };
+                        let height = if a.bottom_panel_maximized {
+                            480.
+                        } else {
+                            (a.bottom_panel_height - 120.).max(140.)
+                        };
                         a.spec.editor =
                             Some(cx.new(|cx| Composer::field(text, "Markdown", height, cx)));
                     },

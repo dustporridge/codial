@@ -1,6 +1,6 @@
 // Run from clients/desktop after building the debug server. No real providers involved.
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { once } from 'node:events';
@@ -9,7 +9,11 @@ const binary = process.env.CODIAL_TEST_BINARY || resolve('../../server/target/de
 const env = { ...process.env, CODIAL_HOME: join(root, 'home') };
 const auth = join(root, 'authorized');
 
-execFileSync(binary, ['init', '--root', root], {env});
+const project = join(root, 'sample');
+await mkdir(project);
+await writeFile(join(project, 'app.py'), 'from fastapi import FastAPI\napp = FastAPI()\n@app.get("/ping")\ndef ping():\n    return "ok"\n');
+execFileSync(binary, ['init', '--root', root, '--project', project], {env});
+execFileSync(binary, ['scan', '--root', root], {env});
 const server = spawn(binary, ['serve', '--no-static', '--root', root, '--port', '0'], {env, stdio:['ignore','ignore','pipe']});
 try {
     const url = await new Promise((ok, fail) => {
@@ -28,20 +32,35 @@ try {
             args:[resolve('../../tests/native/fixtures/acp-agent.mjs'), auth], permissionPolicy:'ask-all'})
     });
     if (!res.ok) throw new Error(await res.text());
-    const test = spawn('cargo', ['test','--locked','--offline','mock_acp_round_trip','--','--ignored','--nocapture'],
-        {stdio:'inherit', env:{...env,CODIAL_FIXTURE_URL:url},timeout:120000});
-    process.exitCode=(await once(test,'exit'))[0] ?? 1;
-    if (process.exitCode === 0) {
-        const prompt = await readFile(auth + '.prompt', 'utf8');
-        if (!prompt.includes('codial_work_domain_plan_context')) throw Error('Missing work domain ACP instructions');
+    async function run(name) {
+        const test = spawn('cargo', ['test','--locked','--offline',name,'--','--ignored','--nocapture'],
+            {stdio:'inherit', env:{...env,CODIAL_FIXTURE_URL:url,CODIAL_SERVER_URL:url},timeout:120000});
+        if ((await once(test,'exit'))[0] !== 0) throw new Error(name + ' failed');
+    }
+    async function builtinTools() {
         const servers = JSON.parse(await readFile(auth + '.servers', 'utf8'));
         const builtin = servers.find(s => s.name === 'codial');
         if (!builtin || resolve(builtin.command) !== resolve(binary)) throw Error('Unexpected built-in MCP executable');
         const input = JSON.stringify({jsonrpc:'2.0', id:1, method:'tools/list'}) + '\n';
         const {result} = JSON.parse(execFileSync(binary, builtin.args, {env, input, encoding:'utf8'}));
-        for (const name of ['work_domains','work_domain_context','work_domain_plan_context','work_domain_plan_propose','work_domain_plan_apply']) {
-            if (!result.tools.some(t => t.name === 'codial_' + name)) throw Error('Missing MCP tool ' + name);
-        }
+        return new Set(result.tools.map(t => t.name));
+    }
+    await run('live_workbench');
+    await run('mock_acp_round_trip');
+    const prompt = await readFile(auth + '.prompt', 'utf8');
+    if (!prompt.includes('codial_business_domain_plan_context')) throw Error('Missing business domain ACP instructions');
+    const plan = await builtinTools();
+    for (const name of ['business_domains','business_domain_plan_context','business_domain_plan_propose','business_domain_plan_patch','business_domain_plan_apply']) {
+        if (!plan.has('codial_' + name)) throw Error('Missing MCP tool ' + name);
+    }
+    await run('mock_spec_round_trip');
+    const spec = await builtinTools();
+    for (const name of ['codial_spec_get', 'codial_spec_context']) {
+        if (!spec.has(name)) throw Error('Missing Spec tool ' + name);
+    }
+    const readOnly = new Set(['spec_get','spec_context','project_profile','functional_chains','business_domain_context','contract_matches','relations'].map(name => 'codial_' + name));
+    for (const name of spec) {
+        if (!readOnly.has(name)) throw Error('Unexpected Spec tool ' + name);
     }
 } finally {
     if (server.exitCode === null && server.signalCode === null) {

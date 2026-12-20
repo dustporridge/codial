@@ -4,17 +4,28 @@ use serde_json::{Value, json};
 
 #[derive(Default)]
 pub(super) struct Manager {
+    serial: u64,
+    identity: Option<inspector::Selection>,
+    index_generation: Option<u64>,
+    selection_generation: u64,
+    managing: bool,
+    directory: bool,
+    bind_after_save: Option<String>,
+    associations: Option<Vec<Value>>,
+    search: Option<gpui::Entity<Composer>>,
+    remembered: HashMap<String, String>,
+    writing: bool,
     index: Value,
     scope: Value,
-    record: Value,
+    pub(super) record: Value,
     history: Value,
     legacy: Value,
     preview: Value,
     form: Option<Form>,
     busy: bool,
-    message: String,
+    pub(super) message: String,
     picker: &'static str,
-    tab: &'static str,
+    pub(super) tab: &'static str,
     evidence: Option<(String, gpui::Entity<Composer>)>,
     confirm: String,
 }
@@ -22,26 +33,27 @@ struct Form {
     title: gpui::Entity<Composer>,
     spec: gpui::Entity<Composer>,
     execution: gpui::Entity<Composer>,
-    owner: Value,
-    impacts: Vec<Value>,
+    nodes: Vec<Value>,
     source: Value,
 }
-fn list(v: &Value) -> &[Value] {
+mod catalog;
+use catalog::{associated, nodes, role, role_label};
+pub(super) fn list(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
-fn text(v: &Value) -> &str {
+pub(super) fn text(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
-fn row() -> gpui::Div {
+pub(super) fn row() -> gpui::Div {
     div().flex().flex_wrap().items_center().gap(px(6.))
 }
-fn hint(s: impl Into<SharedString>) -> gpui::Div {
+pub(super) fn hint(s: impl Into<SharedString>) -> gpui::Div {
     div()
         .text_size(px(12.))
         .text_color(Theme::text_secondary())
         .child(s.into())
 }
-fn label(t: &Value) -> String {
+pub(super) fn label(t: &Value) -> String {
     let kind = match text(&t["scope"]["kind"]) {
         "workspace" => "项目",
         "project" => "工程",
@@ -51,7 +63,7 @@ fn label(t: &Value) -> String {
     };
     format!("{} · {}", kind, text(&t["label"]))
 }
-fn stage(r: &Value) -> &'static str {
+pub(super) fn stage(r: &Value) -> &'static str {
     match text(&r["stage"]) {
         "draft" => "草稿",
         "confirmed" => "已确认",
@@ -82,18 +94,22 @@ impl Manager {
             .unwrap_or_else(|| "范围失效 · 请重新选择".into())
     }
 }
+pub(super) mod inspector;
 impl CodialApp {
-    pub(super) fn open_specs(&mut self, scope: Value) {
-        self.layout.show_specs();
+    pub(super) fn refresh_link_record(&mut self, data: &Value) {
         let m = &mut self.specs;
-        if m.busy || m.form.is_some() || m.evidence.is_some() {
-            return;
+        m.sync_summary(&data["record"]);
+        if !m.busy
+            && m.form.is_none()
+            && m.evidence.is_none()
+            && m.associations.is_none()
+            && m.record["id"] == data["record"]["id"]
+            && m.record["revision"].as_u64() <= data["record"]["revision"].as_u64()
+        {
+            m.record = data["record"].clone();
+            m.history = data["history"].clone();
+            m.confirm.clear();
         }
-        *m = Manager {
-            scope,
-            ..Default::default()
-        };
-        self.spec_request("index", String::new(), Value::Null)
     }
     fn spec_request(&mut self, op: &'static str, query: String, body: Value) {
         let m = &mut self.specs;
@@ -101,6 +117,9 @@ impl CodialApp {
             return;
         }
         m.busy = true;
+        m.writing = op == "write";
+        m.serial += 1;
+        let serial = m.serial;
         m.message.clear();
         m.confirm.clear();
         let (tx, client, epoch) = (self.tx.clone(), self.client.clone(), self.agent_epoch);
@@ -108,23 +127,30 @@ impl CodialApp {
         std::thread::spawn(move || {
             let res = if op == "write" {
                 client.post_json("/api/specs", &body)
-            } else if op == "index" {
+            } else if matches!(op, "index" | "list") {
                 client.get_json("/api/specs")
             } else {
                 client.get_json(&format!("/api/specs?workspace={workspace}&{query}"))
             };
             let _ = tx.send(AsyncMsg::Specs(
-                epoch,
+                (epoch, serial),
                 op,
                 res.map_err(|e| format!("{e:#}")),
             ));
         });
     }
-    pub(super) fn specs_response(&mut self, epoch: u64, op: &str, res: Result<Value, String>) {
-        if self.agent_epoch != epoch {
+    pub(super) fn specs_response(
+        &mut self,
+        (epoch, serial): (u64, u64),
+        op: &str,
+        res: Result<Value, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.agent_epoch != epoch || serial != self.specs.serial {
             return;
         }
         let m = &mut self.specs;
+        m.writing = false;
         m.busy = false;
         let v = match res {
             Ok(v) => v,
@@ -134,22 +160,49 @@ impl CodialApp {
             }
         };
         match op {
-            "index" => m.index = v,
+            "index" | "list" => {
+                m.index = v;
+                m.index_generation = Some(m.selection_generation);
+                if op == "index" && !m.managing {
+                    self.read_preferred_spec()
+                }
+            }
             "legacy" => m.legacy = v,
             "preview" => m.preview = v,
             "read" => {
+                m.sync_summary(&v["record"]);
                 m.record = v["record"].clone();
                 m.history = v["history"].clone();
-                m.preview = Value::Null
+                m.preview = Value::Null;
             }
             "write" => {
+                m.sync_summary(&v);
+                if m.form.is_some() || m.associations.is_some() || m.picker == "attach" {
+                    m.managing = false;
+                    if !associated(&v["definition"], &m.scope) {
+                        m.directory = true
+                    }
+                }
+                m.associations = None;
                 m.form = None;
                 m.evidence = None;
                 m.record = v;
                 m.legacy = Value::Null;
                 m.picker = "";
-                let q = format!("id={}", text(&m.record["id"]));
-                self.spec_request("read", q, Value::Null)
+                let id = text(&m.record["id"]).to_owned();
+                m.remember(&id);
+                if let Some(cid) = m.bind_after_save.take() {
+                    let key = m.workspace();
+                    let record = m.record.clone();
+                    self.open_link(key, record, Some(("bind", cid)), cx);
+                } else {
+                    self.sync_agent_spec();
+                    self.spec_request(
+                        "read",
+                        format!("id={}", encode_path_segment(&id)),
+                        Value::Null,
+                    )
+                }
             }
             _ => {}
         }
@@ -166,33 +219,30 @@ impl CodialApp {
         } else if !old.is_null() {
             text(&old["spec"])
         } else {
-            "## 需求与目标\n\n## 验收标准\n- AC1 \n\n## 设计与影响\n\n## 风险与非目标\n"
+            ""
         };
         let plan = if !new {
             text(&d["execution"])
         } else if !old.is_null() {
             text(&old["execution"])
         } else {
-            "## 开发任务\n- T1 \n\n## 验证方案\n\n## 实际变更与遗留问题\n"
+            ""
         };
         m.picker = "";
         m.tab = "spec";
         m.message.clear();
+        m.managing = true;
         m.form = Some(Form {
             title: field(text(&d["title"]), "变更标题", 42., cx),
             spec: field(spec, "需求设计", 330., cx),
             execution: field(plan, "开发验证", 330., cx),
-            owner: if !new {
-                d["owner"]["scope"].clone()
-            } else if m.scope.is_null() {
-                json!({"kind":"workspace"})
+            nodes: if !new {
+                nodes(d)
+            } else if (!m.directory || !old.is_null()) && !m.scope.is_null() {
+                vec![json!({"scope":m.scope,"role":"core"})]
             } else {
-                m.scope.clone()
+                vec![]
             },
-            impacts: list(&d["impacts"])
-                .iter()
-                .map(|t| t["scope"].clone())
-                .collect(),
             source: old["source"].clone(),
         });
     }
@@ -200,7 +250,7 @@ impl CodialApp {
         let m = &mut self.specs;
         let r = &m.record;
         if matches!(action, "accept" | "archive" | "cancel" | "return")
-            || action == "save" && r["stage"] != "draft"
+            || action == "save" && !r.is_null() && r["stage"] != "draft"
         {
             if m.confirm != action {
                 m.confirm = action.into();
@@ -213,8 +263,8 @@ impl CodialApp {
             body["title"] = json!(f.title.read(cx).text);
             body["spec"] = json!(f.spec.read(cx).text);
             body["execution"] = json!(f.execution.read(cx).text);
-            body["owner"] = f.owner.clone();
-            body["impacts"] = json!(f.impacts);
+            body["associations"] = json!(f.nodes);
+            body["sourceScope"] = m.scope.clone();
             body["source"] = f.source.clone();
         }
         if let Some((k, e)) = &m.evidence {
@@ -222,7 +272,7 @@ impl CodialApp {
         }
         self.spec_request("write", String::new(), body)
     }
-    pub(super) fn specs_tab(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn manage_records(&self, cx: &mut Context<Self>) -> gpui::Div {
         let m = &self.specs;
         let r = &m.record;
         let ro = self.health.as_ref().is_none_or(|h| h.read_only);
@@ -237,7 +287,7 @@ impl CodialApp {
         let mut head = row()
             .p(px(12.))
             .bg(Theme::bg_panel_header())
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("Spec 开发"));
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("记录管理"));
         if m.busy {
             return root.child(head).child(hint("正在同步开发记录…"));
         }
@@ -261,68 +311,42 @@ impl CodialApp {
             .min_h_0()
             .overflow_y_scroll()
             .p(px(14.));
-        if m.form.is_none() && m.evidence.is_none() {
-            head = head.child(button(
-                "s-list",
-                if r.is_null() {
-                    "刷新"
-                } else {
-                    "返回列表"
-                },
-                false,
-                cx,
-                |a, _| a.open_specs(a.specs.scope.clone()),
-            ));
+        if m.form.is_none() && m.evidence.is_none() && m.picker.is_empty() {
+            head = head
+                .child(button("back-to-doc", "返回文档", false, cx, |a, _| {
+                    a.specs.managing = false;
+                    a.specs.message.clear();
+                    if a.specs.tab == "history" {
+                        a.specs.tab = "spec";
+                    }
+                    if a.specs.record.is_null() {
+                        a.specs.directory = false;
+                        a.read_preferred_spec()
+                    }
+                }))
+                .child(button("s-list", "切换 / 新建", false, cx, |a, _| {
+                    a.specs.record = Value::Null;
+                    a.specs.legacy = Value::Null;
+                    a.spec_request("list", String::new(), Value::Null)
+                }));
         }
         if m.index.is_null() {
             return root.child(head).child(hint("刷新以载入工作区"));
         }
         if !m.picker.is_empty() {
-            head = head.child(button("s-back", "完成选择", true, cx, |a, _| {
-                a.specs.picker = ""
-            }));
-            if m.picker == "filter" {
-                body = body.child(button("s-all", "全部记录", false, cx, |a, _| {
-                    a.open_specs(Value::Null)
-                }))
-            }
-            for (i, t) in list(&m.index["targets"]).iter().enumerate() {
-                let s = t["scope"].clone();
-                let selected = match &m.form {
-                    Some(f) if m.picker == "impact" => f.impacts.contains(&s),
-                    Some(f) => f.owner == s,
-                    None => s == m.scope,
-                };
-                body = body.child(row().mt(px(5.)).child(button(
-                    format!("pick-{i}"),
-                    label(t),
-                    selected,
-                    cx,
-                    move |a, _| {
-                        let m = &mut a.specs;
-                        if let Some(f) = &mut m.form {
-                            if m.picker == "impact" {
-                                if selected {
-                                    f.impacts.retain(|v| v != &s)
-                                } else if f.owner != s {
-                                    f.impacts.push(s.clone())
-                                }
-                            } else {
-                                f.owner = s.clone();
-                                f.impacts.retain(|v| v != &s);
-                                m.picker = ""
-                            }
-                        } else {
-                            a.open_specs(s.clone())
-                        }
-                    },
-                )));
-            }
+            return self.node_picker(root, head, body, cx);
         } else if let Some(f) = &m.form {
             head = head
                 .child(button("discard", "放弃编辑", false, cx, |a, _| {
                     a.specs.form = None;
-                    a.specs.confirm.clear()
+                    a.specs.bind_after_save = None;
+                    a.specs.confirm.clear();
+                    a.specs.message.clear();
+                    a.specs.managing = false;
+                    if a.specs.record.is_null() {
+                        a.specs.directory = false;
+                        a.read_preferred_spec()
+                    }
                 }))
                 .child(button(
                     "save",
@@ -335,50 +359,49 @@ impl CodialApp {
                     cx,
                     |a, cx| a.apply_change("save", cx),
                 ));
+            if m.bind_after_save.is_some() {
+                body = body.child(hint("保存后将当前对话绑定到此 Spec"))
+            }
             body = body.child(f.title.clone()).child(
                 row()
-                    .mt(px(12.))
+                    .my(px(9.))
                     .child(button(
-                        "owner",
-                        format!("主归属   {}", m.name(&f.owner)),
+                        "nodes",
+                        format!("选择关联节点 ({})", f.nodes.len()),
                         false,
                         cx,
-                        |a, _| a.specs.picker = "owner",
+                        |a, _| a.specs.picker = "form",
                     ))
-                    .child(button("impact", "选择影响范围", false, cx, |a, _| {
-                        a.specs.picker = "impact"
-                    })),
+                    .child(hint("可稍后关联")),
             );
-            for (i, s) in f.impacts.iter().enumerate() {
-                body = body.child(button(
-                    format!("remove-{i}"),
-                    format!("{} ×", m.name(s)),
-                    false,
-                    cx,
-                    move |a, _| {
-                        if let Some(f) = &mut a.specs.form {
-                            f.impacts.remove(i);
-                        }
-                    },
-                ))
+            for node in &f.nodes {
+                body = body.child(hint(format!(
+                    "{} · {}",
+                    role_label(text(&node["role"])),
+                    m.name(&node["scope"])
+                )));
             }
             body = body
-                .child(hint(
-                    "验收标准和任务分别用独立行填写：- AC1 验收条件、- T1 任务内容。编号不可重复。",
-                ))
-                .child(hint("需求设计 · spec.md"))
+                .child(hint("需求设计 · 可先填写初步需求").my(px(7.)))
                 .child(f.spec.clone())
-                .child(hint("开发验证 · execution.md"))
+                .child(hint("开发验证 · 可稍后生成").my(px(7.)))
                 .child(f.execution.clone());
         } else if r.is_null() {
-            head = head.child(button("filter", m.name(&m.scope), false, cx, |a, _| {
-                a.specs.picker = "filter"
+            head = head.child(hint(if m.directory {
+                "全部 Spec".to_owned()
+            } else {
+                m.name(&m.scope)
             }));
             if !ro {
                 head = head.child(button("create", "＋ 新建 Spec", true, cx, |a, cx| {
                     a.edit_change(Value::Null, cx)
                 }));
-                if matches!(text(&m.scope["kind"]), "module" | "domain") {
+                if !m.directory && !m.scope.is_null() {
+                    head = head.child(button("attach", "关联已有", false, cx, |a, _| {
+                        a.specs.picker = "attach"
+                    }))
+                }
+                if !m.directory && matches!(text(&m.scope["kind"]), "module" | "domain") {
                     head = head.child(button("import", "旧记录", false, cx, |a, _| {
                         let q =
                             format!("legacy={}", encode_path_segment(&a.specs.scope.to_string()));
@@ -407,52 +430,23 @@ impl CodialApp {
                     )));
                 }
             }
-            let mut count = 0;
-            for item in list(&m.index["list"]) {
-                let own = item["owner"]["scope"] == m.scope;
-                if !m.scope.is_null()
-                    && !own
-                    && !list(&item["impacts"]).iter().any(|t| t["scope"] == m.scope)
-                {
-                    continue;
-                }
-                count += 1;
+            for item in list(&m.index["list"])
+                .iter()
+                .filter(|v| m.directory || associated(v, &m.scope))
+            {
                 let id = text(&item["id"]).to_owned();
-                let relation = if m.scope.is_null() || own {
-                    "归属"
-                } else {
-                    "关联"
-                };
                 body = body.child(
-                    div()
-                        .mb(px(9.))
-                        .p(px(10.))
-                        .rounded(px(7.))
-                        .bg(Theme::bg_card())
-                        .child(
-                            row()
-                                .child(button(
-                                    id.clone(),
-                                    text(&item["title"]).to_owned(),
-                                    false,
-                                    cx,
-                                    move |a, _| {
-                                        a.specs.tab = "spec";
-                                        a.spec_request("read", format!("id={id}"), Value::Null)
-                                    },
-                                ))
-                                .child(hint(stage(item))),
-                        )
-                        .child(hint(format!(
-                            "{relation}  ·  {}   /   已完成 {} 项任务   /   v{}",
-                            label(&item["owner"]),
-                            item["done"],
-                            item["revision"]
-                        ))),
+                    row()
+                        .mt(px(6.))
+                        .child(button(
+                            format!("item-{id}"),
+                            text(&item["title"]).to_owned(),
+                            false,
+                            cx,
+                            move |a, _| a.select_spec(&id, a.specs.directory),
+                        ))
+                        .child(hint(stage(item))),
                 );
-            }
-            if count == 0 {
-                body = body.child(hint("暂无开发记录。选择范围后可新建 Spec。"))
             }
         } else {
             let d = &r["definition"];
@@ -469,20 +463,18 @@ impl CodialApp {
                     }));
                 }
             }
-            body = body
-                .child(
-                    div()
-                        .text_size(px(16.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(text(&d["title"]).to_owned()),
-                )
-                .child(hint(format!(
-                    "主归属  {}  ·  {}",
-                    label(&d["owner"]),
-                    text(&r["id"])
+            body = body.child(
+                div()
+                    .text_size(px(16.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(text(&d["title"]).to_owned()),
+            );
+            for node in nodes(d) {
+                body = body.child(hint(format!(
+                    "{} · {}",
+                    role_label(text(&node["role"])),
+                    m.name(&node["scope"])
                 )));
-            for t in list(&d["impacts"]) {
-                body = body.child(hint(format!("影响  {}", label(t))))
             }
             if let Some((k, e)) = &m.evidence {
                 body = body
@@ -516,7 +508,10 @@ impl CodialApp {
                 if !m.preview.is_null() {
                     body = body
                         .child(hint(format!("历史快照 · v{}", m.preview["revision"])))
-                        .child(hint(label(&m.preview["definition"]["owner"])))
+                        .child(hint(format!(
+                            "{} 个关联节点",
+                            nodes(&m.preview["definition"]).len()
+                        )))
                         .child(crate::ui::markdown::render_markdown(
                             usize::MAX / 4,
                             text(&m.preview["definition"]["spec"]),

@@ -26,12 +26,53 @@ pub struct Target {
     pub scope: Scope,
     pub label: String,
 }
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Role {
+    Core,
+    Collaborator,
+    Reference,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Association {
+    #[serde(flatten)]
+    pub target: Target,
+    pub role: Role,
+}
+
+/// Retain the exact v2 representation when checking existing Markdown mirrors.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum Nodes {
+    Current { associations: Vec<Association> },
+    Legacy { owner: Target, impacts: Vec<Target> },
+}
+impl Nodes {
+    pub fn associations(&self) -> std::borrow::Cow<'_, [Association]> {
+        match self {
+            Self::Current { associations } => std::borrow::Cow::Borrowed(associations),
+            Self::Legacy { owner, impacts } => std::borrow::Cow::Owned(
+                std::iter::once(Association {
+                    target: owner.clone(),
+                    role: Role::Core,
+                })
+                .chain(impacts.iter().cloned().map(|target| Association {
+                    target,
+                    role: Role::Collaborator,
+                }))
+                .collect(),
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Definition {
     pub title: String,
-    pub owner: Target,
-    pub impacts: Vec<Target>,
+    #[serde(flatten)]
+    pub nodes: Nodes,
     pub spec: String,
     pub execution: String,
 }
@@ -96,6 +137,10 @@ impl Record {
         self.stage = match (self.stage, action) {
             (Draft, "confirm") => {
                 ids(&d.spec, "AC")?;
+                Confirmed
+            }
+            (Confirmed, "plan") => {
+                ids(&d.execution, "T")?;
                 Confirmed
             }
             (Confirmed, "start") => {

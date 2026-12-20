@@ -390,6 +390,7 @@ impl CodialApp {
         self.agent.page=Page::Chat;
         self.agent.close_popovers();
         self.sidebar_collapsed = false;
+        self.ordinary_agent();
         self.layout.show_agent();
         self.init_agent();
         let task=match action{
@@ -421,6 +422,7 @@ impl CodialApp {
         self.expanded_nodes.insert("workbench:domains".to_owned());
         self.enter_workbench_domain(None);
         self.sidebar_collapsed = false;
+        self.ordinary_agent();
         self.layout.show_agent();
         self.init_agent();
         self.composer
@@ -449,6 +451,7 @@ impl CodialApp {
         self.agent.page = Page::Chat;
         self.agent.close_popovers();
         self.sidebar_collapsed = false;
+        self.ordinary_agent();
         self.layout.show_agent();
         self.init_agent();
         let prompt = format!(
@@ -474,6 +477,7 @@ impl CodialApp {
         self.agent.page = Page::Chat;
         self.agent.close_popovers();
         self.sidebar_collapsed = false;
+        self.ordinary_agent();
         self.layout.show_agent();
         self.init_agent();
         self.composer
@@ -1297,8 +1301,12 @@ impl CodialApp {
         pop
     }
 
-    fn chat_log(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let a = &self.agent;
+    pub(super) fn conversation_log(
+        &self,
+        a: &Agent,
+        linked: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
         let mut log = column().w_full().min_w_0().gap(px(10.0)).p(px(10.0));
         if a.messages.is_empty() {
             log = log
@@ -1306,10 +1314,10 @@ impl CodialApp {
                     div()
                         .text_size(px(15.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child("围绕代码提问"),
+                        .child(if linked{"讨论当前 Spec"}else{"围绕代码提问"}),
                 )
                 .child(caption(
-                    "可从工程目录点击「✦ 智能规划」发起整体分类与规划，或直接输入问题按 Enter 发送。",
+                    if linked{"先输入需求，再生成文档提案。这里不会执行开发任务。"}else{"可从工程目录点击「✦ 智能规划」发起整体分类与规划，或直接输入问题按 Enter 发送。"},
                 ));
         }
         let mut i = 0;
@@ -1394,8 +1402,9 @@ impl CodialApp {
                                 Theme::text_muted()
                             })
                             .on_click(cx.listener(move |s, _, _, cx| {
-                                if !s.agent.expanded_tool_groups.remove(&group_start) {
-                                    s.agent.expanded_tool_groups.insert(group_start);
+                                let chat=if linked{&mut s.linked.chat}else{&mut s.agent};
+                                if !chat.expanded_tool_groups.remove(&group_start) {
+                                    chat.expanded_tool_groups.insert(group_start);
                                 }
                                 cx.notify();
                             }))
@@ -1454,7 +1463,7 @@ impl CodialApp {
                 continue;
             }
             let (role, text) = &a.messages[i];
-            let msg_idx = i;
+            let msg_idx = if linked {i+10_000_000}else{i};
             i += 1;
             let is_user = role == "user";
             let content = text.clone();
@@ -1647,7 +1656,7 @@ impl CodialApp {
             "agent-chat",
             scroll_handle,
             || match a.page {
-                Page::Chat => self.chat_log(cx),
+                Page::Chat => self.conversation_log(a,false,cx),
             },
         );
         root = root.child(
@@ -1725,7 +1734,11 @@ impl CodialApp {
             } else {
                 for (hi, chat) in a.history.iter().enumerate() {
                     let id = field(chat, "id").to_owned();
-                    let chat_title = field(chat, "title").to_owned();
+                    let spec=chat["specId"].as_str().map(str::to_owned);
+                    let mut chat_title=field(chat,"title").to_owned();
+                    if spec.is_some() && !chat_title.starts_with("Spec · "){
+                        chat_title=format!("Spec · {chat_title}");
+                    }
                     let path = endpoint("chats", &id, "");
                     let selected = a.chat_id.as_ref() == Some(&id);
                     list = list.child(
@@ -1746,6 +1759,16 @@ impl CodialApp {
                             .truncate()
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 s.agent.history_open = false;
+                                if let Some(sid)=&spec{
+                                    let record=s.specs.entries().iter().find(|v|field(v,"id")==sid).cloned();
+                                    if let Some(record)=record && s.health.as_ref().is_some_and(|h|!h.read_only){
+                                        s.open_link(s.specs.workspace(),record,Some(("resume",id.clone())),cx);
+                                    }else{
+                                        s.agent.notice="未找到可用的 Spec，请检查工作区及只读状态".into();
+                                    }
+                                    cx.notify();
+                                    return
+                                }
                                 s.agent_request(
                                     Request::Chat,
                                     "GET",
@@ -2499,5 +2522,51 @@ mod tests {
         );
         assert_eq!(a.agent, "new");
         assert!(a.sid().is_none());
+    }
+}
+
+impl Agent {
+    pub(super) fn available_for_spec(&self) -> Vec<(String, String)> {
+        rows(&self.catalog, "agents")
+            .iter()
+            .filter(|a| a["enabled"] != false)
+            .map(|a| (field(a, "id").to_owned(), field(a, "name").to_owned()))
+            .collect()
+    }
+    pub(super) fn hydrate_link(&mut self, record: &Value) {
+        self.reset_chat();
+        self.messages = rows(record, "messages")
+            .iter()
+            .map(|m| (field(m, "role").to_owned(), field(m, "text").to_owned()))
+            .collect();
+        self.scroll.scroll_to_bottom();
+    }
+    pub(super) fn push_link(&mut self, event: Value) {
+        self.event(event)
+    }
+    pub(super) fn begin_link(&mut self, text: String) {
+        self.messages.push(("user".into(), text));
+        self.notice = "正在连接…".into();
+        self.busy = true;
+        self.scroll.scroll_to_bottom();
+    }
+    pub(super) fn link_scroll(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+    pub(super) fn link_notice(&self) -> String {
+        self.notice.clone()
+    }
+    pub(super) fn clear_bound_chat(&mut self, id: &str) {
+        if self.chat_id.as_deref() == Some(id) && !self.busy {
+            self.reset_chat();
+            self.notice = "此会话已绑定 Spec，请在「选择 Spec」中继续。".into();
+        }
+    }
+    pub(super) fn available_chat(&self) -> Option<String> {
+        if self.busy || self.external_busy || self.messages.is_empty() {
+            None
+        } else {
+            self.chat_id.clone()
+        }
     }
 }

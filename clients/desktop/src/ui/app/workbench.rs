@@ -608,9 +608,6 @@ impl CodialApp {
                 cx.stop_propagation();
                 this.board.selected_wire = None;
                 this.board.focus = Some((id.clone(), feature.clone()));
-                if this.layout.docs_active() && this.spec.id != id {
-                    this.show_docs(&id, "module");
-                }
                 this.selected_node_id = Some(format!("module:{id}"));
                 this.selected_feature = feature.clone();
                 this.inspected = None;

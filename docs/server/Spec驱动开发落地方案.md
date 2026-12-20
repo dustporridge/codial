@@ -2,9 +2,9 @@
 
 ## 当前版本 · 桌面端人工管理
 
-本阶段只实现独立 Spec 管理。下方第 1–6 节保留演进设计，接口、表结构和自动化能力以本节为准。
+桌面端已支持工作区 Spec 目录、多节点关联与[Agent 文档协作](../clients/Spec关联协作.md)。下方第 1–6 节保留演进设计，接口、表结构和自动化能力以本节为准。
 
-1. 从原生桌面端分屏加号菜单打开「Spec 开发」。项目、工程、业务域及模块入口自动筛选相关记录，也可在列表内切换范围。选择「新建 Spec」，填写标题、单个主归属及多个影响对象。关联模块以工程和模块的组合键区分。
+1. 从左侧 Spec 目录新建，允许先保存没有节点的草稿。在节点详情中关联已有记录、调整角色或新建。独立 Agent 对话可选择 Spec、恢复会话、推荐关联节点并生成提案。查阅其他节点不会切换讨论对象。
 2. 编辑需求设计和开发验证两份 Markdown。每个验收标准独立写一行，例如 `- AC1 重复提交只创建一个任务`。任务写为 `- T1 检查重复提交`。编号使用数字，保持唯一。可先保存不完整草稿。
 3. 确认设计后开始手工执行。在「开发验证」逐项勾选任务，全部完成后提交验收，逐条填写人工证据并确认通过，最后归档。也可退回执行或取消开发。修改已确认定义会重新进入草稿，变更任务完成情况会清空当前证据。历史快照仍保留。
 4. 旧版模块或业务域范围内点「旧记录」，选择原文整理为草稿。旧版设计需要手动移入需求设计，旧复选框不作为验收结果。相同来源内容不可重复导入，原文件与旧 MCP 工具继续独立工作。
@@ -12,7 +12,7 @@
 
 [服务端](../../server/server/src/http/spec.rs) 使用 GET /api/specs 加载工作区和摘要，按 id 读取详情和版本列表，按 id、rev 读取历史快照，按 legacy 查询旧记录。POST /api/specs 携带工作区键、action、已有对象的 id 与 revision。当前使用单一递增版本做并发校验，列表在桌面端筛选。冲突时保留编辑框，先复制草稿再刷新。旧版工作台进度和 MCP 不自动写入新记录。
 
-后续再实施自动任务依赖、检查命令、Agent 执行、Git 基线、跨仓库回退和自动验收证据。产品语义见[归属与关联](../classifier/驱动开发与四级关联设计.md)。
+后续再实施自动任务依赖、检查命令、Agent 代码执行、Git 基线、跨仓库回退和自动验收证据。产品语义见[归属与关联](../classifier/驱动开发与四级关联设计.md)。
 
 ## 1. 从现有实现演进
 
@@ -35,20 +35,20 @@ ScopeResolver 复用 application 的 business、portfolio 和查询投影。将�
 
 ## 3. 身份、文件与持久化
 
-- 工作区内生成不可变 specId（UUID），另设可读编号。归档、改名、变更主归属均沿用 ID。
-- owner 是带类型的单选值，workspace 使用当前工作区，project 使用 projectId，domain 使用 domainId，module 使用 projectId + moduleId。影响集允许多个工程、域、模块和功能，功能键包含 projectId。引用保存创建时名称与分析版本。
+- 工作区内生成不可变 specId（32 位十六进制字符串）。归档、改名、调整关联均沿用 ID。
+- associations 保存零至多条关联。scope 使用 workspace、project、domain、module，模块需要 projectId 和 moduleId。role 使用 core、collaborator、reference。仅修改关联时提交 action=associate 和完整的 associations、workspace、id、revision，保留任务状态。旧版 owner 与 impacts 继续可读。
 - 保留四种知识档案原路径。新开发文件固定在 .codial/specs/<specId>/spec.md 和 execution.md。归档冻结版本，列表按状态过滤，无需移动或重置文件。
 - 例示 spec.md 文件头，示例 ID 代表解析后的稳定键。
 
 ~~~yaml
 ---
-schemaVersion: 2
-specId: 01940000-0000-7000-8000-000000000001
+schemaVersion: 3
+specId: 01940000000070008000000000000001
 title: 手动触发量化计算
-owner: {kind: domain, domainId: d1}
-impacts:
-  projects: [p1, p2]
-  modules: [{projectId: p1, moduleId: m1}, {projectId: p2, moduleId: m2}]
+associations:
+  - {scope: {kind: domain, domainId: d1}, role: core, label: 量化计算}
+  - {scope: {kind: module, projectId: p1, moduleId: m1}, role: core, label: 计算引擎}
+  - {scope: {kind: project, projectId: p2}, role: collaborator, label: 应用中台}
 ---
 ~~~
 
@@ -89,8 +89,8 @@ Markdown 是定义的权威来源。运行状态、批准、验收和证据由�
 
 | 新 HTTP 接口 | 作用 |
 |---|---|
-| GET /api/specs?scopeKind=module&projectId=p1&moduleId=m1&relation=any | relation 支持 owner、impact、any，按更新时间和 ID 游标分页 |
-| POST /api/specs | 基于 owner、title、impacts 创建，返回 ID 和初始文档 |
+| GET /api/specs?scopeKind=module&projectId=p1&moduleId=m1&relation=any | relation 支持 core、collaborator、reference、any，按更新时间和 ID 游标分页 |
+| POST /api/specs | 基于 title 和可选 associations 创建，返回 ID 和初始文档 |
 | GET /api/specs/{id} | 双文档、revision、stateVersion、允许动作、各 AC 证据及失效引用 |
 | PUT /api/specs/{id}/documents | 提交修改的文档和预期双文档版本，返回新的聚合版本 |
 | POST /api/specs/{id}/actions | confirm、start、pause、retry、verify、accept、archive、cancel 等显式命令 |
@@ -105,7 +105,7 @@ MCP 保留原 codial_spec_read/check/write 参数语义。新工具按 ID 分离
 | 阶段 | 交付内容 | 完成条件 |
 |---|---|---|
 | S1 现状回归与拆分 | 固定模块、域、任务挂载、归档、增量戳与 MCP 响应样例，按第 2 节拆出旧逻辑 | 旧桌面端与工具原样可用，扫描结果不变 |
-| S2 独立档案 | 四类 owner、双文档、读写恢复、反向查询、旧记录预览导入 | 同模块两个 Spec 可并存，跨域仅一份，重启与外部编辑不丢数据 |
+| S2 独立档案 | 四类关联节点、双文档、读写恢复、反向查询、旧记录预览导入 | 同模块两个 Spec 可并存，跨域仅一份，重启与外部编辑不丢数据 |
 | S3 最小可用闭环 | 桌面端四入口、列表、编辑确认、人工任务与证据、验收归档 | 不接 Agent 可完成一次变更，旧记录可查，冲突不覆盖 |
 | S4 安全执行 | Git 基线、写入范围、执行日志、补丁预览与恢复，再接 ACP 和 MCP 任务执行 | 用户原改动可保留，取消、断线和重试不重复执行已完成任务 |
 | S5 自动验证 | 编译、类型检查、测试适配器与 AC 证据，支持失败修复后重验 | 修改代码后旧结果过期，Agent 勾选无法替代测试 |
@@ -116,3 +116,5 @@ MCP 保留原 codial_spec_read/check/write 参数语义。新工具按 ID 分离
 每阶段在 server 下运行 cargo test --workspace --offline，并按[回归验收](../analysis/模块边界与回归验收.md)比对四工程冷暖扫描。增加临时工作区故障注入测试，覆盖双文件替换中断、并发编辑、同名模块、对象删除、失效证据和部分回退。客户端独立验证同一批契约样例。
 
 首个交付里程碑为 S1–S3。先证明同模块多变更、跨工程单份归档和人工验收可独立工作，再引入自动代码执行。
+
+[桌面端 Spec 目录与 Agent 对话](../clients/Spec关联协作.md) 说明多节点关联、会话绑定、提案确认与回归场景。

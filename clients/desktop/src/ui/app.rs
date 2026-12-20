@@ -6,6 +6,7 @@ mod workbench;
 mod business_domains;
 mod spec;
 mod specs;
+mod collaboration;
 use crate::{
     api::{
         CodialClient, ServerEvent, try_launch_local_server,
@@ -42,7 +43,8 @@ use std::{
 };
 
 enum AsyncMsg {
-    Specs(u64, &'static str, Result<serde_json::Value,String>),
+    Link(u64, collaboration::Update),
+    Specs((u64, u64), &'static str, Result<serde_json::Value,String>),
     Document((u64,u64), &'static str, Result<serde_json::Value,String>),
     DomainWrite(String, Result<(), String>),
     Agent(u64, agent::Update),
@@ -96,7 +98,15 @@ fn split_ratio_mut<'a>(mut node: &'a mut PaneNode, path: &[bool]) -> Option<&'a 
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum BottomPanelTab {
+    #[default]
+    Spec,
+    Docs,
+}
+
 pub struct CodialApp {
+    linked: collaboration::Linked,
     specs: specs::Manager,
     spec: spec::SpecPanel,
     domains: business_domains::Browser,
@@ -120,6 +130,11 @@ pub struct CodialApp {
     left_sidebar_width: f32,
     left_sidebar_collapsed: bool,
     left_resizing: Option<(f32, f32)>,
+    bottom_panel_open: bool,
+    bottom_panel_maximized: bool,
+    bottom_panel_height: f32,
+    bottom_panel_tab: BottomPanelTab,
+    bottom_resizing: Option<(f32, f32)>,
     sidebar_width: f32,
     sidebar_collapsed: bool,
     pane_add_menu: Option<u64>,
@@ -385,6 +400,11 @@ impl CodialApp {
             left_sidebar_width: 260.,
             left_sidebar_collapsed: false,
             left_resizing: None,
+            bottom_panel_open: false,
+            bottom_panel_maximized: false,
+            bottom_panel_height: 280.,
+            bottom_panel_tab: BottomPanelTab::Spec,
+            bottom_resizing: None,
             sidebar_width: 340.,
             sidebar_collapsed: false,
             pane_add_menu: None,
@@ -395,6 +415,7 @@ impl CodialApp {
             generation: 0,
             refresh_id: 0,
             scanning: false,
+            linked: Default::default(),
             specs: Default::default(),
             spec: Default::default(),
             domains: Default::default(),
@@ -692,7 +713,12 @@ impl CodialApp {
 
     fn handle_async_msg(&mut self, msg: AsyncMsg, cx: &mut Context<Self>) {
         match msg {
-            AsyncMsg::Specs(epoch, op, result) => self.specs_response(epoch, op, result),
+            AsyncMsg::Link(epoch, event) => {
+                if epoch == self.agent_epoch {
+                    self.on_link(event, cx)
+                }
+            }
+            AsyncMsg::Specs(epoch, op, result) => self.specs_response(epoch, op, result, cx),
             AsyncMsg::Document(tag, op, result) => self.doc_response(tag, op, result),
             AsyncMsg::DomainWrite(root, result) => self.domain_written(root, result),
             AsyncMsg::Agent(epoch, msg) => {
@@ -728,6 +754,7 @@ impl CodialApp {
                     self.domains = Default::default();
                     self.spec = Default::default();
                     self.specs = Default::default();
+                    self.linked = Default::default();
                     self.relations_cache.clear();
                     self.unit_detail_cache.clear();
                     self.selected_node_id = None;
@@ -1177,6 +1204,12 @@ impl CodialApp {
                             }),
                         ),
                 };
+                let is_root_h = first_path.len() == 1 && axis_val == SplitAxis::Horizontal;
+                let first_child = if is_root_h {
+                    self.render_center_with_bottom_panel(first, first_path, cx)
+                } else {
+                    self.render_pane_node(first, first_path, cx)
+                };
                 container
                     .child(
                         canvas(move |b, _, _| measured.set(b), |_, _, _, _| {})
@@ -1194,7 +1227,7 @@ impl CodialApp {
                             })
                             .min_w_0()
                             .min_h_0()
-                            .child(self.render_pane_node(first, first_path, cx)),
+                            .child(first_child),
                     )
                     .child(divider)
                     .child(
@@ -1233,7 +1266,6 @@ impl CodialApp {
             .gap(px(2.))
             .overflow_x_scroll();
         for (idx, tab) in group.tabs.iter().enumerate() {
-            let docs = tab.kind == TabKind::Docs;
             let is_agent = tab.kind == TabKind::Agent;
             let settings = tab.kind == TabKind::AgentSettings;
             let active = idx == group.active_tab;
@@ -1277,9 +1309,6 @@ impl CodialApp {
                             this.init_agent();
                         }
                         this.sync_selection();
-                        if docs && let Some(id)=this.selected_node_id.clone() && let Some(mid)=id.strip_prefix("module:") && this.spec.id!=mid {
-                            this.show_docs(mid,"module");
-                        }
                         cx.notify();
                     }))
                     .child(
@@ -1635,35 +1664,6 @@ impl CodialApp {
                     )
                     .child(
                         div()
-                            .id(("pane-add-docs", pane_id))
-                            .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .text_size(px(11.5))
-                            .text_color(Theme::text_primary())
-                            .hover(|s| s.bg(Theme::bg_hover()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pane_add_menu = None;
-                                this.layout.add_tab(pane_id, TabKind::Docs);
-                                cx.notify();
-                            }))
-                            .child("文档"),
-                    )
-                    .child(
-                        div()
-                            .id(("pane-add-specs", pane_id))
-                            .px(px(8.0)).py(px(5.0)).cursor_pointer().text_size(px(11.5))
-                            .text_color(Theme::text_primary())
-                            .hover(|s| s.bg(Theme::bg_hover()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pane_add_menu = None;
-                                this.open_specs(serde_json::Value::Null);
-                                cx.notify();
-                            })).child("Spec 开发"),
-                    )
-                    .child(
-                        div()
                             .id(("pane-add-settings", pane_id))
                             .px(px(8.0))
                             .py(px(5.0))
@@ -1695,15 +1695,16 @@ impl CodialApp {
         let body: AnyElement = match group.active() {
             Some(tab) => match &tab.kind {
                 TabKind::Workbench => self.render_canvas_tab(tab.id, None, true, cx).into_any_element(),
-                TabKind::Specs => self.specs_tab(cx).into_any_element(),
-                TabKind::Docs if self.spec.expanded => div().into_any_element(),
-                TabKind::Docs => self.docs_tab(cx).into_any_element(),
                 TabKind::AgentSettings => self.render_settings(cx).into_any_element(),
-                TabKind::Agent => self.render_agent(cx).into_any_element(),
+                TabKind::Agent => self.agent_panel(cx).into_any_element(),
                 TabKind::Canvas { center_id, .. } => self
                     .render_canvas_tab(tab.id, center_id.as_deref(), false, cx)
                     .into_any_element(),
-                TabKind::Inspector => self.render_inspector_panel(cx),
+                TabKind::Inspector => div()
+                    .id(("inspector", tab.id))
+                    .size_full()
+                    .child(self.render_inspector_panel(tab.id, cx))
+                    .into_any_element(),
             },
             None => div().size_full().bg(Theme::bg_panel()).into_any_element(),
         };
@@ -1783,9 +1784,13 @@ impl CodialApp {
             .border_b_1()
             .border_color(Theme::border())
             .bg(Theme::bg_panel_header())
-            .child(agent::button("workspace-spec", "Spec", false, cx, |a,_| {
-                a.open_specs(serde_json::json!({"kind":"workspace"}))
-            }))
+            .child(agent::button(
+                "workspace-details",
+                "详情",
+                false,
+                cx,
+                |a, _| a.inspect_overview(None),
+            ))
             .child(
                 div()
                     .id("tree-ws-dropdown-btn")
@@ -2394,6 +2399,7 @@ impl CodialApp {
                 );
             }
         }
+        root = root.child(self.spec_directory(cx));
         let visible_projects: Vec<&TreeProjectBranch> = self
             .tree
             .iter()
@@ -2425,7 +2431,7 @@ impl CodialApp {
             let plan_proj_id = proj.project_id.clone();
             let plan_proj_name = proj.project_name.clone();
             let plan_btn_id = format!("plan-proj:{}", proj.project_id);
-            let spec_project = proj.project_id.clone();
+            let detail_project = proj.project_id.clone();
 
             root = root.child(
                 div()
@@ -2464,16 +2470,22 @@ impl CodialApp {
                     )
                     .child(
                         div()
-                            .id(SharedString::from(format!("spec-project-{spec_project}")))
-                            .px(px(5.)).rounded(px(3.)).text_size(px(11.))
-                            .text_color(Theme::accent_blue()).cursor_pointer()
+                            .id(SharedString::from(format!(
+                                "detail-project-{detail_project}"
+                            )))
+                            .px(px(5.))
+                            .rounded(px(3.))
+                            .text_size(px(11.))
+                            .text_color(Theme::accent_blue())
+                            .cursor_pointer()
                             .hover(|s| s.bg(Theme::bg_selected()))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |a, _, _, cx| {
                                 cx.stop_propagation();
-                                a.open_specs(serde_json::json!({"kind":"project","projectId":spec_project}));
+                                a.inspect_overview(Some(detail_project.clone()));
                                 cx.notify();
-                            })).child("Spec"),
+                            }))
+                            .child("详情"),
                     )
                     .child(
                         div()
@@ -4494,10 +4506,322 @@ impl CodialApp {
                     .child(self.render_project_tree_tab(cx)),
             )
     }
+
+    pub(super) fn open_bottom_panel(&mut self, tab: BottomPanelTab) {
+        self.bottom_panel_open = true;
+        self.bottom_panel_tab = tab;
+    }
+
+    fn render_center_with_bottom_panel(
+        &self,
+        center_node: &PaneNode,
+        center_path: Vec<bool>,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let mut col = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden();
+
+        if !(self.bottom_panel_open && self.bottom_panel_maximized) {
+            col = col.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(self.render_pane_node(center_node, center_path, cx)),
+            );
+        }
+
+        if self.bottom_panel_open && !self.bottom_panel_maximized {
+            let init_h = self.bottom_panel_height;
+            col = col.child(
+                div()
+                    .id("bottom-panel-divider")
+                    .h(px(4.0))
+                    .w_full()
+                    .flex_none()
+                    .cursor_row_resize()
+                    .bg(Theme::border())
+                    .hover(|s| s.bg(Theme::accent_blue()))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.bottom_resizing = Some((ev.position.y.into(), init_h));
+                        }),
+                    ),
+            );
+        }
+
+        col.child(self.render_bottom_panel(cx)).into_any_element()
+    }
+
+    fn render_bottom_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let spec_summary = self.bottom_panel_spec_summary();
+        if !self.bottom_panel_open {
+            return div()
+                .id("bottom-panel-collapsed")
+                .h(px(26.0))
+                .w_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px(px(10.0))
+                .bg(Theme::bg_panel_header())
+                .border_t_1()
+                .border_color(Theme::border())
+                .text_size(px(11.5))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .min_w_0()
+                        .child(
+                            div()
+                                .id("bottom-bar-open-spec")
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(Theme::bg_hover()))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_bottom_panel(BottomPanelTab::Spec);
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(Theme::text_muted())
+                                        .child("▴"),
+                                )
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(Theme::text_primary())
+                                        .child("Spec"),
+                                )
+                                .when(!spec_summary.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(Theme::text_muted())
+                                            .child(spec_summary.clone()),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("bottom-bar-open-docs")
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded(px(4.0))
+                                .cursor_pointer()
+                                .text_color(Theme::text_secondary())
+                                .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_bottom_panel(BottomPanelTab::Docs);
+                                    cx.notify();
+                                }))
+                                .child("文档档案"),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("bottom-bar-expand-hint")
+                        .px(px(6.0))
+                        .py(px(1.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .text_size(px(11.0))
+                        .text_color(Theme::text_muted())
+                        .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.bottom_panel_open = true;
+                            cx.notify();
+                        }))
+                        .child("展开"),
+                )
+                .into_any_element();
+        }
+
+        let is_spec = self.bottom_panel_tab == BottomPanelTab::Spec;
+        let is_docs = self.bottom_panel_tab == BottomPanelTab::Docs;
+        let maximized = self.bottom_panel_maximized;
+
+        let tab_btn = |id: &'static str,
+                       label: &'static str,
+                       badge: Option<String>,
+                       active: bool,
+                       tab: BottomPanelTab,
+                       cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .h_full()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .px(px(8.0))
+                .cursor_pointer()
+                .border_b_2()
+                .border_color(if active {
+                    Theme::accent_blue()
+                } else {
+                    gpui::rgba(0x00000000)
+                })
+                .text_size(px(11.5))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if active {
+                    Theme::text_primary()
+                } else {
+                    Theme::text_secondary()
+                })
+                .hover(|s| s.text_color(Theme::text_primary()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.bottom_panel_tab = tab;
+                    cx.notify();
+                }))
+                .child(label)
+                .when_some(badge, |d, text| {
+                    d.child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(Theme::text_muted())
+                            .child(text),
+                    )
+                })
+        };
+
+        let header = div()
+            .h(px(30.0))
+            .w_full()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(8.0))
+            .bg(Theme::bg_panel_header())
+            .border_b_1()
+            .border_color(Theme::border())
+            .child(
+                div()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .min_w_0()
+                    .child(tab_btn(
+                        "bottom-tab-spec",
+                        "Spec",
+                        (!spec_summary.is_empty()).then_some(spec_summary),
+                        is_spec,
+                        BottomPanelTab::Spec,
+                        cx,
+                    ))
+                    .child(tab_btn(
+                        "bottom-tab-docs",
+                        "文档档案",
+                        None,
+                        is_docs,
+                        BottomPanelTab::Docs,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .id("bottom-panel-maximize")
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .text_size(px(11.0))
+                            .text_color(Theme::text_secondary())
+                            .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.bottom_panel_maximized = !this.bottom_panel_maximized;
+                                cx.notify();
+                            }))
+                            .child(if maximized { "还原" } else { "最大化" }),
+                    )
+                    .child(
+                        div()
+                            .id("bottom-panel-close")
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .cursor_pointer()
+                            .text_size(px(11.0))
+                            .text_color(Theme::text_secondary())
+                            .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.bottom_panel_open = false;
+                                this.bottom_panel_maximized = false;
+                                cx.notify();
+                            }))
+                            .child("收起"),
+                    ),
+            );
+
+        let body = match self.bottom_panel_tab {
+            BottomPanelTab::Spec => self.render_spec_bottom_panel(cx),
+            BottomPanelTab::Docs => self.legacy_documents(cx),
+        };
+
+        let mut panel = div()
+            .id("center-bottom-panel")
+            .w_full()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(Theme::bg_panel())
+            .overflow_hidden();
+
+        if maximized {
+            panel = panel.flex_1();
+        } else {
+            panel = panel.flex_none().h(px(self.bottom_panel_height));
+        }
+
+        panel
+            .child(header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(body),
+            )
+            .into_any_element()
+    }
 }
 
 impl Render for CodialApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_inspector();
         let total_width: f32 = window.bounds().size.width.into();
         let left_occupied = if self.left_sidebar_collapsed {
             28.0
@@ -4540,6 +4864,12 @@ impl Render for CodialApp {
                     cx.notify();
                     return;
                 }
+                if let Some((start_y, init_h)) = this.bottom_resizing {
+                    let cur: f32 = ev.position.y.into();
+                    this.bottom_panel_height = (init_h + (start_y - cur)).clamp(150.0, 640.0);
+                    cx.notify();
+                    return;
+                }
                 if let Some(resize) = &this.resizing {
                     let cur: f32 = match resize.axis {
                         SplitAxis::Horizontal => ev.position.x.into(),
@@ -4561,7 +4891,8 @@ impl Render for CodialApp {
                                 this.left_sidebar_width + 4.0
                             };
                             let span = (width - left_occ).max(1.0);
-                            this.sidebar_width = ((1. - next_ratio) * span - 4.).max(260.);
+                            let width = ((1. - next_ratio) * span - 4.).max(260.);
+                            this.sidebar_width = width;
                         }
                         cx.notify();
                     }
@@ -4572,6 +4903,7 @@ impl Render for CodialApp {
                 cx.listener(|this, _, _, _| {
                     this.resizing = None;
                     this.left_resizing = None;
+                    this.bottom_resizing = None;
                 }),
             )
             .child(self.render_topbar(cx))
@@ -4698,7 +5030,7 @@ impl Render for CodialApp {
                                                     .flex_1()
                                                     .min_w_0()
                                                     .min_h_0()
-                                                    .child(self.render_pane_node(
+                                                    .child(self.render_center_with_bottom_panel(
                                                         first,
                                                         vec![false],
                                                         cx,
@@ -4738,20 +5070,31 @@ impl Render for CodialApp {
                                             )
                                             .into_any_element()
                                     } else {
-                                        self.render_pane_node(&self.layout.root, Vec::new(), cx)
+                                        self.render_center_with_bottom_panel(
+                                            &self.layout.root,
+                                            Vec::new(),
+                                            cx,
+                                        )
                                     }
-                                } else {
+                                } else if matches!(
+                                    self.layout.root,
+                                    PaneNode::Split {
+                                        axis: SplitAxis::Horizontal,
+                                        ..
+                                    }
+                                ) {
                                     self.render_pane_node(&self.layout.root, Vec::new(), cx)
+                                } else {
+                                    self.render_center_with_bottom_panel(
+                                        &self.layout.root,
+                                        Vec::new(),
+                                        cx,
+                                    )
                                 },
                             ),
                     ),
             )
             .child(self.render_statusbar())
-            .when(self.spec.expanded, |d| d.child(gpui::deferred(
-                div().absolute().inset_0().bg(gpui::rgba(0x0b142a88)).p(px(32.)).occlude()
-                    .on_mouse_down(MouseButton::Left,|_,_,cx|cx.stop_propagation())
-                    .child(div().size_full().rounded(px(12.)).overflow_hidden().bg(Theme::bg_panel()).child(self.docs_tab(cx)))
-            ).with_priority(9)))
             .when(self.add_project_modal_open, |d| {
                 d.child(gpui::deferred(self.render_add_project_modal(cx)).with_priority(10))
             })
