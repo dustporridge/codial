@@ -259,6 +259,16 @@ pub(super) fn derive(data: &Value, features: &[Value], config: &WorkspaceConfig)
                 });
         }
     }
+    let callers: std::collections::HashSet<_> = items(data, "methodEdges")
+        .iter()
+        .filter_map(|e| e["to"].as_str())
+        .chain(
+            items(data, "units")
+                .iter()
+                .flat_map(|u| items(&u["signals"], "setupCalls"))
+                .filter_map(|c| c["resolvedMethodId"].as_str()),
+        )
+        .collect();
     let mut points = Vec::new();
     let mut matches = Vec::new();
     let mut contracts = Vec::new();
@@ -301,6 +311,19 @@ pub(super) fn derive(data: &Value, features: &[Value], config: &WorkspaceConfig)
                     }
                 }
                 point["linkedToFeature"] = json!(!trace.features.is_empty());
+                if trace.features.is_empty() {
+                    point["linkReason"] = json!(if !trace.chains.is_empty() {
+                        "missing_feature_projection"
+                    } else if s(p, "method").is_empty() {
+                        "no_method_binding"
+                    } else if callers
+                        .contains(format!("{}#{}", s(unit, "id"), s(p, "method")).as_str())
+                    {
+                        "no_entry_trace"
+                    } else {
+                        "no_resolved_caller"
+                    });
+                }
                 point["status"] = json!(status);
                 point["reason"] = json!(reason);
                 point["candidates"] = Value::Array(candidates);

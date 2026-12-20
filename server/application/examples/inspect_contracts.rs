@@ -63,8 +63,12 @@ fn main() -> anyhow::Result<()> {
         }
         *counts
             .entry(format!(
-                "{} {} {} linked={}",
-                p["projectId"], p["status"], p["reason"], p["linkedToFeature"]
+                "{} {} {} linked={} {}",
+                p["projectId"],
+                p["status"],
+                p["reason"],
+                p["linkedToFeature"],
+                p["linkReason"].as_str().unwrap_or_default()
             ))
             .or_insert(0usize) += 1;
     }

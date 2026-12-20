@@ -119,6 +119,9 @@ fn frontend_reexport(n: Node<'_>, source: &str, u: &mut CodeUnit) {
     if path.is_empty() || !path.starts_with(['.', '@', '/', '~']) {
         return;
     }
+    if text(n, source).trim_start().starts_with("export type ") {
+        return;
+    }
     let mut push = |local: &str, imported: &str| {
         u.signals.reexports.push(Import {
             source: path.into(),
@@ -129,10 +132,17 @@ fn frontend_reexport(n: Node<'_>, source: &str, u: &mut CodeUnit) {
     let specifiers: Vec<_> = nodes(n)
         .filter(|c| c.kind() == "export_specifier")
         .collect();
-    if specifiers.is_empty() {
+    if specifiers.is_empty()
+        && text(n, source)
+            .split_once("from")
+            .is_some_and(|(head, _)| head.trim_end().ends_with('*'))
+    {
         push("*", "*");
     }
     for s in specifiers {
+        if text(s, source).starts_with("type ") {
+            continue;
+        }
         let name = field(s, "name", source);
         let alias = field(s, "alias", source);
         push(if alias.is_empty() { name } else { alias }, name);

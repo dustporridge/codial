@@ -155,6 +155,7 @@ pub(super) fn setup(root: Node<'_>, source: &str, unit: &mut CodeUnit) {
             continue;
         }
         unit.signals.setup_calls.push(Call {
+            trigger: None,
             target: target.into(),
             owner: (!owner.is_empty()).then(|| owner.into()),
             local: owner.is_empty(),
@@ -164,7 +165,7 @@ pub(super) fn setup(root: Node<'_>, source: &str, unit: &mut CodeUnit) {
             resolved_method_id: None,
             candidates: Vec::new(),
             reason: None,
-            line: None,
+            line: Some(n.start_position().row + 1),
         });
     }
 }
@@ -195,6 +196,7 @@ pub(super) fn template(
         return;
     };
     let mut expressions = String::new();
+    let mut events = std::collections::BTreeMap::new();
     let mut cursor = 0;
     for tag in TAG.captures_iter(&template) {
         let key = tag[1].replace('-', "").to_lowercase();
@@ -239,6 +241,12 @@ pub(super) fn template(
                     + (value.as_str().len() - value.as_str().trim_start().len());
                 expressions.extend(template[cursor..offset].chars().filter(|c| *c == '\n'));
                 cursor = offset + expr.len();
+                if event {
+                    events.insert(
+                        expressions.len(),
+                        (expressions.len() + expr.len(), name.to_owned()),
+                    );
+                }
                 expressions.push_str(expr);
                 if event
                     && expr.split('.').all(|s| {
@@ -270,23 +278,33 @@ pub(super) fn template(
     for n in nodes(tree.root_node()).filter(|n| n.kind() == "call_expression") {
         let callee = field(n, "function", &expressions);
         let (obj, target) = callee.rsplit_once('.').unwrap_or(("", callee));
-        if !unit
-            .signals
-            .imports
-            .iter()
-            .any(|i| i.local == if obj.is_empty() { target } else { obj })
+        let trigger = events
+            .range(..=n.start_byte())
+            .next_back()
+            .filter(|(_, (end, _))| n.start_byte() < *end)
+            .map(|(_, (_, name))| name.clone());
+        let local_event =
+            trigger.is_some() && obj.is_empty() && unit.methods.iter().any(|m| m.name == target);
+        if !local_event
+            && !unit
+                .signals
+                .imports
+                .iter()
+                .any(|i| i.local == if obj.is_empty() { target } else { obj })
         {
             continue;
         }
-        if unit
-            .signals
-            .setup_calls
-            .iter()
-            .any(|c| c.target == target && c.owner.as_deref().unwrap_or("") == obj)
+        if trigger.is_none()
+            && unit
+                .signals
+                .setup_calls
+                .iter()
+                .any(|c| c.target == target && c.owner.as_deref().unwrap_or("") == obj)
         {
             continue;
         }
         unit.signals.setup_calls.push(Call {
+            trigger,
             target: target.into(),
             owner: (!obj.is_empty()).then(|| obj.into()),
             local: obj.is_empty(),
@@ -296,7 +314,7 @@ pub(super) fn template(
             resolved_method_id: None,
             candidates: Vec::new(),
             reason: None,
-            line: None,
+            line: Some(n.start_position().row + 1),
         });
     }
 }

@@ -3,7 +3,11 @@ use codial_domain::analysis::*;
 use std::collections::HashMap;
 use tree_sitter::Node;
 
+mod flow;
+mod registry;
+mod resources;
 mod routes;
+mod scope;
 pub(crate) use routes::resolve_routes;
 
 fn definition(node: Node<'_>) -> Node<'_> {
@@ -90,6 +94,14 @@ fn class(decl: Node<'_>, src: &str, unit: &mut CodeUnit) {
     };
     for a in assignments(body) {
         let name = field(a, "left", src);
+        if name == "__tablename__" {
+            if let Some(rhs) = a
+                .child_by_field_name("right")
+                .filter(|v| v.kind() == "string")
+            {
+                unit.signals.python.as_mut().unwrap().table = Some(literal(text(rhs, src)).into());
+            }
+        }
         if !name.contains('.') {
             unit.fields.push(Parameter {
                 name: name.into(),
@@ -175,6 +187,18 @@ fn functions(body: Node<'_>, source: &str, u: &mut CodeUnit, prefixes: &HashMap<
                     .map(str::to_owned);
             }
         }
+        if u.kind == "module" {
+            if let Some(registry) = registry::factory(n, source) {
+                u.signals
+                    .python
+                    .as_mut()
+                    .unwrap()
+                    .registry_writes
+                    .insert(name.into(), registry.into());
+            }
+        }
+        flow::observe(n, source, u, &mut m);
+        resources::observe(n, source, u, &m);
         u.methods.push(m);
         routes::record(n, name, source, u, prefixes);
     }
@@ -184,6 +208,7 @@ fn functions(body: Node<'_>, source: &str, u: &mut CodeUnit, prefixes: &HashMap<
 pub(super) fn python(root: Node<'_>, source: &str, u: &mut CodeUnit, siblings: &mut Vec<CodeUnit>) {
     u.signals.imports = imports(root, source);
     u.kind = "module".into();
+    u.signals.python = Some(PythonFacts::default());
     for decl in children(root)
         .into_iter()
         .map(definition)
@@ -193,9 +218,12 @@ pub(super) fn python(root: Node<'_>, source: &str, u: &mut CodeUnit, siblings: &
         class(decl, source, &mut ty);
         if let Some(body) = decl.child_by_field_name("body") {
             functions(body, source, &mut ty, &HashMap::new());
+            flow::fields(body, source, &mut ty);
         }
+        ty.signals.python.as_mut().unwrap().data_declaration = ty.role == Role::Data;
         siblings.push(ty);
     }
     let prefixes = routes::prefixes(root, source, u);
     functions(root, source, u, &prefixes);
+    scope::observe(root, source, u);
 }

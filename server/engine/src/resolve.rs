@@ -99,7 +99,26 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
+        for (i, u) in units
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| u.stack == "python")
+        {
+            for base in &u.signals.super_types {
+                if let Some(parent) = index.py_type(i, base) {
+                    index.implementations.entry(parent).or_default().push(i);
+                }
+            }
+        }
         index
+    }
+
+    pub fn method_call(&self, i: usize, method: &str, site: usize, call: &Call) -> CallResolution {
+        if self.units[i].stack == "python" {
+            self.python_call(i, call, Some((method, site)))
+        } else {
+            self.call_resolution(i, call)
+        }
     }
 
     pub(crate) fn java_type(&self, u: &CodeUnit, symbol: &str) -> Option<usize> {
@@ -134,23 +153,21 @@ impl<'a> Resolver<'a> {
         let Some(impls) = self.implementations.get(&ty) else {
             return JavaImpl::Single(ty);
         };
+        if let Some(q) = qualifier {
+            let matched: Vec<_> = impls
+                .iter()
+                .copied()
+                .filter(|&i| bean_name_matches(&self.units[i], q))
+                .collect();
+            return match matched.as_slice() {
+                [only] => JavaImpl::Single(*only),
+                _ => JavaImpl::Ambiguous(matched),
+            };
+        }
         match impls.as_slice() {
             [] => JavaImpl::Single(ty),
             [one] => JavaImpl::Single(*one),
             many => {
-                if let Some(q) = qualifier {
-                    let matched: Vec<usize> = many
-                        .iter()
-                        .copied()
-                        .filter(|&i| bean_name_matches(&self.units[i], q))
-                        .collect();
-                    if matched.len() == 1 {
-                        return JavaImpl::Single(matched[0]);
-                    }
-                    if matched.len() > 1 {
-                        return JavaImpl::Ambiguous(matched);
-                    }
-                }
                 let primary: Vec<usize> = many
                     .iter()
                     .copied()
@@ -261,8 +278,10 @@ impl<'a> Resolver<'a> {
                 continue;
             }
             let u = &self.units[i];
+            // Explicit exports shadow star exports. A star never forwards default.
+            let explicit = u.signals.reexports.iter().any(|r| r.local == name);
             for r in &u.signals.reexports {
-                if r.local != "*" && r.local != name {
+                if r.local != name && (r.local != "*" || explicit || name == "default") {
                     continue;
                 }
                 let Some(j) = self.module(u, &r.source) else {
@@ -272,6 +291,16 @@ impl<'a> Resolver<'a> {
                     name
                 } else {
                     r.imported.as_str()
+                };
+                let wanted = if wanted == "default" {
+                    self.units[j]
+                        .signals
+                        .frontend
+                        .as_ref()
+                        .and_then(|f| f.default_export.as_deref())
+                        .unwrap_or(wanted)
+                } else {
+                    wanted
                 };
                 let mut matches = self.units[j]
                     .methods
@@ -332,12 +361,7 @@ impl<'a> Resolver<'a> {
     pub fn call_resolution(&self, i: usize, call: &Call) -> CallResolution {
         let u = &self.units[i];
         if u.stack == "python" {
-            return match self.python_call(i, call) {
-                Some((unit, method)) => CallResolution::Resolved { unit, method },
-                None => CallResolution::Unresolved {
-                    reason: "no_unique_static_target",
-                },
-            };
+            return self.python_call(i, call, None);
         }
         if call.local && u.methods.iter().any(|m| m.name == call.target) {
             return match method_detail(u, &call.target, call) {
@@ -392,6 +416,11 @@ impl<'a> Resolver<'a> {
                     }
                 }
                 JavaImpl::Ambiguous(impls) => {
+                    if impls.is_empty() {
+                        return CallResolution::Unresolved {
+                            reason: "unmatched_qualifier",
+                        };
+                    }
                     let mut cands = Vec::new();
                     for imp in impls {
                         match method_detail(&self.units[imp], name, call) {
@@ -436,17 +465,12 @@ impl<'a> Resolver<'a> {
             };
         };
         if call.local && import.imported == "default" {
-            let Some(def) = self.units[to]
+            name = self.units[to]
                 .signals
                 .frontend
                 .as_ref()
                 .and_then(|f| f.default_export.as_deref())
-            else {
-                return CallResolution::Unresolved {
-                    reason: "no_unique_static_target",
-                };
-            };
-            name = def;
+                .unwrap_or("default");
         }
         if !self.units[to].methods.iter().any(|m| m.name == name) {
             return match self.reexported(to, name) {
@@ -507,7 +531,7 @@ fn alias_roots(file: &str) -> Vec<&str> {
     roots
 }
 
-fn method(u: &CodeUnit, name: &str, call: &Call) -> Option<usize> {
+pub(crate) fn method(u: &CodeUnit, name: &str, call: &Call) -> Option<usize> {
     match method_detail(u, name, call) {
         MethodMatch::Resolved(i) => Some(i),
         MethodMatch::Ambiguous(_) | MethodMatch::NotFound => None,

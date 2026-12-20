@@ -327,7 +327,12 @@ fn declaration(root: Node<'_>, decl: Node<'_>, source: &str, u: &mut CodeUnit) {
         .collect();
     for &member in &methods {
         if member.kind() == "constructor_declaration" {
-            extract_constructor_qualifiers(member, source, &u.fields, &mut u.signals.field_qualifiers);
+            extract_constructor_qualifiers(
+                member,
+                source,
+                &u.fields,
+                &mut u.signals.field_qualifiers,
+            );
         }
     }
     let mut counts = HashMap::new();
@@ -450,6 +455,15 @@ fn declaration(root: Node<'_>, decl: Node<'_>, source: &str, u: &mut CodeUnit) {
         ])
     {
         ("repository", component(Layer::Foundation))
+    } else if has(&["Aspect", "MappedTypes", "MappedJdbcTypes"])
+        || inherits(&[
+            "HandlerInterceptor",
+            "OncePerRequestFilter",
+            "BaseTypeHandler",
+            "WebMvcConfigurer",
+        ])
+    {
+        ("infrastructure", Role::Support)
     } else if has(&["Service"]) || inherits(&["ServiceImpl", "IService"]) {
         ("service", component(Layer::Function))
     } else if has(&["Entity", "TableName", "Document", "Embeddable"]) {

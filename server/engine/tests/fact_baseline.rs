@@ -58,7 +58,11 @@ fn collect_facts(
                     let (uid, key) = id.rsplit_once('#').unwrap();
                     let target_file = file_of[uid];
                     assert_eq!(c.resolution.as_deref(), Some("resolved"));
-                    sites.insert(format!("{}#{}@{i}->{target_file}#{key}", unit.file, m.key()));
+                    sites.insert(format!(
+                        "{}#{}@{i}->{target_file}#{key}",
+                        unit.file,
+                        m.key()
+                    ));
                 } else {
                     assert!(matches!(
                         c.resolution.as_deref(),
@@ -78,7 +82,14 @@ fn collect_facts(
     (methods, sites, edges, unresolved)
 }
 
-fn normalized_snapshot(scan: &Analysis) -> (BTreeSet<String>, BTreeSet<String>, BTreeSet<String>, Vec<String>) {
+fn normalized_snapshot(
+    scan: &Analysis,
+) -> (
+    BTreeSet<String>,
+    BTreeSet<String>,
+    BTreeSet<String>,
+    Vec<String>,
+) {
     collect_facts(scan)
 }
 
@@ -356,15 +367,12 @@ public class OrderController {
         ],
     );
 
-    let ctrl = res.units.iter().find(|u| u.symbol == "OrderController").unwrap();
-    let call_in = |name: &str| {
-        &ctrl
-            .methods
-            .iter()
-            .find(|m| m.name == name)
-            .unwrap()
-            .calls[0]
-    };
+    let ctrl = res
+        .units
+        .iter()
+        .find(|u| u.symbol == "OrderController")
+        .unwrap();
+    let call_in = |name: &str| &ctrl.methods.iter().find(|m| m.name == name).unwrap().calls[0];
 
     let amb = call_in("payAmbiguous");
     assert_eq!(amb.resolution.as_deref(), Some("candidate"));
@@ -379,7 +387,10 @@ public class OrderController {
     assert!(ov.resolved_method_id.is_none());
 
     // Controller @RequestMapping + @PostMapping path combination
-    assert!(ctrl.routes.iter().any(|r| r.method == "POST" && r.path == "/api/orders/ctor-ali"));
+    assert!(ctrl
+        .routes
+        .iter()
+        .any(|r| r.method == "POST" && r.path == "/api/orders/ctor-ali"));
     Ok(())
 }
 
@@ -428,8 +439,14 @@ fn three_framework_anti_cases_preserve_boundaries() -> Result<()> {
     // 2. Python / FastAPI: same-name methods in two modules never cross-wire
     {
         let dir = tempfile::tempdir()?;
-        fs::write(dir.path().join("alpha.py"), "async def compute():\n    return 1\n")?;
-        fs::write(dir.path().join("beta.py"), "async def compute():\n    return 2\n")?;
+        fs::write(
+            dir.path().join("alpha.py"),
+            "async def compute():\n    return 1\n",
+        )?;
+        fs::write(
+            dir.path().join("beta.py"),
+            "async def compute():\n    return 2\n",
+        )?;
         fs::write(
             dir.path().join("routes.py"),
             "import alpha\nimport beta\n\
@@ -560,7 +577,12 @@ app.include_router(v1_router, prefix='/api')
             items_unit.routes
         );
         // Cache hit must NOT double-prefix the nested route
-        let warm = scan::cached_project("fastapi-nested", dir.path(), &["python".into()], cache_from(cold))?;
+        let warm = scan::cached_project(
+            "fastapi-nested",
+            dir.path(),
+            &["python".into()],
+            cache_from(cold),
+        )?;
         let warm_items = warm
             .units
             .iter()
@@ -579,3 +601,98 @@ app.include_router(v1_router, prefix='/api')
     Ok(())
 }
 
+#[test]
+fn explicit_vue_reexport_wins_over_star() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    for (file, src) in [
+        (
+            "A.vue",
+            "<script setup>import { run } from './index'; function submit(){ run() }</script>",
+        ),
+        (
+            "index.ts",
+            "export * from './one'; export { go as run } from './two'",
+        ),
+        ("one.ts", "export function run(){}"),
+        ("two.ts", "export function go(){}"),
+    ] {
+        fs::write(d.path().join(file), src)?;
+    }
+    let a = scan::project("p", d.path(), &[])?;
+    assert_eq!(a.method_edges.len(), 1);
+    assert!(
+        a.method_edges[0].to.ends_with("two#go"),
+        "{:?}",
+        a.method_edges
+    );
+    Ok(())
+}
+
+#[test]
+fn python_dynamic_first_base_does_not_force_a_later_method() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    fs::write(
+        d.path().join("api.py"),
+        "class Known:
+    def process(self): pass
+
+class Child(Unknown, Known):
+    async def execute(self):
+        return self.process()
+",
+    )?;
+    let a = scan::project("p", d.path(), &[])?;
+    let m = a
+        .units
+        .iter()
+        .flat_map(|u| &u.methods)
+        .find(|m| m.name == "execute")
+        .unwrap();
+    assert_eq!(m.calls[0].resolution.as_deref(), Some("unresolved"));
+    Ok(())
+}
+
+#[test]
+fn spring_multiple_implementations_select_declared_overload() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    for (file,src) in [
+        ("Port.java","interface Port { void send(String x); void send(int x); }"),
+        ("A.java","@Service class A implements Port { public void send(String x){} public void send(int x){} }"),
+        ("B.java","@Service class B implements Port { public void send(String x){} public void send(int x){} }"),
+        ("C.java","@RestController class C { Port p; void run(){p.send(1);} }")
+    ]{fs::write(d.path().join(file),src)?;}
+    let a = scan::project("p", d.path(), &[])?;
+    let edge = a.method_edges.iter().find(|e| e.via == "declared").unwrap();
+    assert!(edge.to.ends_with("send(int)"), "{edge:?}");
+    assert!(!a
+        .method_edges
+        .iter()
+        .any(|e| e.to.ends_with("send(String)")));
+    Ok(())
+}
+
+#[test]
+#[ignore = "explicit timing baseline"]
+fn scan_timing() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    for i in 0..300 {
+        fs::write(
+            d.path().join(format!("U{i}.java")),
+            format!("class U{i} {{ void a(){{ b(); }} void b(){{}} }}"),
+        )?;
+    }
+    let t = std::time::Instant::now();
+    let cold = scan::project("p", d.path(), &[])?;
+    let elapsed = t.elapsed();
+    assert_eq!(cold.method_edges.len(), 300);
+    let cache = cache_from(cold);
+    let t = std::time::Instant::now();
+    let warm = scan::cached_project("p", d.path(), &[], cache)?;
+    eprintln!(
+        "300 Java files, cold={elapsed:?}, cached={:?}, reused={}",
+        t.elapsed(),
+        warm.reused
+    );
+    assert_eq!((warm.reused, warm.method_edges.len()), (300, 300));
+    Ok(())
+}

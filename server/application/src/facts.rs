@@ -112,11 +112,13 @@ impl<'a> Facts<'a> {
             };
             let resolution = if resolved_ok {
                 "resolved"
+            } else if c["resolution"]=="resolved" {
+                "unknown"
             } else {
                 c["resolution"].as_str().unwrap_or("unknown")
             };
             let candidates = items(c, "candidates");
-            json!({"unitId":site.unit,"caller":site.caller,"ordinal":site.ordinal,"line":c["line"],
+            json!({"unitId":site.unit,"caller":site.caller,"ordinal":site.ordinal,"trigger":c["trigger"],"line":c["line"],
                 "owner":c["owner"],"receiver":c["receiver"],"target":c["target"],"argumentTypes":c["argumentTypes"],
                 "resolution":resolution,
                 "resolvedMethodId":if resolved_ok{&c["resolvedMethodId"]}else{&Value::Null},
@@ -136,14 +138,14 @@ pub fn query(data: &Value, args: &Value, unresolved: bool) -> Result<Value> {
             } else {
                 "codial_method_context"
             };
-            return Err(
-                anyhow::anyhow!("快照已更新（{expected_snapshot} -> {current}），请从 offset 0 重新读取")
-                    .context(crate::review::ReviewIssue(
-                        "snapshot_changed",
-                        "snapshot".into(),
-                        tool,
-                    )),
-            );
+            return Err(anyhow::anyhow!(
+                "快照已更新（{expected_snapshot} -> {current}），请从 offset 0 重新读取"
+            )
+            .context(crate::review::ReviewIssue(
+                "snapshot_changed",
+                "snapshot".into(),
+                tool,
+            )));
         }
     }
     let uid = args["unitId"].as_str().unwrap_or_default();
@@ -174,6 +176,16 @@ pub fn query(data: &Value, args: &Value, unresolved: bool) -> Result<Value> {
         out["declaration"] = json!({"unitId":uid,"file":unit["file"],"symbol":unit["symbol"],"key":key,
             "span":m["span"],"params":m["params"],"returns":m["returns"],"helper":m["helper"]==true,
             "evidenceRef":{"kind":"method","id":id}});
+        out["fingerprint"] = json!(codial_domain::review::fingerprint(unit));
+        out["featureRoles"] = Value::Array(
+            items(data, "functionalChains")
+                .iter()
+                .filter_map(|f| {
+                    let role = f["methodResponsibilities"].get(&id)?;
+                    Some(json!({"chainId":f["id"],"responsibility":role}))
+                })
+                .collect(),
+        );
         let direction = args["direction"].as_str().unwrap_or("outgoing");
         let sites = match direction {
             "incoming" => facts.incoming.get(id.as_str()),

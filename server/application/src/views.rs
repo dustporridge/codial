@@ -16,6 +16,8 @@ fn add(row: &mut Value, key: &str, value: Value) {
 fn tag(u: &Value) -> Value {
     json!({"unitId":u["id"],"file":u["file"],"label":u["symbol"],"kind":u["kind"]})
 }
+#[path = "responsibilities.rs"]
+mod responsibilities;
 #[path = "spring.rs"]
 mod spring;
 
@@ -66,6 +68,9 @@ fn functional(data: &Value, units: &HashMap<&str, &Value>) -> Vec<Value> {
             if !method.is_empty(){r["anchorMethod"]=json!(method);}
             r
         });
+        if !row["methodIds"].is_array() {
+            row["methodIds"] = json!([]);
+        }
         add(row, "sourceChainIds", chain["id"].clone());
         add(row, "entries", chain["trigger"].clone());
         let legacy = chain.get("exitPointIds").is_none();
@@ -101,6 +106,15 @@ fn functional(data: &Value, units: &HashMap<&str, &Value>) -> Vec<Value> {
         }
         for node in layers {
             let current = text(node, "unitId");
+            if let Some(mid) = node["method"]["id"].as_str() {
+                add(row, "methodIds", json!(mid));
+            }
+            for key in items(node, "additionalMethods")
+                .iter()
+                .filter_map(Value::as_str)
+            {
+                add(row, "methodIds", json!(format!("{current}#{key}")));
+            }
             if let Some(u) = units.get(current).filter(|_| legacy) {
                 // A public API file or mapper often implements unrelated operations.
                 // Use file totals only for nodes reached without a specific method.
@@ -144,18 +158,14 @@ fn functional(data: &Value, units: &HashMap<&str, &Value>) -> Vec<Value> {
             }
         }
         for edge in items(chain, "methodEdges") {
-            let Some((target, name)) = text(edge, "to").rsplit_once('#') else {
-                continue;
-            };
-            if units.get(target).is_some_and(|u| {
-                items(u, "methods")
-                    .iter()
-                    .any(|m| method_key(m) == name && m["helper"] == true)
-            }) {
-                add(row, "helperMethodIds", edge["to"].clone());
+            for key in ["from", "to"] {
+                if edge[key].is_string() {
+                    add(row, "methodIds", edge[key].clone());
+                }
             }
         }
     }
+    responsibilities::assign(&mut grouped, units, items(data, "responsibilityReviews"));
     grouped.into_values().collect()
 }
 
@@ -399,12 +409,7 @@ pub fn derive(data: &mut Value, config: &codial_domain::workspace::WorkspaceConf
         .map(|u| (text(u, "id"), u))
         .collect();
     let features = functional(data, &units);
-    let mut index = group(
-        data,
-        &units,
-        &features,
-        config.extra.get("modules"),
-    );
+    let mut index = group(data, &units, &features, config.extra.get("modules"));
     let (boundaries, contracts) = crate::boundaries::derive(data, &features, config);
     index["contracts"] = contracts;
     data["boundaries"] = boundaries;

@@ -19,6 +19,10 @@ fn spring_method_and_module_projections() {
     let cancel = find("cancel");
     assert_eq!(items(cancel, "entries").len(), 2);
     assert_eq!(items(cancel, "helperMethodIds").len(), 1);
+    let release = find("release");
+    let rid = release["id"].as_str().unwrap().strip_prefix("fc:").unwrap();
+    assert_eq!(cancel["methodResponsibilities"][rid]["role"], "related");
+    assert_eq!(release["methodResponsibilities"][rid]["role"], "core");
     assert_eq!(cancel["calledChainIds"], json!([find("release")["id"]]));
     assert_eq!(cancel["directTables"], json!(["orders"]));
     assert!(items(cancel, "tables").contains(&json!("stock")));

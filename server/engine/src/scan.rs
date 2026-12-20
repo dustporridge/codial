@@ -78,6 +78,7 @@ use codial_domain::workspace::ProfileSelection;
 fn generic(unit: &mut CodeUnit) {
     unit.exit_points.clear();
     unit.routes.clear();
+    unit.signals.python = None;
     unit.signals.proxy_ports.clear();
     unit.signals.route_templates.clear();
     unit.signals.path_defaults.clear();
@@ -114,7 +115,7 @@ fn generic_role(unit: &CodeUnit) -> (&'static str, Role) {
 pub type UnitCache = HashMap<String, CodeUnit>;
 /// Parser cache format version. Bump whenever AST / signal / route extraction changes
 /// so stale SQLite snapshots are automatically detected and re-scanned.
-pub const PARSER_VERSION: &str = "v17";
+pub const PARSER_VERSION: &str = "v21";
 
 pub fn project(id: &str, root: &Path, stacks: &[String]) -> Result<Analysis> {
     cached_project(id, root, stacks, UnitCache::new())
@@ -426,7 +427,7 @@ pub fn signature(units: &[CodeUnit]) -> String {
 mod tests {
     use super::*;
     #[test]
-    fn follows_unique_symbols_and_avoids_cycles() -> Result<()> {
+    fn field_cycles_remain_references_without_calls() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         fs::write(
             tmp.path().join("OrderController.java"),
@@ -443,7 +444,9 @@ mod tests {
         )?;
         let a = project("demo", tmp.path(), &[])?;
         assert_eq!(a.chains[0].path, "/api/orders");
-        assert_eq!(a.chains[0].layers.len(), 3);
+        assert_eq!(a.chains[0].layers.len(), 1);
+        assert!(a.chains[0].method_edges.is_empty());
+        assert!(a.links.len() >= 3);
         Ok(())
     }
 

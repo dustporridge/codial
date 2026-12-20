@@ -360,7 +360,22 @@ fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method
                 .get(key)
                 .copied()
                 .or_else(|| key.starts_with(char::is_uppercase).then_some(key));
+            let mut trigger = None;
+            if child.kind() == "method_invocation" {
+                let mut parent = child.parent();
+                while let Some(p) = parent {
+                    if p == body {
+                        break;
+                    }
+                    if p.kind() == "lambda_expression" {
+                        trigger = Some("lambda".into());
+                        break;
+                    }
+                    parent = p.parent();
+                }
+            }
             calls.push(Call {
+                trigger,
                 target: target.into(),
                 local,
                 owner: (!local).then(|| {
@@ -407,8 +422,9 @@ fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method
         tables: vec![],
         name: name.into(),
         params,
+        // Legacy unit preview hint only. A feature has its own responsibilities.
+        helper: visibility != "public" && calls.len() <= 1 && size.branches == 0,
         calls,
-        helper: visibility != "public",
         visibility: visibility.into(),
         returns: (!returns.is_empty()).then(|| returns.into()),
         annotations: annotations(n, source)

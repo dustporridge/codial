@@ -2,7 +2,7 @@
 
 更新于 2026-12-19。适用 Vue 3、Java / Spring、Python / FastAPI。本文记录工作区交接状态和实施顺序。设计原则见[静态分析与 Agent 协作规范](静态分析与Agent协作规范.md)，验收口径见[源码事实与分析验收](源码事实与分析验收.md)。
 
-**当前进展（2026-12-19）**：已完成 P1 独立进程 MCP 回归、P2 三框架反例与五步缓存一致性矩阵、P3 统一事实查询（`candidate` 候选集、`reason` 失败原因、`snapshot_changed` 跨页校验与 `domain` Profile 隔离），以及 P4 Java / Spring DI（`@Qualifier`、`@Resource(name=...)`、构造器注入限定符传导、`@Primary`、多实现/重载候选保留）。解析缓存版本已升至 `v16`。下一阶段可推进 P5 Vue 3 / P6 Python 深度反例、P7 方法职责独立复核，或 P8 四工程工作台端到端验收。
+**当前解析缓存版本为 v21。** 分析顺序为声明和调用点解析、基础角色推断、执行路径投影、功能聚合、功能内方法职责、模块及跨工程契约。分类复核只重建受影响的链路投影。字段引用保留在单元关系图中，不能凭字段引用构造执行链路。已注册的触发点不随类级复核消失。
 
 ## 一、当前进度
 
@@ -12,10 +12,34 @@
 | P1 分类复核 | ✅ 全队列原因统计、ID 游标、人工锁提示、方法/调用/邻居截断提示（`totalStrongCallers/Callees` + `*Truncated`）、`validateOnly`、全分支 `structuredContent.error` 一致性、`tests/native/classify-evidence.test.mjs` 独立进程 4 组回归全通过 | 结合真实外部 Agent 实测端到端恢复 |
 | P2 质量基准 | ✅ `fact_baseline.rs` 覆盖三语言 TP/FP/FN/Precision/Recall、禁止边断言、五步缓存一致性矩阵（冷扫/复用/改被调方/删目标/新增同名多实现）及 Vue 共享 API / Python 同名模块反例 | 抽取 frontend/backend/quantor/collector 脱敏真实工程样本 |
 | P3 统一事实查询 | ✅ `Call` 支持 `resolution: resolved\|candidate\|unresolved`、`candidates` 候选集与 `reason`；`facts.rs` 返回 `candidate` 统计、候选与原因，支持 `snapshot_changed` 跨页校验，`domain` Profile 隔离已验 | 尚缺大工程性能压测与快照级索引复用 |
-| P4 Java / Spring | ✅ 构造器与字段 `@Qualifier` / `@Resource(name=...)` / `@Primary` / `@Service("bean")` 绑定、无限定多实现与歧义重载保留 `candidate` 候选集（不伪造单边）、Controller 路径组合、MyBatis/Feign 回归（缓存 `v16`） | 泛型复杂类型推断与真实 `backend` 工程基线对照 |
-| P5～P8 | 已有 Vue 3 / FastAPI 解析、功能链路、业务模块、工作台等实现 | 按 P5 Vue 3 → P6 Python/FastAPI → P7 方法职责独立复核 → P8 四工程工作台验收推进 |
+| P4 Java / Spring | ✅ 构造器与字段 `@Qualifier` / `@Resource(name=...)` / `@Primary` / `@Service("bean")` 绑定、无限定多实现与歧义重载保留 `candidate` 候选集（不伪造单边）、Controller 路径组合、MyBatis/Feign 回归 | 泛型复杂类型推断与真实 `backend` 工程基线对照 |
+| P5 Vue 3 | 显式重导出优先、默认导出转发、排除类型重导出，覆盖共享 API 方法隔离 | 动态导入、运行时注册仍需样例 |
+| P6 Python / FastAPI | 嵌套路由、类型绑定、异步调用、继承反例。首基类不确定时不强选后续基类 | 完整 C3 多继承解析待补 |
+| P7 方法职责 | 功能级职责、关联功能边界、单功能关系节点、MCP 与 HTTP 复核、人工锁和历史 | 客户端独立复核面板仍待接入 |
+| P8 工作台 | 三组服务关系、同路径不同端口、移除目标、代理变化、中间方法穿透及 HTTP 归属诊断 | 真实画布交互和未归属请求需持续核对 |
 
-本轮 Rust 服务端工作区测试通过 **82 项**（忽略 1 项），独立进程 MCP 回归 `tests/native/classify-evidence.test.mjs` **4/4 通过**。已有运行进程不会自动采用本次代码，验证新调用点与候选集时请重启服务端并使用新二进制重新扫描。
+### 功能级复核协议
+
+1. 调用 `codial_method_context`，读取 `featureRoles`、`fingerprint`、`declaration.evidenceRef.id`。同一方法在不同功能中可以有不同职责。静态角色有 core、helper、related、review。reason 保留静态判断依据，review 对象记录复核结果。
+2. 通过 `codial_review_responsibility` 提交 `chainId`、完整 `methodId`、`fingerprint`、`role`、`reason`。先用 `validateOnly=true`，成功后再正式写入。人工接口为 `POST /api/review/responsibility`。仅允许调整功能内部方法的 core 或 helper，功能锚点和关联功能不能通过此接口更改。
+3. 复核按功能和方法联合保存，复用现有复核历史与撤销。单元指纹变化后旧结果标为 staleReview。原始方法边和其他功能的职责保持不变。
+
+### 诊断与基准
+
+HTTP 出口 `status` 表示契约匹配，`linkedToFeature` 表示功能归属。未归属时检查 `linkReason`。
+
+| 值 | 如何排查 |
+| --- | --- |
+| no_method_binding | 出口没有所属方法，检查初始化代码、请求封装和位置提取 |
+| no_resolved_caller | 没有已解析调用者，检查未使用接口、动态分派和回调 |
+| no_entry_trace | 有调用者，尚未获得入口到出口的链路，检查入口和中间绑定 |
+| missing_feature_projection | 已有执行链路，检查功能聚合与出口投影 |
+
+计时基准独立执行，避免将本机速度当作 CI 硬阈值。它生成 300 个 Java 文件，对冷扫和复扫的 300 条调用边、缓存命中量做断言。真实工程用下文的只读诊断工具另行核对。
+
+```powershell
+cargo test --manifest-path server/Cargo.toml -p codial-engine --test fact_baseline scan_timing -- --ignored --nocapture
+```
 
 ## 二、长期边界
 
@@ -129,4 +153,4 @@ $env:SHOW_UNMATCHED = '1'
 cargo run --manifest-path server/Cargo.toml -p codial-application --example inspect_contracts -- 'D:\工作区\codial\workspace.json'
 ```
 
-每阶段单独记录改动范围、通过的用例、指标变化、已知遗漏和下一项失败样例。优先交付 P1 进程级回归，再推进 P2、P3。框架专项和画布调整分开提交，方便定位回归。
+每阶段单独记录改动范围、通过的用例、指标变化、已知遗漏和下一项失败样例。框架专项和画布调整分开提交，方便定位回归。

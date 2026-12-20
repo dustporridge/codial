@@ -14,6 +14,14 @@ pub(super) fn router() -> Router<App> {
         .route("/api/classify/queue", get(classify_queue))
         .route("/api/classify/explain", get(classify_explain))
         .route("/api/classify/units", post(classify_units))
+        .route(
+            "/api/review/responsibility",
+            post(
+                |State(app): State<App>, Json(body): Json<Value>| async move {
+                    write_key(app, "review/responsibility", body).await
+                },
+            ),
+        )
         .route("/api/classify/revert", post(classify_revert))
         .route(
             "/api/annotations",

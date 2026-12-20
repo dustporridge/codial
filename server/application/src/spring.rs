@@ -40,7 +40,7 @@ pub(super) fn features<'a>(
             let layer = role.as_str().unwrap_or(text(&u["role"], "layer"));
             (layer == "function"
                 && u["signals"]["interface"] != true
-                && (m["helper"] != true || role == "function"))
+                && (m["visibility"] == "public" || role == "function"))
                 .then_some(id.as_str())
         })
         .collect();
@@ -138,9 +138,6 @@ pub(super) fn features<'a>(
                 owned.insert(unit);
             } else if direct.contains(mid) {
                 add(&mut row, "calledChainIds", json!(format!("fc:{mid}")));
-            }
-            if method["helper"] == true {
-                add(&mut row, "helperMethodIds", json!(mid));
             }
             if owner["role"]["layer"] == "foundation" {
                 add(&mut row, "foundations", tag(owner));

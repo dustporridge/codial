@@ -272,6 +272,64 @@ impl Workspace {
             op
         };
         let (action, mut response) = match op {
+            "review/responsibility" => {
+                let chain = body["chainId"].as_str().context("缺少 chainId")?;
+                let mid = body["methodId"].as_str().context("缺少 methodId")?;
+                let (uid, _) = mid.rsplit_once('#').context("需要完整方法 ID")?;
+                let role = body["role"].as_str().context("缺少 role")?;
+                ensure!(matches!(role, "helper" | "core"), "仅支持 core / helper");
+                let reason = body["reason"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .context("请填写复核理由")?;
+                let validate = match body.get("validateOnly") {
+                    None => false,
+                    Some(Value::Bool(b)) => *b,
+                    _ => bail!("validateOnly 必须为布尔值"),
+                };
+                let current = self.load()?;
+                let f = items(&current, "functionalChains")
+                    .iter()
+                    .find(|f| f["id"] == chain)
+                    .context("功能已变化")?;
+                let member = f["methodResponsibilities"]
+                    .get(mid)
+                    .context("方法不属于该功能或标识不唯一")?;
+                ensure!(
+                    !matches!(
+                        member["reason"].as_str(),
+                        Some("feature_anchor" | "other_feature_anchor")
+                    ),
+                    "不能通过方法职责修改功能边界"
+                );
+                let unit = items(&current, "units")
+                    .iter()
+                    .find(|u| u["id"] == uid)
+                    .context("单元不存在")?;
+                ensure!(
+                    body["fingerprint"] == fingerprint(unit),
+                    ReviewIssue(
+                        "stale_fingerprint",
+                        "fingerprint".into(),
+                        "codial_method_context"
+                    )
+                );
+                let target = json!({"kind":"responsibility","id":json!([chain,mid]).to_string()});
+                let key = note_key(&target);
+                let before = store.notes.get(&key);
+                ensure!(
+                    !agent || before.is_none_or(|r| r["actor"] != "human"),
+                    ReviewIssue("human_locked", "methodId".into(), "codial_method_context")
+                );
+                if validate {
+                    return Ok((json!({"validateOnly":true,"validated":1,"updated":0}), data));
+                }
+                let after = json!({"target":target,"chainId":chain,"methodId":mid,"actor":actor,"role":role,"reason":reason,"fingerprint":body["fingerprint"],"updatedAt":now,"evidence":[{"kind":"method","id":mid}]});
+                changes.push(json!({"target":mid,"key":key,"before":before,"after":after}));
+                store.notes.insert(key, after);
+                ("responsibility.apply", json!({"updated":1}))
+            }
             "classify/units" => {
                 let validate = match body.get("validateOnly") {
                     None => false,
@@ -542,6 +600,7 @@ impl Workspace {
                         action,
                         "classify.apply"
                             | "classify.revert"
+                            | "responsibility.apply"
                             | "annotation.save"
                             | "annotation.remove"
                     ),

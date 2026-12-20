@@ -154,6 +154,7 @@ fn jsx(n: Node<'_>, src: &str, u: &mut CodeUnit, facts: &mut FrontendFacts) {
                 let name = text(callback, src);
                 if u.signals.imports.iter().any(|i| i.local == name) {
                     u.signals.setup_calls.push(Call {
+                        trigger: None,
                         target: name.into(),
                         local: true,
                         owner: None,
@@ -470,6 +471,7 @@ pub(super) fn analyse(root: Node<'_>, src: &str, u: &mut CodeUnit, f: &mut Front
                             let handler = text(callback, src);
                             let (owner, target) = handler.rsplit_once('.').unwrap_or(("", handler));
                             let call = Call {
+                                trigger: Some(callee.into()),
                                 target: target.to_owned(),
                                 owner: (!owner.is_empty()).then(|| owner.into()),
                                 local: owner.is_empty(),

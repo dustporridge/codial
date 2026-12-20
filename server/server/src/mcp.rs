@@ -158,6 +158,7 @@ impl Profile {
     fn write_tools(self) -> &'static [&'static str] {
         match self {
             Self::Plan => &[
+                "review_responsibility",
                 "classify_units",
                 "classify_revert",
                 "module_plan_propose",
@@ -168,13 +169,14 @@ impl Profile {
                 "layer_feedback",
             ],
             Self::Project => &[
+                "review_responsibility",
                 "classify_units",
                 "classify_revert",
                 "module_plan_propose",
                 "module_plan_apply",
                 "layer_feedback",
             ],
-            Self::Classify => &["classify_units", "classify_revert"],
+            Self::Classify => &["review_responsibility", "classify_units", "classify_revert"],
             Self::Module => &["module_plan_propose", "module_plan_apply", "layer_feedback"],
             Self::Domain => &[
                 "business_domain_plan_propose",
@@ -192,6 +194,7 @@ impl Profile {
             ],
             Self::All => &[
                 "scan",
+                "review_responsibility",
                 "classify_units",
                 "classify_revert",
                 "spec_write",
@@ -399,6 +402,10 @@ fn schema(name: &str) -> Value {
                 };
             }
         }
+        "review_responsibility" => {
+            fields = json!({"chainId":string,"methodId":string,"fingerprint":string,"reason":string,"role":{"enum":["core","helper"]},"validateOnly":{"type":"boolean"}});
+            required.extend(["chainId", "methodId", "fingerprint", "reason", "role"]);
+        }
         "classify_units" => {
             fields["validateOnly"] =
                 json!({"type":"boolean","description":"仅校验整批，不写入。正式提交会重新校验。"});
@@ -516,6 +523,7 @@ fn schema(name: &str) -> Value {
         "contract_matches" => "查询 HTTP 出口对应的服务入口、匹配依据与候选，支持反查",
         "classify_queue" => "分页列出待复核单元，包含摘要、上下游、fingerprint 和 evidenceRef。写入时用空串 cursor 开始，续传 nextCursor，直到 null。",
         "classify_explain" => "查询静态判定、单元与方法裁决及是否过期",
+        "review_responsibility"=>"按 method_context 返回的 featureRoles.chainId、declaration.evidenceRef.id 和 fingerprint 复核功能内部方法职责。先 validateOnly 预检。不能改变功能锚点或其他功能。",
         "classify_units" => "批量提交 Agent 分类裁决。可用 validateOnly=true 预检。每条 decisions[i] 必须携带当前 fingerprint、reason 与 evidence 数组（可引用 [evidenceRef]）。不能覆盖人工确认。",
         "classify_revert" => "撤销指定 Agent 分类",
         "functional_chains" => "按 projectId 或 chainId 查询功能。Spring 优先核对直接入口、directTables 与核心方法，calledChainIds 是依赖，indirect 入口仅表示间接触达",
@@ -615,6 +623,7 @@ fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
             crate::http::incremental::publish(&ws, &previous, &mut data);
             ws.status(&data)
         }
+        "review_responsibility" => ws.agent_review("review/responsibility", args)?,
         "classify_units" => ws.agent_review("classify/units", args)?,
         "classify_revert" => ws.agent_review("classify/revert", args)?,
         "doc_create" => ws.agent_review("annotations/doc", args)?,
@@ -785,6 +794,51 @@ mod tests {
         assert!(domain.contains(&"codial_business_domain_plan_context".to_owned()));
         assert!(!domain.contains(&"codial_source_excerpt".to_owned()));
         assert!(!domain.contains(&"codial_unit_digest".to_owned()));
+    }
+
+    #[test]
+    fn feature_review_keeps_calls_and_human_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let spring =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../application/tests/spring");
+        init(&LocalStore, tmp.path(), &[spring]).unwrap();
+        let ws = Workspace::open(tmp.path().to_owned(), Arc::new(LocalStore)).unwrap();
+        let facts = ws.scan().unwrap();
+        let chain = facts["functionalChains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["anchorMethod"] == "cancel")
+            .unwrap();
+        let mid = chain["helperMethodIds"][0].as_str().unwrap();
+        let (uid, key) = mid.rsplit_once('#').unwrap();
+        let query = json!({"unitId":uid,"method":key});
+        let ctx = call(&ws, "method_context", query.clone()).unwrap();
+        let mut args = json!({"chainId":chain["id"],"methodId":mid,"role":"core","reason":"business rule","fingerprint":ctx["fingerprint"],"validateOnly":true});
+        assert_eq!(
+            call(&ws, "review_responsibility", args.clone()).unwrap()["updated"],
+            0
+        );
+        assert_eq!(
+            ws.load().unwrap()["functionalChains"],
+            facts["functionalChains"]
+        );
+        args["validateOnly"] = json!(false);
+        call(&ws, "review_responsibility", args.clone()).unwrap();
+        let updated = call(&ws, "method_context", query).unwrap();
+        assert!(updated["featureRoles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["chainId"] == chain["id"] && f["responsibility"]["role"] == "core"));
+        assert_eq!(ws.load().unwrap()["methodEdges"], facts["methodEdges"]);
+        args["role"] = json!("helper");
+        ws.review_write("review/responsibility", args.clone())
+            .unwrap();
+        assert!(call(&ws, "review_responsibility", args)
+            .unwrap_err()
+            .to_string()
+            .contains("human_locked"));
     }
 
     #[test]

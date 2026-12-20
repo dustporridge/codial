@@ -10,6 +10,14 @@ pub(super) fn unit<'a>(data: &'a Value, id: &str) -> Result<&'a Value> {
         .context("未找到代码单元")
 }
 pub fn overlay(data: &mut Value, store: &Reviews) -> Result<()> {
+    let reviews: Vec<_> = store
+        .notes
+        .values()
+        .filter(|n| n["target"]["kind"] == "responsibility")
+        .collect();
+    if !reviews.is_empty() {
+        data["responsibilityReviews"] = json!(reviews);
+    }
     if store.decisions.is_empty() {
         return Ok(());
     }

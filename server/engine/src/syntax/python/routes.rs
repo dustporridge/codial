@@ -1,5 +1,7 @@
 //! Extract decorator paths separately from declaration ownership and call binding.
-use super::{children, field, literal, nodes, text, CodeUnit, Layer, Node, Role, Route, RouterMount};
+use super::{
+    children, field, literal, nodes, text, CodeUnit, Layer, Node, Role, Route, RouterMount,
+};
 use std::collections::{HashMap, HashSet};
 fn keyword<'a>(call: Node<'_>, name: &str, src: &'a str) -> Option<&'a str> {
     let args = call.child_by_field_name("arguments")?;
@@ -175,38 +177,43 @@ pub(crate) fn resolve_routes(units: &mut [CodeUnit]) {
             }
         }
     }
-    // Compute accumulated mount prefix for each Python module (bounded depth to guard cycles)
-    let mut incoming_prefix: HashMap<usize, String> = HashMap::new();
-    for _ in 0..8 {
-        let mut changed = false;
-        for (parent_idx, child_idx, edge_prefix) in &mount_edges {
-            let parent_acc = incoming_prefix
-                .get(parent_idx)
-                .map(String::as_str)
-                .unwrap_or("");
-            let next = join_prefix(parent_acc, edge_prefix);
-            if !next.is_empty()
-                && incoming_prefix
-                    .get(child_idx)
-                    .map(String::as_str)
-                    != Some(next.as_str())
-            {
-                incoming_prefix.insert(*child_idx, next);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
+    // Propagate every mount in topological order. Cyclic mounts must not
+    // manufacture longer URLs on each pass or depend on traversal order.
+    let mut children = vec![Vec::new(); units.len()];
+    let mut incoming = vec![0usize; units.len()];
+    for (parent, child, prefix) in mount_edges {
+        children[parent].push((child, prefix));
+        incoming[child] += 1;
+    }
+    let mut prefixes = vec![std::collections::BTreeSet::new(); units.len()];
+    let mut queue = std::collections::VecDeque::new();
+    for (i, edges) in children.iter().enumerate() {
+        if !edges.is_empty() && incoming[i] == 0 {
+            prefixes[i].insert(String::new());
+            queue.push_back(i);
         }
     }
-
+    while let Some(parent) = queue.pop_front() {
+        let roots = prefixes[parent].clone();
+        for (child, path) in &children[parent] {
+            for root in &roots {
+                prefixes[*child].insert(join_prefix(root, path));
+            }
+            incoming[*child] -= 1;
+            if incoming[*child] == 0 {
+                queue.push_back(*child);
+            }
+        }
+    }
     for (idx, u) in units.iter_mut().enumerate() {
         if u.signals.route_templates.is_empty() {
             continue;
         }
         u.routes.clone_from(&u.signals.route_templates);
-        let mount_pfx = incoming_prefix.get(&idx).map(String::as_str).unwrap_or("");
         for route in &mut u.routes {
+            if route.method == "SCRIPT" {
+                continue;
+            }
             if let Some((key, tail)) = route
                 .path
                 .strip_prefix('{')
@@ -222,8 +229,22 @@ pub(crate) fn resolve_routes(units: &mut [CodeUnit]) {
                     None => format!("*{tail}"),
                 };
             }
-            if !mount_pfx.is_empty() {
-                route.path = join_prefix(mount_pfx, &route.path);
+        }
+        if !prefixes[idx].is_empty() {
+            let templates = std::mem::take(&mut u.routes);
+            u.routes
+                .extend(templates.iter().filter(|r| r.method == "SCRIPT").cloned());
+            for prefix in &prefixes[idx] {
+                u.routes.extend(
+                    templates
+                        .iter()
+                        .filter(|r| r.method != "SCRIPT")
+                        .cloned()
+                        .map(|mut r| {
+                            r.path = join_prefix(prefix, &r.path);
+                            r
+                        }),
+                );
             }
         }
     }

@@ -555,7 +555,32 @@ fn method_projection(
         .filter_map(|&(a, b, _)| (b == uid).then_some(a))
         .collect();
     let visible = methods.iter().map(String::as_str).collect();
-    let node = |u: &Value| make_node(u, uid, &resolved, &up, &visible);
+    let node = |u: &Value| {
+        let mut node = make_node(u, uid, &resolved, &up, &visible);
+        if let [feature] = features {
+            if let Some(rows) = node["siblings"].as_array_mut() {
+                for m in rows.iter_mut() {
+                    let id = format!(
+                        "{}#{}",
+                        u["id"].as_str().unwrap_or_default(),
+                        m["name"].as_str().unwrap_or_default()
+                    );
+                    if let Some(r) = feature["methodResponsibilities"].get(&id) {
+                        m["responsibility"] = r.clone();
+                        m["helper"] = json!(r["role"] == "helper");
+                    }
+                }
+                rows.sort_by_key(|m| m["helper"] == true);
+                for (order, m) in rows.iter_mut().enumerate() {
+                    m["order"] = json!(order);
+                }
+                if let Some(active) = rows.iter().find(|m| m["active"] == true).cloned() {
+                    node["method"] = active;
+                }
+            }
+        }
+        node
+    };
     let boxes: Vec<_> = nodes
         .iter()
         .filter_map(|id| units.get(id))

@@ -103,6 +103,9 @@ pub struct Route {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Call {
+    /// Registration or callback context. Absent on ordinary calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
     pub target: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receiver: Option<String>,
@@ -232,6 +235,8 @@ pub struct RouterMount {
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Signals {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub python: Option<PythonFacts>,
     /// Local development routing evidence, independent from classification.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_port: Option<u16>,
@@ -435,6 +440,9 @@ pub struct MethodEdge {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Chain {
+    /// Event-specific possible exits, independent of the page-wide summary.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trigger_paths: Vec<TriggerPath>,
     pub id: String,
     pub project_id: ProjectId,
     pub entry_id: String,
@@ -484,4 +492,56 @@ mod tests {
         assert!(serde_json::from_str::<Role>(r#"{"category":"component"}"#).is_err());
         assert_eq!(Role::Data.layer(), None);
     }
+}
+
+/// A producer in this file's import scope. Site indexes the consumer's calls.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PythonBinding {
+    pub method: String,
+    pub site: Option<usize>,
+    pub factory: String,
+    pub kind: String,
+}
+
+/// File-local observations only. Cross-file bindings are recomputed on every scan.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PythonFacts {
+    pub bindings: Vec<PythonBinding>,
+    pub generators: Vec<String>,
+    pub asynchronous: Vec<String>,
+    pub abstract_methods: Vec<String>,
+    pub test_evidence: bool,
+    pub simple_accessors: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub script_line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_evidence: Option<String>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub registry_writes: std::collections::BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub registrations: Vec<String>,
+    pub table: Option<String>,
+    pub resources: Vec<PythonResource>,
+    pub namespace_only: bool,
+    pub data_declaration: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PythonResource {
+    pub method: String,
+    pub line: usize,
+    pub operation: String,
+    pub binding: String,
+    pub factory_line: Option<usize>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerPath {
+    pub unit_id: String,
+    pub trigger: String,
+    pub line: Option<usize>,
+    pub handler_id: String,
+    pub exit_point_ids: Vec<String>,
 }
