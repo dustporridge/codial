@@ -37,7 +37,9 @@ Web / Rust GPUI 桌面端 ── SDK 或 HTTP + SSE ─┐
 4. 从入口链中选择第一个核心层节点及可用的方法作为功能锚点，必要时回退到首节点。随后派生工程模块和 HTTP 关联。模块提案在确认前和生效结果分开。Agent 不能修改人工裁决。
 5. 服务端发布新的内存快照并通过 SSE 通知前端。MCP 或 CLI 独立进程修改本地工作区后由服务端检测文件变化。
 
-工作区配置位于 `codial/workspace.json`（含单工程模块 `modules` / `moduleDrafts` 与跨工程业务域 `businessDomains` / `businessDomainDraft`）。Rust 原生分析和复核库位于 `codial/analysis.sqlite3`，最近一次增量扫描影响摘要位于 `codial/last-impact.json`。项目/工程/模块档案与 `spec`/`dev` 需求开发清单位于 `<workspace>/.codial/`。全局索引默认位于用户目录 `.codial/workspaces.json`，可通过 `CODIAL_HOME` 隔离。旧版数据库不参与加载。
+工作区配置位于 `codial/workspace.json`（含单工程模块 `modules` / `moduleDrafts` 与跨工程业务域 `businessDomains` / `businessDomainDraft`）。Rust 原生分析和复核库位于 `codial/analysis.sqlite3`，最近一次增量扫描影响摘要位于 `codial/last-impact.json`。项目、工程、业务域、模块档案与 `spec`/`dev` 需求开发清单位于 `<workspace>/.codial/`。全局索引默认位于用户目录 `.codial/workspaces.json`，可通过 `CODIAL_HOME` 隔离。旧版数据库不参与加载。
+
+[Spec 驱动开发管理与后续架构](./server/Spec驱动开发落地方案.md)将一次变更建模为工作区内独立对象。Domain 管理规则，Application 编排开发流程，Infra 保存档案与执行记录，Server 对接 HTTP、MCP 和 ACP。Engine 提供源码事实和影响分析，扫描与重建索引不得修改开发记录。
 
 扫描并发上限为 4 个工程，且不超过可用并行度。目前按行持久化，启动会装载工作区快照。工程分页读取和模块聚合仍有显著的内存开销。分析覆盖范围和回归入口见[源码事实与分析验收](./analysis/源码事实与分析验收.md)。
 

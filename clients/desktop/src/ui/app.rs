@@ -5,6 +5,7 @@ mod modules;
 mod workbench;
 mod business_domains;
 mod spec;
+mod specs;
 use crate::{
     api::{
         CodialClient, ServerEvent, try_launch_local_server,
@@ -41,6 +42,7 @@ use std::{
 };
 
 enum AsyncMsg {
+    Specs(u64, &'static str, Result<serde_json::Value,String>),
     Document((u64,u64), &'static str, Result<serde_json::Value,String>),
     DomainWrite(String, Result<(), String>),
     Agent(u64, agent::Update),
@@ -95,6 +97,7 @@ fn split_ratio_mut<'a>(mut node: &'a mut PaneNode, path: &[bool]) -> Option<&'a 
 }
 
 pub struct CodialApp {
+    specs: specs::Manager,
     spec: spec::SpecPanel,
     domains: business_domains::Browser,
     board: workbench::State,
@@ -392,6 +395,7 @@ impl CodialApp {
             generation: 0,
             refresh_id: 0,
             scanning: false,
+            specs: Default::default(),
             spec: Default::default(),
             domains: Default::default(),
             board: Default::default(),
@@ -688,6 +692,7 @@ impl CodialApp {
 
     fn handle_async_msg(&mut self, msg: AsyncMsg, cx: &mut Context<Self>) {
         match msg {
+            AsyncMsg::Specs(epoch, op, result) => self.specs_response(epoch, op, result),
             AsyncMsg::Document(tag, op, result) => self.doc_response(tag, op, result),
             AsyncMsg::DomainWrite(root, result) => self.domain_written(root, result),
             AsyncMsg::Agent(epoch, msg) => {
@@ -722,6 +727,7 @@ impl CodialApp {
                     self.board.mode = self.canvas_prefs.canvas_mode;
                     self.domains = Default::default();
                     self.spec = Default::default();
+                    self.specs = Default::default();
                     self.relations_cache.clear();
                     self.unit_detail_cache.clear();
                     self.selected_node_id = None;
@@ -1646,6 +1652,18 @@ impl CodialApp {
                     )
                     .child(
                         div()
+                            .id(("pane-add-specs", pane_id))
+                            .px(px(8.0)).py(px(5.0)).cursor_pointer().text_size(px(11.5))
+                            .text_color(Theme::text_primary())
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.pane_add_menu = None;
+                                this.open_specs(serde_json::Value::Null);
+                                cx.notify();
+                            })).child("Spec 开发"),
+                    )
+                    .child(
+                        div()
                             .id(("pane-add-settings", pane_id))
                             .px(px(8.0))
                             .py(px(5.0))
@@ -1677,6 +1695,7 @@ impl CodialApp {
         let body: AnyElement = match group.active() {
             Some(tab) => match &tab.kind {
                 TabKind::Workbench => self.render_canvas_tab(tab.id, None, true, cx).into_any_element(),
+                TabKind::Specs => self.specs_tab(cx).into_any_element(),
                 TabKind::Docs if self.spec.expanded => div().into_any_element(),
                 TabKind::Docs => self.docs_tab(cx).into_any_element(),
                 TabKind::AgentSettings => self.render_settings(cx).into_any_element(),
@@ -1764,6 +1783,9 @@ impl CodialApp {
             .border_b_1()
             .border_color(Theme::border())
             .bg(Theme::bg_panel_header())
+            .child(agent::button("workspace-spec", "Spec", false, cx, |a,_| {
+                a.open_specs(serde_json::json!({"kind":"workspace"}))
+            }))
             .child(
                 div()
                     .id("tree-ws-dropdown-btn")
@@ -2403,6 +2425,7 @@ impl CodialApp {
             let plan_proj_id = proj.project_id.clone();
             let plan_proj_name = proj.project_name.clone();
             let plan_btn_id = format!("plan-proj:{}", proj.project_id);
+            let spec_project = proj.project_id.clone();
 
             root = root.child(
                 div()
@@ -2438,6 +2461,19 @@ impl CodialApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(Theme::text_primary())
                             .child(SharedString::from(proj.project_name.clone())),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("spec-project-{spec_project}")))
+                            .px(px(5.)).rounded(px(3.)).text_size(px(11.))
+                            .text_color(Theme::accent_blue()).cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_selected()))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                cx.stop_propagation();
+                                a.open_specs(serde_json::json!({"kind":"project","projectId":spec_project}));
+                                cx.notify();
+                            })).child("Spec"),
                     )
                     .child(
                         div()

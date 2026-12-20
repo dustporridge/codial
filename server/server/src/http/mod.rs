@@ -1,4 +1,5 @@
 mod analysis;
+mod spec;
 pub(crate) mod incremental;
 mod database;
 mod projects;
@@ -205,6 +206,7 @@ pub(crate) fn build_router(state: App, web: Option<PathBuf>) -> anyhow::Result<R
         .merge(database::router())
         .merge(review::router())
         .merge(analysis::router())
+        .merge(spec::router())
         .merge(crate::acp::http::router())
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -333,6 +335,25 @@ mod tests {
             .await
             .expect("read body");
         serde_json::from_slice(&bytes).expect("parse json")
+    }
+
+    #[tokio::test]
+    async fn independent_spec_http_flow() {
+        let (_tmp, router) = test_router(false);
+        let get = |path: String| Request::builder().uri(path).body(Body::empty()).unwrap();
+        let index = json_body(router.clone().oneshot(get("/api/specs".into())).await.unwrap()).await;
+        assert_eq!(index["targets"][0]["scope"]["kind"], "workspace", "{index}");
+        let body = json!({"action":"create","workspace":index["workspace"],"owner":{"kind":"workspace"},"impacts":[],"title":"test","spec":"- AC1 ok","execution":"- T1 do"});
+        let post = |v: Value| Request::post("/api/specs").header("content-type","application/json").body(Body::from(v.to_string())).unwrap();
+        let created=json_body(router.clone().oneshot(post(body.clone())).await.unwrap()).await;
+        let id=created["id"].as_str().unwrap();
+        let detail=json_body(router.clone().oneshot(get(format!("/api/specs?id={id}"))).await.unwrap()).await;
+        assert_eq!(created,detail["record"]);
+        let mut bad=body.clone();
+        bad["workspace"]=json!("stale");
+        assert_eq!(router.oneshot(post(bad)).await.unwrap().status(),StatusCode::CONFLICT);
+        let (_other,ro)=test_router(true);
+        assert_eq!(ro.oneshot(post(body)).await.unwrap().status(),StatusCode::FORBIDDEN);
     }
 
     #[tokio::test]

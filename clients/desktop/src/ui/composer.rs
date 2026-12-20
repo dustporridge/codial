@@ -33,6 +33,7 @@ enum EditKind {
 pub struct Submit;
 pub struct Composer {
     height: f32,
+    multiline_field: bool,
     hint: String,
     focus: FocusHandle,
     pub text: String,
@@ -60,6 +61,7 @@ impl Composer {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
             height: 82.,
+            multiline_field: false,
             hint: "输入消息，Enter 发送 · Shift+Enter 换行".into(),
             focus: cx.focus_handle(),
             text: String::new(),
@@ -72,6 +74,11 @@ impl Composer {
             redo_stack: Vec::new(),
             last_edit: None,
         }
+    }
+    pub fn document(text: String, hint: &str, height: f32, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::field(text, hint, height, cx);
+        input.multiline_field = height > 42.;
+        input
     }
     pub fn field(text: String, hint: &str, height: f32, cx: &mut Context<Self>) -> Self {
         let mut input = Self::new(cx);
@@ -225,7 +232,7 @@ impl Composer {
                 .map_or(0, str::len);
         let shift = k.modifiers.shift;
         match (ctrl, shift, k.key.as_str()) {
-            (false, true, "enter") if self.height > 42. => {
+            (false, _, "enter") if self.multiline_field || (shift && self.height > 42.) => {
                 self.insert_with_kind(None, "\n", EditKind::Atomic, true, w, cx);
             }
             (_, false, "enter") => cx.emit(Submit),

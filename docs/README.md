@@ -46,6 +46,7 @@ server/  server（CLI/HTTP/SSE/MCP/ACP）→ application → engine → domain
 | 桌面端一键规划：工程行「✦ 规划」、工作台行「✦ 智能规划」 | ✅ | [桌面客户端规范](./clients/桌面客户端规范.md) |
 | L1–L4 解耦分类体系与外挂专家模型路由（`hierarchy` / `UnitClassifyInput v1` / `export-classify`） | ✅ 已落地 | [分类体系与解耦架构简介](./classifier/分类体系与解耦架构简介.md) |
 | 账号额度 / 用量展示 | ⏸ 待主流 Agent 配齐后统一做 | — |
+| Spec 驱动开发 | GPUI 桌面端已支持四种归属与人工验收 | [产品规则](./classifier/驱动开发与四级关联设计.md) · [工程落地方案](./server/Spec驱动开发落地方案.md) |
 | Web 端同步新接口、跨设备迁移 | ⏳ | [跨设备迁移设计](./server/工作区开发记录与跨设备迁移设计.md) |
 
 分析指标、已知限制和测试命令见 [源码事实与分析验收](./analysis/源码事实与分析验收.md)。

@@ -7,6 +7,7 @@ pub enum SplitAxis {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TabKind {
     Workbench,
+    Specs,
     Docs,
     Canvas {
         /// Optional node id centered in this canvas tab.
@@ -22,6 +23,7 @@ impl TabKind {
     pub fn label(&self) -> &str {
         match self {
             TabKind::Workbench => "工作台",
+            TabKind::Specs => "Spec 开发",
             TabKind::Docs => "文档",
             TabKind::Canvas { title, .. } => title.as_str(),
             TabKind::Agent => "Agent 对话",
@@ -272,6 +274,7 @@ impl PaneLayout {
             )
         }
     }
+    pub fn show_specs(&mut self) { self.show_panel(TabKind::Specs); }
     pub fn show_docs(&mut self) {
         self.show_panel(TabKind::Docs);
     }

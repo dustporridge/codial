@@ -99,3 +99,5 @@ impl<T> Repository for T where
     T: WorkspaceRepo + AnalysisStore + ReviewRepo + DatabaseRepo + RegistryRepo + Send + Sync
 {
 }
+
+pub mod spec;

@@ -70,6 +70,13 @@ impl CodialClient {
                     None,
                     &text,
                 );
+                if path.starts_with("/api/specs") {
+                    if let Ok(error) = serde_json::from_str::<serde_json::Value>(&text) {
+                        if let Some(message) = error["error"].as_str() {
+                            return Err(anyhow!("{message}"));
+                        }
+                    }
+                }
                 return Err(anyhow!("GET {url} failed: HTTP {code}"));
             }
             Err(e) => {

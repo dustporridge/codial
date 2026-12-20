@@ -597,6 +597,7 @@ impl CodialApp {
                 b_ctx.cmp(&a_ctx).then_with(|| b_core.cmp(&a_core))
             });
 
+            let scope = serde_json::json!({"kind":"module","projectId":m.project_id,"moduleId":m.id});
             // Top breadcrumb: 业务域 (+N) / 业务模块
             d = d.child(self.render_hierarchy_breadcrumb(&doms, &[m], None, "module", cx));
 
@@ -613,6 +614,7 @@ impl CodialApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(format!("{} / {}", m.project_id, m.name)),
                     )
+                    .child(button(format!("insp-mod-spec-{mid}"),"Spec 开发",false,cx,move|a,_|a.open_specs(scope.clone())))
                     .child(button(
                         format!("insp-mod-doc-{mid}"),
                         "模块档案",
@@ -852,10 +854,10 @@ impl CodialApp {
                     .child(button("dom-insp-doc", "业务域档案", false, cx, move |a, _| {
                         a.show_domain_docs(&did_doc, "domain")
                     }))
-                    .child(button("dom-insp-spec", "需求 Spec", true, cx, move |a, _| {
-                        a.show_domain_docs(&did_spec, "spec")
+                    .child(button("dom-insp-spec", "Spec 开发", true, cx, move |a, _| {
+                        a.open_specs(serde_json::json!({"kind":"domain","domainId":did_spec}))
                     }))
-                    .child(button("dom-insp-dev", "开发 Dev", false, cx, move |a, _| {
+                    .child(button("dom-insp-dev", "旧版开发", false, cx, move |a, _| {
                         a.show_domain_docs(&did_dev, "dev")
                     })),
             );

@@ -464,6 +464,8 @@ version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
+ "blake3",
+ "chrono",
  "codial-application",
  "codial-domain",
  "rusqlite",

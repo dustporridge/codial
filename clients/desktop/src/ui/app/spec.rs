@@ -232,6 +232,7 @@ impl CodialApp {
                 .size_full()
                 .p(px(14.))
                 .overflow_y_scroll()
+                .child(button("open-specs","Spec 开发 · 全部记录",false,cx,|a,_| a.open_specs(Value::Null)))
                 .child(note("选择业务域（需求与开发）或模块（档案）"));
             let domains = self
                 .facts
@@ -335,7 +336,14 @@ impl CodialApp {
                     },
                 ));
             }
-            head = head.child(nav);
+            head = head.child(nav.child(button("spec-manager","开发记录",false,cx,|a,cx|{
+                let p=&a.spec;
+                let scope=if !p.domain_id.is_empty(){json!({"kind":"domain","domainId":p.domain_id})}
+                else if p.kind=="engineering"{json!({"kind":"project","projectId":p.project})}
+                else if p.kind=="project"{json!({"kind":"workspace"})}
+                else{json!({"kind":"module","projectId":p.project,"moduleId":p.id})};
+                a.spec.expanded=false; a.open_specs(scope);cx.notify();
+            })));
         }
         if !p.message.is_empty() {
             head = head.child(
