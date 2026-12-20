@@ -96,7 +96,7 @@ impl Browser {
             })
             .cloned()
             .collect();
-        let modules = g
+        let modules: Vec<_> = g
             .modules
             .iter()
             .filter_map(|m| {
@@ -108,8 +108,16 @@ impl Browser {
                 (members.contains(&m.id) || !m.features.is_empty()).then_some(m)
             })
             .collect();
+        let active_projects: HashSet<&str> =
+            modules.iter().map(|m| m.project_id.as_str()).collect();
+        let projects = g
+            .projects
+            .iter()
+            .filter(|p| active_projects.contains(p.id.as_str()))
+            .cloned()
+            .collect();
         Some(Workbench {
-            projects: g.projects.clone(),
+            projects,
             modules,
             edges,
             ..Default::default()
@@ -171,7 +179,7 @@ impl CodialApp {
             self.domains.extra.clear();
             self.domains.outside = false;
             self.board = Default::default();
-            self.board.mode = self.canvas_prefs.workbench_mode;
+            self.board.mode = self.canvas_prefs.canvas_mode;
             self.canvas_viewports.remove(&tab);
         }
         self.sync_selection();
@@ -809,8 +817,9 @@ fn filtering_keeps_lanes_and_one_hop_without_mutating_members() {
             domain.modules.len(),
             domain.edges.len()
         ),
-        (3, 2, 1)
+        (2, 2, 1)
     );
+    assert!(domain.projects.iter().all(|p| p.id != "admin"));
     assert_eq!(domain.modules[1].features.len(), 1);
     b.outside = true;
     let deps = b.project(&g).unwrap();

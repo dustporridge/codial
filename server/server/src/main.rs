@@ -55,6 +55,15 @@ enum Command {
     },
     Scan,
     Status,
+    /// Export leak-free UnitClassifyInput v1 JSONL dataset for expert model evaluation/training.
+    ExportClassify {
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long)]
+        labeled_only: bool,
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
     Mcp {
         /// Only advertise and run read operations.
         #[arg(long)]
@@ -159,6 +168,28 @@ async fn main() -> Result<()> {
         }
         Command::Scan => println!("{}", ws.status(&ws.scan()?)),
         Command::Status => println!("{}", ws.status(&ws.load()?)),
+        Command::ExportClassify {
+            project,
+            labeled_only,
+            output,
+        } => {
+            let data = ws.load()?;
+            let jsonl = codial_application::classify::export_jsonl(
+                &data,
+                project.as_deref(),
+                labeled_only,
+            )?;
+            if let Some(path) = output {
+                std::fs::write(&path, &jsonl)?;
+                eprintln!(
+                    "Exported {} samples to {}",
+                    jsonl.lines().count(),
+                    path.display()
+                );
+            } else {
+                print!("{jsonl}");
+            }
+        }
         Command::Serve {
             port,
             web,

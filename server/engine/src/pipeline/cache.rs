@@ -1,6 +1,6 @@
 //! File syntax and extraction revisions are independent of graph-only changes.
 use crate::registry;
-pub const PARSER_VERSION: &str = "v21";
+pub const PARSER_VERSION: &str = "v22";
 fn prefix(stack: &str, enhanced: bool) -> String {
     let Some(p) = registry::lookup(stack) else {
         return format!("{PARSER_VERSION}:{enhanced}:");

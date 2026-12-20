@@ -73,6 +73,7 @@ fn class(decl: Node<'_>, src: &str, unit: &mut CodeUnit) {
         start_line: decl.start_position().row + 1,
         end_line: decl.end_position().row + 1,
     });
+    unit.declaration_kind = "class".into();
     unit.kind = "class".into();
     if let Some(bases) = decl.child_by_field_name("superclasses") {
         unit.signals.super_types = children(bases)
@@ -81,11 +82,38 @@ fn class(decl: Node<'_>, src: &str, unit: &mut CodeUnit) {
             .collect();
     }
     if let Some(parent) = decl.parent().filter(|p| p.kind() == "decorated_definition") {
-        unit.signals.annotations = children(parent)
+        let decs: Vec<String> = children(parent)
             .into_iter()
             .filter(|n| n.kind() == "decorator")
             .map(|n| text(n, src).to_owned())
             .collect();
+        unit.attributes = decs
+            .iter()
+            .map(|raw| {
+                let s = raw.trim().trim_start_matches('@');
+                match s.split_once('(') {
+                    Some((name, rest)) => {
+                        let args = rest
+                            .trim_end_matches(')')
+                            .split(',')
+                            .map(str::trim)
+                            .filter(|a| !a.is_empty())
+                            .take(4)
+                            .map(str::to_owned)
+                            .collect();
+                        AttributeFact {
+                            name: name.trim().to_owned(),
+                            args,
+                        }
+                    }
+                    None => AttributeFact {
+                        name: s.to_owned(),
+                        args: Vec::new(),
+                    },
+                }
+            })
+            .collect();
+        unit.signals.annotations = decs;
     }
     let Some(body) = decl.child_by_field_name("body") else {
         return;
@@ -101,9 +129,27 @@ fn class(decl: Node<'_>, src: &str, unit: &mut CodeUnit) {
             }
         }
         if !name.contains('.') {
-            unit.fields.push(Parameter {
+            let mut attrs = Vec::new();
+            if let Some(rhs) = a.child_by_field_name("right").filter(|v| v.kind() == "call") {
+                let func = field(rhs, "function", src);
+                let short = func.rsplit('.').next().unwrap_or(func);
+                if matches!(short, "Column" | "mapped_column" | "Field" | "relationship") {
+                    attrs.push(AttributeFact {
+                        name: short.to_owned(),
+                        args: Vec::new(),
+                    });
+                }
+            }
+            unit.fields.push(FieldFact {
                 name: name.into(),
                 ty: field(a, "type", src).into(),
+                visibility: Some(if name.starts_with('_') {
+                    "private".into()
+                } else {
+                    "public".into()
+                }),
+                modifiers: Vec::new(),
+                attributes: attrs,
             });
         }
     }
@@ -121,9 +167,16 @@ fn class(decl: Node<'_>, src: &str, unit: &mut CodeUnit) {
             if let Some(name) = field(a, "left", src).strip_prefix("self.") {
                 let ty = assigned_type(a, src, &params).unwrap_or_default();
                 if !name.contains('.') && !unit.fields.iter().any(|f| f.name == name) {
-                    unit.fields.push(Parameter {
+                    unit.fields.push(FieldFact {
                         name: name.into(),
                         ty: ty.into(),
+                        visibility: Some(if name.starts_with('_') {
+                            "private".into()
+                        } else {
+                            "public".into()
+                        }),
+                        modifiers: Vec::new(),
+                        attributes: Vec::new(),
                     });
                 }
             }

@@ -1,53 +1,13 @@
 //! Cross-project business domains reference existing modules without changing L3 ownership.
 use crate::{query::items, workbench};
 use anyhow::{bail, ensure, Context, Result};
-use codial_domain::workspace::WorkspaceConfig;
-use serde::{Deserialize, Serialize};
+pub use codial_domain::hierarchy::EvidenceRef;
+use codial_domain::{
+    hierarchy::{BusinessDomain as Domain, DomainMember as Member},
+    workspace::WorkspaceConfig,
+};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
-
-fn default_role() -> String {
-    "core".to_owned()
-}
-
-fn is_false(v: &bool) -> bool {
-    !*v
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct EvidenceRef {
-    pub kind: String,
-    pub id: String,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Domain {
-    id: String,
-    name: String,
-    #[serde(default)]
-    summary: String,
-    #[serde(default)]
-    rationale: String,
-    members: Vec<Member>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    evidence: Vec<EvidenceRef>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    dirty: bool,
-}
-
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Member {
-    project_id: String,
-    module_id: String,
-    scope: String,
-    #[serde(default = "default_role")]
-    role: String,
-    #[serde(default)]
-    chain_ids: Vec<String>,
-}
 
 fn digest(v: &Value) -> String {
     blake3::hash(v.to_string().as_bytes()).to_hex()[..32].to_owned()

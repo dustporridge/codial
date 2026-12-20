@@ -29,6 +29,8 @@ pub(super) fn router() -> Router<App> {
         .route("/api/business-domains/{action}", post(change_business_domain))
         .route("/api/layer-status", get(layer_status))
         .route("/api/sync-state", get(sync_state))
+        .route("/api/classify/dataset", get(classify_dataset))
+        .route("/api/classify/routing-preview", get(classify_routing_preview))
         .route("/api/functional-chains", get(functional_chains))
         .route("/api/exit-points", get(exit_points))
         .route("/api/contract-matches", get(contract_matches))
@@ -262,4 +264,91 @@ async fn save_profiles(State(app): State<App>, Json(body): Json<Value>) -> Respo
 }
 async fn save_intent(State(app): State<App>, Json(body): Json<Value>) -> Response {
     configure_key(app, "intent", body).await
+}
+
+async fn classify_dataset(
+    State(app): State<App>,
+    Query(q): Query<Filters>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let (_, data) = app.current.read().await.clone();
+    let project = q.get("projectId").map(String::as_str).filter(|s| !s.is_empty());
+    let labeled_only = q
+        .get("labeledOnly")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let format = q.get("format").map(String::as_str).unwrap_or("jsonl");
+    if format.eq_ignore_ascii_case("json") {
+        let samples = codial_application::classify::extract_classify_samples(
+            &data,
+            project,
+            labeled_only,
+        );
+        return Json(json!({
+            "schemaVersion": codial_domain::analysis::CLASSIFY_SCHEMA_VERSION,
+            "count": samples.len(),
+            "samples": samples,
+        }))
+        .into_response();
+    }
+    match codial_application::classify::export_jsonl(&data, project, labeled_only) {
+        Ok(body) => (
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "application/x-ndjson; charset=utf-8",
+            )],
+            body,
+        )
+            .into_response(),
+        Err(e) => ApiError::from_anyhow(StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
+}
+
+async fn classify_routing_preview(
+    State(app): State<App>,
+    Query(q): Query<Filters>,
+) -> Response {
+    let (_, data) = app.current.read().await.clone();
+    let project = q.get("projectId").map(String::as_str).filter(|s| !s.is_empty());
+    let mut cfg = codial_application::classify::RouterConfig::default();
+    if let Some(t) = q
+        .get("skipThreshold")
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|v| (0.0..=1.0).contains(v))
+    {
+        cfg.skip_threshold = t;
+    }
+    let samples = codial_application::classify::extract_classify_samples(&data, project, false);
+    let mut skipped = 0usize;
+    let mut model_primary = 0usize;
+    let mut model_audit = 0usize;
+    for s in &samples {
+        let (call_model, is_audit) = codial_application::classify::needs_model_call(
+            &s.input.identity.id,
+            s.label,
+            s.meta.rule_confidence,
+            &cfg,
+        );
+        if !call_model {
+            skipped += 1;
+        } else if is_audit {
+            model_audit += 1;
+        } else {
+            model_primary += 1;
+        }
+    }
+    let total = samples.len();
+    let model_total = model_primary + model_audit;
+    let model_ratio = if total == 0 {
+        0.0
+    } else {
+        (model_total as f32 / total as f32 * 1000.0).round() / 1000.0
+    };
+    Ok(Json(json!({
+        "config": cfg,
+        "totalUnits": total,
+        "skippedByRule": skipped,
+        "routedToModel": model_primary,
+        "sampledForAudit": model_audit,
+        "modelCallRatio": model_ratio,
+    })))
 }

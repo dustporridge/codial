@@ -383,7 +383,7 @@ const DOMAIN_PROMPT: &str = "请先调用 codial_sync_state 查看 L5 未归属�
 impl CodialApp {
     pub(super) fn spec_agent(&mut self,action:&str,cx:&mut Context<Self>)->Result<(),String>{
         if self.agent.busy || self.agent.loading || self.agent.external_busy{return Err("Agent 忙碌中，请稍后再试".into());}
-        if !self.composer.read(cx).text.trim().is_empty(){return Err("请先处理 Agent 输入框里的草稿".into());}
+        let had_draft = !self.composer.read(cx).text.trim().is_empty();
         let scope=json!({"scope":"module","projectId":self.spec.project,"moduleId":self.spec.id,"profile":"dev"});
         if self.agent.scope!=scope {self.agent.reset_chat();}
         self.agent.scope=scope;
@@ -398,7 +398,10 @@ impl CodialApp {
             _=>"只读核对验收。用 codial_spec_check、codial_change_summary 和源码逐项核对需求、设计、测试证据和跨工程依赖，区分已实现、缺失和待验证，报告未完成项，不修改文件。"
         };
         let prompt=format!("请先通过 codial_spec_read 读取工程 {} 的模块 {} 及相关档案。{}",self.spec.project,self.spec.id,task);
-        self.composer.update(cx,|c,cx|c.set(prompt,cx));
+        self.composer.update(cx,|c,cx|c.replace_with_undo(prompt,cx));
+        if had_draft {
+            self.agent.notice = "已填入新任务提示词，可按 Ctrl+Z 恢复原草稿".into();
+        }
         Ok(())
     }
 
@@ -407,13 +410,7 @@ impl CodialApp {
             self.agent.notice = "Agent 忙碌中，请稍后再试".into();
             return;
         }
-        if !self.composer.read(cx).text.trim().is_empty() {
-            self.agent.notice = "Agent 对话中有未发送的草稿，请先处理草稿".into();
-            self.agent.page = Page::Chat;
-            self.sidebar_collapsed = false;
-        self.layout.show_agent();
-            return;
-        }
+        let had_draft = !self.composer.read(cx).text.trim().is_empty();
         let next_scope = json!({"scope":"workspace","profile":"plan"});
         if self.agent.scope != next_scope {
             self.agent.reset_chat();
@@ -427,7 +424,10 @@ impl CodialApp {
         self.layout.show_agent();
         self.init_agent();
         self.composer
-            .update(cx, |c, cx| c.set(FULL_PLAN_PROMPT.into(), cx));
+            .update(cx, |c, cx| c.replace_with_undo(FULL_PLAN_PROMPT.into(), cx));
+        if had_draft {
+            self.agent.notice = "已填入智能规划提示词，可按 Ctrl+Z 恢复原草稿".into();
+        }
     }
 
     pub(super) fn start_project_plan(
@@ -440,13 +440,7 @@ impl CodialApp {
             self.agent.notice = "Agent 忙碌中，请稍后再试".into();
             return;
         }
-        if !self.composer.read(cx).text.trim().is_empty() {
-            self.agent.notice = "Agent 对话中有未发送的草稿，请先处理草稿".into();
-            self.agent.page = Page::Chat;
-            self.sidebar_collapsed = false;
-        self.layout.show_agent();
-            return;
-        }
+        let had_draft = !self.composer.read(cx).text.trim().is_empty();
         let next_scope = json!({"scope":"project","projectId":project_id,"profile":"project"});
         if self.agent.scope != next_scope {
             self.agent.reset_chat();
@@ -460,16 +454,18 @@ impl CodialApp {
         let prompt = format!(
             "请对工程「{project_name}」（projectId: `{project_id}`）执行【按需增量】基础分类优化与业务模块规划并直接应用生效（跳过人工锁定项与已同步项，禁止用本地文件/搜索工具扫描源码，仅在摘要不足时按需调用 codial_source_excerpt）：\n1. 先调用 codial_sync_state(projectId: \"{project_id}\")；若 `l1.pending == 0` 且 `l3.pending == 0`，直接汇报该工程已同步无需更新；\n2. 仅当 `l1.pending > 0` 时，分页读取 codial_classify_queue 并批量提交 codial_classify_units；\n3. 仅当 `l3.pending > 0` 时，调用 codial_module_plan_context(projectId: \"{project_id}\", filter: \"auto\") 读取未归属/自动链路，调用 codial_module_plan_propose（带 `apply: true` 与可校验 evidence ID）增量归属并直接生效，保留已确认模块不变。\n完成后简洁汇报本次增量修正的分类与新增归属的业务模块。"
         );
-        self.composer.update(cx, |c, cx| c.set(prompt, cx));
+        self.composer
+            .update(cx, |c, cx| c.replace_with_undo(prompt, cx));
+        if had_draft {
+            self.agent.notice = "已填入工程规划提示词，可按 Ctrl+Z 恢复原草稿".into();
+        }
     }
 
     pub(super) fn plan_business_domains(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
         if self.agent.busy || self.agent.loading || self.agent.external_busy {
             return Err("Agent 忙碌中，请稍后再试".into());
         }
-        if !self.composer.read(cx).text.trim().is_empty() {
-            return Err("Agent 对话中有未发送的草稿，请先处理草稿".into());
-        }
+        let had_draft = !self.composer.read(cx).text.trim().is_empty();
         let next_scope = json!({"scope":"workspace","profile":"domain"});
         if self.agent.scope != next_scope {
             self.agent.reset_chat();
@@ -481,7 +477,10 @@ impl CodialApp {
         self.layout.show_agent();
         self.init_agent();
         self.composer
-            .update(cx, |c, cx| c.set(DOMAIN_PROMPT.into(), cx));
+            .update(cx, |c, cx| c.replace_with_undo(DOMAIN_PROMPT.into(), cx));
+        if had_draft {
+            self.agent.notice = "已填入业务域规划提示词，可按 Ctrl+Z 恢复原草稿".into();
+        }
         Ok(())
     }
 
@@ -1916,7 +1915,7 @@ impl CodialApp {
                                         .on_click(cx.listener(move |s, _, _, cx| {
                                             s.agent.queued_message = None;
                                             s.composer.update(cx, |c, cx| {
-                                                c.set(queued_edit.clone(), cx)
+                                                c.replace_with_undo(queued_edit.clone(), cx)
                                             });
                                             cx.notify();
                                         }))

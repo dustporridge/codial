@@ -540,6 +540,13 @@ pub(crate) fn analyse(root: Node<'_>, src: &str, u: &mut CodeUnit, f: &mut Front
     if !f.component {
         u.fields = typescript_fields(root, src);
     }
+    u.declaration_kind = if f.component {
+        "component".into()
+    } else if !u.fields.is_empty() && u.methods.is_empty() {
+        "interface".into()
+    } else {
+        "module".into()
+    };
     let layer = |layer| Role::Component { layer };
     let (kind, role) = if router {
         f.component = false;

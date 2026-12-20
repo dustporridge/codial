@@ -1,10 +1,12 @@
 use super::workspace::ProjectId;
 use serde::{Deserialize, Serialize};
 
+mod classify;
 mod facts;
 mod projection;
 mod python;
 mod roles;
+pub use classify::*;
 pub use facts::*;
 pub use projection::*;
 pub use python::*;

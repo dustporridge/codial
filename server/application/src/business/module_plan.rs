@@ -1,34 +1,12 @@
 use crate::{
-    business_domains::EvidenceRef,
     digest::method_compact,
     query::{items, method_key},
     Workspace,
 };
 use anyhow::{ensure, Context, Result};
-use serde::{Deserialize, Serialize};
+use codial_domain::hierarchy::BusinessModule as Module;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Assignment {
-    chain_id: String,
-    name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    group: Option<String>,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Module {
-    id: String,
-    name: String,
-    summary: String,
-    rationale: String,
-    chain_ids: Vec<Assignment>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    evidence: Vec<EvidenceRef>,
-}
 
 fn digest(value: &Value) -> String {
     blake3::hash(value.to_string().as_bytes()).to_hex()[..32].to_owned()

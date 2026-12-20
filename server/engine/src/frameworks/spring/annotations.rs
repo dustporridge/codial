@@ -101,7 +101,7 @@ pub(crate) fn qualifier_from_annotations(anns: &[(&str, &str)]) -> Option<String
 pub(crate) fn extract_constructor_qualifiers(
     ctor: Node<'_>,
     source: &str,
-    fields: &[Parameter],
+    fields: &[FieldFact],
     out: &mut std::collections::BTreeMap<String, String>,
 ) {
     let Some(params_node) = ctor.child_by_field_name("parameters") else {

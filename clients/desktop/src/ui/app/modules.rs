@@ -96,9 +96,10 @@ impl CodialApp {
             .layout
             .focus_canvas_center(center.clone(), title.to_owned())
         {
-            let vp = self.canvas_viewports.entry(tab).or_default();
+            let default_vp = self.default_viewport();
+            let vp = self.viewport_mut(tab);
             if changed {
-                *vp = CanvasViewport::default();
+                *vp = default_vp;
             }
             vp.feature = feature;
         }

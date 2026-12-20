@@ -44,6 +44,7 @@ server/  server（CLI/HTTP/SSE/MCP/ACP）→ application → engine → domain
 | MCP Profile 裁剪（`plan / project / classify / module / domain / dev / all`） | ✅ | [静态分析与 Agent 协作规范](./analysis/静态分析与Agent协作规范.md) |
 | ACP Agent 托管安装、登录 / 登出、原生会话列表、权限三档 | ✅ | [ACP 接入](./server/acp/README.md) |
 | 桌面端一键规划：工程行「✦ 规划」、工作台行「✦ 智能规划」 | ✅ | [桌面客户端规范](./clients/桌面客户端规范.md) |
+| L1–L4 解耦分类体系与外挂专家模型路由（`hierarchy` / `UnitClassifyInput v1` / `export-classify`） | ✅ 已落地 | [分类体系与解耦架构简介](./classifier/分类体系与解耦架构简介.md) |
 | 账号额度 / 用量展示 | ⏸ 待主流 Agent 配齐后统一做 | — |
 | Web 端同步新接口、跨设备迁移 | ⏳ | [跨设备迁移设计](./server/工作区开发记录与跨设备迁移设计.md) |
 
@@ -54,12 +55,12 @@ server/  server（CLI/HTTP/SSE/MCP/ACP）→ application → engine → domain
 | 目录 | 回答的问题 | 文档 |
 | --- | --- | --- |
 | 根目录 | 为什么这样设计、整体怎么分层、怎么发布 | [工程架构](./ARCHITECTURE.md) · [构建与发布](./publishing.md) |
-| [analysis/](./analysis) | Codial 如何逐层理解代码，Agent 如何参与 | [源码事实与分析验收](./analysis/源码事实与分析验收.md) · [分层归纳规范](./analysis/分层归纳规范.md)· [静态分析与 Agent 协作规范](./analysis/静态分析与Agent协作规范.md) · [功能链路与业务模块](./analysis/功能链路与业务模块.md) · [Agent 分类修正](./analysis/Agent分类修正.md) · [静态分类与框架扩展](./analysis/静态分类与框架扩展.md) |
-| [classifier/](./classifier) | 专家模型（`pplx-decider-flash`）L1 分类、特征契约与置信度路由 | [总览与路线](./classifier/README.md) · [CodeUnit 拆分与特征规范](./classifier/CodeUnit拆分与特征规范.md) · [置信度路由与评测闭环](./classifier/置信度路由与评测闭环.md) |
+| [analysis/](./analysis) | Codial 如何逐层理解代码，Agent 如何参与 | [源码事实与分析验收](./analysis/源码事实与分析验收.md) · [模块边界与回归验收](./analysis/模块边界与回归验收.md) · [分层归纳规范](./analysis/分层归纳规范.md) · [静态分析与 Agent 协作规范](./analysis/静态分析与Agent协作规范.md) · [功能链路与业务模块](./analysis/功能链路与业务模块.md) · [Agent 分类修正](./analysis/Agent分类修正.md) · [静态分类与框架扩展](./analysis/静态分类与框架扩展.md) |
+| [acceptance/](./acceptance) | 各主流框架关闭 Agent 时的静态分析验收基线 | [Spring](./acceptance/Spring静态分析验收规范.md) · [FastAPI](./acceptance/FastAPI静态分析验收规范.md) · [Vue 3](./acceptance/Vue3静态分析验收规范.md) |
+| [classifier/](./classifier) | 分类体系解耦架构、驱动开发设计与专家模型训练指南 | [分类体系与解耦架构简介](./classifier/分类体系与解耦架构简介.md) · [驱动开发与四级关联设计](./classifier/驱动开发与四级关联设计.md) · [专家模型训练与微调指南](./classifier/专家模型训练与微调指南.md) |
 | [rules/](./rules) | 被分析工程按什么规则分到五类职责 | 后端：[通用规则](./rules/backend/README.md) · [框架增强](./rules/backend/框架增强规则.md)；前端：[通用规则](./rules/frontend/README.md) · [Web](./rules/frontend/Web.md) · [移动与桌面](./rules/frontend/移动与桌面.md) |
 | [server/](./server) | 服务端怎么运行，接口与 Agent 接入怎么用 | [Rust 服务端](./server/Rust服务端.md) · [ACP 接入](./server/acp/README.md) · [ACP 协议与接口](./server/acp/协议与接口设计.md) · [知识绑定与研发追踪](./server/知识绑定与研发追踪.md) · [跨设备迁移设计](./server/工作区开发记录与跨设备迁移设计.md) |
-| [clients/](./clients) | 客户端 UI 必须遵守的约束（开发新客户端时先读） | [桌面客户端规范](./clients/桌面客户端规范.md) · [画布设计规范](./clients/画布设计规范.md) · [UML 类图基础](./clients/UML类图基础.md) |
-| [history/](./history) | 已完成的方案与旧版实现记录，仅供追溯 | [分层归纳优化方案](./history/分层归纳优化方案.md) · [Web 画布性能优化](./history/Web画布性能优化.md) |
+| [clients/](./clients) | 客户端 UI 必须遵守的约束（开发新客户端时先读） | [桌面客户端规范](./clients/桌面客户端规范.md) · [画布设计规范](./clients/画布设计规范.md) |
 
 > [!NOTE]
 > `rules/` 描述的是**被扫描工程**的前后端分类规则；Codial 自己的客户端规范在 `clients/`。旧路径 `docs/front`、`docs/backend`、`docs/dev` 已拆分到上述目录。

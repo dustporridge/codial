@@ -57,7 +57,7 @@ impl Method {
         self.key.as_deref().unwrap_or(&self.name)
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Parameter {
     pub name: String,
     #[serde(rename = "type")]
@@ -277,15 +277,22 @@ pub struct ServiceContract {
 pub struct CodeUnit {
     pub id: String,
     pub project_id: ProjectId,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub language: String,
     pub stack: String,
     pub file: String,
     pub fqn: String,
     pub symbol: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub declaration_kind: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modifiers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attributes: Vec<AttributeFact>,
     pub role: Role,
     pub kind: String,
-    pub belong: String,
     pub methods: Vec<Method>,
-    pub fields: Vec<Parameter>,
+    pub fields: Vec<FieldFact>,
     pub signals: Signals,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exit_points: Vec<ExitPoint>,

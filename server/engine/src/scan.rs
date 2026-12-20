@@ -311,16 +311,33 @@ fn scan_inner(
             if stack == "python" {
                 fqn = fqn.replace('/', ".");
             }
+            let language = match path.extension().and_then(|v| v.to_str()) {
+                Some("java") => "java",
+                Some("py") => "python",
+                Some("ts" | "tsx" | "vue") => "typescript",
+                Some("js" | "jsx") => "javascript",
+                _ => match stack {
+                    "vue" | "react" => "typescript",
+                    other => other,
+                },
+            };
             let mut unit = CodeUnit {
                 id: format!("{id}:{stack}:{fqn}"),
                 project_id: ProjectId(id.into()),
+                language: language.into(),
                 file,
                 fqn,
                 symbol: name.into_owned(),
                 stack: stack.into(),
+                declaration_kind: if stack == "python" {
+                    "module".into()
+                } else {
+                    "class".into()
+                },
+                modifiers: vec![],
+                attributes: vec![],
                 role: Role::Unclassified,
                 kind: "support".into(),
-                belong: "primary".into(),
                 methods: vec![],
                 routes: vec![],
                 fields: vec![],

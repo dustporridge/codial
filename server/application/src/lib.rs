@@ -12,6 +12,7 @@ pub use portfolio::relations;
 pub mod review;
 pub mod settings;
 pub mod sync_state;
+pub use analysis::classify;
 pub use analysis::digest;
 pub use analysis::facts;
 pub use analysis::views;

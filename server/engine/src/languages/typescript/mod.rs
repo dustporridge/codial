@@ -165,8 +165,8 @@ pub(crate) fn frontend(root: Node<'_>, source: &str, u: &mut CodeUnit) {
     u.signals.frontend = Some(facts);
 }
 
-pub(crate) fn typescript_fields(root: Node<'_>, source: &str) -> Vec<Parameter> {
-    let mut groups: Vec<(&str, Vec<(&str, &str)>)> = Vec::new();
+pub(crate) fn typescript_fields(root: Node<'_>, source: &str) -> Vec<FieldFact> {
+    let mut groups: Vec<(&str, Vec<(&str, &str, bool)>)> = Vec::new();
     for n in nodes(root) {
         let (owner, body) = match n.kind() {
             "interface_declaration" => (field(n, "name", source), n.child_by_field_name("body")),
@@ -183,10 +183,12 @@ pub(crate) fn typescript_fields(root: Node<'_>, source: &str) -> Vec<Parameter> 
             .filter(|p| p.kind() == "property_signature")
             .filter_map(|p| {
                 let name = literal(field(p, "name", source));
+                let readonly = text(p, source).trim_start().starts_with("readonly ");
                 (!name.is_empty()).then(|| {
                     (
                         name,
                         field(p, "type", source).trim_start_matches(':').trim(),
+                        readonly,
                     )
                 })
             })
@@ -199,13 +201,20 @@ pub(crate) fn typescript_fields(root: Node<'_>, source: &str) -> Vec<Parameter> 
     groups
         .into_iter()
         .flat_map(|(owner, props)| {
-            props.into_iter().map(move |(name, ty)| Parameter {
+            props.into_iter().map(move |(name, ty, readonly)| FieldFact {
                 name: if qualify && !owner.is_empty() {
                     format!("{owner}.{name}")
                 } else {
                     name.into()
                 },
                 ty: ty.into(),
+                visibility: None,
+                modifiers: if readonly {
+                    vec!["readonly".into()]
+                } else {
+                    Vec::new()
+                },
+                attributes: Vec::new(),
             })
         })
         .collect()

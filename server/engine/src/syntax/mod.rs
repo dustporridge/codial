@@ -284,7 +284,58 @@ pub(crate) fn extract_method_meta(
     (span, MethodSize { lines, branches }, throws, literals)
 }
 
-pub(crate) fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method {
+pub(crate) fn to_attribute_facts(anns: &[(&str, &str)]) -> Vec<AttributeFact> {
+    anns.iter()
+        .filter(|(name, _)| !name.is_empty())
+        .map(|(name, raw_args)| {
+            let trimmed = raw_args
+                .trim()
+                .trim_start_matches('(')
+                .trim_end_matches(')')
+                .trim();
+            let args = if trimmed.is_empty() {
+                Vec::new()
+            } else {
+                trimmed
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .take(4)
+                    .map(str::to_owned)
+                    .collect()
+            };
+            AttributeFact {
+                name: (*name).to_owned(),
+                args,
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn java_modifiers(n: Node<'_>, source: &str) -> (Option<String>, Vec<String>) {
+    let mut visibility = None;
+    let mut mods = Vec::new();
+    let Some(m) = children(n).into_iter().find(|c| c.kind() == "modifiers") else {
+        return (visibility, mods);
+    };
+    let mut cursor = m.walk();
+    for child in m.children(&mut cursor) {
+        if matches!(child.kind(), "marker_annotation" | "annotation") {
+            continue;
+        }
+        let tok = text(child, source).trim();
+        match tok {
+            "public" | "private" | "protected" => visibility = Some(tok.to_owned()),
+            "static" | "final" | "abstract" | "sealed" | "transient" | "volatile" | "synchronized" => {
+                mods.push(tok.to_owned());
+            }
+            _ => {}
+        }
+    }
+    (visibility, mods)
+}
+
+pub(crate) fn method(n: Node<'_>, name: &str, source: &str, fields: &[FieldFact]) -> Method {
     let params = parameters(n, source);
     let modifiers = children(n)
         .into_iter()
@@ -301,8 +352,8 @@ pub(crate) fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]
         };
     let mut types: HashMap<_, _> = fields
         .iter()
-        .chain(&params)
-        .map(|p| (p.name.as_str(), p.ty.as_str()))
+        .map(|f| (f.name.as_str(), f.ty.as_str()))
+        .chain(params.iter().map(|p| (p.name.as_str(), p.ty.as_str())))
         .collect();
     let mut calls = Vec::new();
     let requests = Vec::new();

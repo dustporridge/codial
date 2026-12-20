@@ -78,22 +78,27 @@ fn webclient_verb<'a>(n: Node<'a>, src: &'a str) -> Option<&'static str> {
 pub(crate) fn calls(
     member: Node<'_>,
     src: &str,
-    fields: &[Parameter],
+    fields: &[FieldFact],
     method: &mut Method,
     points: &mut Vec<ExitPoint>,
 ) {
     for n in nodes(member).filter(|n| n.kind() == "method_invocation") {
         let receiver = root_receiver(n, src);
-        let Some(binding) = method
+        let Some(ty_raw) = method
             .params
             .iter()
-            .chain(fields)
             .find(|p| p.name == receiver)
+            .map(|p| p.ty.as_str())
+            .or_else(|| {
+                fields
+                    .iter()
+                    .find(|f| f.name == receiver)
+                    .map(|f| f.ty.as_str())
+            })
         else {
             continue;
         };
-        let ty = binding
-            .ty
+        let ty = ty_raw
             .split('<')
             .next()
             .unwrap_or("")

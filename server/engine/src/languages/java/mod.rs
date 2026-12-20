@@ -16,6 +16,19 @@ fn declaration(root: Node<'_>, decl: Node<'_>, source: &str, u: &mut CodeUnit) {
         end_line: decl.end_position().row + 1,
     });
     u.signals.interface = decl.kind() == "interface_declaration";
+    u.declaration_kind = match decl.kind() {
+        "interface_declaration" => "interface",
+        "enum_declaration" => "enum",
+        "record_declaration" => "record",
+        "annotation_type_declaration" => "annotation",
+        _ => "class",
+    }
+    .into();
+    let (decl_vis, mut decl_mods) = crate::syntax::java_modifiers(decl, source);
+    if let Some(vis) = decl_vis {
+        decl_mods.insert(0, vis);
+    }
+    u.modifiers = decl_mods;
     for import in children(root)
         .into_iter()
         .filter(|c| c.kind() == "import_declaration")
@@ -45,6 +58,7 @@ fn declaration(root: Node<'_>, decl: Node<'_>, source: &str, u: &mut CodeUnit) {
         .unwrap_or_else(|| u.symbol.clone());
     let annotations = annotations(decl, source);
     u.signals.annotations = annotations.iter().map(|(s, _)| s.to_string()).collect();
+    u.attributes = crate::syntax::to_attribute_facts(&annotations);
     for child in children(decl) {
         if matches!(
             child.kind(),
@@ -63,21 +77,29 @@ fn declaration(root: Node<'_>, decl: Node<'_>, source: &str, u: &mut CodeUnit) {
         return;
     };
     if decl.kind() == "record_declaration" {
-        u.fields = parameters(decl, source);
+        u.fields = parameters(decl, source)
+            .into_iter()
+            .map(FieldFact::from)
+            .collect();
     }
     for member in children(body)
         .into_iter()
         .filter(|c| c.kind() == "field_declaration")
     {
         let ty = field(member, "type", source);
+        let (f_vis, f_mods) = crate::syntax::java_modifiers(member, source);
+        let f_anns = crate::syntax::to_attribute_facts(&crate::syntax::annotations(member, source));
         for var in children(member)
             .into_iter()
             .filter(|c| c.kind() == "variable_declarator")
         {
             let fname = field(var, "name", source);
-            u.fields.push(Parameter {
+            u.fields.push(FieldFact {
                 name: fname.into(),
                 ty: ty.into(),
+                visibility: f_vis.clone(),
+                modifiers: f_mods.clone(),
+                attributes: f_anns.clone(),
             });
         }
     }

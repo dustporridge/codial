@@ -20,6 +20,7 @@ impl Target {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum Author {
+    Model,
     Agent,
     Human,
 }
@@ -88,6 +89,7 @@ pub fn fingerprint(unit: &Value) -> String {
         "fields",
         "methods",
         "routes",
+        "exitPoints",
         "requests",
         "tables",
     ] {

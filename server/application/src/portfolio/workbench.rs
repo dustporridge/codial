@@ -1,7 +1,13 @@
 //! Read-only projection. Chain ids are shared with module featureFocus.
 use crate::query::items;
-use codial_domain::workspace::WorkspaceConfig;
-use serde_json::{json, Value};
+use codial_domain::{
+    hierarchy::{
+        WorkbenchEdge, WorkbenchFeatureItem, WorkbenchGraph, WorkbenchModuleCard,
+        WorkbenchProjectLane,
+    },
+    workspace::WorkspaceConfig,
+};
+use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
@@ -12,7 +18,10 @@ pub fn project(data: &Value, config: &WorkspaceConfig) -> Value {
     let projects: Vec<_> = config
         .projects
         .iter()
-        .map(|p| json!({"id":p.id,"name":p.name.as_ref().unwrap_or(&p.id.0)}))
+        .map(|p| WorkbenchProjectLane {
+            id: p.id.clone(),
+            name: p.name.clone().unwrap_or_else(|| p.id.0.clone()),
+        })
         .collect();
     let chains: HashMap<_, _> = items(data, "functionalChains")
         .iter()
@@ -47,9 +56,20 @@ pub fn project(data: &Value, config: &WorkspaceConfig) -> Value {
                 .as_str()
                 .filter(|v| !v.trim().is_empty())
                 .unwrap_or(s(c, "label"));
-            features.push(json!({"id":id,"name":label}));
+            features.push(WorkbenchFeatureItem {
+                id: id.to_owned(),
+                name: label.to_owned(),
+            });
         }
-        modules.push(json!({"id":m["id"],"projectId":m["projectId"],"name":m["name"],"summary":m["summary"],"features":features,"entries":entries.len(),"exits":exits.len()}));
+        modules.push(WorkbenchModuleCard {
+            id: s(m, "id").to_owned(),
+            project_id: s(m, "projectId").to_owned(),
+            name: s(m, "name").to_owned(),
+            summary: s(m, "summary").to_owned(),
+            features,
+            entries: entries.len(),
+            exits: exits.len(),
+        });
     }
     let mut edges = vec![];
     let mut seen = BTreeSet::new();
@@ -72,7 +92,18 @@ pub fn project(data: &Value, config: &WorkspaceConfig) -> Value {
         };
         let id = serde_json::to_string(&(kind, from, to, exit, entry, &label)).unwrap();
         if seen.insert(id.clone()) {
-            edges.push(json!({"id":id,"from":from,"to":to,"sourceModuleId":a["id"],"targetModuleId":b["id"],"kind":kind,"label":label,"candidate":candidate,"exitId":exit,"entryId":entry}));
+            edges.push(WorkbenchEdge {
+                id,
+                from: from.to_owned(),
+                to: to.to_owned(),
+                source_module_id: s(a, "id").to_owned(),
+                target_module_id: s(b, "id").to_owned(),
+                kind: kind.to_owned(),
+                label,
+                candidate,
+                exit_id: exit.to_owned(),
+                entry_id: entry.to_owned(),
+            });
         }
     };
     for c in items(data, "functionalChains") {
@@ -83,14 +114,21 @@ pub fn project(data: &Value, config: &WorkspaceConfig) -> Value {
     for c in items(&data["domains"], "contracts") {
         link(s(c, "fromChainId"), s(c, "toChainId"), Some(c));
     }
+    let graph = WorkbenchGraph {
+        version: 1,
+        projects,
+        modules,
+        edges,
+    };
     crate::business_domains::decorate(
-        json!({"version":1,"projects":projects,"modules":modules,"edges":edges}),
+        serde_json::to_value(graph).expect("WorkbenchGraph serializes"),
         config,
     )
 }
 
 #[test]
 fn projects_only_owned_chains_and_preserves_ambiguous_evidence() {
+    use serde_json::json;
     let data = json!({
  "functionalChains":[{"projectId":"web","id":"login","label":"login","calledChainIds":["local","local","gone"]},{"projectId":"web","id":"local"},{"projectId":"api","id":"verify"}],
  "domains":{"domains":[

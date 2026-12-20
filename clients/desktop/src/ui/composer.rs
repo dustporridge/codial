@@ -5,8 +5,30 @@ use gpui::{
     Point, ScrollHandle, StyledText, TextLayout, UTF16Selection, Window, canvas, div, fill,
     prelude::*, px, size,
 };
-use std::{cell::RefCell, ops::Range, rc::Rc};
+use std::{
+    cell::RefCell,
+    ops::Range,
+    rc::Rc,
+    time::{Duration, Instant},
+};
 use unicode_segmentation::UnicodeSegmentation;
+
+const MAX_HISTORY: usize = 100;
+const COALESCE_WINDOW: Duration = Duration::from_millis(600);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EditSnapshot {
+    text: String,
+    cursor: usize,
+    anchor: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditKind {
+    Insert,
+    Delete,
+    Atomic,
+}
 
 pub struct Submit;
 pub struct Composer {
@@ -19,6 +41,9 @@ pub struct Composer {
     marked: Option<Range<usize>>,
     layout: Rc<RefCell<Option<TextLayout>>>,
     scroll: ScrollHandle,
+    undo_stack: Vec<EditSnapshot>,
+    redo_stack: Vec<EditSnapshot>,
+    last_edit: Option<(EditKind, Instant)>,
 }
 impl EventEmitter<Submit> for Composer {}
 fn byte_at(s: &str, n: usize) -> usize {
@@ -43,6 +68,9 @@ impl Composer {
             marked: None,
             layout: Default::default(),
             scroll: ScrollHandle::new(),
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            last_edit: None,
         }
     }
     pub fn field(text: String, hint: &str, height: f32, cx: &mut Context<Self>) -> Self {
@@ -52,13 +80,89 @@ impl Composer {
         input.hint = hint.into();
         input
     }
+    /// Reset composer content and clear undo/redo history (e.g. after sending a message).
     pub fn set(&mut self, text: String, cx: &mut Context<Self>) {
+        self.text = text;
+        self.cursor = self.text.len();
+        self.anchor = self.cursor;
+        self.marked = None;
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.last_edit = None;
+        self.scroll.set_offset(Default::default());
+        cx.notify();
+    }
+    /// Overwrite draft content while recording the previous draft in the undo stack.
+    pub fn replace_with_undo(&mut self, text: String, cx: &mut Context<Self>) {
+        if self.text == text {
+            return;
+        }
+        self.push_undo(EditKind::Atomic);
         self.text = text;
         self.cursor = self.text.len();
         self.anchor = self.cursor;
         self.marked = None;
         self.scroll.set_offset(Default::default());
         cx.notify();
+    }
+    fn snapshot(&self) -> EditSnapshot {
+        EditSnapshot {
+            text: self.text.clone(),
+            cursor: self.cursor,
+            anchor: self.anchor,
+        }
+    }
+    fn push_undo(&mut self, kind: EditKind) {
+        let now = Instant::now();
+        let coalesce = kind != EditKind::Atomic
+            && self
+                .last_edit
+                .is_some_and(|(prev_kind, prev_at)| {
+                    prev_kind == kind && now.duration_since(prev_at) < COALESCE_WINDOW
+                });
+        if !coalesce {
+            let snap = self.snapshot();
+            if self.undo_stack.last() != Some(&snap) {
+                if self.undo_stack.len() >= MAX_HISTORY {
+                    self.undo_stack.remove(0);
+                }
+                self.undo_stack.push(snap);
+            }
+        }
+        self.redo_stack.clear();
+        self.last_edit = Some((kind, now));
+    }
+    fn apply_undo(&mut self) -> bool {
+        let Some(prev) = self.undo_stack.pop() else {
+            return false;
+        };
+        let cur = self.snapshot();
+        if self.redo_stack.len() >= MAX_HISTORY {
+            self.redo_stack.remove(0);
+        }
+        self.redo_stack.push(cur);
+        self.text = prev.text;
+        self.cursor = prev.cursor.min(self.text.len());
+        self.anchor = prev.anchor.min(self.text.len());
+        self.marked = None;
+        self.last_edit = None;
+        true
+    }
+    fn apply_redo(&mut self) -> bool {
+        let Some(next) = self.redo_stack.pop() else {
+            return false;
+        };
+        let cur = self.snapshot();
+        if self.undo_stack.len() >= MAX_HISTORY {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(cur);
+        self.text = next.text;
+        self.cursor = next.cursor.min(self.text.len());
+        self.anchor = next.anchor.min(self.text.len());
+        self.marked = None;
+        self.last_edit = None;
+        true
     }
     fn selected(&self) -> Range<usize> {
         self.cursor.min(self.anchor)..self.cursor.max(self.anchor)
@@ -69,10 +173,12 @@ impl Composer {
     fn units(&self, r: Range<usize>) -> Range<usize> {
         self.text[..r.start].encode_utf16().count()..self.text[..r.end].encode_utf16().count()
     }
-    fn insert(
+    fn insert_with_kind(
         &mut self,
         range: Option<Range<usize>>,
         s: &str,
+        kind: EditKind,
+        record_undo: bool,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> usize {
@@ -80,6 +186,9 @@ impl Composer {
             .map(|r| self.bytes(r))
             .or(self.marked.take())
             .unwrap_or_else(|| self.selected());
+        if record_undo && (!r.is_empty() || !s.is_empty()) {
+            self.push_undo(kind);
+        }
         let start = r.start;
         self.text.replace_range(r, s);
         self.cursor = start + s.len();
@@ -117,16 +226,26 @@ impl Composer {
         let shift = k.modifiers.shift;
         match (ctrl, shift, k.key.as_str()) {
             (false, true, "enter") if self.height > 42. => {
-                self.insert(None, "\n", w, cx);
+                self.insert_with_kind(None, "\n", EditKind::Atomic, true, w, cx);
             }
             (_, false, "enter") => cx.emit(Submit),
+            (true, false, "z") => {
+                if self.apply_undo() {
+                    w.notify_text_input_changed(&self.focus);
+                }
+            }
+            (true, true, "z") | (true, false, "y") => {
+                if self.apply_redo() {
+                    w.notify_text_input_changed(&self.focus);
+                }
+            }
             (true, _, "a") => {
                 self.anchor = 0;
                 self.cursor = self.text.len();
             }
             (true, _, "v") => {
                 if let Some(s) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    self.insert(None, &s, w, cx);
+                    self.insert_with_kind(None, &s, EditKind::Atomic, true, w, cx);
                 }
             }
             (true, _, "c" | "x") => {
@@ -135,7 +254,7 @@ impl Composer {
                         self.text[self.selected()].to_owned(),
                     ));
                     if k.key == "x" {
-                        self.insert(None, "", w, cx);
+                        self.insert_with_kind(None, "", EditKind::Atomic, true, w, cx);
                     }
                 }
             }
@@ -143,7 +262,7 @@ impl Composer {
                 if self.cursor == self.anchor {
                     self.anchor = if k.key == "delete" { next } else { previous };
                 }
-                self.insert(None, "", w, cx);
+                self.insert_with_kind(None, "", EditKind::Delete, true, w, cx);
             }
             (_, _, "left" | "right" | "home" | "end") => {
                 self.cursor = match k.key.as_str() {
@@ -202,7 +321,12 @@ impl EntityInputHandler for Composer {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.insert(r, s, w, cx);
+        let kind = if s.chars().count() > 1 || s.contains('\n') {
+            EditKind::Atomic
+        } else {
+            EditKind::Insert
+        };
+        self.insert_with_kind(r, s, kind, true, w, cx);
     }
     fn replace_and_mark_text_in_range(
         &mut self,
@@ -212,7 +336,7 @@ impl EntityInputHandler for Composer {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let start = self.insert(r, s, w, cx);
+        let start = self.insert_with_kind(r, s, EditKind::Atomic, false, w, cx);
         self.marked = (!s.is_empty()).then_some(start..start + s.len());
         if let Some(sel) = sel {
             self.anchor = start + byte_at(s, sel.start);

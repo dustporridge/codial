@@ -330,7 +330,9 @@ impl Workspace {
                         Producer::Manual
                     };
                     let fp = proposals.validate(&d, index, producer)?;
-                    if d.source == Author::Agent {
+                    if d.source == Author::Model {
+                        actor = "model";
+                    } else if d.source == Author::Agent {
                         actor = "agent";
                     }
                     d.fingerprint = Some(fp);
@@ -368,7 +370,7 @@ impl Workspace {
                     let key = t.key();
                     if let Some(before) = store.decisions.remove(&key) {
                         ensure!(
-                            !agent || before.source == Author::Agent,
+                            !agent || before.source != Author::Human,
                             "Agent 不可撤销人工裁决"
                         );
                         changes.push(

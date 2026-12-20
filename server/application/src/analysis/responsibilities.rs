@@ -1,5 +1,6 @@
 //! Per-feature interpretation only. Never change declarations or prune edges.
 use super::*;
+use codial_domain::hierarchy::MethodRole;
 
 pub(super) fn assign(
     features: &mut BTreeMap<String, Value>,
@@ -64,18 +65,18 @@ pub(super) fn assign(
                 .filter(|s| *s != id)
                 .collect::<HashSet<_>>();
             let (role, reason) = if anchor == id {
-                ("core", "feature_anchor")
+                (MethodRole::Core, "feature_anchor")
             } else if anchors.contains(id) {
-                ("related", "other_feature_anchor")
+                (MethodRole::Related, "other_feature_anchor")
             } else if exits.contains(id)
                 || !items(m, "tables").is_empty()
                 || !items(m, "requests").is_empty()
             {
-                ("core", "resource_access")
+                (MethodRole::Core, "resource_access")
             } else if fanout.len() >= 2 && m["size"]["branches"].as_u64().unwrap_or_default() > 0 {
-                ("core", "orchestration")
+                (MethodRole::Core, "orchestration")
             } else if calls.iter().any(|c| c["resolution"] != "resolved") {
-                ("review", "uncertain_call")
+                (MethodRole::Review, "uncertain_call")
             } else if m["helper"] == true
                 && callers
                     .get(id)
@@ -83,11 +84,11 @@ pub(super) fn assign(
                 && m["size"]["branches"].as_u64().unwrap_or_default() == 0
                 && fanout.len() <= 1
             {
-                ("helper", "local_leaf_or_delegate")
+                (MethodRole::Helper, "local_leaf_or_delegate")
             } else {
-                ("review", "insufficient_evidence")
+                (MethodRole::Review, "insufficient_evidence")
             };
-            let mut detail = json!({"role":role,"reason":reason,"distinctCallees":fanout.len(),"distinctCallers":callers.get(id).map_or(0,HashSet::len)});
+            let mut detail = json!({"role":role.as_str(),"reason":reason,"distinctCallees":fanout.len(),"distinctCallers":callers.get(id).map_or(0,HashSet::len)});
             let mut role = role;
             if let Some(review) = reviews.get(&(text(row, "id"), id)) {
                 if let Some((uid, _)) = id.rsplit_once('#') {
@@ -97,18 +98,20 @@ pub(super) fn assign(
                     if review["fingerprint"] == fp.as_str()
                         && !matches!(reason, "feature_anchor" | "other_feature_anchor")
                     {
-                        role = text(review, "role");
-                        detail["role"] = json!(role);
+                        if let Some(parsed) = MethodRole::parse(text(review, "role")) {
+                            role = parsed;
+                        }
+                        detail["role"] = json!(text(review, "role"));
                         detail["review"] = (*review).clone();
                     } else {
                         detail["staleReview"] = json!(true);
                     }
                 }
             }
-            if role == "helper" {
+            if role == MethodRole::Helper {
                 helpers.push(id.to_owned());
             }
-            if role == "core" {
+            if role == MethodRole::Core {
                 core.push(id.to_owned());
             }
             roles.insert(id.to_owned(), detail);

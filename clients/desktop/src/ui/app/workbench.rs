@@ -16,7 +16,6 @@ pub(super) struct State {
     only_related: bool,
     show_internal: bool,
     hide_candidates: bool,
-    hover: Option<String>,
     hover_wire: Option<WireKey>,
     selected_wire: Option<WireKey>,
 }
@@ -29,7 +28,6 @@ impl Default for State {
             only_related: false,
             show_internal: false,
             hide_candidates: false,
-            hover: None,
             hover_wire: None,
             selected_wire: None,
         }
@@ -90,7 +88,6 @@ impl State {
                 self.focus = None;
             }
         }
-        self.hover = None;
         self.hover_wire = None;
         if let Some((a, b, _)) = &self.selected_wire {
             if !ids.contains(a.as_str()) || !ids.contains(b.as_str()) {
@@ -108,7 +105,6 @@ struct Wire {
     active: bool,
     hovered: bool,
     selected: bool,
-    hint: String,
     count: usize,
 }
 struct Scene {
@@ -538,7 +534,6 @@ fn layout(g: &Workbench, state: &State) -> Scene {
             hovered,
             selected,
             count: labels.len(),
-            hint: labels.join("   /   "),
         });
     }
     wires.sort_by_key(|w| (w.active, w.hovered, w.selected));
@@ -674,7 +669,7 @@ impl CodialApp {
                         }
                         window.defer(cx, move |_, cx| {
                             entity.update(cx, |app, cx| {
-                                let v = app.canvas_viewports.entry(tab).or_default();
+                                let v = app.viewport_mut(tab);
                                 let changed = v.last_center != next_key;
                                 let resized = (w - v.last_bounds.0).abs() > 2.
                                     || (h - v.last_bounds.1).abs() > 2.
@@ -1117,7 +1112,7 @@ impl CodialApp {
             surface = surface.child(card);
         }
         let (width, height) = (scene.w, scene.h);
-        let hit_wire = |wires: &[Wire], x: f32, y: f32, zoom: f32| -> Option<(WireKey, String)> {
+        let hit_wire = |wires: &[Wire], x: f32, y: f32, zoom: f32| -> Option<WireKey> {
             let pad = 6. / zoom.max(0.2);
             wires
                 .iter()
@@ -1132,12 +1127,7 @@ impl CodialApp {
                             && y <= b.max(v) + pad
                     })
                 })
-                .map(|w| {
-                    (
-                        w.key.clone(),
-                        format!("{}{}", if w.candidate { "待确认 · " } else { "" }, w.hint),
-                    )
-                })
+                .map(|w| w.key.clone())
         };
         let hover_bounds = bounds.clone();
         let click_bounds = bounds.clone();
@@ -1148,7 +1138,7 @@ impl CodialApp {
                     if drag_tab == tab {
                         let ddx: f32 = (e.position.x - start_pos.x).into();
                         let ddy: f32 = (e.position.y - start_pos.y).into();
-                        let entry = this.canvas_viewports.entry(tab).or_default();
+                        let entry = this.viewport_mut(tab);
                         entry.auto_fit = false;
                         entry.pan_x = orig_x + ddx;
                         entry.pan_y = orig_y + ddy;
@@ -1157,14 +1147,11 @@ impl CodialApp {
                     }
                 }
                 let origin = hover_bounds.get().origin;
-                let v = this.canvas_viewports.entry(tab).or_default();
+                let v = this.viewport_mut(tab);
                 let x = (f32::from(e.position.x - origin.x) - v.pan_x) / v.zoom;
                 let y = (f32::from(e.position.y - origin.y) - v.pan_y) / v.zoom;
-                let hit = hit_wire(&wires, x, y, v.zoom);
-                let next_key = hit.as_ref().map(|(k, _)| k.clone());
-                let next_hint = hit.map(|(_, h)| h);
-                if this.board.hover != next_hint || this.board.hover_wire != next_key {
-                    this.board.hover = next_hint;
+                let next_key = hit_wire(&wires, x, y, v.zoom);
+                if this.board.hover_wire != next_key {
                     this.board.hover_wire = next_key;
                     cx.notify();
                 }
@@ -1183,15 +1170,14 @@ impl CodialApp {
                     this.dragging_canvas = None;
                     if was_click {
                         let origin = click_bounds.get().origin;
-                        let v = this.canvas_viewports.entry(tab).or_default();
+                        let v = this.viewport_mut(tab);
                         let x = (f32::from(e.position.x - origin.x) - v.pan_x) / v.zoom;
                         let y = (f32::from(e.position.y - origin.y) - v.pan_y) / v.zoom;
-                        if let Some((wk, hint)) = hit_wire(&click_wires, x, y, v.zoom) {
+                        if let Some(wk) = hit_wire(&click_wires, x, y, v.zoom) {
                             if this.board.selected_wire.as_ref() == Some(&wk) {
                                 this.board.selected_wire = None;
                             } else {
                                 this.board.selected_wire = Some(wk);
-                                this.board.hover = Some(hint);
                                 this.board.focus = None;
                             }
                         } else {
@@ -1359,7 +1345,7 @@ impl CodialApp {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         let size = fit_bounds.get().size;
-                        let v = this.canvas_viewports.entry(tab).or_default();
+                        let v = this.viewport_mut(tab);
                         v.auto_fit = !v.auto_fit;
                         if v.auto_fit {
                             let w: f32 = size.width.into();
@@ -1393,7 +1379,7 @@ impl CodialApp {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         let size = zoom_out_bounds.get().size;
-                        let v = this.canvas_viewports.entry(tab).or_default();
+                        let v = this.viewport_mut(tab);
                         v.auto_fit = false;
                         v.zoom_at(
                             f32::from(size.width) * 0.5,
@@ -1426,7 +1412,7 @@ impl CodialApp {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         let size = zoom_in_bounds.get().size;
-                        let v = this.canvas_viewports.entry(tab).or_default();
+                        let v = this.viewport_mut(tab);
                         v.auto_fit = false;
                         v.zoom_at(
                             f32::from(size.width) * 0.5,
@@ -1438,37 +1424,7 @@ impl CodialApp {
                     .child(super::canvas_icon_plus(ic)),
             );
 
-        let active_hint = state.hover.clone().or_else(|| {
-            if g.projects.is_empty() {
-                Some("请先添加工程并扫描".into())
-            } else if state.only_related && !focus {
-                Some("请选择模块、功能或连线查看直接关联".into())
-            } else {
-                None
-            }
-        });
-        surface
-            .child(left_hud)
-            .child(right_hud)
-            .when_some(active_hint, |s, hint| {
-                s.child(
-                    div()
-                        .occlude()
-                        .absolute()
-                        .bottom(px(10.))
-                        .left(px(12.))
-                        .px(px(10.))
-                        .py(px(5.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(Theme::border())
-                        .text_size(px(11.))
-                        .text_color(Theme::text_secondary())
-                        .bg(Theme::bg_panel())
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(hint),
-                )
-            })
+        surface.child(left_hud).child(right_hud)
     }
 }
 

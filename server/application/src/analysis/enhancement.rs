@@ -191,14 +191,19 @@ fn validate_classification_evidence(
                             == 1
                     })
             }),
-            "table" => items(target, "tables")
-                .iter()
-                .chain(
-                    items(target, "methods")
+            "table" => {
+                items(target, "tables")
+                    .iter()
+                    .chain(
+                        items(target, "methods")
+                            .iter()
+                            .flat_map(|m| items(m, "tables")),
+                    )
+                    .any(|t| t["key"] == id)
+                    || items(target, "exitPoints")
                         .iter()
-                        .flat_map(|m| items(m, "tables")),
-                )
-                .any(|t| t["key"] == id),
+                        .any(|ep| ep["kind"] == "table" && ep["target"] == id)
+            }
             _ => bail!(
                 "{path}.kind 不支持 {kind}，可选 {}",
                 CLASSIFY_EVIDENCE_KINDS.join(" / ")

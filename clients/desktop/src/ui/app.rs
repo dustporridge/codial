@@ -165,16 +165,10 @@ struct CanvasPrefs {
     show_data: bool,
     #[serde(default)]
     show_support: bool,
-    #[serde(default = "default_workbench_mode")]
-    workbench_mode: CanvasNodeMode,
 }
 
 fn default_canvas_show_data() -> bool {
     true
-}
-
-fn default_workbench_mode() -> CanvasNodeMode {
-    CanvasNodeMode::Standard
 }
 
 impl Default for CanvasPrefs {
@@ -183,7 +177,6 @@ impl Default for CanvasPrefs {
             canvas_mode: CanvasNodeMode::Standard,
             show_data: true,
             show_support: false,
-            workbench_mode: CanvasNodeMode::Standard,
         }
     }
 }
@@ -431,12 +424,12 @@ impl CodialApp {
             dragging_canvas: None,
             canvas_counter: 1,
         };
-        app.board.mode = app.canvas_prefs.workbench_mode;
+        app.board.mode = app.canvas_prefs.canvas_mode;
         app.trigger_refresh();
         app
     }
 
-    fn default_viewport(&self) -> CanvasViewport {
+    pub(super) fn default_viewport(&self) -> CanvasViewport {
         CanvasViewport {
             filter: crate::ui::canvas_pane::CanvasDisplayFilter {
                 mode: self.canvas_prefs.canvas_mode,
@@ -454,16 +447,18 @@ impl CodialApp {
             .unwrap_or_else(|| self.default_viewport())
     }
 
-    fn viewport_mut(&mut self, tab_id: u64) -> &mut CanvasViewport {
+    pub(super) fn viewport_mut(&mut self, tab_id: u64) -> &mut CanvasViewport {
         let default = self.default_viewport();
         self.canvas_viewports.entry(tab_id).or_insert(default)
     }
 
-    pub(super) fn set_workbench_mode(&mut self, mode: CanvasNodeMode, tab: u64) {
-        self.board.set_mode(mode);
-        self.canvas_prefs.workbench_mode = mode;
+    /// Unify 精简/标准/完整 mode across project classification, business modules, and workbench.
+    pub(super) fn set_workbench_mode(&mut self, mode: CanvasNodeMode, _tab: u64) {
+        self.canvas_prefs.canvas_mode = mode;
         save_canvas_prefs(&self.canvas_prefs);
-        if let Some(v) = self.canvas_viewports.get_mut(&tab) {
+        self.board.set_mode(mode);
+        for v in self.canvas_viewports.values_mut() {
+            v.filter.mode = mode;
             v.initialized = false;
         }
     }
@@ -724,7 +719,7 @@ impl CodialApp {
                     self.expanded_nodes.clear();
                     self.canvas_viewports.clear();
                     self.board = Default::default();
-                    self.board.mode = self.canvas_prefs.workbench_mode;
+                    self.board.mode = self.canvas_prefs.canvas_mode;
                     self.domains = Default::default();
                     self.spec = Default::default();
                     self.relations_cache.clear();
@@ -3952,11 +3947,7 @@ impl CodialApp {
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.canvas_prefs.canvas_mode = target_mode;
-                        save_canvas_prefs(&this.canvas_prefs);
-                        let v = this.viewport_mut(tab_id);
-                        v.filter.mode = target_mode;
-                        v.initialized = false;
+                        this.set_workbench_mode(target_mode, tab_id);
                         cx.notify();
                     }))
                     .child(label)

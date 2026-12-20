@@ -70,11 +70,13 @@ fn method_digest(unit: &Value, unit_id: &str, m: &Value, offset: usize, limit: u
             entry
         })
         .collect();
-    let tables: Vec<&str> = items(m, "tables")
+    let mkey = method_key(m);
+    let mname = m["name"].as_str().unwrap_or_default();
+    let mut tables: Vec<&str> = items(m, "tables")
         .iter()
         .filter_map(|t| t["key"].as_str())
         .collect();
-    let requests: Vec<String> = items(m, "requests")
+    let mut requests: Vec<String> = items(m, "requests")
         .iter()
         .map(|r| {
             format!(
@@ -84,6 +86,31 @@ fn method_digest(unit: &Value, unit_id: &str, m: &Value, offset: usize, limit: u
             )
         })
         .collect();
+    if tables.is_empty() || requests.is_empty() {
+        for ep in items(unit, "exitPoints") {
+            let ep_m = ep["method"].as_str().unwrap_or_default();
+            if ep_m != mkey && ep_m != mname {
+                continue;
+            }
+            match ep["kind"].as_str() {
+                Some("table") if tables.is_empty() => {
+                    if let Some(t) = ep["target"].as_str() {
+                        tables.push(t);
+                    }
+                }
+                Some("http") if requests.is_empty() => {
+                    if let Some(t) = ep["target"].as_str() {
+                        requests.push(format!(
+                            "{} {}",
+                            ep["operation"].as_str().unwrap_or(""),
+                            t
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     let total = items(m, "calls").len();
     let end = offset.min(total) + calls.len();
     let mut obj = json!({
