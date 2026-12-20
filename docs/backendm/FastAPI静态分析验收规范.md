@@ -142,4 +142,4 @@ Python ast 对原 91 个单元独立核对。90 个可解析单元直接声明�
 
 剩余 83 个单元包括 45 个有函数模块、28 个有方法类、6 个无函数模块和 4 个无方法类。其中 3 个有测试框架信号，只在审计中标记，仍纳入原始分母。后续优先核验跨参数类型传递、非注解工厂返回路径和动态实现绑定。禁止根据调用名、断言、无分支或方法短小直接确定单元角色。
 
-回归用例见 engine/tests/framework_evidence.rs 和 application/src/responsibilities.rs，覆盖返回类型同名冲突、工厂变更复扫、非上下文生成器、不同块复用变量、接收者重赋值、抽象候选、注入关系、资源职责及孤立辅助提示。
+回归用例见 engine/tests/framework_evidence.rs 和 application/src/analysis/responsibilities.rs，覆盖返回类型同名冲突、工厂变更复扫、非上下文生成器、不同块复用变量、接收者重赋值、抽象候选、注入关系、资源职责及孤立辅助提示。

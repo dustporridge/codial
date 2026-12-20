@@ -56,11 +56,14 @@ pub fn commit(
     data: &Value,
     config: &WorkspaceConfig,
     signatures: &BTreeMap<String, String>,
+    indexes: &BTreeMap<String, codial_domain::analysis::ProjectIndex>,
 ) -> Result<()> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS snapshot_meta(id INTEGER PRIMARY KEY,metadata TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS project_signatures(project_id TEXT PRIMARY KEY,digest TEXT NOT NULL,source TEXT);
+        CREATE TABLE IF NOT EXISTS file_facts(project_id TEXT NOT NULL,file TEXT NOT NULL,hash TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(project_id,file)) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS binding_index(project_id TEXT PRIMARY KEY,body TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS analysis_rows(
             project_id TEXT NOT NULL,section TEXT NOT NULL,ordinal INTEGER NOT NULL,entity_id TEXT,
             category TEXT,layer TEXT,body TEXT NOT NULL,PRIMARY KEY(project_id,section,ordinal)
@@ -89,6 +92,12 @@ pub fn commit(
             {
                 keep.insert(id);
             } else {
+                if !signatures.contains_key(&id)
+                    || sources.get(id.as_str()) != saved_source.as_ref()
+                {
+                    tx.execute("DELETE FROM file_facts WHERE project_id=?", [&id])?;
+                    tx.execute("DELETE FROM binding_index WHERE project_id=?", [&id])?;
+                }
                 tx.execute("DELETE FROM analysis_rows WHERE project_id=?", [&id])?;
                 tx.execute("DELETE FROM project_signatures WHERE project_id=?", [&id])?;
             }
@@ -105,6 +114,9 @@ pub fn commit(
                 ],
             )?;
         }
+    }
+    for (project, index) in indexes {
+        crate::source_index::save(&tx, project, index)?;
     }
     let mut meta = json!({});
     for (key, value) in data.as_object().context("Invalid facts")? {
@@ -170,6 +182,14 @@ pub fn purge_project(mut db: Connection, project_id: &str) -> Result<()> {
         [],
         |r| r.get(0),
     )?;
+    for table in ["file_facts", "binding_index"] {
+        if super::reviews::has(&tx, table)? {
+            tx.execute(
+                &format!("DELETE FROM {table} WHERE project_id=?"),
+                [project_id],
+            )?;
+        }
+    }
     if has_rows {
         tx.execute("DELETE FROM analysis_rows WHERE project_id=?", [project_id])?;
     }
@@ -186,4 +206,62 @@ pub fn purge_project(mut db: Connection, project_id: &str) -> Result<()> {
     }
     tx.commit()?;
     Ok(())
+}
+
+/// A skipped project retains its complete static projection, including registration
+/// links and diagnostics. Never rebuild it from the effective, reviewed view.
+pub(super) fn preserve(
+    root: &std::path::Path,
+    project: &ProjectConfig,
+) -> Result<codial_domain::analysis::Analysis> {
+    let mut result = codial_domain::analysis::Analysis::default();
+    let path = root.join("codial/analysis.sqlite3");
+    if !path.try_exists()? {
+        return Ok(result);
+    }
+    let mut db = super::open_sqlite_readonly(&path)?;
+    let tx = db.transaction()?;
+    if !has_sources(&tx)? {
+        return Ok(result);
+    }
+    let id = &project.id.0;
+    let same: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM project_signatures WHERE project_id=? AND source=?)",
+        params![id, source(project)?],
+        |r| r.get(0),
+    )?;
+    if !same {
+        return Ok(result);
+    }
+    let mut stmt = tx.prepare(
+        "SELECT section,body FROM analysis_rows WHERE project_id=? ORDER BY section,ordinal",
+    )?;
+    let mut rows = stmt.query([id])?;
+    while let Some(row) = rows.next()? {
+        let body = row.get::<_, String>(1)?;
+        match row.get::<_, String>(0)?.as_str() {
+            "units" => result.units.push(serde_json::from_str(&body)?),
+            "entries" => result.entries.push(serde_json::from_str(&body)?),
+            "chains" => result.chains.push(serde_json::from_str(&body)?),
+            "links" => result.links.push(serde_json::from_str(&body)?),
+            "methodEdges" => result.method_edges.push(serde_json::from_str(&body)?),
+            _ => {}
+        }
+    }
+    let meta: String = tx.query_row("SELECT metadata FROM snapshot_meta WHERE id=1", [], |r| {
+        r.get(0)
+    })?;
+    let data: Value = serde_json::from_str(&meta)?;
+    for issue in data["parseIssues"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["projectId"] == *id)
+    {
+        result
+            .parse_issues
+            .push(serde_json::from_value(issue.clone())?);
+    }
+    result.reused = result.units.len();
+    Ok(result)
 }

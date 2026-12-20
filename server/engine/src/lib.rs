@@ -1,8 +1,14 @@
+mod contracts;
 mod exits;
+mod frameworks;
 mod graph;
+mod integrations;
+mod languages;
+mod pipeline;
+pub mod registry;
 mod resolve;
 pub mod scan;
-mod sql;
+use integrations::sql;
 mod syntax;
 
 /// Compare only literal URL segments. Route variables can have different names.

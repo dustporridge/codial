@@ -24,7 +24,7 @@ fn named_function(n: Node<'_>) -> bool {
                 .is_some_and(|p| matches!(p.kind(), "variable_declarator" | "pair")))
 }
 
-pub(super) fn nested_method(mut n: Node<'_>, outer: Node<'_>) -> bool {
+pub(crate) fn nested_method(mut n: Node<'_>, outer: Node<'_>) -> bool {
     while let Some(parent) = n.parent() {
         if parent == outer {
             break;
@@ -54,13 +54,13 @@ fn scope<'a>(mut n: Node<'_>, src: &'a str) -> &'a str {
     ""
 }
 
-pub(super) fn record(list: &mut Vec<String>, name: &str) {
+pub(crate) fn record(list: &mut Vec<String>, name: &str) {
     if !list.iter().any(|s| s == name) {
         list.push(name.into());
     }
 }
 
-pub(super) fn jsx_routes(root: Node<'_>, src: &str, u: &mut CodeUnit) {
+pub(crate) fn jsx_routes(root: Node<'_>, src: &str, u: &mut CodeUnit) {
     let Some(tag) = u
         .signals
         .imports
@@ -348,7 +348,7 @@ impl<'a> Bindings<'a> {
     }
 }
 
-pub(super) fn directive_effects(
+pub(crate) fn directive_effects(
     script: Node<'_>,
     source: &str,
     imports: &[Import],
@@ -378,7 +378,7 @@ fn store_mutation(f: &mut FrontendFacts, node: Node<'_>, name: &str, src: &str) 
     }
 }
 
-pub(super) fn analyse(root: Node<'_>, src: &str, u: &mut CodeUnit, f: &mut FrontendFacts) {
+pub(crate) fn analyse(root: Node<'_>, src: &str, u: &mut CodeUnit, f: &mut FrontendFacts) {
     let mut router = !u.routes.is_empty();
     let (
         mut bootstrap,

@@ -3,3 +3,5 @@ pub mod error;
 pub mod registry;
 pub mod review;
 pub mod workspace;
+
+pub mod agent;

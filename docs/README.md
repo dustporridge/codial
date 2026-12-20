@@ -1,6 +1,6 @@
 # Codial 文档导航与工程现状
 
-> 更新于 2026-12-19，基线分支 `codex/desktop-workbench`。各专题的细节以对应文档为准，本页只做总览和导航。
+> 本轮架构迁移基线为 `feat/incremental-sync` 上的 `ff0aef5`。各专题的细节以对应文档为准，本页只做总览和导航。
 
 ## 1. Codial 是什么
 
@@ -12,7 +12,7 @@ Codial 在本机索引多语言工程。用户即使没有接入 Agent，也应�
 | L1、L2、L4 工程分析 | 如何从入口追到核心、出口和其他工程？ | 静态规则提供五类职责、功能链路和契约匹配。分类可修正，调用事实独立保留 |
 | L3、L5 业务规划 | 工程内有哪些模块？多个工程怎样共同完成业务？ | 离线提供工程内基础分组，Agent 主导业务规划，人工确认和锁定优先 |
 
-开发前先读 [源码事实与分析验收](./analysis/源码事实与分析验收.md)，再按 [分层归纳规范](./analysis/分层归纳规范.md) 确认依赖和写入边界。Agent 默认读取结构化证据，缺证据时按 [协作规范](./analysis/静态分析与Agent协作规范.md) 受控补查。
+架构与回归检查见[模块边界与回归验收](./analysis/模块边界与回归验收.md)。开发前先读 [源码事实与分析验收](./analysis/源码事实与分析验收.md)，再按 [分层归纳规范](./analysis/分层归纳规范.md) 确认依赖和写入边界。Agent 默认读取结构化证据，缺证据时按 [协作规范](./analysis/静态分析与Agent协作规范.md) 受控补查。
 
 ## 2. 工程组成
 
@@ -55,6 +55,7 @@ server/  server（CLI/HTTP/SSE/MCP/ACP）→ application → engine → domain
 | --- | --- | --- |
 | 根目录 | 为什么这样设计、整体怎么分层、怎么发布 | [工程架构](./ARCHITECTURE.md) · [构建与发布](./publishing.md) |
 | [analysis/](./analysis) | Codial 如何逐层理解代码，Agent 如何参与 | [源码事实与分析验收](./analysis/源码事实与分析验收.md) · [分层归纳规范](./analysis/分层归纳规范.md)· [静态分析与 Agent 协作规范](./analysis/静态分析与Agent协作规范.md) · [功能链路与业务模块](./analysis/功能链路与业务模块.md) · [Agent 分类修正](./analysis/Agent分类修正.md) · [静态分类与框架扩展](./analysis/静态分类与框架扩展.md) |
+| [classifier/](./classifier) | 专家模型（`pplx-decider-flash`）L1 分类、特征契约与置信度路由 | [总览与路线](./classifier/README.md) · [CodeUnit 拆分与特征规范](./classifier/CodeUnit拆分与特征规范.md) · [置信度路由与评测闭环](./classifier/置信度路由与评测闭环.md) |
 | [rules/](./rules) | 被分析工程按什么规则分到五类职责 | 后端：[通用规则](./rules/backend/README.md) · [框架增强](./rules/backend/框架增强规则.md)；前端：[通用规则](./rules/frontend/README.md) · [Web](./rules/frontend/Web.md) · [移动与桌面](./rules/frontend/移动与桌面.md) |
 | [server/](./server) | 服务端怎么运行，接口与 Agent 接入怎么用 | [Rust 服务端](./server/Rust服务端.md) · [ACP 接入](./server/acp/README.md) · [ACP 协议与接口](./server/acp/协议与接口设计.md) · [知识绑定与研发追踪](./server/知识绑定与研发追踪.md) · [跨设备迁移设计](./server/工作区开发记录与跨设备迁移设计.md) |
 | [clients/](./clients) | 客户端 UI 必须遵守的约束（开发新客户端时先读） | [桌面客户端规范](./clients/桌面客户端规范.md) · [画布设计规范](./clients/画布设计规范.md) · [UML 类图基础](./clients/UML类图基础.md) |

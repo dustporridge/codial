@@ -1,19 +1,22 @@
-mod boundaries;
+pub mod agent;
+pub mod analysis;
+pub mod business;
+pub mod portfolio;
+pub(crate) use portfolio::boundaries;
 pub mod database;
-mod module_plan;
 pub mod navigation;
 pub mod projects;
 pub mod query;
 pub mod registry;
-pub mod relations;
+pub use portfolio::relations;
 pub mod review;
 pub mod settings;
 pub mod sync_state;
-pub mod views;
-pub mod workbench;
-pub mod business_domains;
-pub mod digest;
-pub mod facts;
+pub use analysis::digest;
+pub use analysis::facts;
+pub use analysis::views;
+pub use business::business_domains;
+pub use portfolio::workbench;
 pub mod workspace;
 
 use anyhow::Result;
@@ -35,6 +38,16 @@ pub trait WorkspaceRepo: Send + Sync {
 
 /// 静态分析快照与增量缓存端口。
 pub trait AnalysisStore: Send + Sync {
+    fn preserved_project(
+        &self,
+        root: &Path,
+        project: &ProjectConfig,
+    ) -> Result<codial_domain::analysis::Analysis>;
+    fn source_index(
+        &self,
+        root: &Path,
+        project: &ProjectConfig,
+    ) -> Result<codial_domain::analysis::ProjectIndex>;
     fn cached_units(
         &self,
         root: &Path,
@@ -47,6 +60,7 @@ pub trait AnalysisStore: Send + Sync {
         data: &Value,
         config: &WorkspaceConfig,
         signatures: &BTreeMap<String, String>,
+        indexes: &BTreeMap<String, codial_domain::analysis::ProjectIndex>,
     ) -> Result<()>;
     fn purge_project(&self, _root: &Path, _project_id: &str) -> Result<()> {
         Ok(())

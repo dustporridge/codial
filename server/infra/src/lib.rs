@@ -1,3 +1,4 @@
+pub mod agent;
 use anyhow::{ensure, Context, Result};
 use codial_application::{AnalysisStore, DatabaseRepo, RegistryRepo, ReviewRepo, WorkspaceRepo};
 use codial_domain::workspace::WorkspaceConfig;
@@ -12,11 +13,11 @@ pub fn default_workspace() -> Result<std::path::PathBuf> {
     Ok(registry::home()?.join("default"))
 }
 
-pub mod acp_chats;
-pub mod acp_config;
-pub mod agent_install;
-pub mod agent_versions;
-pub mod capabilities;
+pub use agent::acp_chats;
+pub use agent::acp_config;
+pub use agent::agent_install;
+pub use agent::agent_versions;
+pub use agent::capabilities;
 mod credentials;
 mod database;
 pub mod files;
@@ -97,6 +98,20 @@ impl WorkspaceRepo for LocalStore {
 }
 
 impl AnalysisStore for LocalStore {
+    fn preserved_project(
+        &self,
+        root: &Path,
+        project: &codial_domain::workspace::ProjectConfig,
+    ) -> Result<codial_domain::analysis::Analysis> {
+        snapshot::preserve(root, project)
+    }
+    fn source_index(
+        &self,
+        root: &Path,
+        project: &codial_domain::workspace::ProjectConfig,
+    ) -> Result<codial_domain::analysis::ProjectIndex> {
+        source_index::load(root, project)
+    }
     fn cached_units(
         &self,
         root: &Path,
@@ -144,12 +159,14 @@ impl AnalysisStore for LocalStore {
         data: &Value,
         config: &WorkspaceConfig,
         signatures: &std::collections::BTreeMap<String, String>,
+        indexes: &std::collections::BTreeMap<String, codial_domain::analysis::ProjectIndex>,
     ) -> Result<()> {
         snapshot::commit(
             open_sqlite_rw(&root.join("codial/analysis.sqlite3"))?,
             data,
             config,
             signatures,
+            indexes,
         )
     }
     fn purge_project(&self, root: &Path, project_id: &str) -> Result<()> {
@@ -175,6 +192,7 @@ pub(crate) fn open_sqlite_rw(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 mod snapshot;
+mod source_index;
 fn read_rows(db: &Connection, table: &str) -> Result<Vec<Value>> {
     let mut stmt = db.prepare(&format!("SELECT raw_json FROM {table} ORDER BY rowid"))?;
     let mut rows = stmt.query([])?;
@@ -203,6 +221,68 @@ mod tests {
     };
     use serde_json::json;
     use std::sync::Arc;
+    #[test]
+    fn file_facts_survive_restart_and_never_store_resolved_calls() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let app = tmp.path().join("src");
+        fs::create_dir(&app)?;
+        fs::write(app.join("a.py"), "def one(): pass\ndef two(): one()")?;
+        fs::write(app.join("bad.py"), "def broken(:")?;
+        init(&LocalStore, tmp.path(), &[app.clone()])?;
+        let ws = Workspace::open(tmp.path().to_owned(), Arc::new(LocalStore))?;
+        let cold = ws.scan()?;
+        assert_eq!(cold["parseIssues"].as_array().unwrap().len(), 1);
+        let project = &ws.config.projects[0];
+        let cache = LocalStore.source_index(tmp.path(), project)?;
+        assert!(cache.files["a.py"].declarations[0]
+            .methods
+            .iter()
+            .flat_map(|m| &m.calls)
+            .all(|c| c.resolution.is_none()));
+        let warm = ws.reopen()?.scan()?;
+        assert_eq!(warm["units"], cold["units"]);
+        assert_eq!(warm["parseIssues"], cold["parseIssues"]);
+        assert_eq!(warm["analysisCache"]["reusedCallTargets"], 1);
+        fs::remove_file(app.join("bad.py"))?;
+        ws.scan()?;
+        assert_eq!(LocalStore.source_index(tmp.path(), project)?.files.len(), 1);
+        LocalStore.purge_project(tmp.path(), &project.id.0)?;
+        assert!(LocalStore
+            .source_index(tmp.path(), project)?
+            .files
+            .is_empty());
+        Ok(())
+    }
+    #[test]
+    fn partial_scan_keeps_skipped_diagnostics_and_repairs_unreadable_facts() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let a = tmp.path().join("a");
+        let b = tmp.path().join("b");
+        fs::create_dir(&a)?;
+        fs::create_dir(&b)?;
+        fs::write(a.join("first.py"), "def bad(:")?;
+        fs::write(b.join("second.py"), "def work(): pass")?;
+        init(&LocalStore, tmp.path(), &[a, b])?;
+        let ws = Workspace::open(tmp.path().to_owned(), Arc::new(LocalStore))?;
+        let cold = ws.scan()?;
+        let partial = ws.scan_with(codial_domain::workspace::ScanOptions {
+            projects: vec![ws.config.projects[1].id.0.clone()],
+            ..Default::default()
+        })?;
+        assert_eq!(partial["parseIssues"], cold["parseIssues"]);
+        assert_eq!(partial["units"], cold["units"]);
+        let db = open_sqlite_rw(&tmp.path().join("codial/analysis.sqlite3"))?;
+        db.execute(
+            "UPDATE file_facts SET body='not json' WHERE file='first.py'",
+            [],
+        )?;
+        db.execute("UPDATE binding_index SET body='not json'", [])?;
+        let repaired = ws.scan()?;
+        assert_eq!(repaired["parseIssues"], cold["parseIssues"]);
+        assert_eq!(repaired["scanStats"]["parsed"], 1);
+        assert_eq!(ws.scan()?["scanStats"]["parsed"], 0);
+        Ok(())
+    }
     #[test]
     fn starts_with_an_empty_native_store() -> Result<()> {
         let tmp = tempfile::tempdir()?;

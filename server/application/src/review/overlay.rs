@@ -161,7 +161,7 @@ pub(super) fn explain(raw: &Value, store: &Reviews, id: &str) -> Result<Value> {
         method: None,
     };
     let mut decisions = vec![
-        json!({"target":target,"role":role,"step":format!("static:{source}"),
+        json!({"target":target,"role":role,"step":format!("static:{source}"),"ruleTrace":crate::analysis::diagnostics::trace(u),
         "source":source,"evidence":evidence,"confidence":if source=="guess"{0.1}else{0.7},"fingerprint":fp}),
     ];
     let mut stale = false;
@@ -339,6 +339,7 @@ pub(super) fn queue(
             "symbol": u["symbol"],
             "kind": u["kind"],
             "currentRole": u["role"],
+            "ruleTrace":crate::analysis::diagnostics::trace(u),
             "reasonTag": reason,
             "fingerprint": fingerprint(u),
             "humanLocked":locks.contains(&None),

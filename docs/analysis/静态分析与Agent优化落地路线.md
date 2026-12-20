@@ -96,9 +96,9 @@ cargo test --manifest-path server/Cargo.toml -p codial-engine --test fact_baseli
 | --- | --- | --- |
 | `server/domain/src/analysis.rs` | 统一声明 ID、作用域、类型引用、调用位置。区分原始类型文本、候选 ID、确定 ID 与绑定依据 | 重载可区分，位置缺失标未知，同名候选不会相互覆盖 |
 | `server/engine/src/syntax/` | 各语言只采集语法事实，补齐字段、参数、返回类型、导入别名、继承、模板和回调位置 | 每项可追溯至声明文件与范围 |
-| `server/engine/src/resolve.rs`、`resolve/python.rs` | 在作用域、显式导入和接收者类型约束下筛选候选。记录外部依赖、动态接收者、多候选、缺失声明等原因 | 无法唯一绑定时保留候选，不写确定边 |
+| `server/engine/src/resolve.rs`、`languages/python/resolution.rs` | 在作用域、显式导入和接收者类型约束下筛选候选。记录外部依赖、动态接收者、多候选、缺失声明等原因 | 无法唯一绑定时保留候选，不写确定边 |
 | `server/engine/src/graph.rs` | 从调用点生成正反向关系，区分声明、实际实现、框架绑定和显式调用 | 正反查询数量一致，聚合边去重不丢调用点 |
-| `server/application/src/facts.rs` | 查询返回类型、候选、依据和扫描版本。测量索引构建耗时、内存和翻页成本，按需复用快照索引 | 重扫后旧索引失效，工程隔离，旧数据缺字段不会假装已解析 |
+| `server/application/src/analysis/facts.rs` | 查询返回类型、候选、依据和扫描版本。测量索引构建耗时、内存和翻页成本，按需复用快照索引 | 重扫后旧索引失效，工程隔离，旧数据缺字段不会假装已解析 |
 
 Agent 先用 `codial_unit_digest` 取完整方法键，再调用 `codial_method_context({unitId, method, direction})`。direction 取 incoming 或 outgoing。工程级排查使用 `codial_unresolved_calls({projectId})`。两者都按 `calls.nextOffset` 翻页。下一步补齐跨页快照变化校验，并确保业务域规划权限不开放源码级工具。
 
@@ -122,7 +122,7 @@ Agent 先用 `codial_unit_digest` 取完整方法键，再调用 `codial_method_
 
 ## 八、P8 四工程工作台验收
 
-建立 frontend → backend → quantor / collector 的最小工作区。在 `server/application/src/boundaries.rs`、`views`、`workbench` 与客户端逐跳对照。按实际请求方向检查，每条边记录源方法、请求、目标路由、两侧功能及模块 ID。
+建立 frontend → backend → quantor / collector 的最小工作区。在 `server/application/src/portfolio/boundaries.rs`、`views`、`workbench` 与客户端逐跳对照。按实际请求方向检查，每条边记录源方法、请求、目标路由、两侧功能及模块 ID。
 
 | 最早缺失的位置 | 优先检查 |
 | --- | --- |

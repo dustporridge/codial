@@ -40,7 +40,7 @@ Codial **只提供托管安装**。安装目录按 Agent 和版本分开，不�
 - 已接入的 Agent 沿用保存的命令和参数。手动配置适合自定义启动器。
 - 未接入时，优先查找内置固定版本，再查找其他已安装的托管版本。原生 ACP 程序没有托管版本时，才查找本机 CLI。若本机版本无法启动，在「安装管理」中选择「改用托管安装」。已接入时需先解除接入。
 - Codex 和 Claude Code 使用托管 ACP 适配器。适配器负责协议转换，实际运行的 CLI 可以来自本机。用户显式指定的运行时优先于自动探测。自动选择时，CLI 版本无法识别或 Claude Code 低于 `2.1.327`，会退回适配器内置运行时。
-- 首次安装使用内置固定版本。npm 包需要服务端可执行 Node.js 和 npm。Antigravity 按平台下载二进制并校验 SHA-256。内置清单和启动参数以 [agent_install.rs](../../../server/infra/src/agent_install.rs) 为准。
+- 首次安装使用内置固定版本。npm 包需要服务端可执行 Node.js 和 npm。Antigravity 按平台下载二进制并校验 SHA-256。内置清单和启动参数以 [agent_install.rs](../../../server/infra/src/agent/agent_install.rs) 为准。
 
 ## 账号复用与故障排查
 

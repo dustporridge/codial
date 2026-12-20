@@ -69,6 +69,6 @@ SQLite 文件通过只读连接提取元数据。外部数据库通过 `tbls` �
 
 - [领域模型](../../server/domain/src/analysis.rs) 与[复核规则](../../server/domain/src/review.rs)
 - [扫描](../../server/engine/src/scan.rs)、[语言解析](../../server/engine/src/syntax/mod.rs) 和[调用图](../../server/engine/src/graph.rs)
-- [工作区用例](../../server/application/src/workspace.rs)、[复核](../../server/application/src/review/mod.rs)、[增量同步状态](../../server/application/src/sync_state.rs)、[结构摘要与摘录](../../server/application/src/digest.rs)、[模块聚合](../../server/application/src/views.rs)、[工作台投影](../../server/application/src/workbench.rs) 和[业务域](../../server/application/src/business_domains.rs)
+- [工作区用例](../../server/application/src/workspace.rs)、[复核](../../server/application/src/review/mod.rs)、[增量同步状态](../../server/application/src/sync_state.rs)、[结构摘要与摘录](../../server/application/src/analysis/digest.rs)、[模块聚合](../../server/application/src/analysis/views.rs)、[工作台投影](../../server/application/src/portfolio/workbench.rs) 和[业务域](../../server/application/src/business/business_domains.rs)
 - [SQLite](../../server/infra/src/snapshot.rs)、[原生 HTTP](../../server/server/src/http/mod.rs)、[增量监听](../../server/server/src/http/incremental.rs)、[规范文档](../../server/server/src/spec.rs) 和 [MCP](../../server/server/src/mcp.rs)
 - [Web SDK 联调](../../tests/native/server.test.mjs) 和 [npm 离线安装](../../tests/pack/smoke.mjs)

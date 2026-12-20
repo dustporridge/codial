@@ -279,7 +279,7 @@ pub fn summarize(
         "none"
     };
 
-    let parser_prefix = format!("{}:", codial_engine::scan::PARSER_VERSION);
+
     let mut outdated_projects: Vec<String> = Vec::new();
     for p in &config.projects {
         let pid = &p.id.0;
@@ -288,10 +288,7 @@ pub fn summarize(
         }
         let has_outdated = items(facts, "units").iter().any(|u| {
             u["projectId"] == pid.as_str()
-                && !u["sourceHash"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .starts_with(&parser_prefix)
+                && !codial_engine::scan::cache_current(u["stack"].as_str().unwrap_or_default(),u["sourceHash"].as_str().unwrap_or_default())
         });
         if has_outdated {
             outdated_projects.push(pid.clone());
@@ -301,6 +298,7 @@ pub fn summarize(
     json!({
         "revision": wb["revision"],
         "parserVersion": codial_engine::scan::PARSER_VERSION,
+        "graphVersion":codial_engine::scan::GRAPH_REVISION,
         "parserOutdated": !outdated_projects.is_empty(),
         "parserOutdatedProjects": outdated_projects,
         "needsAgent": sum_l1_pending > 0 || sum_l3_pending > 0 || l5_pending > 0,

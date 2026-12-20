@@ -3,22 +3,20 @@ use codial_domain::analysis::*;
 use regex::Regex;
 use std::{collections::HashMap, sync::LazyLock};
 use tree_sitter::{Node, Parser};
-mod frontend;
-mod proxy;
+pub(crate) mod frontend;
+pub(crate) use crate::frameworks::{spring, vue};
+use crate::integrations::proxy;
+pub(crate) use crate::languages::typescript;
 pub(crate) use proxy::spring_port;
-mod java;
-mod python;
-pub(crate) use python::resolve_routes;
-mod spring;
-mod typescript;
-mod vue;
 
-use typescript::{frontend_route, http_request, route_path, typescript_fields};
+pub(crate) use crate::frameworks::web::frontend_route;
+pub(crate) use crate::integrations::http::http_request;
+pub(crate) use typescript::{route_path, typescript_fields};
 
-fn children(node: Node<'_>) -> Vec<Node<'_>> {
+pub(crate) fn children(node: Node<'_>) -> Vec<Node<'_>> {
     node.named_children(&mut node.walk()).collect()
 }
-fn nodes(root: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+pub(crate) fn nodes(root: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     let mut todo = vec![root];
     std::iter::from_fn(move || {
         let n = todo.pop()?;
@@ -26,15 +24,15 @@ fn nodes(root: Node<'_>) -> impl Iterator<Item = Node<'_>> {
         Some(n)
     })
 }
-fn text<'a>(n: Node<'_>, source: &'a str) -> &'a str {
+pub(crate) fn text<'a>(n: Node<'_>, source: &'a str) -> &'a str {
     &source[n.byte_range()]
 }
-fn field<'a>(n: Node<'_>, key: &str, source: &'a str) -> &'a str {
+pub(crate) fn field<'a>(n: Node<'_>, key: &str, source: &'a str) -> &'a str {
     n.child_by_field_name(key)
         .map(|v| text(v, source))
         .unwrap_or_default()
 }
-fn annotations<'a>(n: Node<'_>, source: &'a str) -> Vec<(&'a str, &'a str)> {
+pub(crate) fn annotations<'a>(n: Node<'_>, source: &'a str) -> Vec<(&'a str, &'a str)> {
     children(n)
         .into_iter()
         .filter(|c| c.kind() == "modifiers")
@@ -48,7 +46,7 @@ fn annotations<'a>(n: Node<'_>, source: &'a str) -> Vec<(&'a str, &'a str)> {
         })
         .collect()
 }
-fn paths(input: &str) -> Vec<&str> {
+pub(crate) fn paths(input: &str) -> Vec<&str> {
     static STRING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""([^"]*)""#).unwrap());
     static PATH: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r#"\b(?:path|value|url)\s*=\s*(\{(?:[^"}]|"[^"]*")*\}|"[^"]*")"#).unwrap()
@@ -77,7 +75,7 @@ fn paths(input: &str) -> Vec<&str> {
     }
     result
 }
-fn parameters(n: Node<'_>, source: &str) -> Vec<Parameter> {
+pub(crate) fn parameters(n: Node<'_>, source: &str) -> Vec<Parameter> {
     let Some(group) = n
         .child_by_field_name("parameters")
         .or_else(|| n.child_by_field_name("parameter"))
@@ -115,7 +113,7 @@ fn parameters(n: Node<'_>, source: &str) -> Vec<Parameter> {
         })
         .collect()
 }
-fn argument_type(arg: Node<'_>, source: &str, types: &HashMap<&str, &str>) -> String {
+pub(crate) fn argument_type(arg: Node<'_>, source: &str, types: &HashMap<&str, &str>) -> String {
     let raw = text(arg, source);
     match arg.kind() {
         "identifier" => types.get(raw).copied().unwrap_or(""),
@@ -196,7 +194,7 @@ pub(super) fn doc_first_sentence(n: Node<'_>, source: &str) -> Option<String> {
     Some(truncated)
 }
 
-fn is_business_literal(s: &str) -> bool {
+pub(crate) fn is_business_literal(s: &str) -> bool {
     let len = s.chars().count();
     if !(4..=80).contains(&len) {
         return false;
@@ -214,7 +212,7 @@ fn is_business_literal(s: &str) -> bool {
     s.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)) || s.contains(' ')
 }
 
-fn extract_method_meta(
+pub(crate) fn extract_method_meta(
     n: Node<'_>,
     source: &str,
 ) -> (LineSpan, MethodSize, Vec<String>, Vec<String>) {
@@ -286,7 +284,7 @@ fn extract_method_meta(
     (span, MethodSize { lines, branches }, throws, literals)
 }
 
-fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method {
+pub(crate) fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method {
     let params = parameters(n, source);
     let modifiers = children(n)
         .into_iter()
@@ -438,10 +436,10 @@ fn method(n: Node<'_>, name: &str, source: &str, fields: &[Parameter]) -> Method
         literals,
     }
 }
-fn literal(s: &str) -> &str {
+pub(crate) fn literal(s: &str) -> &str {
     s.trim_matches(['\'', '"', '`'])
 }
-fn file_symbol(path: &str) -> &str {
+pub(crate) fn file_symbol(path: &str) -> &str {
     let s = path.rsplit('/').next().unwrap_or(path);
     s.rsplit_once('.').map_or(s, |(name, _)| name)
 }
@@ -475,31 +473,15 @@ impl Parsers {
         unit: &mut CodeUnit,
         siblings: &mut Vec<CodeUnit>,
     ) -> Result<Option<String>> {
-        static SCRIPTS: LazyLock<Regex> = LazyLock::new(|| {
-            Regex::new(r"(?is)<!--.*?-->|<script\b[^>]*>(.*?)</script\s*>").unwrap()
-        });
-        let scripts;
-        let source = if unit.file.ends_with(".vue") {
-            // Keep SFC source rows aligned with the original file.
-            let mut body = String::new();
-            let mut cursor = 0;
-            for c in SCRIPTS.captures_iter(src) {
-                let Some(m) = c.get(1) else { continue };
-                body.extend(src[cursor..m.start()].chars().filter(|ch| *ch == '\n'));
-                body.push_str(m.as_str());
-                body.push(';');
-                cursor = m.end();
-            }
-            scripts = body;
-            &scripts
-        } else {
-            src
-        };
-        let parser = match unit.stack.as_str() {
-            "java" => &mut self.java,
-            "python" => &mut self.python,
-            "react" => &mut self.tsx,
-            _ => &mut self.ts,
+        use crate::contracts::Grammar;
+        let profile = crate::registry::lookup(&unit.stack).context("未注册的分析技术栈")?;
+        let transformed = profile.prepare.and_then(|f| f(&unit.file, src));
+        let source = transformed.as_deref().unwrap_or(src);
+        let parser = match profile.grammar {
+            Grammar::Java => &mut self.java,
+            Grammar::Python => &mut self.python,
+            Grammar::Tsx => &mut self.tsx,
+            Grammar::Typescript => &mut self.ts,
         };
         let tree = parser.parse(source, None).context("语法树解析中止")?;
         let root = tree.root_node();
@@ -514,19 +496,9 @@ impl Parsers {
             start_line: root.start_position().row + 1,
             end_line: root.end_position().row + 1,
         });
-        match unit.stack.as_str() {
-            "java" => {
-                java::java(root, source, unit, siblings);
-            }
-            "python" => python::python(root, source, unit, siblings),
-            _ => {
-                typescript::frontend(root, source, unit);
-                proxy::vite(root, source, unit);
-                vue::setup(root, source, unit);
-                if unit.file.ends_with(".vue") {
-                    vue::template(src, unit, &mut self.ts, root, source);
-                }
-            }
+        (profile.extract)(root, source, unit, siblings);
+        for enhance in profile.enrich {
+            enhance(root, source, src, unit, &mut self.ts);
         }
         for unit in siblings.iter_mut().chain(std::iter::once(unit)) {
             unit.referenced_symbols.sort();

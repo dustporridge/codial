@@ -25,11 +25,15 @@ fn method_edge(u: &[CodeUnit], (a, i): Position, (b, j): Position) -> Option<Met
         via: "resolved".into(),
     })
 }
-mod chains;
-mod frontend;
-mod python;
-mod spring;
-mod trace;
+#[path = "semantic/chains.rs"]
+pub(crate) mod chains;
+#[path = "semantic/frontend.rs"]
+pub(crate) mod frontend;
+#[path = "semantic/python.rs"]
+pub(crate) mod python;
+#[path = "frameworks/spring/semantics.rs"]
+pub(crate) mod spring;
+pub(crate) mod trace;
 
 #[derive(Clone, Copy)]
 struct Render {
@@ -38,7 +42,7 @@ struct Render {
     event: bool,
 }
 
-struct Graph {
+pub(crate) struct Graph {
     edges: Edges,
     pages: HashMap<(usize, usize), usize>,
     renders: HashMap<usize, Vec<Render>>,
@@ -48,8 +52,14 @@ struct Graph {
     unresolved_reasons: HashMap<(Position, usize), &'static str>,
     client_matches: HashMap<(usize, usize), Option<String>>,
 }
-fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<MethodEdge>) -> Graph {
+pub(crate) fn graph(
+    units: &[CodeUnit],
+    links: &mut Vec<Link>,
+    method_edges: &mut Vec<MethodEdge>,
+    index: Option<&mut ProjectIndex>,
+) -> Graph {
     let resolver = crate::resolve::Resolver::new(units);
+    let mut memo = index.map(|index| crate::pipeline::bindings::Memo::new(units, index));
     let mut edges = Edges::new();
     let mut pages = HashMap::new();
     let mut renders = HashMap::<usize, Vec<Render>>::new();
@@ -169,7 +179,12 @@ fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<Metho
             let start = (i, Some(m));
             let mut targets = HashSet::new();
             for (site, call) in method.calls.iter().enumerate() {
-                let end = match resolver.method_call(i, &method.name, site, call) {
+                let compute = || resolver.method_call(i, &method.name, site, call);
+                let resolution = match &mut memo {
+                    Some(cache) => cache.resolve(i, m, site, call, compute),
+                    None => compute(),
+                };
+                let end = match resolution {
                     crate::resolve::CallResolution::Resolved { unit, method } => (unit, method),
                     crate::resolve::CallResolution::Candidate {
                         declared_unit,
@@ -246,25 +261,7 @@ fn graph(units: &[CodeUnit], links: &mut Vec<Link>, method_edges: &mut Vec<Metho
         unresolved_reasons,
     }
 }
-pub fn connect(result: &mut Analysis, overrides: &HashMap<String, Layer>, infer: bool) {
-    if infer {
-        spring::bind_generic_crud(&mut result.units);
-    }
-    spring::bind_java_relations(&mut result.units);
-    let graph = graph(&result.units, &mut result.links, &mut result.method_edges);
-    if infer {
-        annotate_sites(&graph, &mut result.units);
-        python::classify(&graph, &mut result.units, &mut result.links);
-        graph.classify_functions(&mut result.units);
-        frontend::classify(&graph, &mut result.units);
-        for unit in &mut result.units {
-            crate::exits::identify(unit);
-        }
-    }
-    chains::project_chains(result, overrides, &graph);
-}
-
-fn annotate_sites(graph: &Graph, units: &mut [CodeUnit]) {
+pub(crate) fn annotate_sites(graph: &Graph, units: &mut [CodeUnit]) {
     // Keep individual sites even when recursive or collapsed into one graph edge.
     let targets: Vec<Vec<_>> = units
         .iter()

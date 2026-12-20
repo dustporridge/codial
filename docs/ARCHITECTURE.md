@@ -2,6 +2,10 @@
 
 [文档总览](./README.md) · [源码事实与分析验收](./analysis/源码事实与分析验收.md) · [分层归纳规范](./analysis/分层归纳规范.md) · [开发运行](./server/Rust服务端.md) · [打包发布](./publishing.md)
 
+## 本轮演进
+
+保留五个 crate 与现有客户端协议。按业务组织应用层，按语言、框架、技术组件组织分析规则。扫描与裁决之间建立独立证据契约，详见 [模块边界、迁移与回归验收](analysis/模块边界与回归验收.md)。
+
 ## 1. 已有架构
 
 Rust 服务端为桌面端、Web 和 Agent 提供同一套工程分析结果。被分析工程使用的入口层、核心层、出口层与 Codial 自身的 crate 划分分别演进。
@@ -43,7 +47,7 @@ Web / Rust GPUI 桌面端 ── SDK 或 HTTP + SSE ─┐
 | --- | --- | --- |
 | [领域模型](../server/domain/src/analysis.rs) | 已有 `Entry`、`ExitPoint`、`HttpRequest`、`TableRef` | 保留原始观测，统一标识出口及其来源 |
 | [图与链路](../server/engine/src/graph.rs) | 按路由追踪可解析的调用与渲染，记录经过的节点 | 在链路中保留具体出口引用和触发上下文 |
-| [功能、模块和契约派生](../server/application/src/views.rs) | 按锚点归并功能，结合工程服务身份、代理配置和 HTTP 契约匹配目标 | 先匹配出口与入口，再投影到功能和模块，避免归并时丢失调用方 |
+| [功能、模块和契约派生](../server/application/src/analysis/views.rs) | 按锚点归并功能，结合工程服务身份、代理配置和 HTTP 契约匹配目标 | 先匹配出口与入口，再投影到功能和模块，避免归并时丢失调用方 |
 | [工程目录](../server/application/src/navigation.rs) 与 [SDK](../clients/sdk/src/contracts/projectTree.ts) | 服务端与客户端都维护展示名称 | 同一套职责定义和契约测试覆盖两个入口 |
 
 ## 2. 目标模型

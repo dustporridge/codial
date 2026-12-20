@@ -449,6 +449,7 @@ dependencies = [
  "blake3",
  "codial-domain",
  "regex",
+ "serde_json",
  "tempfile",
  "tree-sitter",
  "tree-sitter-java",
@@ -461,6 +462,7 @@ dependencies = [
 name = "codial-infra"
 version = "0.1.0"
 dependencies = [
+ "agent-client-protocol",
  "anyhow",
  "codial-application",
  "codial-domain",
@@ -468,6 +470,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tokio",
+ "tracing",
  "windows-sys 0.61.2",
 ]
 
@@ -475,7 +479,6 @@ dependencies = [
 name = "codial-server"
 version = "0.1.0"
 dependencies = [
- "agent-client-protocol",
  "anyhow",
  "axum",
  "blake3",

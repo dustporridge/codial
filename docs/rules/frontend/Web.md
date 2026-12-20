@@ -1,6 +1,6 @@
 # Web 框架增强规则
 
-> 当前实现见 Rust 引擎的[前端语法分析](../../../server/engine/src/syntax/frontend.rs)、[Vue 模板提取](../../../server/engine/src/syntax/vue.rs)和[组件分类](../../../server/engine/src/graph/frontend.rs)。下半部分列出各框架的长期目标。
+> 当前实现见 Rust 引擎的[前端语法分析](../../../server/engine/src/syntax/frontend.rs)、[Vue 模板提取](../../../server/engine/src/frameworks/vue/mod.rs)和[组件分类](../../../server/engine/src/semantic/frontend.rs)。下半部分列出各框架的长期目标。
 
 [五类职责与页面聚合](./README.md) · [移动与桌面增强规则](./移动与桌面.md)
 

@@ -2,6 +2,7 @@
 use codial_domain::analysis::{Call, CodeUnit, Method};
 use std::collections::HashMap;
 
+#[path = "languages/python/resolution.rs"]
 mod python;
 
 type Index<'a> = HashMap<(&'a str, &'a str), Vec<usize>>;
@@ -121,241 +122,12 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    pub(crate) fn java_type(&self, u: &CodeUnit, symbol: &str) -> Option<usize> {
-        let name = symbol.split('<').next()?.trim_end_matches("[]");
-        let full = |fqn: &str| unique(self.qualified.get(&("java", fqn)));
-        if name.contains('.') {
-            return full(name);
-        }
-        if let Some(import) = u.signals.imports.iter().find(|v| v.local == name) {
-            return full(&import.source);
-        }
-        if let Some((pkg, _)) = u.fqn.rsplit_once('.') {
-            let key = format!("{pkg}.{name}");
-            if self.qualified.contains_key(&("java", key.as_str())) {
-                return full(&key);
-            }
-        } else if let Some(found) = full(name) {
-            return Some(found);
-        }
-        let mut hits = u.signals.imports.iter().filter_map(|i| {
-            i.source
-                .strip_suffix('*')
-                .and_then(|prefix| full(&format!("{prefix}{name}")))
-        });
-        if let Some(first) = hits.next() {
-            return hits.next().is_none().then_some(first);
-        }
-        unique(self.symbols.get(&("java", name)))
-    }
-
-    fn java_impl_with_qualifier(&self, ty: usize, qualifier: Option<&str>) -> JavaImpl {
-        let Some(impls) = self.implementations.get(&ty) else {
-            return JavaImpl::Single(ty);
-        };
-        if let Some(q) = qualifier {
-            let matched: Vec<_> = impls
-                .iter()
-                .copied()
-                .filter(|&i| bean_name_matches(&self.units[i], q))
-                .collect();
-            return match matched.as_slice() {
-                [only] => JavaImpl::Single(*only),
-                _ => JavaImpl::Ambiguous(matched),
-            };
-        }
-        match impls.as_slice() {
-            [] => JavaImpl::Single(ty),
-            [one] => JavaImpl::Single(*one),
-            many => {
-                let primary: Vec<usize> = many
-                    .iter()
-                    .copied()
-                    .filter(|&i| {
-                        self.units[i]
-                            .signals
-                            .annotations
-                            .iter()
-                            .any(|a| a == "Primary")
-                    })
-                    .collect();
-                if primary.len() == 1 {
-                    return JavaImpl::Single(primary[0]);
-                }
-                JavaImpl::Ambiguous(many.to_vec())
-            }
-        }
-    }
-
-    fn java_impl(&self, ty: usize) -> Option<usize> {
-        match self.java_impl_with_qualifier(ty, None) {
-            JavaImpl::Single(i) if i != ty => Some(i),
-            _ => None,
-        }
-    }
-
     pub fn symbol(&self, u: &CodeUnit, name: &str) -> Option<usize> {
         if u.stack != "java" {
             return unique(self.symbols.get(&(&u.stack, name)));
         }
         let ty = self.java_type(u, name)?;
         Some(self.java_impl(ty).unwrap_or(ty))
-    }
-
-    pub fn module(&self, u: &CodeUnit, source: &str) -> Option<usize> {
-        let source = source.split(['?', '#']).next()?;
-        if let Some(name) = source
-            .strip_prefix("@/")
-            .or_else(|| source.strip_prefix("~/"))
-        {
-            // `@/` points at the package's `src`. A monorepo keeps it below a
-            // sub-directory (frontend/src), and a scan rooted at src has none.
-            return alias_roots(&u.file)
-                .into_iter()
-                .find_map(|root| self.lookup(u, root, name));
-        }
-        let mut parts = Vec::new();
-        let path = if let Some(name) = source.strip_prefix('/') {
-            name
-        } else if source.starts_with('.') {
-            if let Some((dir, _)) = u.file.rsplit_once('/') {
-                parts.extend(dir.split('/'))
-            }
-            source
-        } else {
-            return None;
-        };
-        for part in path.split('/') {
-            match part {
-                "" | "." => (),
-                ".." => {
-                    parts.pop()?;
-                }
-                _ => parts.push(part),
-            }
-        }
-        self.find_file(u, &parts.join("/"))
-    }
-
-    fn lookup(&self, u: &CodeUnit, root: &str, name: &str) -> Option<usize> {
-        let mut parts: Vec<&str> = root.split('/').filter(|p| !p.is_empty()).collect();
-        for part in name.split('/') {
-            match part {
-                "" | "." => (),
-                ".." => {
-                    parts.pop()?;
-                }
-                _ => parts.push(part),
-            }
-        }
-        self.find_file(u, &parts.join("/"))
-    }
-
-    fn find_file(&self, u: &CodeUnit, base: &str) -> Option<usize> {
-        let find = |name: &str| unique(self.files.get(&(&u.stack, name)));
-        if let Some(exact) = find(base) {
-            return Some(exact);
-        }
-        for prefix in ["", "/index"] {
-            let mut hits = ["ts", "js", "vue", "tsx", "jsx"]
-                .iter()
-                .filter_map(|ext| find(&format!("{base}{prefix}.{ext}")));
-            if let Some(first) = hits.next() {
-                return hits.next().is_none().then_some(first);
-            }
-        }
-        None
-    }
-
-    /// Follow `export * from` / `export { x } from` barrels to the module that
-    /// actually defines `name`. Only a unique definition counts.
-    fn reexported(&self, start: usize, name: &str) -> Option<(usize, usize)> {
-        let mut todo = vec![(start, name)];
-        let mut seen = std::collections::HashSet::new();
-        let mut found = None;
-        while let Some((i, name)) = todo.pop() {
-            if !seen.insert((i, name)) {
-                continue;
-            }
-            let u = &self.units[i];
-            // Explicit exports shadow star exports. A star never forwards default.
-            let explicit = u.signals.reexports.iter().any(|r| r.local == name);
-            for r in &u.signals.reexports {
-                if r.local != name && (r.local != "*" || explicit || name == "default") {
-                    continue;
-                }
-                let Some(j) = self.module(u, &r.source) else {
-                    continue;
-                };
-                let wanted = if r.local == "*" {
-                    name
-                } else {
-                    r.imported.as_str()
-                };
-                let wanted = if wanted == "default" {
-                    self.units[j]
-                        .signals
-                        .frontend
-                        .as_ref()
-                        .and_then(|f| f.default_export.as_deref())
-                        .unwrap_or(wanted)
-                } else {
-                    wanted
-                };
-                let mut matches = self.units[j]
-                    .methods
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, m)| m.name == wanted);
-                if let Some((m, _)) = matches.next() {
-                    if matches.next().is_some() || found.is_some_and(|f| f != (j, m)) {
-                        return None;
-                    }
-                    found = Some((j, m));
-                } else {
-                    todo.push((j, wanted));
-                }
-            }
-        }
-        found
-    }
-
-    pub fn component(&self, u: &CodeUnit, source: &str, export: &str) -> Option<usize> {
-        let start = self.module(u, source)?;
-        let mut todo = vec![(start, export)];
-        let mut seen = std::collections::HashSet::new();
-        let mut found = None;
-        while let Some((i, name)) = todo.pop() {
-            if !seen.insert((i, name)) {
-                continue;
-            }
-            let target = &self.units[i];
-            if target
-                .signals
-                .frontend
-                .as_ref()
-                .is_some_and(|f| f.component)
-            {
-                if found.is_some_and(|v| v != i) {
-                    return None;
-                }
-                found = Some(i);
-            } else {
-                for r in &target.signals.reexports {
-                    if r.local == name {
-                        if let Some(j) = self.module(target, &r.source) {
-                            todo.push((j, &r.imported));
-                        }
-                    }
-                }
-            }
-        }
-        found
-    }
-
-    pub fn page(&self, u: &CodeUnit, route: &codial_domain::analysis::Route) -> Option<usize> {
-        let path = route.component.as_deref()?;
-        self.component(u, path, &route.handler)
     }
 
     pub fn call_resolution(&self, i: usize, call: &Call) -> CallResolution {
@@ -587,3 +359,10 @@ fn method_detail(u: &CodeUnit, name: &str, call: &Call) -> MethodMatch {
         MethodMatch::Ambiguous(same_arity)
     }
 }
+
+#[path = "frameworks/spring/beans.rs"]
+mod beans;
+#[path = "languages/java/resolution.rs"]
+mod java;
+#[path = "languages/typescript/resolution.rs"]
+mod typescript;

@@ -47,21 +47,12 @@ pub fn detect_stacks(root: &Path) -> Result<Vec<String>> {
         if !entry.file_type().is_file() {
             continue;
         }
-        match entry.path().extension().and_then(|e| e.to_str()) {
-            Some("java") => {
-                stacks.insert("java");
+        if let Some(ext) = entry.path().extension().and_then(|v| v.to_str()) {
+            if matches!(ext, "ts" | "js") {
+                shared = true
+            } else if let Some(stack) = crate::registry::stack(ext, false) {
+                stacks.insert(stack);
             }
-            Some("vue") => {
-                stacks.insert("vue");
-            }
-            Some("tsx" | "jsx") => {
-                stacks.insert("react");
-            }
-            Some("py") => {
-                stacks.insert("python");
-            }
-            Some("ts" | "js") => shared = true,
-            _ => (),
         }
     }
     if shared && !stacks.contains("react") {
@@ -113,9 +104,7 @@ fn generic_role(unit: &CodeUnit) -> (&'static str, Role) {
 }
 
 pub type UnitCache = HashMap<String, CodeUnit>;
-/// Parser cache format version. Bump whenever AST / signal / route extraction changes
-/// so stale SQLite snapshots are automatically detected and re-scanned.
-pub const PARSER_VERSION: &str = "v21";
+pub use crate::pipeline::cache::{current as cache_current, PARSER_VERSION};
 
 pub fn project(id: &str, root: &Path, stacks: &[String]) -> Result<Analysis> {
     cached_project(id, root, stacks, UnitCache::new())
@@ -138,6 +127,32 @@ pub fn scan_selected(
     profiles: &ProfileSelection,
     selected: &[String],
 ) -> Result<Analysis> {
+    scan_inner(id, root, stacks, cached, profiles, selected, None)
+}
+
+/// Production entry point. The projection cache is needed only for unselected stacks.
+/// Full scans cannot accidentally promote a previous graph to source evidence.
+pub fn indexed_project(
+    id: &str,
+    root: &Path,
+    stacks: &[String],
+    profiles: &ProfileSelection,
+    selected: &[String],
+    preserved: UnitCache,
+    index: &mut ProjectIndex,
+) -> Result<Analysis> {
+    scan_inner(id, root, stacks, preserved, profiles, selected, Some(index))
+}
+
+fn scan_inner(
+    id: &str,
+    root: &Path,
+    stacks: &[String],
+    cached: UnitCache,
+    profiles: &ProfileSelection,
+    selected: &[String],
+    mut index: Option<&mut ProjectIndex>,
+) -> Result<Analysis> {
     ensure!(
         root.is_dir(),
         "Project directory unavailable: {}",
@@ -145,8 +160,32 @@ pub fn scan_selected(
     );
     let mut result = Analysis::default();
     let mut files = HashMap::<String, Vec<CodeUnit>>::new();
-    for unit in cached.into_values() {
+    for unit in cached
+        .into_values()
+        .filter(|u| index.is_none() || (!selected.is_empty() && !selected.contains(&u.stack)))
+    {
         files.entry(unit.file.clone()).or_default().push(unit);
+    }
+    let mut previous = std::collections::BTreeMap::new();
+    if let Some(cache) = index.as_deref_mut() {
+        cache.hits = 0;
+        cache.reparsed.clear();
+        previous = std::mem::take(&mut cache.files);
+        if !selected.is_empty() {
+            let (keep, scan) = previous
+                .into_iter()
+                .partition::<std::collections::BTreeMap<_, _>, _>(|(_, facts)| {
+                    facts.declarations.first().is_some_and(|u| {
+                        !selected.contains(&u.stack)
+                            && (stacks.is_empty() || stacks.contains(&u.stack))
+                    })
+                });
+            for facts in keep.values() {
+                result.parse_issues.extend(facts.diagnostics.clone());
+            }
+            cache.files = keep;
+            previous = scan;
+        }
     }
     let mut parsers = Parsers::new()?;
     let mut ports = HashSet::new();
@@ -202,13 +241,12 @@ pub fn scan_selected(
             }
             continue;
         }
-        let stack = match path.extension().and_then(|s| s.to_str()) {
-            Some("java") => "java",
-            Some("vue") => "vue",
-            Some("ts" | "js") if !use_react => "vue",
-            Some("tsx" | "jsx" | "ts" | "js") => "react",
-            Some("py") => "python",
-            _ => continue,
+        let Some(stack) = path
+            .extension()
+            .and_then(|v| v.to_str())
+            .and_then(|ext| crate::registry::stack(ext, use_react))
+        else {
+            continue;
         };
         if !stacks.is_empty() && !stacks.iter().any(|s| s == stack) {
             continue;
@@ -238,22 +276,36 @@ pub fn scan_selected(
         };
         // 解析规则升级时同步增加版本，避免复用旧结构。
         let enhanced = profiles.enhanced(stack);
-        let hash = format!(
-            "{PARSER_VERSION}:{enhanced}:{}",
-            blake3::hash(source.as_bytes()).to_hex()
-        );
+        let hash = crate::pipeline::cache::key(stack, enhanced, &source);
+        let issue_start = result.parse_issues.len();
+        let raw = previous.remove(&file);
+        let valid = |group: &Vec<CodeUnit>| {
+            !group.is_empty()
+                && group.iter().all(|u| {
+                    u.source_hash == hash
+                        && u.stack == stack
+                        && u.file == file
+                        && u.project_id.0 == id
+                        && u.signals.file_unit_count.unwrap_or(1) == group.len()
+                })
+        };
         let mut parsed = Vec::new();
-        if let Some(hit) = files.remove(&file).filter(|group| {
-            group.iter().all(|u| {
-                u.source_hash == hash
-                    && u.stack == stack
-                    && u.project_id.0 == id
-                    && u.signals.file_unit_count.unwrap_or(1) == group.len()
-            })
+        if let Some(hit) = raw.filter(|f| {
+            valid(&f.declarations)
+                && f.diagnostics
+                    .iter()
+                    .all(|d| d.file == file && d.project_id.0 == id && d.language == stack)
         }) {
+            result.reused += hit.declarations.len();
+            result.parse_issues.extend(hit.diagnostics);
+            parsed = hit.declarations;
+        } else if let Some(hit) = files.remove(&file).filter(valid) {
             result.reused += hit.len();
             parsed = hit;
         } else {
+            if let Some(cache) = index.as_deref_mut() {
+                cache.reparsed.insert(file.clone());
+            }
             let name = path.file_stem().unwrap_or_default().to_string_lossy();
             let mut fqn = file.rsplit_once('.').unwrap().0.to_owned();
             if stack == "python" {
@@ -316,6 +368,15 @@ pub fn scan_selected(
                 }
             }
         }
+        if let Some(cache) = index.as_deref_mut() {
+            cache.files.insert(
+                parsed[0].file.clone(),
+                FileFacts {
+                    declarations: parsed.clone(),
+                    diagnostics: result.parse_issues[issue_start..].to_vec(),
+                },
+            );
+        }
         for mut unit in parsed {
             if stack == "java" {
                 unit.id = format!("{id}:java:{}", unit.fqn);
@@ -374,8 +435,7 @@ pub fn scan_selected(
         }
     }
     sort_units(&mut result.units);
-    crate::syntax::resolve_routes(&mut result.units);
-    crate::graph::connect(&mut result, &HashMap::new(), true);
+    crate::pipeline::analyze(&mut result, index);
     Ok(result)
 }
 
@@ -389,39 +449,11 @@ pub fn rebuild(units: Vec<CodeUnit>, methods: &HashMap<String, Layer>) -> Analys
         units,
         ..Default::default()
     };
-    crate::graph::connect(&mut result, methods, false);
+    crate::pipeline::project(&mut result, methods);
     result
 }
 
-pub fn signature(units: &[CodeUnit]) -> String {
-    let mut digest = blake3::Hasher::new();
-    digest.update(b"codial-graph-7");
-    for unit in units {
-        for point in &unit.exit_points {
-            digest.update(point.id.as_bytes());
-            digest.update(point.file.as_bytes());
-            digest.update(&(point.line as u64).to_le_bytes());
-        }
-        for m in &unit.methods {
-            for t in m.tables.iter().filter(|t| t.via == "mybatis") {
-                digest.update(m.key().as_bytes());
-                digest.update(&[0]);
-                digest.update(t.key.as_bytes());
-                digest.update(&[0]);
-            }
-        }
-        for t in &unit.tables {
-            digest.update(t.key.as_bytes());
-            digest.update(&[0]);
-        }
-        digest.update(&unit.signals.server_port.unwrap_or_default().to_le_bytes());
-        for s in [&unit.id, &unit.file, &unit.source_hash] {
-            digest.update(&(s.len() as u64).to_le_bytes());
-            digest.update(s.as_bytes());
-        }
-    }
-    digest.finalize().to_hex().to_string()
-}
+pub use crate::pipeline::signature::{signature, GRAPH_REVISION};
 
 #[cfg(test)]
 mod tests {
