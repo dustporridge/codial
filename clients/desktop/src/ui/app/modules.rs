@@ -1,15 +1,567 @@
+use super::agent::button;
 use super::*;
 use crate::api::types::{BusinessModule, Feature};
+use std::collections::HashSet;
 
 impl CodialApp {
-    pub(super) fn module_inspector(&self) -> gpui::Div {
-        let mut d = div()
-            .p(px(15.))
+    /// Renders the 4-tier bidirectional lineage & detail inspector for any selected
+    /// Class (CodeUnit), FeatureChain, BusinessModule, or BusinessDomain.
+    pub(super) fn render_inspector_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        // 1) Class / Method inspected
+        if let Some(inspected_id) = self.inspected.as_deref() {
+            let base_id = inspected_id.split('#').next().unwrap_or(inspected_id);
+            let detail = self.unit_detail_cache.get(base_id);
+            let unit_label = detail
+                .and_then(|d| d.unit.as_ref())
+                .map(|u| u.display_name().to_string())
+                .unwrap_or_else(|| base_id.rsplit(':').next().unwrap_or(base_id).to_owned());
+            let crumb = self.unit_breadcrumb(base_id, &unit_label, cx);
+            let methods = self.unit_methods_box(inspected_id, detail, cx);
+            return div()
+                .id("inspector-unit-wrap")
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .size_full()
+                .bg(Theme::bg_panel())
+                .child(div().px(px(12.)).pt(px(10.)).child(crumb))
+                .child(render_inspector_body(Some(inspected_id), detail))
+                .when_some(methods, |d, m| d.child(div().px(px(12.)).pb(px(14.)).child(m)))
+                .into_any_element();
+        }
+
+        // 2) Feature Chain or Business Module selected
+        if self
+            .selected_node_id
+            .as_ref()
+            .is_some_and(|id| id.starts_with("module:"))
+        {
+            return self.module_inspector(cx).into_any_element();
+        }
+
+        // 3) Business Domain active in workbench
+        if let Some(did) = self.domains.active.as_deref() {
+            if let Some(dom) = self
+                .facts
+                .workbench
+                .as_ref()
+                .and_then(|wb| wb.business_domains.iter().find(|d| d.id == did))
+            {
+                return self.domain_inspector(dom, cx).into_any_element();
+            }
+        }
+
+        render_inspector_body(None, None).into_any_element()
+    }
+
+    fn unit_breadcrumb(
+        &self,
+        base_id: &str,
+        unit_label: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let mut features: Vec<(&Feature, &'static str)> = Vec::new();
+        for fc in &self.facts.functional_chains {
+            let role = if fc.anchor_unit_id == base_id {
+                Some("锚点")
+            } else if fc.unit_ids.iter().any(|u| u == base_id) {
+                Some("核心")
+            } else {
+                None
+            };
+            if let Some(r) = role {
+                features.push((fc, r));
+            }
+        }
+
+        // Collect all owning modules, prioritizing active context -> anchor -> feature count.
+        let mut mod_scores: Vec<(&BusinessModule, bool, usize)> = Vec::new();
+        let mut seen_mods = HashSet::new();
+        for (fc, role) in &features {
+            if let Some(m) = self.facts.domains.domains.iter().find(|m| {
+                m.project_id == fc.project_id
+                    && m.chain_ids
+                        .iter()
+                        .any(|r| r.chain_id == fc.id && r.belong != "secondary")
+            }) {
+                if seen_mods.insert(m.id.as_str()) {
+                    let is_anchor = *role == "锚点";
+                    let count = features
+                        .iter()
+                        .filter(|(f, _)| {
+                            f.project_id == m.project_id
+                                && m.chain_ids
+                                    .iter()
+                                    .any(|r| r.chain_id == f.id && r.belong != "secondary")
+                        })
+                        .count();
+                    mod_scores.push((m, is_anchor, count));
+                }
+            }
+        }
+        let ctx_mod = self
+            .selected_node_id
+            .as_deref()
+            .and_then(|s| s.strip_prefix("module:"));
+        mod_scores.sort_by(|a, b| {
+            let a_ctx = ctx_mod == Some(a.0.id.as_str());
+            let b_ctx = ctx_mod == Some(b.0.id.as_str());
+            b_ctx
+                .cmp(&a_ctx)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| b.2.cmp(&a.2))
+        });
+        let modules: Vec<&BusinessModule> = mod_scores.into_iter().map(|x| x.0).collect();
+
+        // Collect all owning domains, prioritizing active context -> core role -> support role.
+        let mut dom_scores: Vec<(&crate::api::types::BusinessDomain, String)> = Vec::new();
+        let mut seen_doms = HashSet::new();
+        for m in &modules {
+            for d in self
+                .facts
+                .workbench
+                .as_ref()
+                .into_iter()
+                .flat_map(|wb| &wb.business_domains)
+            {
+                if let Some(mem) = d
+                    .members
+                    .iter()
+                    .find(|mem| mem.module_id == m.id && mem.project_id == m.project_id)
+                {
+                    if seen_doms.insert(d.id.as_str()) {
+                        dom_scores.push((d, mem.role.clone()));
+                    }
+                }
+            }
+        }
+        let ctx_dom = self.domains.active.as_deref();
+        dom_scores.sort_by(|a, b| {
+            let a_ctx = ctx_dom == Some(a.0.id.as_str());
+            let b_ctx = ctx_dom == Some(b.0.id.as_str());
+            let a_core = a.1 != "support";
+            let b_core = b.1 != "support";
+            b_ctx.cmp(&a_ctx).then_with(|| b_core.cmp(&a_core))
+        });
+
+        self.render_hierarchy_breadcrumb(&dom_scores, &modules, Some(unit_label), "unit", cx)
+    }
+
+    /// Renders a 3-segment breadcrumb (`业务域 (+N) / 业务模块 (+N) / 具体类`)
+    /// with collapsible multi-owner selectors for jump navigation.
+    fn render_hierarchy_breadcrumb(
+        &self,
+        domains: &[(&crate::api::types::BusinessDomain, String)],
+        modules: &[&BusinessModule],
+        leaf_label: Option<&str>,
+        scope_tag: &str,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let dom_key = format!("crumb:{scope_tag}:domains");
+        let mod_key = format!("crumb:{scope_tag}:modules");
+        let dom_open = self.expanded_nodes.contains(&dom_key);
+        let mod_open = self.expanded_nodes.contains(&mod_key);
+
+        let mut bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .text_size(px(11.));
+
+        // Segment 1: Business Domain
+        if let Some((primary, _)) = domains.first() {
+            let did = primary.id.clone();
+            bar = bar.child(
+                div()
+                    .id(SharedString::from(format!("crumb-dom-{scope_tag}-{did}")))
+                    .px(px(5.))
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .bg(Theme::bg_card())
+                    .text_color(Theme::accent_purple())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(Theme::bg_hover()))
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        a.enter_workbench_domain(Some(did.clone()));
+                        cx.notify();
+                    }))
+                    .child(primary.name.clone()),
+            );
+            if domains.len() > 1 {
+                let extra = domains.len() - 1;
+                let key = dom_key.clone();
+                bar = bar.child(
+                    div()
+                        .id(SharedString::from(format!("crumb-dom-more-{scope_tag}")))
+                        .px(px(5.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(if dom_open {
+                            Theme::bg_selected()
+                        } else {
+                            Theme::bg_card()
+                        })
+                        .text_size(px(10.))
+                        .text_color(Theme::accent_blue())
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Theme::bg_hover()))
+                        .on_click(cx.listener(move |a, _, _, cx| {
+                            a.toggle_expand(key.clone());
+                            cx.notify();
+                        }))
+                        .child(format!("+{extra} {}", if dom_open { "▴" } else { "▾" })),
+                );
+            }
+        } else {
+            bar = bar.child(
+                div()
+                    .px(px(5.))
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .text_color(Theme::text_muted())
+                    .child("未归属业务域"),
+            );
+        }
+
+        // Segment 2: Business Module (shown for module & unit views)
+        if leaf_label.is_some() || !modules.is_empty() {
+            bar = bar.child(div().text_color(Theme::text_muted()).child("/"));
+            if let Some(primary) = modules.first() {
+                let mid = primary.id.clone();
+                let mname = primary.name.clone();
+                bar = bar.child(
+                    div()
+                        .id(SharedString::from(format!("crumb-mod-{scope_tag}-{mid}")))
+                        .px(px(5.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(Theme::bg_card())
+                        .text_color(if leaf_label.is_some() {
+                            Theme::accent_blue()
+                        } else {
+                            Theme::text_primary()
+                        })
+                        .font_weight(if leaf_label.is_some() {
+                            FontWeight::NORMAL
+                        } else {
+                            FontWeight::SEMIBOLD
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Theme::bg_hover()))
+                        .on_click(cx.listener(move |a, _, _, cx| {
+                            a.open_module(&mid, &mname, None);
+                            cx.notify();
+                        }))
+                        .child(primary.name.clone()),
+                );
+                if modules.len() > 1 {
+                    let extra = modules.len() - 1;
+                    let key = mod_key.clone();
+                    bar = bar.child(
+                        div()
+                            .id(SharedString::from(format!("crumb-mod-more-{scope_tag}")))
+                            .px(px(5.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .bg(if mod_open {
+                                Theme::bg_selected()
+                            } else {
+                                Theme::bg_card()
+                            })
+                            .text_size(px(10.))
+                            .text_color(Theme::accent_blue())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                a.toggle_expand(key.clone());
+                                cx.notify();
+                            }))
+                            .child(format!("+{extra} {}", if mod_open { "▴" } else { "▾" })),
+                    );
+                }
+            } else {
+                bar = bar.child(
+                    div()
+                        .px(px(5.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .text_color(Theme::text_muted())
+                        .child("未归属模块"),
+                );
+            }
+        }
+
+        // Segment 3: Concrete Class (for unit view)
+        if let Some(leaf) = leaf_label {
+            bar = bar
+                .child(div().text_color(Theme::text_muted()).child("/"))
+                .child(
+                    div()
+                        .px(px(4.))
+                        .py(px(2.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(Theme::text_primary())
+                        .child(leaf.to_owned()),
+                );
+        }
+
+        let mut wrap = div().flex().flex_col().gap(px(6.)).child(bar);
+
+        // Clean dropdown for multiple domains
+        if dom_open && domains.len() > 1 {
+            let mut menu = div()
+                .id(SharedString::from(format!("crumb-dom-menu-{scope_tag}")))
+                .max_h(px(180.))
+                .overflow_y_scroll()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .flex()
+                .flex_col()
+                .py(px(4.))
+                .rounded(px(6.))
+                .bg(Theme::bg_panel_header())
+                .border_1()
+                .border_color(Theme::border())
+                .text_size(px(11.));
+            for (d, role) in domains {
+                let did = d.id.clone();
+                let key = dom_key.clone();
+                let tag = if role == "support" { "支撑" } else { "核心" };
+                menu = menu.child(
+                    div()
+                        .id(SharedString::from(format!("crumb-pick-dom-{scope_tag}-{did}")))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(4.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Theme::bg_hover()))
+                        .on_click(cx.listener(move |a, _, _, cx| {
+                            a.expanded_nodes.remove(&key);
+                            a.enter_workbench_domain(Some(did.clone()));
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(Theme::text_primary())
+                                .child(d.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(Theme::text_muted())
+                                .child(tag),
+                        ),
+                );
+            }
+            wrap = wrap.child(menu);
+        }
+
+        // Clean dropdown for multiple modules
+        if mod_open && modules.len() > 1 {
+            let mut menu = div()
+                .id(SharedString::from(format!("crumb-mod-menu-{scope_tag}")))
+                .max_h(px(180.))
+                .overflow_y_scroll()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .flex()
+                .flex_col()
+                .py(px(4.))
+                .rounded(px(6.))
+                .bg(Theme::bg_panel_header())
+                .border_1()
+                .border_color(Theme::border())
+                .text_size(px(11.));
+            for m in modules {
+                let mid = m.id.clone();
+                let mname = m.name.clone();
+                let key = mod_key.clone();
+                menu = menu.child(
+                    div()
+                        .id(SharedString::from(format!("crumb-pick-mod-{scope_tag}-{mid}")))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .px(px(10.))
+                        .py(px(4.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Theme::bg_hover()))
+                        .on_click(cx.listener(move |a, _, _, cx| {
+                            a.expanded_nodes.remove(&key);
+                            a.open_module(&mid, &mname, None);
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(Theme::text_primary())
+                                .child(m.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(Theme::text_muted())
+                                .child(m.project_id.clone()),
+                        ),
+                );
+            }
+            wrap = wrap.child(menu);
+        }
+
+        wrap
+    }
+
+    fn unit_methods_box(
+        &self,
+        inspected_id: &str,
+        detail: Option<&crate::api::types::UnitDetail>,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
+        let unit = detail?.unit.as_ref()?;
+        if unit.methods.is_empty() {
+            return None;
+        }
+        let primary: Vec<_> = unit.methods.iter().filter(|m| !m.helper).collect();
+        let helpers: Vec<_> = unit.methods.iter().filter(|m| m.helper).collect();
+        let unit_label = unit.display_name().to_string();
+
+        let box_el = div()
             .flex()
             .flex_col()
-            .gap(px(12.))
-            .text_size(px(13.))
+            .gap(px(6.))
+            .p(px(10.))
+            .rounded(px(6.))
+            .bg(Theme::bg_card())
+            .border_1()
+            .border_color(Theme::border())
+            .text_size(px(11.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::text_secondary())
+                            .child(format!("方法清单 ({})", unit.methods.len())),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(Theme::text_muted())
+                            .child("点击聚焦画布"),
+                    ),
+            );
+
+        let render_group = |title: &str,
+                            list: &[&crate::api::types::UnitMethod],
+                            muted: bool,
+                            cx: &mut Context<Self>| {
+            let mut g = div().flex().flex_col().gap(px(3.)).child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(Theme::text_muted())
+                    .mt(px(2.))
+                    .child(format!("{title} ({})", list.len())),
+            );
+            for m in list {
+                let mkey = m.method_key();
+                let mid = format!("{}#{}", unit.id, mkey);
+                let active = inspected_id == mid;
+                let mtitle = format!("{unit_label}.{mkey}");
+                let display = if mkey.contains('(') {
+                    mkey.to_owned()
+                } else {
+                    format!("{mkey}()")
+                };
+                let mid_click = mid.clone();
+                g = g.child(
+                    div()
+                        .id(SharedString::from(format!("insp-m-{mid}")))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(6.))
+                        .py(px(3.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .bg(if active {
+                            Theme::bg_selected()
+                        } else {
+                            Theme::bg_card()
+                        })
+                        .hover(|s| s.bg(Theme::bg_hover()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_node(mid_click.clone(), mtitle.clone());
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .text_color(if muted {
+                                    Theme::text_muted()
+                                } else {
+                                    Theme::accent_green()
+                                })
+                                .child("ƒ"),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(if active {
+                                    Theme::accent_blue()
+                                } else if muted {
+                                    Theme::text_muted()
+                                } else {
+                                    Theme::text_primary()
+                                })
+                                .child(display),
+                        ),
+                );
+            }
+            g
+        };
+
+        let mut scroll = div()
+            .id(SharedString::from(format!("insp-methods-scroll-{}", unit.id)))
+            .h(px(280.))
+            .overflow_y_scroll()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .flex()
+            .flex_col()
+            .gap(px(6.));
+        if !primary.is_empty() {
+            scroll = scroll.child(render_group("核心方法", &primary, false, cx));
+        }
+        if !helpers.is_empty() {
+            scroll = scroll.child(render_group("内部辅助方法", &helpers, true, cx));
+        }
+        Some(box_el.child(scroll))
+    }
+
+    pub(super) fn module_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut d = div()
+            .id("inspector-module-scroll")
+            .overflow_y_scroll()
+            .size_full()
+            .p(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .bg(Theme::bg_panel())
+            .text_size(px(12.))
             .text_color(Theme::text_secondary());
+
         if let Some(m) = self
             .facts
             .domains
@@ -17,18 +569,375 @@ impl CodialApp {
             .iter()
             .find(|m| self.selected_node_id == Some(format!("module:{}", m.id)))
         {
-            d = d
+            let mid = m.id.clone();
+            let mut doms: Vec<(&crate::api::types::BusinessDomain, String)> = self
+                .facts
+                .workbench
+                .as_ref()
+                .into_iter()
+                .flat_map(|wb| &wb.business_domains)
+                .filter_map(|dom| {
+                    dom.members
+                        .iter()
+                        .find(|mem| mem.module_id == m.id && mem.project_id == m.project_id)
+                        .map(|mem| (dom, mem.role.clone()))
+                })
+                .collect();
+            let ctx_dom = self.domains.active.as_deref();
+            doms.sort_by(|a, b| {
+                let a_ctx = ctx_dom == Some(a.0.id.as_str());
+                let b_ctx = ctx_dom == Some(b.0.id.as_str());
+                let a_core = a.1 != "support";
+                let b_core = b.1 != "support";
+                b_ctx.cmp(&a_ctx).then_with(|| b_core.cmp(&a_core))
+            });
+
+            // Top breadcrumb: 业务域 (+N) / 业务模块
+            d = d.child(self.render_hierarchy_breadcrumb(&doms, &[m], None, "module", cx));
+
+            d = d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .text_color(Theme::text_primary())
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{} / {}", m.project_id, m.name)),
+                    )
+                    .child(button(
+                        format!("insp-mod-doc-{mid}"),
+                        "模块档案",
+                        false,
+                        cx,
+                        move |a, _| a.show_docs(&mid, "module"),
+                    )),
+            );
+
+            if let Some(summary) = m.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+                d = d.child(div().text_size(px(12.)).child(summary.to_owned()));
+            }
+
+            // Feature chains list inside right-pane Inspector (click to focus canvas)
+            let mut feature_index = HashMap::new();
+            for fc in &self.facts.functional_chains {
+                if fc.project_id == m.project_id {
+                    for id in std::iter::once(&fc.id).chain(&fc.source_chain_ids) {
+                        feature_index.insert(id.as_str(), fc);
+                    }
+                }
+            }
+            let mut seen_fc = HashSet::new();
+            let mut mod_features: Vec<(&Feature, String)> = Vec::new();
+            for r in &m.chain_ids {
+                if let Some(&fc) = feature_index.get(r.chain_id.as_str()) {
+                    if seen_fc.insert(fc.id.as_str()) {
+                        let label = r
+                            .name
+                            .as_deref()
+                            .filter(|n| !n.trim().is_empty())
+                            .unwrap_or(&fc.label)
+                            .to_owned();
+                        mod_features.push((fc, label));
+                    }
+                }
+            }
+            let fc_box = div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .p(px(8.))
+                .rounded(px(6.))
+                .bg(Theme::bg_card())
+                .border_1()
+                .border_color(Theme::border())
                 .child(
                     div()
-                        .text_color(Theme::text_primary())
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(m.name.clone()),
-                )
-                .child(format!("{} 条功能链路", m.chain_ids.len()))
-                .child(m.summary.clone().unwrap_or_default())
-                .child("单击画布节点或方法查看详情，双击在工程目录中定位。");
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(Theme::text_secondary())
+                                .child(format!("功能链路 ({})", mod_features.len())),
+                        )
+                        .when(self.selected_feature.is_some(), |el| {
+                            let mid_all = m.id.clone();
+                            let mname_all = m.name.clone();
+                            el.child(button(
+                                "insp-fc-clear",
+                                "查看全部",
+                                false,
+                                cx,
+                                move |a, _| a.open_module(&mid_all, &mname_all, None),
+                            ))
+                        }),
+                );
+            let mut fc_scroll = div()
+                .id(SharedString::from(format!("insp-fc-scroll-{}", m.id)))
+                .h(px(280.))
+                .overflow_y_scroll()
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .flex()
+                .flex_col()
+                .gap(px(3.));
+            if mod_features.is_empty() {
+                fc_scroll = fc_scroll.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(Theme::text_muted())
+                        .child("暂无功能链路"),
+                );
+            } else {
+                for (fc, label) in mod_features {
+                    let fid = fc.id.clone();
+                    let active = self.selected_feature.as_deref() == Some(fid.as_str());
+                    let mid_click = m.id.clone();
+                    let mname_click = m.name.clone();
+                    let next_focus = if active { None } else { Some(fid.clone()) };
+                    fc_scroll = fc_scroll.child(
+                        div()
+                            .id(SharedString::from(format!("insp-mod-fc-{fid}")))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.))
+                            .px(px(6.))
+                            .py(px(4.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .bg(if active {
+                                Theme::bg_selected()
+                            } else {
+                                Theme::bg_card()
+                            })
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                a.open_module(&mid_click, &mname_click, next_focus.clone());
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(div().text_color(Theme::accent_green()).child("ƒ"))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(11.))
+                                            .text_color(if active {
+                                                Theme::accent_blue()
+                                            } else {
+                                                Theme::text_primary()
+                                            })
+                                            .child(label),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(Theme::text_muted())
+                                    .child(format!("{} 类", fc.unit_ids.len())),
+                            ),
+                    );
+                }
+            }
+            d = d.child(fc_box.child(fc_scroll));
+
+            // Mounted domain spec/dev tasks on this module
+            if let Some(bm) = self
+                .facts
+                .workbench
+                .as_ref()
+                .and_then(|wb| {
+                    wb.modules
+                        .iter()
+                        .find(|bm| bm.id == m.id && bm.project_id == m.project_id)
+                })
+            {
+                if !bm.mounted_specs.is_empty() {
+                    let mut mbox = div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.))
+                        .p(px(8.))
+                        .rounded(px(6.))
+                        .bg(Theme::bg_card())
+                        .border_1()
+                        .border_color(Theme::border())
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(Theme::accent_blue())
+                                .child("挂载的业务域开发任务"),
+                        );
+                    for ms in &bm.mounted_specs {
+                        let did = ms["domainId"].as_str().unwrap_or("").to_owned();
+                        let dname = ms["domainName"].as_str().unwrap_or("").to_owned();
+                        let title = ms["title"].as_str().unwrap_or("进行中需求").to_owned();
+                        let done = ms["done"].as_u64().unwrap_or(0);
+                        let total = ms["total"].as_u64().unwrap_or(0);
+                        mbox = mbox.child(button(
+                            format!("mounted-spec-{did}"),
+                            format!("{dname} · {title} ({done}/{total})"),
+                            false,
+                            cx,
+                            move |a, _| a.show_domain_docs(&did, "dev"),
+                        ));
+                    }
+                    d = d.child(mbox);
+                }
+            }
+
+            d = d.child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(Theme::text_muted())
+                    .child(format!(
+                        "{} 条功能链路 · 单击画布类/方法查看向上归属，双击在目录定位。",
+                        m.chain_ids.len()
+                    )),
+            );
         }
         d
+    }
+
+    fn domain_inspector(
+        &self,
+        dom: &crate::api::types::BusinessDomain,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let did_doc = dom.id.clone();
+        let did_spec = dom.id.clone();
+        let did_dev = dom.id.clone();
+        let mut d = div()
+            .id("inspector-domain-scroll")
+            .overflow_y_scroll()
+            .size_full()
+            .p(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .bg(Theme::bg_panel())
+            .text_size(px(12.))
+            .text_color(Theme::text_secondary())
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .text_color(Theme::text_primary())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("业务域 · {}", dom.name)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(5.))
+                    .child(button("dom-insp-doc", "业务域档案", false, cx, move |a, _| {
+                        a.show_domain_docs(&did_doc, "domain")
+                    }))
+                    .child(button("dom-insp-spec", "需求 Spec", true, cx, move |a, _| {
+                        a.show_domain_docs(&did_spec, "spec")
+                    }))
+                    .child(button("dom-insp-dev", "开发 Dev", false, cx, move |a, _| {
+                        a.show_domain_docs(&did_dev, "dev")
+                    })),
+            );
+
+        if !dom.summary.trim().is_empty() {
+            d = d.child(div().child(dom.summary.clone()));
+        }
+
+        let mem_box = div()
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .p(px(8.))
+            .rounded(px(6.))
+            .bg(Theme::bg_card())
+            .border_1()
+            .border_color(Theme::border())
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(Theme::text_secondary())
+                    .child(format!("模块清单 ({})", dom.members.len())),
+            );
+        let mut mem_scroll = div()
+            .id(SharedString::from(format!("insp-dom-mem-scroll-{}", dom.id)))
+            .h(px(280.))
+            .overflow_y_scroll()
+            .on_scroll(|_, _, cx| cx.stop_propagation())
+            .flex()
+            .flex_col()
+            .gap(px(3.));
+        for mem in &dom.members {
+            let mid = mem.module_id.clone();
+            let mname = self
+                .facts
+                .domains
+                .domains
+                .iter()
+                .find(|m| m.id == mem.module_id)
+                .map(|m| m.name.clone())
+                .unwrap_or_else(|| mem.module_id.clone());
+            let tag = if mem.role == "support" { "支撑" } else { "核心" };
+            let mname_jump = mname.clone();
+            mem_scroll = mem_scroll.child(
+                div()
+                    .id(SharedString::from(format!("dom-mem-{}", mem.module_id)))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .px(px(6.))
+                    .py(px(4.))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(Theme::bg_hover()))
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        a.open_module(&mid, &mname_jump, None);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .min_w_0()
+                            .flex_1()
+                            .child(div().text_color(Theme::accent_blue()).child("◆"))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(Theme::text_primary())
+                                    .child(mname),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.))
+                            .text_color(Theme::text_muted())
+                            .child(format!("{} · {tag}", mem.project_id)),
+                    ),
+            );
+        }
+        d.child(mem_box.child(mem_scroll))
     }
 
     pub(super) fn inspect_card(
@@ -51,19 +960,7 @@ impl CodialApp {
                 if let Some(unit) = cat.units.iter().find(|u| {
                     u.unit_id == base || u.interfaces.iter().any(|i| i.interface_id == base)
                 }) {
-                    self.reveal_target = Some(
-                        if unit.unit_id == base
-                            && unit
-                                .primary_methods
-                                .iter()
-                                .chain(&unit.helper_methods)
-                                .any(|m| m.id == id)
-                        {
-                            id.to_string()
-                        } else {
-                            unit.unit_id.clone()
-                        },
-                    );
+                    self.reveal_target = Some(unit.unit_id.clone());
                     self.tree_anchor.scroll_to(window, cx);
                     let entity = cx.entity();
                     window.on_next_frame(move |_, cx| entity.update(cx, |_, cx| cx.notify()));
@@ -72,11 +969,7 @@ impl CodialApp {
                         format!("proj:{p}"),
                         format!("base:{p}"),
                         format!("cat:{p}:{}", cat.category),
-                        format!("unit:{}", unit.unit_id),
                     ]);
-                    if unit.helper_methods.iter().any(|m| m.id == id) {
-                        self.expanded_nodes.insert(format!("helpers:{base}"));
-                    }
                     return;
                 }
             }
@@ -233,81 +1126,73 @@ impl CodialApp {
         let id = m.id.clone();
         let name = m.name.clone();
         let key = format!("module:{id}");
-        let open = self.expanded_nodes.contains(&key);
-        let active =
-            self.selected_node_id.as_ref() == Some(&key) && self.selected_feature.is_none();
+        let active = self.selected_node_id.as_ref() == Some(&key);
         let source = match m.confirmed_by.as_deref() {
             Some("human") => "人工",
             Some("agent") => "Agent",
             _ => "自动",
         };
-        let docs_id=m.id.clone();
-        let mut group = div().flex().flex_col().child(
-            div()
-                .flex()
-                .items_center()
-                .pl(px(24.))
-                .pr(px(6.))
-                .gap(px(5.))
-                .rounded(px(4.))
-                .text_size(px(12.))
-                .when(active, |d| d.bg(Theme::bg_selected()))
-                .hover(|s| s.bg(Theme::bg_hover()))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("fold-{key}")))
-                        .p(px(4.))
-                        .cursor_pointer()
-                        .child(if open { "▾" } else { "▸" })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_expand(key.clone());
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("open-{id}")))
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .py(px(5.))
-                        .cursor_pointer()
-                        .text_color(if active {
-                            Theme::accent_blue()
-                        } else {
-                            Theme::text_primary()
-                        })
-                        .child(name.clone())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_module(&id, &name, None);
-                            cx.notify();
-                        })),
-                )
-                .child(div().id(SharedString::from(format!("docs-{docs_id}"))).text_size(px(11.)).text_color(Theme::accent_blue()).cursor_pointer().p(px(3.)).rounded(px(4.)).hover(|s|s.bg(Theme::bg_selected())).child("文档")
-                    .on_click(cx.listener(move|a,_,_,cx|{a.show_docs(&docs_id,"module");cx.notify();})))
-                .child(
-                    div()
-                        .text_size(px(10.))
-                        .text_color(if source == "Agent" {
-                            Theme::accent_purple()
-                        } else {
-                            Theme::text_muted()
-                        })
-                        .child(source),
-                )
-                .child(
-                    div()
-                        .text_size(px(11.))
-                        .text_color(Theme::text_secondary())
-                        .child(features.len().to_string()),
-                ),
-        );
-        if open {
-            for (f, label) in features {
-                group = group.child(self.feature_row(Some(m), f, label, cx));
-            }
-        }
-        group
+        let docs_id = m.id.clone();
+        div()
+            .flex()
+            .items_center()
+            .pl(px(30.))
+            .pr(px(6.))
+            .gap(px(5.))
+            .rounded(px(4.))
+            .text_size(px(12.))
+            .when(active, |d| d.bg(Theme::bg_selected()))
+            .hover(|s| s.bg(Theme::bg_hover()))
+            .child(
+                div()
+                    .id(SharedString::from(format!("open-{id}")))
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .py(px(5.))
+                    .cursor_pointer()
+                    .text_color(if active {
+                        Theme::accent_blue()
+                    } else {
+                        Theme::text_primary()
+                    })
+                    .child(name.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_module(&id, &name, None);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("docs-{docs_id}")))
+                    .text_size(px(11.))
+                    .text_color(Theme::accent_blue())
+                    .cursor_pointer()
+                    .p(px(3.))
+                    .rounded(px(4.))
+                    .hover(|s| s.bg(Theme::bg_selected()))
+                    .child("文档")
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        a.show_docs(&docs_id, "module");
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .text_size(px(10.))
+                    .text_color(if source == "Agent" {
+                        Theme::accent_purple()
+                    } else {
+                        Theme::text_muted()
+                    })
+                    .child(source),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(Theme::text_secondary())
+                    .child(features.len().to_string()),
+            )
     }
 
     fn feature_row(

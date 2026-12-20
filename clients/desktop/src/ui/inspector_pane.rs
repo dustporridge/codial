@@ -1,9 +1,6 @@
 use crate::api::types::UnitDetail;
 use crate::theme::Theme;
-use gpui::{
-    InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, div, px,
-};
+use gpui::{InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div, px};
 
 pub fn render_inspector_body(
     selected_id: Option<&str>,
@@ -11,10 +8,9 @@ pub fn render_inspector_body(
 ) -> impl IntoElement {
     let mut container = div()
         .id("inspector-scroll")
-        .overflow_y_scroll()
         .flex()
         .flex_col()
-        .size_full()
+        .w_full()
         .p(px(12.0))
         .gap(px(10.0))
         .bg(Theme::bg_panel())
@@ -121,44 +117,6 @@ pub fn render_inspector_body(
                             .child(format!("方法数: {}", unit.methods.len())),
                     ),
             );
-
-        if !unit.methods.is_empty() {
-            let mut methods_box = div()
-                .flex()
-                .flex_col()
-                .gap(px(3.0))
-                .p(px(8.0))
-                .rounded(px(6.0))
-                .bg(Theme::bg_card())
-                .border_1()
-                .border_color(Theme::border())
-                .child(
-                    div()
-                        .text_size(px(11.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(Theme::text_secondary())
-                        .mb(px(4.0))
-                        .child("方法清单"),
-                );
-
-            for m in &unit.methods {
-                methods_box = methods_box.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .text_size(px(11.0))
-                        .text_color(if m.helper {
-                            Theme::text_muted()
-                        } else {
-                            Theme::text_primary()
-                        })
-                        .child(div().text_color(Theme::accent_green()).child("ƒ"))
-                        .child(format!("{}()", m.method_key())),
-                );
-            }
-            container = container.child(methods_box);
-        }
     }
 
     container

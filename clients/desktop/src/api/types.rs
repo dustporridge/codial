@@ -476,6 +476,8 @@ pub struct BoardProject {
 pub struct BoardModule {
     #[serde(default)]
     pub progress: Value,
+    #[serde(default)]
+    pub mounted_specs: Vec<Value>,
     pub id: String,
     pub name: String,
     pub project_id: String,
@@ -507,6 +509,8 @@ pub struct BusinessDomain {
     pub confirmed_by: String,
     #[serde(default)]
     pub dirty: bool,
+    #[serde(default)]
+    pub progress: Value,
 }
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]

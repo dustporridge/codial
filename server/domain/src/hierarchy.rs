@@ -517,6 +517,48 @@ pub struct WorkbenchGraph {
     pub edges: Vec<WorkbenchEdge>,
 }
 
+// ---------------------------------------------------------------------------
+// 4-Tier Bidirectional Lineage (Unit <-> Feature <-> Module <-> Domain)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LineageFeatureRef {
+    pub id: String,
+    pub project_id: String,
+    pub label: String,
+    pub role: String, // "anchor" | "core" | "support" | "data"
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LineageModuleRef {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LineageDomainRef {
+    pub id: String,
+    pub name: String,
+    pub role: String, // "core" | "support"
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HierarchyLineage {
+    pub kind: String,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub features: Vec<LineageFeatureRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modules: Vec<LineageModuleRef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub domains: Vec<LineageDomainRef>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

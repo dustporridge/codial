@@ -31,6 +31,7 @@ pub(super) fn router() -> Router<App> {
         .route("/api/sync-state", get(sync_state))
         .route("/api/classify/dataset", get(classify_dataset))
         .route("/api/classify/routing-preview", get(classify_routing_preview))
+        .route("/api/hierarchy/lineage", get(hierarchy_lineage))
         .route("/api/functional-chains", get(functional_chains))
         .route("/api/exit-points", get(exit_points))
         .route("/api/contract-matches", get(contract_matches))
@@ -351,4 +352,12 @@ async fn classify_routing_preview(
         "sampledForAudit": model_audit,
         "modelCallRatio": model_ratio,
     })))
+}
+
+async fn hierarchy_lineage(State(app): State<App>, Query(q): Query<Filters>) -> Response {
+    let (ws, data) = app.current.read().await.clone();
+    let kind = q.get("kind").map(String::as_str).unwrap_or("unit");
+    let id = q.get("id").map(String::as_str).unwrap_or("");
+    let lineage = codial_application::workbench::resolve_lineage(&data, &ws.config, kind, id);
+    Ok(Json(serde_json::to_value(lineage).unwrap_or_default()))
 }

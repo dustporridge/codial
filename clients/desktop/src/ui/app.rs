@@ -1684,23 +1684,7 @@ impl CodialApp {
                 TabKind::Canvas { center_id, .. } => self
                     .render_canvas_tab(tab.id, center_id.as_deref(), false, cx)
                     .into_any_element(),
-                TabKind::Inspector => {
-                    if self.inspected.is_none()
-                        && self
-                            .selected_node_id
-                            .as_ref()
-                            .is_some_and(|id| id.starts_with("module:"))
-                    {
-                        self.module_inspector().into_any_element()
-                    } else {
-                        let base_id = self
-                            .inspected
-                            .as_deref()
-                            .map(|s| s.split('#').next().unwrap_or(s));
-                        let detail = base_id.and_then(|id| self.unit_detail_cache.get(id));
-                        render_inspector_body(self.inspected.as_deref(), detail).into_any_element()
-                    }
-                }
+                TabKind::Inspector => self.render_inspector_panel(cx),
             },
             None => div().size_full().bg(Theme::bg_panel()).into_any_element(),
         };
@@ -2509,13 +2493,14 @@ impl CodialApp {
                 }
 
                 for unit in &cat.units {
-                    let unit_key = format!("unit:{}", unit.unit_id);
-                    let unit_open = self.expanded_nodes.contains(&unit_key);
-                    let is_selected = self.inspected.as_deref() == Some(unit.unit_id.as_str());
+                    let inspected_base = self
+                        .inspected
+                        .as_deref()
+                        .map(|s| s.split('#').next().unwrap_or(s));
+                    let is_selected = inspected_base == Some(unit.unit_id.as_str());
                     let unit_id_click = unit.unit_id.clone();
                     let unit_label_click = unit.label.clone();
-                    let unit_key_click = unit_key.clone();
-                    let fold = unit_key.clone();
+                    let method_count = unit.primary_methods.len() + unit.helper_methods.len();
 
                     let mut row = div()
                         .id(ElementId::Name(SharedString::from(format!(
@@ -2525,9 +2510,9 @@ impl CodialApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .pl(px(26.0))
+                        .pl(px(30.0))
                         .pr(px(6.0))
-                        .py(px(3.0))
+                        .py(px(3.5))
                         .rounded(px(4.0))
                         .cursor_pointer()
                         .bg(if is_selected {
@@ -2537,7 +2522,6 @@ impl CodialApp {
                         })
                         .hover(|s| s.bg(Theme::bg_hover()))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.expanded_nodes.insert(unit_key_click.clone());
                             this.select_node(unit_id_click.clone(), unit_label_click.clone());
                             cx.notify();
                         }))
@@ -2546,23 +2530,13 @@ impl CodialApp {
                                 .flex()
                                 .items_center()
                                 .gap(px(5.0))
+                                .min_w_0()
+                                .flex_1()
                                 .overflow_hidden()
                                 .child(
                                     div()
-                                        .text_size(px(9.0))
-                                        .text_color(Theme::text_muted())
-                                        .id(SharedString::from(format!("fold-{fold}")))
-                                        .px(px(3.))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.toggle_expand(fold.clone());
-                                            cx.notify();
-                                        }))
-                                        .child(if unit_open { "▼" } else { "▶" }),
-                                )
-                                .child(
-                                    div()
                                         .w(px(14.0))
+                                        .flex_none()
                                         .text_size(px(11.0))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(if unit.is_interface {
@@ -2574,13 +2548,18 @@ impl CodialApp {
                                 )
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_size(px(12.0))
                                         .text_color(Theme::text_primary())
                                         .child(SharedString::from(unit.label.clone())),
                                 ),
                         );
 
-                    // Right side: purple I / I N badge for implemented interfaces, or 无实现 tag
+                    let mut right_meta = div().flex().flex_none().items_center().gap(px(5.0));
+
+                    // Purple I / I N badge for implemented interfaces, or 无实现 tag
                     if !unit.interfaces.is_empty() {
                         let badge_label = if unit.interfaces.len() > 1 {
                             format!("I {}", unit.interfaces.len())
@@ -2589,7 +2568,7 @@ impl CodialApp {
                         };
                         let owner_id = unit.unit_id.clone();
                         let ifaces = unit.interfaces.clone();
-                        row = row.child(
+                        right_meta = right_meta.child(
                             div()
                                 .id(ElementId::Name(SharedString::from(format!(
                                     "iface-badge-{}",
@@ -2615,7 +2594,7 @@ impl CodialApp {
                                 .child(badge_label),
                         );
                     } else if unit.unimplemented {
-                        row = row.child(
+                        right_meta = right_meta.child(
                             div()
                                 .px(px(4.0))
                                 .py(px(1.0))
@@ -2627,215 +2606,23 @@ impl CodialApp {
                         );
                     }
 
+                    if method_count > 0 {
+                        right_meta = right_meta.child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(Theme::text_muted())
+                                .child(method_count.to_string()),
+                        );
+                    }
+
+                    row = row.child(right_meta);
+
                     root = root.child(
                         row.anchor_scroll(
                             (self.reveal_target.as_ref() == Some(&unit.unit_id))
                                 .then(|| self.tree_anchor.clone()),
                         ),
                     );
-
-                    if !unit_open {
-                        continue;
-                    }
-
-                    // Inline weak purple ◇ InterfaceName rows
-                    for (iface_idx, iface) in unit.interfaces.iter().enumerate() {
-                        let owner_id = unit.unit_id.clone();
-                        let ifaces = unit.interfaces.clone();
-                        root = root.child(
-                            div()
-                                .id(ElementId::Name(SharedString::from(format!(
-                                    "inline-iface-{}-{}",
-                                    unit.unit_id, iface.interface_id
-                                ))))
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .pl(px(44.0))
-                                .pr(px(6.0))
-                                .py(px(2.0))
-                                .rounded(px(3.0))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(Theme::bg_hover()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.interface_popover = Some(InterfacePopoverState {
-                                        owner_unit_id: owner_id.clone(),
-                                        interfaces: ifaces.clone(),
-                                        active_index: iface_idx,
-                                    });
-                                    cx.notify();
-                                }))
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .text_color(Theme::accent_purple())
-                                        .child("◇"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(Theme::accent_purple())
-                                        .child(SharedString::from(iface.name.clone())),
-                                ),
-                        );
-                    }
-
-                    // Primary methods
-                    for m in &unit.primary_methods {
-                        let mid = m.id.clone();
-                        let mtitle = format!("{}.{}", unit.label, m.name);
-                        let is_m_sel = self.inspected.as_deref() == Some(m.id.as_str());
-                        root = root.child(
-                            div()
-                                .id(ElementId::Name(SharedString::from(format!("m-{}", m.id))))
-                                .group("method-row")
-                                .anchor_scroll(
-                                    (self.reveal_target.as_ref() == Some(&m.id))
-                                        .then(|| self.tree_anchor.clone()),
-                                )
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .pl(px(44.0))
-                                .pr(px(6.0))
-                                .py(px(2.0))
-                                .rounded(px(3.0))
-                                .cursor_pointer()
-                                .bg(if is_m_sel {
-                                    Theme::bg_selected()
-                                } else {
-                                    Theme::bg_panel()
-                                })
-                                .hover(|s| s.bg(Theme::bg_hover()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.select_node(mid.clone(), mtitle.clone());
-                                    cx.notify();
-                                }))
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(Theme::accent_green())
-                                        .child("ƒ"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(Theme::text_primary())
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .child(if m.name.contains('(') {
-                                            m.name.clone()
-                                        } else {
-                                            format!("{}()", m.name)
-                                        }),
-                                )
-                                .when_some(m.interface_method.as_ref(), |d, (unit, method)| {
-                                    let target = format!("{unit}#{method}");
-                                    let label = method.clone();
-                                    d.child(
-                                        div()
-                                            .id("go-declaration")
-                                            .text_size(px(11.))
-                                            .text_color(Theme::accent_purple())
-                                            .opacity(0.)
-                                            .group_hover("method-row", |s| s.opacity(1.))
-                                            .px(px(4.))
-                                            .child("I ↗")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                cx.stop_propagation();
-                                                this.select_node(target.clone(), label.clone());
-                                                cx.notify();
-                                            })),
-                                    )
-                                }),
-                        );
-                    }
-
-                    // Collapsible helper methods
-                    if !unit.helper_methods.is_empty() {
-                        let helper_key = format!("helpers:{}", unit.unit_id);
-                        let helper_open = self.expanded_nodes.contains(&helper_key);
-                        let helper_key_click = helper_key.clone();
-                        root = root.child(
-                            div()
-                                .id(ElementId::Name(SharedString::from(helper_key.clone())))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .pl(px(44.0))
-                                .pr(px(6.0))
-                                .py(px(2.0))
-                                .rounded(px(3.0))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(Theme::bg_hover()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_expand(helper_key_click.clone());
-                                    cx.notify();
-                                }))
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .text_color(Theme::text_muted())
-                                        .child(format!(
-                                            "{} 内部方法",
-                                            if helper_open { "▼" } else { "▶" }
-                                        )),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .text_color(Theme::text_muted())
-                                        .child(format!("{}", unit.helper_methods.len())),
-                                ),
-                        );
-
-                        if helper_open {
-                            for m in &unit.helper_methods {
-                                let mid = m.id.clone();
-                                let mtitle = format!("{}.{}", unit.label, m.name);
-                                root = root.child(
-                                    div()
-                                        .id(ElementId::Name(SharedString::from(format!(
-                                            "hm-{}",
-                                            m.id
-                                        ))))
-                                        .anchor_scroll(
-                                            (self.reveal_target.as_ref() == Some(&m.id))
-                                                .then(|| self.tree_anchor.clone()),
-                                        )
-                                        .when(self.inspected.as_ref() == Some(&m.id), |d| {
-                                            d.bg(Theme::bg_selected())
-                                        })
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(5.0))
-                                        .pl(px(58.0))
-                                        .pr(px(6.0))
-                                        .py(px(2.0))
-                                        .rounded(px(3.0))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(Theme::bg_hover()))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.select_node(mid.clone(), mtitle.clone());
-                                            cx.notify();
-                                        }))
-                                        .child(
-                                            div()
-                                                .text_size(px(10.0))
-                                                .text_color(Theme::text_muted())
-                                                .child("ƒ"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .text_color(Theme::text_muted())
-                                                .child(format!("{}()", m.name)),
-                                        ),
-                                );
-                            }
-                        }
-                    }
                 }
             }
         }

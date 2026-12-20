@@ -8,6 +8,7 @@ pub(super) struct SpecPanel {
     pub expanded: bool,
     pub(super) id: String,
     pub(super) project: String,
+    pub(super) domain_id: String,
     kind: String,
     data: Value,
     editor: Option<gpui::Entity<Composer>>,
@@ -96,20 +97,54 @@ impl CodialApp {
         };
         self.spec.id = id.into();
         self.spec.project = m.project_id.clone();
+        self.spec.domain_id.clear();
+        self.spec.kind = k.into();
+        self.spec.data = Value::Null;
+        self.spec.confirm = false;
+        self.request_doc("read", json!({}));
+    }
+    pub(super) fn show_domain_docs(&mut self, domain_id: &str, k: &str) {
+        self.sidebar_collapsed = false;
+        self.layout.show_docs();
+        if self.spec.editor.is_some() || self.spec.busy {
+            self.spec.message = "请先完成当前文档的保存或取消编辑".into();
+            return;
+        }
+        if !self
+            .facts
+            .workbench
+            .as_ref()
+            .is_some_and(|wb| wb.business_domains.iter().any(|d| d.id == domain_id))
+        {
+            return;
+        }
+        self.spec.id.clear();
+        self.spec.project.clear();
+        self.spec.domain_id = domain_id.into();
         self.spec.kind = k.into();
         self.spec.data = Value::Null;
         self.spec.confirm = false;
         self.request_doc("read", json!({}));
     }
     pub(super) fn refresh_docs(&mut self) {
-        if self.spec.id.is_empty()
+        if (self.spec.id.is_empty() && self.spec.domain_id.is_empty())
             || self.spec.busy
             || self.spec.editor.is_some()
             || self.spec.confirm
         {
             return;
         }
-        if !self
+        if !self.spec.domain_id.is_empty() {
+            if !self
+                .facts
+                .workbench
+                .as_ref()
+                .is_some_and(|wb| wb.business_domains.iter().any(|d| d.id == self.spec.domain_id))
+            {
+                self.spec = Default::default();
+                return;
+            }
+        } else if !self
             .facts
             .domains
             .domains
@@ -131,13 +166,18 @@ impl CodialApp {
         p.message.clear();
         let tag = (self.agent_epoch, p.serial);
         let (tx, client) = (self.tx.clone(), self.client.clone());
-        args["projectId"] = json!(p.project);
-        args["moduleId"] = json!(p.id);
-        let path = format!(
-            "/api/spec?projectId={}&moduleId={}",
-            encode_path_segment(&p.project),
-            encode_path_segment(&p.id)
-        );
+        let path = if !p.domain_id.is_empty() {
+            args["domainId"] = json!(p.domain_id);
+            format!("/api/spec?domainId={}", encode_path_segment(&p.domain_id))
+        } else {
+            args["projectId"] = json!(p.project);
+            args["moduleId"] = json!(p.id);
+            format!(
+                "/api/spec?projectId={}&moduleId={}",
+                encode_path_segment(&p.project),
+                encode_path_segment(&p.id)
+            )
+        };
         std::thread::spawn(move || {
             let r = match op {
                 "read" => client.get_json(&path),
@@ -186,25 +226,48 @@ impl CodialApp {
             .bg(Theme::bg_panel())
             .text_size(px(12.))
             .text_color(Theme::text_primary());
-        if p.id.is_empty() {
+        if p.id.is_empty() && p.domain_id.is_empty() {
             let mut list = div()
                 .id("doc-picker")
                 .size_full()
                 .p(px(14.))
                 .overflow_y_scroll()
-                .child(note("选择模块，查看档案、需求与开发任务"));
-            for m in &self.facts.domains.domains {
-                let id = m.id.clone();
-                list = list.child(div().mt(px(9.)).child(button(
-                    format!("open-doc-{id}"),
-                    format!("{}  /  {}", m.project_id, m.name),
-                    false,
-                    cx,
-                    move |a, _| a.show_docs(&id, "module"),
-                )));
+                .child(note("选择业务域（需求与开发）或模块（档案）"));
+            let domains = self
+                .facts
+                .workbench
+                .as_ref()
+                .map(|wb| wb.business_domains.as_slice())
+                .unwrap_or(&[]);
+            if !domains.is_empty() {
+                list = list.child(div().mt(px(10.)).child(note("业务域（需求 + 开发）")));
+                for d in domains {
+                    let did = d.id.clone();
+                    list = list.child(div().mt(px(6.)).child(button(
+                        format!("open-domain-doc-{did}"),
+                        format!("业务域  /  {}", d.name),
+                        false,
+                        cx,
+                        move |a, _| a.show_domain_docs(&did, "domain"),
+                    )));
+                }
+            }
+            if !self.facts.domains.domains.is_empty() {
+                list = list.child(div().mt(px(14.)).child(note("业务模块（模块档案）")));
+                for m in &self.facts.domains.domains {
+                    let id = m.id.clone();
+                    list = list.child(div().mt(px(6.)).child(button(
+                        format!("open-doc-{id}"),
+                        format!("{}  /  {}", m.project_id, m.name),
+                        false,
+                        cx,
+                        move |a, _| a.show_docs(&id, "module"),
+                    )));
+                }
             }
             return root.child(list);
         }
+        let domain_mode = !p.domain_id.is_empty();
         let v = &p.data;
         let doc = &v["docs"][&p.kind];
         let meta = &doc["info"];
@@ -218,6 +281,11 @@ impl CodialApp {
             .bg(Theme::bg_panel_header())
             .border_b_1()
             .border_color(Theme::border());
+        let header_title = if domain_mode {
+            format!("业务域  /  {}", s(&v["domain"], "name"))
+        } else {
+            format!("{}   /   {}", p.project, s(&v["module"], "name"))
+        };
         head = head.child(
             row()
                 .child(
@@ -226,7 +294,7 @@ impl CodialApp {
                         .min_w_0()
                         .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(format!("{}   /   {}", p.project, s(&v["module"], "name"))),
+                        .child(header_title),
                 )
                 .child(button(
                     "spec-size",
@@ -238,13 +306,23 @@ impl CodialApp {
         );
         if p.editor.is_none() && !p.busy {
             let mut nav = row();
-            for (k, label) in [
-                ("module", "模块档案"),
-                ("spec", "需求"),
-                ("dev", "开发"),
-                ("engineering", "工程"),
-                ("project", "项目"),
-            ] {
+            let tabs: &[(&str, &str)] = if domain_mode {
+                &[
+                    ("domain", "业务域档案"),
+                    ("spec", "需求"),
+                    ("dev", "开发"),
+                    ("project", "项目"),
+                ]
+            } else {
+                &[
+                    ("module", "模块档案"),
+                    ("spec", "需求"),
+                    ("dev", "开发"),
+                    ("engineering", "工程"),
+                    ("project", "项目"),
+                ]
+            };
+            for &(k, label) in tabs {
                 nav = nav.child(button(
                     format!("doc-{k}"),
                     label,
@@ -315,8 +393,8 @@ impl CodialApp {
         }
         let mut body = div()
             .id(SharedString::from(format!(
-                "doc-scroll-{}-{}",
-                p.id, p.kind
+                "doc-scroll-{}-{}-{}",
+                p.domain_id, p.id, p.kind
             )))
             .flex_1()
             .min_h_0()
