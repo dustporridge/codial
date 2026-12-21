@@ -68,7 +68,7 @@ impl Browser {
                 .iter()
                 .find(|m| m.id == member.module_id && m.project_id == member.project_id)
             {
-                members.insert(&m.id);
+                members.insert((&m.project_id, &m.id));
                 ids.extend(
                     m.features
                         .iter()
@@ -100,12 +100,14 @@ impl Browser {
             .modules
             .iter()
             .filter_map(|m| {
-                if !members.contains(&m.id) && !m.features.iter().any(|f| visible.contains(&f.id)) {
+                if !members.contains(&(&m.project_id, &m.id))
+                    && !m.features.iter().any(|f| visible.contains(&f.id))
+                {
                     return None;
                 }
                 let mut m = m.clone();
                 m.features.retain(|f| visible.contains(&f.id));
-                (members.contains(&m.id) || !m.features.is_empty()).then_some(m)
+                (members.contains(&(&m.project_id, &m.id)) || !m.features.is_empty()).then_some(m)
             })
             .collect();
         let active_projects: HashSet<&str> =
@@ -800,6 +802,7 @@ fn filtering_keeps_lanes_and_one_hop_without_mutating_members() {
     let g:Workbench=serde_json::from_value(json!({
  "projects":[{"id":"web","name":"Web"},{"id":"api","name":"Backend"},{"id":"admin","name":"Admin"}],
  "modules":[
+ {"id":"a","projectId":"admin","name":"Unrelated","entries":0,"exits":0,"features":[]},
  {"id":"a","projectId":"web","name":"Page","entries":1,"exits":1,"features":[{"id":"open","name":"Open"}]},
  {"id":"b","projectId":"api","name":"User","entries":1,"exits":1,"features":[{"id":"get","name":"Get"},{"id":"edit","name":"Edit"}]},
  {"id":"c","projectId":"api","name":"Order","entries":0,"exits":0,"features":[{"id":"list","name":"List"}]}],

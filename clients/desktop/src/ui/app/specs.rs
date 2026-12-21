@@ -12,7 +12,6 @@ pub(super) struct Manager {
     pub(super) directory: bool,
     bind_after_save: Option<String>,
     associations: Option<Vec<Value>>,
-    search: Option<gpui::Entity<Composer>>,
     remembered: HashMap<String, String>,
     writing: bool,
     pub(super) index: Value,
@@ -27,6 +26,8 @@ pub(super) struct Manager {
     pub(super) message: String,
     pub(super) picker: &'static str,
     pub(super) tab: &'static str,
+    pub(super) pane_mode: &'static str,
+    pub(super) dropdown: &'static str,
     evidence: Option<(String, gpui::Entity<Composer>)>,
     pub(super) confirm: String,
 }

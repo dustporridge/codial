@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 #[derive(Default)]
 pub(super) struct Notes {
     pub(super) legacy: bool,
-    pin: Value,
-    scope: Value,
+    pub(super) pin: Value,
+    pub(super) scope: Value,
     data: Value,
     serial: u64,
     generation: u64,
@@ -24,7 +24,9 @@ pub(super) struct Notes {
 }
 impl CodialApp {
     pub(super) fn show_note(&mut self, scope: Value) {
-        self.open_bottom_panel(BottomPanelTab::Docs);
+        self.open_bottom_panel(BottomPanelTab::Spec);
+        self.specs.pane_mode = "nodes";
+        self.specs.dropdown = "";
         let n = &mut self.notes;
         if n.editor.is_some() || n.busy || self.spec.editor.is_some() || self.spec.busy {
             return;
@@ -49,7 +51,8 @@ impl CodialApp {
     pub(super) fn follow_note(&mut self) {
         if !self.connected
             || !self.bottom_panel_open
-            || self.bottom_panel_tab != BottomPanelTab::Docs
+            || self.bottom_panel_tab != BottomPanelTab::Spec
+            || self.specs.pane_mode != "nodes"
             || self.specs.workspace().is_empty()
         {
             return;

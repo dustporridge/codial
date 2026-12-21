@@ -1,8 +1,8 @@
 # Engine 静态分析维护指南
 
-引擎输入为工程源码、扫描配置和可选的解析缓存。验收样例见 [Spring](../../docs/backendm/Spring静态分析验收规范.md)、[Vue 3](../../docs/backendm/Vue3静态分析验收规范.md)、[FastAPI](../../docs/backendm/FastAPI静态分析验收规范.md)。参考工程的路径和业务符号只出现在验收测试。
+引擎输入为工程源码、扫描配置和可选的解析缓存。验收样例见 [Spring](../../docs/classification/acceptance/Spring静态分析验收规范.md)、[Vue 3](../../docs/classification/acceptance/Vue3静态分析验收规范.md)、[FastAPI](../../docs/classification/acceptance/FastAPI静态分析验收规范.md)。参考工程的路径和业务符号只出现在验收测试。
 
-详见[模块边界与回归验收](../../docs/analysis/模块边界与回归验收.md)，包括注册、分层版本和复核提案。
+详见[模块边界与回归验收](../../docs/classification/模块边界与回归验收.md)，包括注册、分层版本和复核提案。
 
 ## 新规则应放在哪里
 

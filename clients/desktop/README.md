@@ -1,6 +1,6 @@
 # Codial Desktop (GPUI)
 
-独立的纯 Rust GPU 加速桌面客户端，基于 **GPUI 0.3** 构建，通过 HTTP + SSE 直连本机 `codial-server`（默认 `http://127.0.0.1:3780`）。完整交互与视觉约束见 [桌面客户端规范](../../docs/clients/桌面客户端规范.md) 与 [画布设计规范](../../docs/clients/画布设计规范.md)。
+独立的纯 Rust GPU 加速桌面客户端，基于 **GPUI 0.3** 构建，通过 HTTP + SSE 直连本机 `codial-server`（默认 `http://127.0.0.1:3780`）。完整交互与视觉约束见 [桌面客户端规范](../../docs/client/桌面客户端规范.md) 与 [画布设计规范](../../docs/client/画布设计规范.md)。
 
 ## 工作台布局与工程目录
 

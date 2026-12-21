@@ -109,7 +109,8 @@ impl CodialApp {
         }
         self.notes.legacy = true;
         self.spec.expanded = true;
-        self.open_bottom_panel(BottomPanelTab::Docs);
+        self.open_bottom_panel(BottomPanelTab::Spec);
+        self.specs.pane_mode = "nodes";
         self.spec.id = id.into();
         self.spec.project = project_id;
         self.spec.domain_id.clear();
@@ -135,7 +136,8 @@ impl CodialApp {
             return;
         }
         self.spec.expanded = true;
-        self.open_bottom_panel(BottomPanelTab::Docs);
+        self.open_bottom_panel(BottomPanelTab::Spec);
+        self.specs.pane_mode = "nodes";
         self.notes.legacy = true;
         self.spec.id.clear();
         self.spec.project.clear();

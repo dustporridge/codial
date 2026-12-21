@@ -109,10 +109,7 @@ impl CodialApp {
         if let Some(did) = &self.domains.active {
             return Selection::Domain(did.clone());
         }
-        self.selected_project_filter
-            .clone()
-            .map(Selection::Project)
-            .unwrap_or(Selection::Workspace)
+        Selection::Workspace
     }
 
     pub(super) fn read_preferred_spec(&mut self) {
@@ -180,63 +177,6 @@ impl CodialApp {
         }
     }
 
-    pub(in crate::ui::app) fn directory_detail(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let m = &self.specs;
-        if !m.directory {
-            return None;
-        }
-        let d = &m.record["definition"];
-        let mut top = row().child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(if d.is_null() {
-                    "工作区 Spec".to_owned()
-                } else {
-                    text(&d["title"]).to_owned()
-                }),
-        );
-        if !m.editing() && !m.busy {
-            top = top.child(button("back-node", "返回节点", false, cx, |a, _| {
-                a.specs.directory = false;
-                a.specs.managing = false;
-                a.specs.picker = "";
-                a.specs.tab = "spec";
-                a.read_preferred_spec()
-            }))
-        }
-        let mut root = div()
-            .flex_none()
-            .px(px(12.))
-            .py(px(9.))
-            .border_b_1()
-            .border_color(Theme::border())
-            .text_size(px(13.))
-            .child(top);
-        if !d.is_null() && !m.managing {
-            let links = nodes(d);
-            root = root.child(hint(format!("关联节点 ({})", links.len())).mt(px(6.)));
-            let mut body = div()
-                .id("spec-details-targets")
-                .max_h(px(125.))
-                .overflow_y_scroll();
-            for n in links {
-                body = body.child(
-                    hint(format!(
-                        "{} · {}",
-                        role_label(text(&n["role"])),
-                        m.name(&n["scope"])
-                    ))
-                    .mt(px(4.)),
-                )
-            }
-            root = root.child(body)
-        }
-        Some(root)
-    }
-
     pub(in crate::ui::app) fn bottom_panel_spec_summary(&self) -> String {
         let m = &self.specs;
         if !m.record.is_null() {
@@ -281,172 +221,171 @@ impl CodialApp {
         if !self.connected {
             return root.child(hint("连接服务后可查看 Spec").p(px(12.)));
         }
-        if !m.directory && m.scope.is_null() {
-            return root.child(hint("当前节点暂无可用的 Spec 范围").p(px(12.)));
-        }
 
-        // Left sidebar inside bottom panel: Directory detail or Related Spec list
-        let left_col = if let Some(dir) = self.directory_detail(cx) {
-            div()
-                .w(px(250.0))
-                .flex_none()
-                .h_full()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .border_r_1()
-                .border_color(Theme::border())
-                .overflow_hidden()
-                .child(dir)
-        } else {
-            let items: Vec<_> = m
-                .entries()
-                .iter()
-                .filter(|r| associated(r, &m.scope))
-                .collect();
-            let mut head = row().child(
-                div()
-                    .flex_1()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(12.0))
-                    .child(format!("关联 Spec ({})", items.len())),
-            );
-            if !m.index.is_null() && !m.busy && self.health.as_ref().is_some_and(|h| !h.read_only) {
-                head = head
-                    .child(button("node-attach", "关联", false, cx, |a, _| {
-                        a.specs.managing = true;
-                        a.specs.picker = "attach"
-                    }))
-                    .child(button("node-new", "＋ 新建", false, cx, |a, cx| {
-                        a.new_spec(false, None, cx)
-                    }));
-            }
-            let mut rows = div()
-                .id(SharedString::from(format!(
-                    "bottom-spec-related-{}",
-                    m.scope
-                )))
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .px(px(6.0))
-                .pb(px(8.0));
-            if items.is_empty() {
-                rows = rows.child(hint("当前范围暂无关联 Spec").px(px(6.0)).py(px(6.0)));
-            }
-            for item in items {
-                let id = text(&item["id"]).to_owned();
-                rows = rows.child(
-                    div()
-                        .id(SharedString::from(format!("bottom-spec-item-{id}")))
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .py(px(4.))
-                        .px(px(6.))
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .when(m.record["id"] == item["id"], |d| {
-                            d.bg(Theme::bg_selected()).text_color(Theme::accent_blue())
-                        })
-                        .hover(|d| d.bg(Theme::bg_hover()))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(12.0))
-                                .child(text(&item["title"]).to_owned()),
-                        )
-                        .child(hint(role_label(role(item, &m.scope).unwrap_or_default())))
-                        .child(hint(stage(item)))
-                        .on_click(cx.listener(move |a, _, _, cx| {
-                            a.select_spec(&id, false);
-                            cx.notify()
-                        })),
-                );
-            }
-            div()
-                .w(px(250.0))
-                .flex_none()
-                .h_full()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .border_r_1()
-                .border_color(Theme::border())
-                .overflow_hidden()
-                .child(
-                    div()
-                        .flex_none()
-                        .px(px(10.0))
-                        .pt(px(8.0))
-                        .pb(px(6.0))
-                        .border_b_1()
-                        .border_color(Theme::border())
-                        .child(head)
-                        .child(hint(m.name(&m.scope)).mt(px(3.0))),
-                )
-                .child(rows)
-        };
+        // Left sidebar inside bottom panel: unified Spec catalog (current node / all workspace Specs)
+        let left_col = self.bottom_spec_catalog(cx);
 
-        // Right main content inside bottom panel: Spec / Execution doc viewer
+        // Right main content inside bottom panel: Two-tab dropdown bar (Spec docs / Linked node status docs)
         let r = &m.record;
         let d = &r["definition"];
-        let mut nav = row()
+        let links = if r.is_null() { Vec::new() } else { nodes(d) };
+        let on_nodes_tab = m.pane_mode == "nodes";
+        let docs_dropdown_open = m.dropdown == "docs";
+        let nodes_dropdown_open = m.dropdown == "nodes";
+
+        let active_doc_label = if m.tab == "trace" {
+            "追踪".to_owned()
+        } else {
+            m.title(m.tab)
+        };
+
+        let active_node_scope = if !self.notes.pin.is_null() {
+            Some(self.notes.pin.clone())
+        } else if !self.notes.scope.is_null() {
+            Some(self.notes.scope.clone())
+        } else {
+            links.first().map(|n| n["scope"].clone())
+        };
+        let active_node_label = active_node_scope
+            .as_ref()
+            .map(|s| m.name(s))
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| format!("{} 个节点", links.len()));
+
+        let first_link_scope = links.first().map(|n| n["scope"].clone());
+
+        let tab_pill = |id: &'static str,
+                        title: String,
+                        active: bool,
+                        dropdown_open: bool| {
+            div()
+                .id(id)
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(4.))
+                .cursor_pointer()
+                .border_1()
+                .border_color(if dropdown_open {
+                    Theme::border_active()
+                } else if active {
+                    Theme::border_strong()
+                } else {
+                    gpui::rgba(0x00000000)
+                })
+                .bg(if active {
+                    Theme::bg_selected()
+                } else {
+                    Theme::bg_panel()
+                })
+                .text_size(px(12.))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if active {
+                    Theme::accent_blue()
+                } else {
+                    Theme::text_secondary()
+                })
+                .hover(|s| s.bg(Theme::bg_hover()))
+                .child(title)
+                .child(tree::chevron(true, Theme::text_muted()))
+        };
+
+        let mut nav = div()
+            .relative()
             .flex_none()
-            .px(px(12.))
-            .py(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(10.))
+            .py(px(5.))
             .border_b_1()
-            .border_color(Theme::border());
-        for key in documents::enabled(d).chain(["trace"]) {
-            let title = if key == "trace" {
-                "追踪".into()
-            } else {
-                m.title(key)
-            };
-            nav = nav.child(button(
-                format!("bottom-doc-{key}"),
-                title,
-                key == m.tab,
-                cx,
-                move |a, _| a.specs.tab = key,
-            ));
-        }
+            .border_color(Theme::border())
+            .child(
+                tab_pill(
+                    "bottom-spec-tab-docs",
+                    if r.is_null() {
+                        "Spec 文档".to_owned()
+                    } else {
+                        format!("Spec 文档 · {active_doc_label}")
+                    },
+                    !on_nodes_tab,
+                    docs_dropdown_open,
+                )
+                .on_click(cx.listener(|a, _, _, cx| {
+                    if a.specs.pane_mode == "nodes" {
+                        a.specs.pane_mode = "docs";
+                        a.specs.dropdown = "";
+                    } else {
+                        a.specs.dropdown = if a.specs.dropdown == "docs" {
+                            ""
+                        } else {
+                            "docs"
+                        };
+                    }
+                    cx.notify();
+                })),
+            )
+            .child(
+                tab_pill(
+                    "bottom-spec-tab-nodes",
+                    if links.is_empty() && !on_nodes_tab {
+                        "节点状态文档".to_owned()
+                    } else {
+                        format!("节点状态文档 · {active_node_label}")
+                    },
+                    on_nodes_tab,
+                    nodes_dropdown_open,
+                )
+                .on_click(cx.listener(move |a, _, _, cx| {
+                    if a.specs.pane_mode != "nodes" {
+                        a.specs.pane_mode = "nodes";
+                        a.specs.dropdown = "";
+                        if let Some(scope) = first_link_scope.clone() {
+                            let in_links = !a.notes.pin.is_null()
+                                && nodes(&a.specs.record["definition"])
+                                    .iter()
+                                    .any(|n| n["scope"] == a.notes.pin);
+                            if !in_links {
+                                a.show_note(scope);
+                            }
+                        }
+                    } else {
+                        a.specs.dropdown = if a.specs.dropdown == "nodes" {
+                            ""
+                        } else {
+                            "nodes"
+                        };
+                    }
+                    cx.notify();
+                })),
+            );
+
         if !r.is_null() {
-            nav = nav.child(hint(format!("{} · v{}", stage(r), r["revision"])).ml(px(6.)));
+            nav = nav.child(hint(format!("{} · v{}", stage(r), r["revision"])).ml(px(4.)));
         }
         nav = nav.child(div().flex_1());
+
         if !m.busy {
             if !m.message.is_empty() {
                 nav = nav.child(button("bottom-reload-doc", "刷新", false, cx, |a, _| {
                     a.spec_request("index", String::new(), Value::Null)
                 }));
             } else if !r.is_null()
+                && !on_nodes_tab
                 && self.health.as_ref().is_some_and(|h| !h.read_only)
                 && !matches!(text(&r["stage"]), "archived" | "cancelled")
             {
-                if matches!(text(&r["stage"]), "draft" | "confirmed") {
-                    if m.tab != "trace" {
-                        nav = nav.child(button("edit-doc", "编辑", false, cx, |a, cx| {
-                            a.edit_doc(a.specs.tab, cx)
-                        }));
-                    }
-                    if documents::enabled(d).count() < documents::KEYS.len() {
-                        nav = nav.child(button(
-                            "add-doc",
-                            "＋ 文档",
-                            m.confirm == "add",
-                            cx,
-                            |a, _| {
-                                a.specs.confirm = if a.specs.confirm == "add" {
-                                    String::new()
-                                } else {
-                                    "add".into()
-                                }
-                            },
-                        ))
-                    }
+                if matches!(text(&r["stage"]), "draft" | "confirmed") && m.tab != "trace" {
+                    nav = nav.child(button("edit-doc", "编辑", false, cx, |a, cx| {
+                        a.specs.dropdown = "";
+                        a.edit_doc(a.specs.tab, cx)
+                    }));
                 }
                 nav = nav.child(button(
                     "bottom-spec-nodes",
@@ -454,14 +393,16 @@ impl CodialApp {
                     false,
                     cx,
                     |a, _| {
+                        a.specs.dropdown = "";
                         a.specs.associations = Some(nodes(&a.specs.record["definition"]));
                         a.specs.managing = true;
                         a.specs.picker = "nodes";
                     },
                 ));
             }
-            if !m.index.is_null() {
+            if !m.index.is_null() && !on_nodes_tab {
                 nav = nav.child(button("bottom-doc-more", "管理", false, cx, |a, _| {
+                    a.specs.dropdown = "";
                     if a.specs.tab == "trace" {
                         a.specs.tab = "spec"
                     }
@@ -470,7 +411,158 @@ impl CodialApp {
             }
         }
 
+        // Dropdown menus anchored to `nav`
+        if docs_dropdown_open {
+            let mut menu = div()
+                .absolute()
+                .top(px(34.))
+                .left(px(10.))
+                .w(px(196.))
+                .p(px(4.))
+                .rounded(px(6.))
+                .bg(Theme::bg_popover())
+                .border_1()
+                .border_color(Theme::border_strong())
+                .flex()
+                .flex_col()
+                .gap(px(2.));
+            if r.is_null() {
+                menu = menu.child(hint("请先在左侧选择一个 Spec").p(px(6.)));
+            } else {
+                for key in documents::enabled(d).chain(["trace"]) {
+                    let title = if key == "trace" {
+                        "追踪".to_owned()
+                    } else {
+                        m.title(key)
+                    };
+                    let selected = key == m.tab;
+                    menu = menu.child(
+                        div()
+                            .id(SharedString::from(format!("bottom-doc-pick-{key}")))
+                            .px(px(8.))
+                            .py(px(5.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .when(selected, |el| {
+                                el.bg(Theme::bg_selected()).text_color(Theme::accent_blue())
+                            })
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                a.specs.tab = key;
+                                a.specs.pane_mode = "docs";
+                                a.specs.dropdown = "";
+                                cx.notify();
+                            }))
+                            .child(title),
+                    );
+                }
+                let can_add = self.health.as_ref().is_some_and(|h| !h.read_only)
+                    && matches!(text(&r["stage"]), "draft" | "confirmed");
+                let addable: Vec<&'static str> = documents::KEYS
+                    .into_iter()
+                    .skip(2)
+                    .filter(|k| !d["supplements"][*k].is_string())
+                    .collect();
+                if can_add && !addable.is_empty() {
+                    menu = menu
+                        .child(div().h(px(1.)).w_full().my(px(2.)).bg(Theme::border()))
+                        .child(
+                            hint("＋ 添加选配文档")
+                                .px(px(8.))
+                                .py(px(2.))
+                                .text_size(px(10.5)),
+                        );
+                    for k in addable {
+                        let label = format!("＋ {}", m.title(k));
+                        menu = menu.child(
+                            div()
+                                .id(SharedString::from(format!("bottom-doc-add-{k}")))
+                                .px(px(8.))
+                                .py(px(4.))
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .text_size(px(11.5))
+                                .text_color(Theme::accent_blue())
+                                .hover(|s| s.bg(Theme::bg_hover()))
+                                .on_click(cx.listener(move |a, _, _, cx| {
+                                    a.specs.dropdown = "";
+                                    a.edit_doc(k, cx);
+                                    cx.notify();
+                                }))
+                                .child(label),
+                        );
+                    }
+                }
+            }
+            nav = nav.child(
+                gpui::deferred(
+                    menu.occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                )
+                .with_priority(5),
+            );
+        } else if nodes_dropdown_open {
+            let mut menu = div()
+                .absolute()
+                .top(px(34.))
+                .left(px(140.))
+                .w(px(240.))
+                .max_h(px(220.))
+                .id("bottom-nodes-dropdown-scroll")
+                .overflow_y_scroll()
+                .p(px(4.))
+                .rounded(px(6.))
+                .bg(Theme::bg_popover())
+                .border_1()
+                .border_color(Theme::border_strong())
+                .flex()
+                .flex_col()
+                .gap(px(2.));
+            if links.is_empty() {
+                menu = menu.child(hint("当前 Spec 暂无关联节点").p(px(6.)));
+            } else {
+                for (i, n) in links.iter().enumerate() {
+                    let scope = n["scope"].clone();
+                    let selected = active_node_scope.as_ref() == Some(&scope);
+                    let role_str = role_label(text(&n["role"]));
+                    let name_str = m.name(&scope);
+                    menu = menu.child(
+                        div()
+                            .id(SharedString::from(format!("bottom-node-pick-{i}")))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.))
+                            .px(px(8.))
+                            .py(px(5.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .text_size(px(12.))
+                            .when(selected, |el| {
+                                el.bg(Theme::bg_selected()).text_color(Theme::accent_blue())
+                            })
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                a.show_note(scope.clone());
+                                cx.notify();
+                            }))
+                            .child(div().flex_1().min_w_0().truncate().child(name_str))
+                            .child(hint(role_str).text_size(px(10.5))),
+                    );
+                }
+            }
+            nav = nav.child(
+                gpui::deferred(
+                    menu.occlude()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
+                )
+                .with_priority(5),
+            );
+        }
+
         let mut right_col = div()
+            .relative()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -479,6 +571,46 @@ impl CodialApp {
             .flex_col()
             .overflow_hidden()
             .child(nav);
+
+        if docs_dropdown_open || nodes_dropdown_open {
+            right_col = right_col.child(
+                gpui::deferred(
+                    div()
+                        .id("bottom-spec-dropdown-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|a, _, _, cx| {
+                                cx.stop_propagation();
+                                a.specs.dropdown = "";
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .with_priority(4),
+            );
+        }
+
+        if on_nodes_tab {
+            if links.is_empty() && self.notes.pin.is_null() {
+                right_col = right_col.child(
+                    hint("当前 Spec 尚未关联节点，可在「Spec 文档」页点击「关联节点」添加")
+                        .p(px(14.)),
+                );
+            } else {
+                right_col = right_col.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(self.notes_panel(cx)),
+                );
+            }
+            return root.child(left_col).child(right_col);
+        }
 
         if m.busy {
             right_col = right_col.child(hint("正在读取文档…").p(px(12.)));
@@ -505,13 +637,13 @@ impl CodialApp {
             .py(px(10.));
         if r.is_null() {
             body = body.child(hint(
-                "暂无关联文档，可在左侧选择已有 Spec 或点击「＋ 新建」",
+                "暂无关联文档，可在左侧选择已有 Spec 或点击顶部「＋ 新建」",
             ));
         } else {
             if matches!(text(&r["stage"]), "accepted" | "archived") {
                 let mut actions = row().child(hint("复核节点知识"));
-                for (i, node) in nodes(d)
-                    .into_iter()
+                for (i, node) in links
+                    .iter()
                     .filter(|v| v["role"] != "reference")
                     .enumerate()
                 {
@@ -530,23 +662,6 @@ impl CodialApp {
                     ));
                 }
                 body = body.child(actions);
-            }
-            if m.confirm == "add" {
-                let mut menu = row().mb(px(9.));
-                for k in documents::KEYS
-                    .into_iter()
-                    .skip(2)
-                    .filter(|k| !d["supplements"][*k].is_string())
-                {
-                    menu = menu.child(button(
-                        format!("new-{k}"),
-                        m.title(k),
-                        false,
-                        cx,
-                        move |a, cx| a.edit_doc(k, cx),
-                    ));
-                }
-                body = body.child(menu);
             }
             if m.tab == "trace" {
                 return root

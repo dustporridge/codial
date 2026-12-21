@@ -9,10 +9,52 @@ const ROW: f32 = 28.;
 type Pt = (f32, f32);
 type WireKey = (String, String, bool);
 
+/// Both gestures light up the same scene. Only a card click changes the inspector.
+struct Focus {
+    project: String,
+    module: String,
+    source: FocusSource,
+}
+
+enum FocusSource {
+    Card { feature: Option<String> },
+    DomainList { domain: String },
+}
+
+impl Focus {
+    fn matches(&self, m: &BoardModule) -> bool {
+        self.project == m.project_id && self.module == m.id
+    }
+
+    fn feature(&self) -> Option<&str> {
+        match &self.source {
+            FocusSource::Card { feature } => feature.as_deref(),
+            FocusSource::DomainList { .. } => None,
+        }
+    }
+
+    fn valid(&self, g: &Workbench) -> bool {
+        g.modules.iter().any(|m| {
+            self.matches(m)
+                && self
+                    .feature()
+                    .is_none_or(|id| m.features.iter().any(|f| f.id == id))
+        }) && match &self.source {
+            FocusSource::Card { .. } => true,
+            FocusSource::DomainList { domain } => g.business_domains.iter().any(|d| {
+                d.id == *domain
+                    && d.members
+                        .iter()
+                        .any(|m| m.project_id == self.project && m.module_id == self.module)
+            }),
+        }
+    }
+}
+
 pub(super) struct State {
     pub(super) mode: CanvasNodeMode,
     overrides: HashSet<String>,
-    pub(super) focus: Option<(String, Option<String>)>,
+    focus: Option<Focus>,
     only_related: bool,
     show_internal: bool,
     hide_candidates: bool,
@@ -34,6 +76,43 @@ impl Default for State {
     }
 }
 impl State {
+    pub(super) fn inspector_target(&self) -> Option<(&str, Option<&str>)> {
+        let focus = self.focus.as_ref()?;
+        match &focus.source {
+            FocusSource::Card { feature } => Some((&focus.module, feature.as_deref())),
+            FocusSource::DomainList { .. } => None,
+        }
+    }
+
+    pub(super) fn member_highlighted(&self, domain: &str, project: &str, module: &str) -> bool {
+        self.focus.as_ref().is_some_and(|f| {
+            f.project == project
+                && f.module == module
+                && matches!(&f.source, FocusSource::DomainList { domain: id } if id == domain)
+        })
+    }
+
+    pub(super) fn toggle_member(&mut self, domain: &str, project: &str, module: &str) {
+        let clear = self.member_highlighted(domain, project, module);
+        self.hover_wire = None;
+        self.selected_wire = None;
+        self.focus = (!clear).then(|| Focus {
+            project: project.to_owned(),
+            module: module.to_owned(),
+            source: FocusSource::DomainList {
+                domain: domain.to_owned(),
+            },
+        });
+    }
+
+    fn focus_card(&mut self, project: &str, module: &str, feature: Option<String>) {
+        self.selected_wire = None;
+        self.focus = Some(Focus {
+            project: project.to_owned(),
+            module: module.to_owned(),
+            source: FocusSource::Card { feature },
+        });
+    }
     /// Whether a module card is showing *all* features (Full) vs *used* features (Standard)
     /// vs collapsed (Minimal), honoring per-card toggle overrides.
     pub(super) fn card_mode(&self, id: &str) -> CanvasNodeMode {
@@ -79,14 +158,8 @@ impl State {
         };
         let ids: HashSet<_> = g.modules.iter().map(|m| m.id.as_str()).collect();
         self.overrides.retain(|m| ids.contains(m.as_str()));
-        if let Some((id, f)) = &self.focus {
-            if !g.modules.iter().any(|m| {
-                m.id == *id
-                    && f.as_ref()
-                        .is_none_or(|k| m.features.iter().any(|x| &x.id == k))
-            }) {
-                self.focus = None;
-            }
+        if self.focus.as_ref().is_some_and(|focus| !focus.valid(g)) {
+            self.focus = None;
         }
         self.hover_wire = None;
         if let Some((a, b, _)) = &self.selected_wire {
@@ -373,7 +446,7 @@ fn layout(g: &Workbench, state: &State) -> Scene {
                 let row = vis_pos.get(&feat_idx).copied().unwrap_or(0);
                 ports.insert(&f.id, (mi, row, &f.name));
             }
-            if state.focus.as_ref().is_some_and(|(id, _)| id == &m.id) {
+            if state.focus.as_ref().is_some_and(|f| f.matches(m)) {
                 lit.insert(mi);
             }
         }
@@ -400,10 +473,13 @@ fn layout(g: &Workbench, state: &State) -> Scene {
         let wire_selected = state.selected_wire.as_ref() == Some(&wire_key);
         let wire_hovered = state.hover_wire.as_ref() == Some(&wire_key);
         let active = wire_selected
-            || state.focus.as_ref().is_some_and(|(id, f)| match f {
-                Some(id) => id == &edge.from || id == &edge.to,
-                None => id == &g.modules[a].id || id == &g.modules[b].id,
-            });
+            || state
+                .focus
+                .as_ref()
+                .is_some_and(|focus| match focus.feature() {
+                    Some(id) => id == edge.from || id == edge.to,
+                    None => focus.matches(&g.modules[a]) || focus.matches(&g.modules[b]),
+                });
         if active || wire_hovered {
             lit.extend([a, b]);
             features.extend([edge.from.clone(), edge.to.clone()]);
@@ -580,13 +656,14 @@ impl CodialApp {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let id = m.id.clone();
+        let project = m.project_id.clone();
         let name = m.name.clone();
-        let key = SharedString::from(format!("board-row-{:?}-{:?}", id, feature));
+        let key = SharedString::from(format!("board-row-{project:?}-{id:?}-{feature:?}"));
         let selected = self
             .board
             .focus
             .as_ref()
-            .is_some_and(|(a, b)| a == &id && b == &feature);
+            .is_some_and(|f| f.matches(m) && f.feature() == feature.as_deref());
         div()
             .id(key)
             .flex()
@@ -606,8 +683,7 @@ impl CodialApp {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                 cx.stop_propagation();
-                this.board.selected_wire = None;
-                this.board.focus = Some((id.clone(), feature.clone()));
+                this.board.focus_card(&project, &id, feature.clone());
                 this.selected_node_id = Some(format!("module:{id}"));
                 this.selected_feature = feature.clone();
                 this.inspected = None;
@@ -875,13 +951,17 @@ impl CodialApp {
             let vis_indices = &scene.visible_features[i];
             let open = !vis_indices.is_empty();
             let lit = scene.lit.contains(&i);
-            let chosen = state.focus.as_ref().is_some_and(|(id, _)| *id == m.id);
+            let chosen = state.focus.as_ref().is_some_and(|f| f.matches(m));
             let key = m.id.clone();
-            let member = domain.and_then(|d| d.members.iter().find(|v| v.module_id == m.id));
+            let member = domain.and_then(|d| {
+                d.members
+                    .iter()
+                    .find(|v| v.module_id == m.id && v.project_id == m.project_id)
+            });
             let total = source
                 .modules
                 .iter()
-                .find(|original| original.id == m.id)
+                .find(|original| original.id == m.id && original.project_id == m.project_id)
                 .map_or(m.features.len(), |original| original.features.len());
             let external = domain.is_some() && member.is_none();
             let more = self.domains.extra.contains(&m.id);
@@ -1437,6 +1517,65 @@ mod tests {
  })).unwrap()
     }
     #[test]
+    fn member_highlight_keeps_domain_inspector_and_card_positions() {
+        let mut g = sample();
+        g.business_domains.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"login", "members":[{"projectId":"web","moduleId":"a","scope":"all"},
+                                          {"projectId":"api","moduleId":"b","scope":"all"}]
+            }))
+            .unwrap(),
+        );
+        let mut state = State::default();
+        let before = layout(&g, &state);
+        state.selected_wire = Some(("a".into(), "b".into(), false));
+        state.toggle_member("login", "web", "a");
+        state.sync(Some(&g));
+        assert!(state.selected_wire.is_none());
+        assert!(state.member_highlighted("login", "web", "a"));
+        assert!(!state.member_highlighted("login", "api", "a"));
+        assert_eq!(state.inspector_target(), None);
+        let focused = layout(&g, &state);
+        assert_eq!(before.cards, focused.cards);
+        assert_eq!(focused.lit, HashSet::from([0, 1]));
+        assert_eq!(focused.features.len(), 3);
+        assert!(focused.wires.iter().all(|wire| wire.active));
+        state.toggle_member("login", "api", "b");
+        assert!(!state.member_highlighted("login", "web", "a"));
+        assert!(state.member_highlighted("login", "api", "b"));
+        assert!(layout(&g, &state).wires.iter().all(|wire| wire.active));
+        state.toggle_member("login", "api", "b");
+        assert!(state.focus.is_none());
+        assert!(layout(&g, &state).lit.is_empty());
+        state.toggle_member("login", "web", "a");
+        g.business_domains[0].members.remove(0);
+        state.sync(Some(&g));
+        assert!(state.focus.is_none());
+        state.focus_card("api", "b", Some("h".into()));
+        assert_eq!(state.inspector_target(), Some(("b", Some("h"))));
+    }
+
+    #[test]
+    fn domain_list_highlight_is_project_scoped_and_respects_edge_filters() {
+        let mut g = sample();
+        g.modules.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"a","projectId":"api","name":"Other","features":[],"entries":0,"exits":0
+            }))
+            .unwrap(),
+        );
+        let mut state = State::default();
+        state.toggle_member("d", "api", "a");
+        let scene = layout(&g, &state);
+        assert_eq!(scene.lit, HashSet::from([2]));
+        assert!(!scene.wires.iter().any(|w| w.active));
+        state.toggle_member("d", "web", "a");
+        let scene = layout(&g, &state);
+        assert!(!scene.lit.contains(&2));
+        assert!(scene.wires.iter().all(|w| !w.internal));
+    }
+
+    #[test]
     fn aggregation_focus_and_partial_expansion() {
         let g = sample();
         let mut s = State::default();
@@ -1460,7 +1599,7 @@ mod tests {
         assert_eq!(open.wires.len(), 3);
         assert_ne!(open.wires[0].points[0], open.wires[2].points[0]);
 
-        s.focus = Some(("a".into(), Some("f".into())));
+        s.focus_card("web", "a", Some("f".into()));
         s.only_related = true;
         s.hide_candidates = true;
         let filtered = layout(&g, &s);

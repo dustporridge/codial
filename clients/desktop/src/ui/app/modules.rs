@@ -833,12 +833,15 @@ impl CodialApp {
         let mut mem_scroll = div().flex_none().flex().flex_col().gap(px(3.));
         for mem in &dom.members {
             let mid = mem.module_id.clone();
+            let project = mem.project_id.clone();
+            let domain = dom.id.clone();
+            let chosen = self.board.member_highlighted(&domain, &project, &mid);
             let mname = self
                 .facts
                 .domains
                 .domains
                 .iter()
-                .find(|m| m.id == mem.module_id)
+                .find(|m| m.id == mem.module_id && m.project_id == mem.project_id)
                 .map(|m| m.name.clone())
                 .unwrap_or_else(|| mem.module_id.clone());
             let tag = if mem.role == "support" {
@@ -846,10 +849,9 @@ impl CodialApp {
             } else {
                 "核心"
             };
-            let mname_jump = mname.clone();
             mem_scroll = mem_scroll.child(
                 div()
-                    .id(SharedString::from(format!("dom-mem-{}", mem.module_id)))
+                    .id(SharedString::from(format!("dom-mem-{project:?}-{mid:?}")))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -858,9 +860,10 @@ impl CodialApp {
                     .py(px(4.))
                     .rounded(px(4.))
                     .cursor_pointer()
-                    .hover(|s| s.bg(Theme::bg_hover()))
+                    .when(chosen, |s| s.bg(Theme::bg_selected()))
+                    .when(!chosen, |s| s.hover(|s| s.bg(Theme::bg_hover())))
                     .on_click(cx.listener(move |a, _, _, cx| {
-                        a.open_module(&mid, &mname_jump, None);
+                        a.board.toggle_member(&domain, &project, &mid);
                         cx.notify();
                     }))
                     .child(
@@ -877,7 +880,11 @@ impl CodialApp {
                                     .min_w_0()
                                     .truncate()
                                     .text_size(px(11.))
-                                    .text_color(Theme::text_primary())
+                                    .text_color(if chosen {
+                                        Theme::accent_blue()
+                                    } else {
+                                        Theme::text_primary()
+                                    })
                                     .child(mname),
                             ),
                     )
@@ -999,50 +1006,21 @@ impl CodialApp {
         self.fetch_detail_if_needed(unit_id);
     }
 
-    fn tree_guide(level: usize) -> gpui::Div {
-        div()
-            .absolute()
-            .left(px(14.0 + (level.saturating_sub(1) as f32) * 12.0))
-            .top_0()
-            .bottom_0()
-            .w(px(1.0))
-            .bg(Theme::border())
-            .opacity(0.45)
-    }
-
     fn section(
         &self,
+        depth: usize,
         key: String,
         name: &'static str,
         count: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let open = self.expanded_nodes.contains(&key);
-        div()
+        tree::row(depth)
             .id(SharedString::from(key.clone()))
-            .relative()
-            .flex_none()
-            .w_full()
-            .h(px(22.0))
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .pl(px(20.0))
-            .pr(px(8.0))
             .cursor_pointer()
-            .hover(|s| s.bg(Theme::bg_hover()))
-            .text_size(px(12.0))
             .text_color(Theme::text_primary())
             .font_weight(FontWeight::MEDIUM)
-            .child(Self::tree_guide(1))
-            .child(
-                div()
-                    .w(px(14.0))
-                    .flex_none()
-                    .text_size(px(10.0))
-                    .text_color(Theme::text_muted())
-                    .child(if open { "▾" } else { "▸" }),
-            )
+            .child(tree::chevron(open, Theme::text_muted()))
             .child(div().flex_1().truncate().child(name))
             .child(
                 div()
@@ -1076,7 +1054,7 @@ impl CodialApp {
             .flex()
             .flex_col()
             .gap(px(0.0))
-            .child(self.section(key.clone(), "业务模块", modules.len(), cx));
+            .child(self.section(2, key.clone(), "业务模块", modules.len(), cx));
         if self.expanded_nodes.contains(&key) {
             let mut remaining: Vec<_> = self
                 .facts
@@ -1115,7 +1093,8 @@ impl CodialApp {
             remaining.retain(|f| !owned.contains(&f.id));
             if !remaining.is_empty() {
                 let pending = format!("pending:{pid}");
-                body = body.child(self.section(pending.clone(), "未归类功能", remaining.len(), cx));
+                body =
+                    body.child(self.section(3, pending.clone(), "未归类功能", remaining.len(), cx));
                 if self.expanded_nodes.contains(&pending) {
                     for f in remaining {
                         body = body.child(self.feature_row(None, f, &f.label, cx));
@@ -1124,7 +1103,7 @@ impl CodialApp {
             } else if index.is_empty() {
                 body = body.child(
                     div()
-                        .pl(px(28.))
+                        .pl(px(tree::label_left(3)))
                         .text_size(px(11.))
                         .text_color(Theme::text_muted())
                         .child("暂无功能链路"),
@@ -1132,6 +1111,7 @@ impl CodialApp {
             }
         }
         body.child(self.section(
+            2,
             format!("base:{pid}"),
             "基础分类",
             project.categories.iter().map(|c| c.units.len()).sum(),
@@ -1155,21 +1135,8 @@ impl CodialApp {
             _ => "自动",
         };
         let docs_id = m.id.clone();
-        div()
-            .relative()
-            .flex_none()
-            .w_full()
-            .h(px(22.0))
-            .flex()
-            .items_center()
-            .pl(px(32.0))
-            .pr(px(8.0))
-            .gap(px(5.0))
-            .text_size(px(12.0))
+        tree::row(3)
             .when(active, |d| d.bg(Theme::bg_selected()))
-            .hover(|s| s.bg(Theme::bg_hover()))
-            .child(Self::tree_guide(1))
-            .child(Self::tree_guide(2))
             .child(
                 div()
                     .id(SharedString::from(format!("open-{id}")))
@@ -1178,14 +1145,15 @@ impl CodialApp {
                     .h_full()
                     .flex()
                     .items_center()
-                    .truncate()
+                    .gap(px(4.))
                     .cursor_pointer()
                     .text_color(if active {
                         Theme::accent_blue()
                     } else {
                         Theme::text_primary()
                     })
-                    .child(name.clone())
+                    .child(tree::icon("◆", Theme::accent_blue()))
+                    .child(div().min_w_0().flex_1().truncate().child(name.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_module(&id, &name, None);
                         cx.notify();
@@ -1241,33 +1209,14 @@ impl CodialApp {
             }
             None => self.selected_node_id.as_ref() == Some(&id),
         };
-        div()
+        tree::row(4)
             .id(SharedString::from(format!(
                 "feature-{}-{id}",
                 m.map_or("", |m| m.id.as_str())
             )))
-            .relative()
-            .flex_none()
-            .w_full()
-            .h(px(22.0))
-            .flex()
-            .items_center()
-            .gap(px(4.0))
-            .pl(px(32.0))
-            .pr(px(8.0))
             .cursor_pointer()
             .when(selected, |d| d.bg(Theme::bg_selected()))
-            .hover(|d| d.bg(Theme::bg_hover()))
-            .text_size(px(12.0))
-            .child(Self::tree_guide(1))
-            .child(Self::tree_guide(2))
-            .child(
-                div()
-                    .w(px(14.0))
-                    .flex_none()
-                    .text_color(Theme::accent_green())
-                    .child("ƒ"),
-            )
+            .child(tree::icon("ƒ", Theme::accent_green()))
             .child(
                 div()
                     .flex_1()

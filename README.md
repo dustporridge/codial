@@ -2,7 +2,7 @@
 
 Codial 在本机索引工程中的类型、组件、函数和方法，帮助用户查看引用关系、追踪调用链并定位源码。静态分析提供基础分类、功能链路和跨工程契约。用户可通过 ACP 接入 Agent，基于同一份证据复核职责、规划工程内业务模块和跨工程业务域。
 
-当前主力客户端为纯 Rust GPU 加速桌面端（[clients/desktop](clients/desktop)，基于 GPUI 0.3），与 [clients/web](clients/web) 共用独立的本机 Rust 服务端（[server](server)）。完整现状与目录导航见 **[文档总览](docs/README.md)**，分析验证要求见 [源码事实与分析验收](docs/analysis/源码事实与分析验收.md)。
+当前主力客户端为纯 Rust GPU 加速桌面端（[clients/desktop](clients/desktop)，基于 GPUI 0.3），与 [clients/web](clients/web) 共用独立的本机 Rust 服务端（[server](server)）。完整现状与目录导航见 **[文档总览](docs/README.md)**，分析验证要求见 [源码事实与分析验收](docs/classification/源码事实与分析验收.md)。
 
 ## 本地开发
 
@@ -26,7 +26,7 @@ cd clients/desktop
 cargo run
 ```
 
-也可在未启动服务端时直接打开桌面端，点击顶栏「启动本机服务端」拉起本机 `codial-server`。详见 [Codial Desktop 说明](clients/desktop/README.md) 与 [桌面客户端规范](docs/clients/桌面客户端规范.md)。
+也可在未启动服务端时直接打开桌面端，点击顶栏「启动本机服务端」拉起本机 `codial-server`。详见 [Codial Desktop 说明](clients/desktop/README.md) 与 [桌面客户端规范](docs/client/桌面客户端规范.md)。
 
 ### 3. 启动 Web 客户端（可选）
 
@@ -52,7 +52,7 @@ npm run dev:ui
 2. 单工程模块规划：分页读取 `codial_module_plan_context`，向 `codial_module_plan_propose` 提交带可校验 `evidence` ID 的增量模块提案（传 `"apply": true` 可一步校验并应用，或随后调用 `codial_module_plan_apply`）。
 3. 跨工程业务域规划：各工程完成 L3 归纳后，分页读取 `codial_business_domain_plan_context`，向 `codial_business_domain_plan_propose` 提交跨工程业务域（区分 `role: "core" | "support"`，禁止引用 `auto:*` 自动模块，支持 `"apply": true` 一步生效）。
 
-完整分层契约与读写校验规则见 [分层归纳规范](docs/analysis/分层归纳规范.md) 与 [静态分析与 Agent 协作规范](docs/analysis/静态分析与Agent协作规范.md)。
+完整分层契约与读写校验规则见 [分层归纳规范](docs/classification/分层归纳规范.md) 与 [静态分析与 Agent 协作规范](docs/agent/静态分析与Agent协作规范.md)。
 
 ## 生产构建与打包
 
@@ -67,7 +67,8 @@ npm pack
 
 ## 文档导航
 
-- **总览与架构**：[文档总览](docs/README.md) · [工程架构](docs/ARCHITECTURE.md) · [源码事实与分析验收](docs/analysis/源码事实与分析验收.md)
-- **分层分析与 Agent 协作**：[分层归纳规范](docs/analysis/分层归纳规范.md) · [静态分析与 Agent 协作规范](docs/analysis/静态分析与Agent协作规范.md) · [功能链路与业务模块](docs/analysis/功能链路与业务模块.md) · [Agent 分类修正](docs/analysis/Agent分类修正.md)
-- **客户端与画布规范**：[桌面客户端规范](docs/clients/桌面客户端规范.md) · [画布设计规范](docs/clients/画布设计规范.md) · [UML 类图基础](docs/clients/UML类图基础.md)
-- **服务端与分类规则**：[Rust 服务端](docs/server/Rust服务端.md) · [ACP 接入](docs/server/acp/README.md) · [后端分类规则](docs/rules/backend/README.md) · [前端分类规则](docs/rules/frontend/README.md) · [构建与发布](docs/publishing.md)
+- **总览与架构**：[文档总览](docs/README.md) · [工程架构](docs/ARCHITECTURE.md) · [构建与发布](docs/publishing.md)
+- **Agent（`docs/agent/`）**：[ACP 接入](docs/agent/README.md) · [协议与接口设计](docs/agent/协议与接口设计.md) · [静态分析与 Agent 协作规范](docs/agent/静态分析与Agent协作规范.md) · [Agent 分类修正](docs/agent/Agent分类修正.md)
+- **分类体系（`docs/classification/`）**：[分类体系与解耦架构简介](docs/classification/分类体系与解耦架构简介.md) · [源码事实与分析验收](docs/classification/源码事实与分析验收.md) · [分层归纳规范](docs/classification/分层归纳规范.md) · [功能链路与业务模块](docs/classification/功能链路与业务模块.md) · [后端分类规则](docs/classification/rules/backend/README.md) · [前端分类规则](docs/classification/rules/frontend/README.md)
+- **Spec 驱动开发（`docs/spec/`）**：[驱动开发与四级关联设计](docs/spec/驱动开发与四级关联设计.md) · [Spec 关联协作](docs/spec/Spec关联协作.md) · [Spec 驱动开发落地方案](docs/spec/Spec驱动开发落地方案.md) · [工作区开发记录与跨设备迁移设计](docs/spec/工作区开发记录与跨设备迁移设计.md)
+- **客户端与服务端（`docs/client/` · `docs/server/`）**：[桌面客户端规范](docs/client/桌面客户端规范.md) · [画布设计规范](docs/client/画布设计规范.md) · [Rust 服务端](docs/server/Rust服务端.md)

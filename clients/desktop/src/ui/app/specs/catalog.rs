@@ -170,6 +170,8 @@ impl CodialApp {
         m.managing = false;
         m.picker = "";
         m.tab = "spec";
+        m.pane_mode = "docs";
+        m.dropdown = "";
         m.record = Value::Null;
         m.busy = false;
         m.legacy = Value::Null;
@@ -202,155 +204,123 @@ impl CodialApp {
         m.bind_after_save = chat;
         self.edit_change(Value::Null, cx)
     }
-    pub(in crate::ui::app) fn spec_directory(&self, cx: &mut Context<Self>) -> gpui::Div {
+    pub(super) fn bottom_spec_catalog(&self, cx: &mut Context<Self>) -> gpui::Div {
         let m = &self.specs;
-        let mut block = div()
-            .flex_none()
-            .w_full()
-            .text_size(px(12.))
-            .py(px(4.))
-            .text_color(Theme::text_primary());
-        let open = !self.expanded_nodes.contains("spec:closed");
-        let mut head = row().px(px(8.)).child(
-            div()
-                .id("spec-folder")
-                .flex_1()
-                .cursor_pointer()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(format!(
-                    "{}  Spec  ({})",
-                    if open { "▾" } else { "▸" },
-                    m.entries().len()
-                ))
-                .on_click(cx.listener(|a, _, _, cx| {
-                    a.toggle_expand("spec:closed".into());
-                    cx.notify()
-                })),
-        );
-        if !m.index.is_null() && self.health.as_ref().is_some_and(|h| !h.read_only) {
-            head = head.child(button("spec-new", "＋", false, cx, |a, cx| {
-                a.new_spec(true, None, cx)
-            }))
-        }
-        head = head.child(button(
-            "spec-search",
-            if m.search.is_some() {
-                "收起"
-            } else {
-                "搜索"
-            },
-            false,
-            cx,
-            |a, cx| {
-                if a.specs.search.take().is_none() {
-                    let input =
-                        cx.new(|cx| Composer::field(String::new(), "标题或关联节点", 32., cx));
-                    cx.observe(&input, |_, _, cx| cx.notify()).detach();
-                    a.specs.search = Some(input);
-                    a.expanded_nodes.remove("spec:closed");
-                }
-            },
-        ));
-        block = block.child(head);
-        if !open {
-            return block;
-        }
-        let mut query = String::new();
-        if let Some(search) = &m.search {
-            query = search.read(cx).text.trim().to_lowercase();
-            block = block.child(div().mx(px(8.)).my(px(5.)).child(search.clone()))
-        }
+
+        let mut list_body = div()
+            .id("bottom-spec-catalog-all")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(6.))
+            .py(px(6.));
+
         if m.index.is_null() && !m.busy && self.connected {
-            return block.child(button(
+            list_body = list_body.child(button(
                 "spec-refresh",
                 "重新加载 Spec",
                 false,
                 cx,
                 |a, _| a.spec_request("index", String::new(), Value::Null),
             ));
-        }
-        let mut sections: [Vec<&Value>; 3] = Default::default();
-        for item in m.entries() {
-            if query.is_empty()
-                || text(&item["title"]).to_lowercase().contains(&query)
-                || nodes(item)
-                    .iter()
-                    .any(|n| m.name(&n["scope"]).to_lowercase().contains(&query))
-            {
+        } else {
+            let mut sections: [Vec<&Value>; 3] = Default::default();
+            for item in m.entries() {
                 sections[group(item)].push(item);
             }
-        }
-        if sections.iter().all(Vec::is_empty) {
-            return block.child(
-                hint(if m.index.is_null() {
-                    "尚未载入"
-                } else if query.is_empty() {
-                    "暂无 Spec"
-                } else {
-                    "无匹配记录"
-                })
-                .ml(px(24.))
-                .mt(px(3.)),
-            );
-        }
-        for (i, items) in sections.into_iter().enumerate() {
-            if items.is_empty() {
-                continue;
+            if sections.iter().all(Vec::is_empty) {
+                list_body = list_body.child(
+                    hint(if m.index.is_null() {
+                        "尚未载入"
+                    } else {
+                        "暂无 Spec"
+                    })
+                    .px(px(6.))
+                    .py(px(6.)),
+                );
             }
-            let key = format!("spec:group:{i}");
-            let expanded = !query.is_empty() || self.expanded_nodes.contains(&key) == (i != 0);
-            block = block.child(
-                div()
-                    .id(SharedString::from(key.clone()))
-                    .pl(px(22.))
-                    .py(px(4.))
-                    .cursor_pointer()
-                    .text_color(Theme::text_secondary())
-                    .child(format!(
-                        "{}  {} ({})",
-                        if expanded { "▾" } else { "▸" },
-                        ["进行中", "已完成", "已归档 / 取消"][i],
-                        items.len()
-                    ))
-                    .on_click(cx.listener(move |a, _, _, cx| {
-                        a.toggle_expand(key.clone());
-                        cx.notify()
-                    })),
-            );
-            if expanded {
-                for item in items {
-                    let id = text(&item["id"]).to_owned();
-                    block = block.child(
-                        div()
-                            .id(SharedString::from(format!("spec-tree-{id}")))
-                            .pl(px(32.))
-                            .pr(px(8.))
-                            .py(px(4.))
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .cursor_pointer()
-                            .when(item["id"] == m.record["id"], |d| {
-                                d.bg(Theme::bg_selected()).text_color(Theme::accent_blue())
-                            })
-                            .hover(|d| d.bg(Theme::bg_hover()))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(text(&item["title"]).to_owned()),
-                            )
-                            .child(hint(stage(item)).text_size(px(10.)))
-                            .on_click(cx.listener(move |a, _, _, cx| {
-                                a.select_spec(&id, true);
-                                cx.notify()
-                            })),
-                    )
+            for (i, items) in sections.into_iter().enumerate() {
+                if items.is_empty() {
+                    continue;
+                }
+                let key = format!("spec:group:{i}");
+                let expanded = self.expanded_nodes.contains(&key) == (i != 0);
+                list_body = list_body.child(
+                    div()
+                        .id(SharedString::from(key.clone()))
+                        .flex()
+                        .items_center()
+                        .gap(px(4.))
+                        .py(px(3.))
+                        .px(px(4.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(Theme::text_secondary())
+                        .hover(|d| d.bg(Theme::bg_hover()))
+                        .child(tree::chevron(expanded, Theme::text_muted()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .truncate()
+                                .child(["进行中", "已完成", "已归档 / 取消"][i]),
+                        )
+                        .child(hint(items.len().to_string()).text_size(px(10.)))
+                        .on_click(cx.listener(move |a, _, _, cx| {
+                            a.toggle_expand(key.clone());
+                            cx.notify()
+                        })),
+                );
+                if expanded {
+                    for item in items {
+                        let id = text(&item["id"]).to_owned();
+                        let selected = item["id"] == m.record["id"];
+                        list_body = list_body.child(
+                            div()
+                                .id(SharedString::from(format!("spec-tree-{id}")))
+                                .flex()
+                                .items_center()
+                                .gap(px(5.))
+                                .pl(px(16.))
+                                .pr(px(6.))
+                                .py(px(4.))
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .when(selected, |d| {
+                                    d.bg(Theme::bg_selected()).text_color(Theme::accent_blue())
+                                })
+                                .hover(|d| d.bg(Theme::bg_hover()))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .child(text(&item["title"]).to_owned()),
+                                )
+                                .child(hint(stage(item)).text_size(px(10.5)))
+                                .on_click(cx.listener(move |a, _, _, cx| {
+                                    a.select_spec(&id, true);
+                                    cx.notify()
+                                })),
+                        );
+                    }
                 }
             }
         }
-        block
+
+        div()
+            .w(px(236.0))
+            .flex_none()
+            .h_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .border_r_1()
+            .border_color(Theme::border())
+            .overflow_hidden()
+            .child(list_body)
     }
 
     pub(super) fn node_picker(

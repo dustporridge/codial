@@ -169,6 +169,48 @@ impl PaneLayout {
         }
     }
 
+    /// Splits the currently active tab out of `pane_id` into a new sibling pane along `axis`.
+    /// When `pane_id` has multiple tabs, the active tab is moved into the new pane and all other
+    /// tabs stay in the original pane. When `pane_id` has only one tab, it is duplicated so the
+    /// original pane is never left empty.
+    pub fn split_active_tab(&mut self, pane_id: u64, axis: SplitAxis) {
+        let extracted = {
+            let Some(group) = find_pane_mut(&mut self.root, pane_id) else {
+                return;
+            };
+            if group.tabs.is_empty() {
+                return;
+            }
+            if group.tabs.len() > 1 {
+                let idx = group.active_tab.min(group.tabs.len() - 1);
+                let tab = group.tabs.remove(idx);
+                if group.active_tab >= group.tabs.len() {
+                    group.active_tab = group.tabs.len() - 1;
+                }
+                Ok(tab)
+            } else {
+                Err(group.tabs[0].kind.clone())
+            }
+        };
+
+        let moved_tab = match extracted {
+            Ok(tab) => tab,
+            Err(kind) => PaneTab {
+                id: self.alloc_id(),
+                kind,
+            },
+        };
+        let new_pane_id = self.alloc_id();
+        let new_leaf = PaneNode::Leaf(PaneGroup {
+            id: new_pane_id,
+            tabs: vec![moved_tab],
+            active_tab: 0,
+        });
+        if split_node(&mut self.root, pane_id, axis, new_leaf) {
+            self.active_pane_id = new_pane_id;
+        }
+    }
+
     pub fn close_tab(&mut self, pane_id: u64, tab_index: usize) {
         let total_tabs = count_tabs(&self.root);
         if total_tabs <= 1 {
@@ -620,4 +662,44 @@ fn split_inspectors_keep_distinct_tab_ids() {
     assert!(layout.inspector_visible(Some(host)));
     layout.close_tab(pane, 0);
     assert!(!layout.inspector_visible(Some(host)));
+}
+
+#[test]
+fn split_active_tab_moves_active_tab_and_keeps_siblings() {
+    let mut layout = PaneLayout::default_workbench();
+    let right_pane_id = match &layout.root {
+        PaneNode::Split { second, .. } => first_pane_id(second).unwrap(),
+        _ => unreachable!(),
+    };
+    // Default right pane has Inspector (0), Agent (1), AgentSettings (2)
+    layout.select_tab(right_pane_id, 1); // Activate Agent
+    let agent_tab_id = find_pane(&layout.root, right_pane_id)
+        .unwrap()
+        .active()
+        .unwrap()
+        .id;
+    layout.split_active_tab(right_pane_id, SplitAxis::Horizontal);
+
+    // Original pane keeps Inspector + AgentSettings (2 tabs)
+    let orig = find_pane(&layout.root, right_pane_id).unwrap();
+    assert_eq!(orig.tabs.len(), 2);
+    assert!(orig.tabs.iter().all(|t| t.kind != TabKind::Agent));
+
+    // New active pane holds the exact moved Agent tab
+    let moved = find_pane(&layout.root, layout.active_pane_id).unwrap();
+    assert_eq!(moved.tabs.len(), 1);
+    assert_eq!(moved.tabs[0].id, agent_tab_id);
+    assert_eq!(moved.tabs[0].kind, TabKind::Agent);
+
+    // Splitting a single-tab pane duplicates it without emptying the original
+    let single_pane_id = layout.active_pane_id;
+    layout.split_active_tab(single_pane_id, SplitAxis::Vertical);
+    assert_eq!(find_pane(&layout.root, single_pane_id).unwrap().tabs.len(), 1);
+    assert_eq!(
+        find_pane(&layout.root, layout.active_pane_id)
+            .unwrap()
+            .tabs
+            .len(),
+        1
+    );
 }
