@@ -20,6 +20,86 @@ impl CodialApp {
             .into_any_element()
     }
 
+    fn inspector_list_section(
+        &self,
+        section_id: &str,
+        title: String,
+        right_action: Option<gpui::AnyElement>,
+        content: gpui::Stateful<gpui::Div>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let key = "insp:section:list:closed";
+        let open = !self.expanded_nodes.contains(key);
+        let note_open = !self.expanded_nodes.contains("insp:section:note:closed");
+        let bar = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.))
+            .px(px(12.))
+            .py(px(6.))
+            .bg(Theme::bg_panel_header())
+            .border_b_1()
+            .border_color(Theme::border())
+            .child(
+                div()
+                    .id(SharedString::from(format!("insp-toggle-list-{section_id}")))
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.toggle_expand(key.to_owned());
+                        cx.notify();
+                    }))
+                    .child(tree::chevron(open, Theme::text_muted()))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::text_primary())
+                            .child(title),
+                    ),
+            )
+            .when_some(right_action, |d, action| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(action),
+                )
+            });
+
+        let mut section = div()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .when(!open || note_open, |d| d.flex_none())
+            .when(open && !note_open, |d| d.flex_1().min_h_0())
+            .child(bar);
+
+        if open {
+            section = section.child(
+                content
+                    .when(note_open, |d| d.max_h(px(220.)))
+                    .when(!note_open, |d| d.flex_1().min_h_0())
+                    .overflow_y_scroll()
+                    .px(px(10.))
+                    .py(px(6.))
+                    .border_b_1()
+                    .border_color(Theme::border())
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.)),
+            );
+        }
+        section
+    }
+
     /// Renders the 4-tier bidirectional lineage & detail inspector for any selected
     /// Class (CodeUnit), FeatureChain, BusinessModule, or BusinessDomain.
     fn node_structure(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -65,18 +145,25 @@ impl CodialApp {
                     .p(px(12.))
                     .into_any_element();
             }
-            Selection::Empty => return specs::hint("选择工程或项目工作台查看详情").p(px(12.)).into_any_element(),
+            Selection::Empty => {
+                return specs::hint("选择工程或项目工作台查看详情")
+                    .p(px(12.))
+                    .into_any_element();
+            }
             Selection::Project(id) => Some(id),
             _ => None,
         };
 
-        let top_section = if let Some(pid) = project.as_deref() {
+        let writable = self.health.as_ref().is_some_and(|h| !h.read_only);
+        let (title_bar, list_section) = if let Some(pid) = project.as_deref() {
             let name = self
                 .tree
                 .iter()
                 .find(|p| p.project_id == pid)
                 .map(|p| p.project_name.as_str())
                 .unwrap_or(pid);
+            let plan_pid = pid.to_owned();
+            let plan_name = name.to_owned();
             let mods: Vec<_> = self
                 .facts
                 .domains
@@ -84,24 +171,21 @@ impl CodialApp {
                 .iter()
                 .filter(|m| m.project_id == pid)
                 .collect();
-            let mut list_scroll = div()
-                .id(SharedString::from(format!("insp-proj-mods-{pid}")))
-                .max_h(px(200.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(3.));
+            let mut list_scroll = div().id(SharedString::from(format!("insp-proj-mods-{pid}")));
             if mods.is_empty() {
                 list_scroll = list_scroll.child(
                     div()
+                        .px(px(4.))
+                        .py(px(2.))
                         .text_size(px(11.))
                         .text_color(Theme::text_muted())
                         .child("暂无业务模块"),
                 );
             } else {
                 for m in &mods {
-                    let (id, mname) = (m.id.clone(), m.name.clone());
+                    let (id, proj_id) = (m.id.clone(), pid.to_owned());
                     let chain_count = m.chain_ids.len();
+                    let chosen = self.board.project_module_highlighted(pid, &m.id);
                     list_scroll = list_scroll.child(
                         div()
                             .id(SharedString::from(format!("overview-mod-{id}")))
@@ -113,9 +197,10 @@ impl CodialApp {
                             .py(px(4.))
                             .rounded(px(4.))
                             .cursor_pointer()
-                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .when(chosen, |s| s.bg(Theme::bg_selected()))
+                            .when(!chosen, |s| s.hover(|s| s.bg(Theme::bg_hover())))
                             .on_click(cx.listener(move |s, _, _, cx| {
-                                s.open_module(&id, &mname, None);
+                                s.board.toggle_project_module(&proj_id, &id);
                                 cx.notify();
                             }))
                             .child(
@@ -132,7 +217,11 @@ impl CodialApp {
                                             .min_w_0()
                                             .truncate()
                                             .text_size(px(11.))
-                                            .text_color(Theme::text_primary())
+                                            .text_color(if chosen {
+                                                Theme::accent_blue()
+                                            } else {
+                                                Theme::text_primary()
+                                            })
                                             .child(m.name.clone()),
                                     ),
                             )
@@ -145,40 +234,45 @@ impl CodialApp {
                     );
                 }
             }
-            div()
+            let title_bar = div()
                 .flex_none()
-                .p(px(12.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(10.))
                 .border_b_1()
                 .border_color(Theme::border())
-                .flex()
-                .flex_col()
-                .gap(px(8.))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_size(px(13.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(Theme::text_primary())
                         .child(format!("工程 · {name}")),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .p(px(8.))
-                        .rounded(px(6.))
-                        .bg(Theme::bg_card())
-                        .border_1()
-                        .border_color(Theme::border())
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(Theme::text_secondary())
-                                .child(format!("模块清单 ({})", mods.len())),
-                        )
-                        .child(list_scroll),
-                )
+                .when(writable, |el| {
+                    el.child(button(
+                        format!("proj-classify-{pid}"),
+                        "✦ 分类",
+                        false,
+                        cx,
+                        move |s, cx| {
+                            s.start_project_plan(plan_pid.clone(), plan_name.clone(), cx);
+                        },
+                    ))
+                });
+            let list_section = self.inspector_list_section(
+                "project",
+                format!("模块清单 ({})", mods.len()),
+                None,
+                list_scroll,
+                cx,
+            );
+            (title_bar, list_section)
         } else {
             let domains = self
                 .boards
@@ -186,16 +280,12 @@ impl CodialApp {
                 .as_ref()
                 .map(|wb| wb.business_domains.as_slice())
                 .unwrap_or(&[]);
-            let mut list_scroll = div()
-                .id("insp-ws-domains")
-                .max_h(px(200.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(3.));
+            let mut list_scroll = div().id("insp-ws-domains");
             if domains.is_empty() {
                 list_scroll = list_scroll.child(
                     div()
+                        .px(px(4.))
+                        .py(px(2.))
                         .text_size(px(11.))
                         .text_color(Theme::text_muted())
                         .child("暂无业务域"),
@@ -205,6 +295,7 @@ impl CodialApp {
                     let did = dom.id.clone();
                     let dname = dom.name.clone();
                     let mem_count = dom.members.len();
+                    let chosen = self.board.domain_highlighted(&dom.id);
                     list_scroll = list_scroll.child(
                         div()
                             .id(SharedString::from(format!("overview-dom-{did}")))
@@ -216,9 +307,10 @@ impl CodialApp {
                             .py(px(4.))
                             .rounded(px(4.))
                             .cursor_pointer()
-                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .when(chosen, |s| s.bg(Theme::bg_selected()))
+                            .when(!chosen, |s| s.hover(|s| s.bg(Theme::bg_hover())))
                             .on_click(cx.listener(move |s, _, _, cx| {
-                                s.enter_workbench_domain(Some(did.clone()));
+                                s.board.toggle_domain(&did);
                                 cx.notify();
                             }))
                             .child(
@@ -235,7 +327,11 @@ impl CodialApp {
                                             .min_w_0()
                                             .truncate()
                                             .text_size(px(11.))
-                                            .text_color(Theme::text_primary())
+                                            .text_color(if chosen {
+                                                Theme::accent_blue()
+                                            } else {
+                                                Theme::text_primary()
+                                            })
                                             .child(dname),
                                     ),
                             )
@@ -248,40 +344,50 @@ impl CodialApp {
                     );
                 }
             }
-            div()
+            let has_projects = self
+                .boards
+                .view
+                .as_ref()
+                .is_some_and(|wb| !wb.projects.is_empty());
+            let title_bar = div()
                 .flex_none()
-                .p(px(12.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .px(px(12.))
+                .py(px(10.))
                 .border_b_1()
                 .border_color(Theme::border())
-                .flex()
-                .flex_col()
-                .gap(px(8.))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_size(px(13.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(Theme::text_primary())
                         .child(format!("项目总览 · {}", self.active_board_name())),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .p(px(8.))
-                        .rounded(px(6.))
-                        .bg(Theme::bg_card())
-                        .border_1()
-                        .border_color(Theme::border())
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(Theme::text_secondary())
-                                .child(format!("业务域清单 ({})", domains.len())),
-                        )
-                        .child(list_scroll),
-                )
+                .when(writable && has_projects, |el| {
+                    el.child(button(
+                        "board-plan-btn",
+                        "✦ 规划",
+                        false,
+                        cx,
+                        |s, cx| {
+                            s.start_full_plan(cx);
+                        },
+                    ))
+                });
+            let list_section = self.inspector_list_section(
+                "workbench",
+                format!("业务域清单 ({})", domains.len()),
+                None,
+                list_scroll,
+                cx,
+            );
+            (title_bar, list_section)
         };
 
         div()
@@ -291,7 +397,8 @@ impl CodialApp {
             .flex_col()
             .overflow_hidden()
             .bg(Theme::bg_panel())
-            .child(top_section)
+            .child(title_bar)
+            .child(list_section)
             .child(self.inspector_note_section(cx))
             .into_any_element()
     }
@@ -790,16 +897,13 @@ impl CodialApp {
     }
 
     pub(super) fn module_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut top = div()
-            .flex_none()
-            .p(px(12.))
-            .border_b_1()
-            .border_color(Theme::border())
+        let mut root = div()
+            .size_full()
+            .min_h_0()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .text_size(px(12.))
-            .text_color(Theme::text_secondary());
+            .overflow_hidden()
+            .bg(Theme::bg_panel());
 
         if let Some(m) = self
             .facts
@@ -831,7 +935,15 @@ impl CodialApp {
             });
 
             // Top breadcrumb: 业务域 (+N) / 业务模块
-            top = top.child(self.render_hierarchy_breadcrumb(&doms, &[m], None, "module", cx));
+            root = root.child(
+                div()
+                    .flex_none()
+                    .px(px(12.))
+                    .py(px(10.))
+                    .border_b_1()
+                    .border_color(Theme::border())
+                    .child(self.render_hierarchy_breadcrumb(&doms, &[m], None, "module", cx)),
+            );
 
             // Feature chains list inside right-pane Inspector (click to focus canvas)
             let mut feature_index = HashMap::new();
@@ -857,55 +969,27 @@ impl CodialApp {
                     }
                 }
             }
-            let fc_box = div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .p(px(8.))
-                .rounded(px(6.))
-                .bg(Theme::bg_card())
-                .border_1()
-                .border_color(Theme::border())
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(Theme::text_secondary())
-                                .child(format!("功能链路 ({})", mod_features.len())),
-                        )
-                        .when(self.selected_feature.is_some(), |el| {
-                            let mid_all = m.id.clone();
-                            let mname_all = m.name.clone();
-                            el.child(button(
-                                "insp-fc-clear",
-                                "查看全部",
-                                false,
-                                cx,
-                                move |a, _| a.open_module(&mid_all, &mname_all, None),
-                            ))
-                        }),
-                );
-            let mut fc_scroll = div()
-                .id(SharedString::from(format!("insp-mod-fc-scroll-{}", m.id)))
-                .max_h(px(200.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(3.));
+            let clear_btn = self.selected_feature.is_some().then(|| {
+                let mid_all = m.id.clone();
+                let mname_all = m.name.clone();
+                button("insp-fc-clear", "查看全部", false, cx, move |a, _| {
+                    a.open_module(&mid_all, &mname_all, None)
+                })
+                .into_any_element()
+            });
+            let mut fc_scroll =
+                div().id(SharedString::from(format!("insp-mod-fc-scroll-{}", m.id)));
             if mod_features.is_empty() {
                 fc_scroll = fc_scroll.child(
                     div()
+                        .px(px(4.))
+                        .py(px(2.))
                         .text_size(px(11.))
                         .text_color(Theme::text_muted())
                         .child("暂无功能链路"),
                 );
             } else {
-                for (fc, label) in mod_features {
+                for (fc, label) in &mod_features {
                     let fid = fc.id.clone();
                     let active = self.selected_feature.as_deref() == Some(fid.as_str());
                     let mid_click = m.id.clone();
@@ -922,12 +1006,8 @@ impl CodialApp {
                             .py(px(4.))
                             .rounded(px(4.))
                             .cursor_pointer()
-                            .bg(if active {
-                                Theme::bg_selected()
-                            } else {
-                                Theme::bg_card()
-                            })
-                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .when(active, |s| s.bg(Theme::bg_selected()))
+                            .when(!active, |s| s.hover(|s| s.bg(Theme::bg_hover())))
                             .on_click(cx.listener(move |a, _, _, cx| {
                                 a.open_module(&mid_click, &mname_click, next_focus.clone());
                                 cx.notify();
@@ -951,7 +1031,7 @@ impl CodialApp {
                                             } else {
                                                 Theme::text_primary()
                                             })
-                                            .child(label),
+                                            .child(label.clone()),
                                     ),
                             )
                             .child(
@@ -963,18 +1043,16 @@ impl CodialApp {
                     );
                 }
             }
-            top = top.child(fc_box.flex_none().child(fc_scroll));
+            root = root.child(self.inspector_list_section(
+                "module",
+                format!("功能链路 ({})", mod_features.len()),
+                clear_btn,
+                fc_scroll,
+                cx,
+            ));
         }
 
-        div()
-            .size_full()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .bg(Theme::bg_panel())
-            .child(top)
-            .child(self.inspector_note_section(cx))
+        root.child(self.inspector_note_section(cx))
     }
 
     fn domain_inspector(
@@ -982,29 +1060,18 @@ impl CodialApp {
         dom: &crate::api::types::BusinessDomain,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mem_box = div()
-            .flex()
-            .flex_col()
-            .gap(px(3.))
-            .p(px(8.))
-            .rounded(px(6.))
-            .bg(Theme::bg_card())
-            .border_1()
-            .border_color(Theme::border())
-            .child(
+        let mut mem_scroll =
+            div().id(SharedString::from(format!("insp-dom-mem-scroll-{}", dom.id)));
+        if dom.members.is_empty() {
+            mem_scroll = mem_scroll.child(
                 div()
+                    .px(px(4.))
+                    .py(px(2.))
                     .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(Theme::text_secondary())
-                    .child(format!("模块清单 ({})", dom.members.len())),
+                    .text_color(Theme::text_muted())
+                    .child("暂无成员模块"),
             );
-        let mut mem_scroll = div()
-            .id(SharedString::from(format!("insp-dom-mem-scroll-{}", dom.id)))
-            .max_h(px(200.))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .gap(px(3.));
+        }
         for mem in &dom.members {
             let mid = mem.module_id.clone();
             let project = mem.project_id.clone();
@@ -1070,24 +1137,20 @@ impl CodialApp {
                     ),
             );
         }
-        let top = div()
+        let title_bar = div()
             .flex_none()
-            .p(px(12.))
+            .px(px(12.))
+            .py(px(10.))
             .border_b_1()
             .border_color(Theme::border())
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .text_size(px(12.))
-            .text_color(Theme::text_secondary())
             .child(
                 div()
+                    .truncate()
                     .text_size(px(13.5))
                     .text_color(Theme::text_primary())
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(format!("业务域 · {}", dom.name)),
-            )
-            .child(mem_box.flex_none().child(mem_scroll));
+            );
 
         div()
             .size_full()
@@ -1096,7 +1159,14 @@ impl CodialApp {
             .flex_col()
             .overflow_hidden()
             .bg(Theme::bg_panel())
-            .child(top)
+            .child(title_bar)
+            .child(self.inspector_list_section(
+                "domain",
+                format!("模块清单 ({})", dom.members.len()),
+                None,
+                mem_scroll,
+                cx,
+            ))
             .child(self.inspector_note_section(cx))
     }
 

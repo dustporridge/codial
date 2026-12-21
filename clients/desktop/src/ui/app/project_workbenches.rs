@@ -91,14 +91,10 @@ impl CodialApp {
             }
         }
         self.domains.sync(self.boards.view.as_ref());
-        self.board.sync(self.boards.view.as_ref());
+        self.board
+            .sync(self.boards.view.as_ref(), self.facts.workbench.as_ref());
     }
     pub(super) fn open_board(&mut self, id: &str, domain: Option<String>) {
-        if self.domains.editing() {
-            self.status_message = "请先完成当前业务域编辑".into();
-            self.layout.show_workbench();
-            return;
-        }
         if self.boards.active.as_deref() != Some(id) {
             let Some(view) = self.board_view(id) else {
                 return;
@@ -202,6 +198,7 @@ impl CodialApp {
         }
         for b in self.workbenches() {
             let id = b.id.clone();
+            let detail_id = b.id.clone();
             let key = format!("board:{id}");
             let expanded = self.expanded_nodes.contains(&key);
             let active = self.boards.active.as_ref() == Some(&b.id);
@@ -226,7 +223,6 @@ impl CodialApp {
                             .cursor_pointer()
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 s.toggle_expand(key.clone());
-                                s.open_board(&id, None);
                                 cx.notify();
                             }))
                             .child(tree::chevron(expanded, Theme::text_muted()))
@@ -242,17 +238,44 @@ impl CodialApp {
                         row.child(
                             div()
                                 .id(SharedString::from(format!("manage-{edit}")))
+                                .flex_none()
+                                .h(px(18.))
+                                .flex()
+                                .items_center()
+                                .px(px(4.))
+                                .rounded(px(3.))
                                 .cursor_pointer()
                                 .text_size(px(10.5))
-                                .text_color(Theme::text_secondary())
-                                .hover(|el| el.text_color(Theme::accent_blue()))
+                                .text_color(Theme::text_muted())
+                                .hover(|el| el.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     s.edit_board(Some(&edit), cx);
                                     cx.notify();
                                 }))
-                                .child(format!("{} 工程 · 设置", b.project_ids.len())),
+                                .child("设置"),
                         )
-                    }),
+                    })
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("detail-board:{detail_id}")))
+                            .flex_none()
+                            .h(px(18.))
+                            .flex()
+                            .items_center()
+                            .px(px(5.))
+                            .rounded(px(3.))
+                            .text_size(px(10.5))
+                            .text_color(Theme::accent_blue())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_selected()))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.open_board(&detail_id, None);
+                                cx.notify();
+                            }))
+                            .child("详情"),
+                    ),
             );
             if !expanded {
                 continue;
@@ -301,60 +324,11 @@ impl CodialApp {
                         ),
                 );
             }
-            let plan = b.id.clone();
-            let id = b.id.clone();
-            list = list.child(
-                tree::row(2)
-                    .id(SharedString::from(format!("domains-{id}")))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.open_board(&id, None);
-                        s.open_domain_home();
-                        cx.notify();
-                    }))
-                    .child(tree::icon("⚙", Theme::text_muted()))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(Theme::text_secondary())
-                            .child(if b.pending.is_some() {
-                                "管理业务域 · 有待审提案"
-                            } else {
-                                "管理 / 新建业务域"
-                            }),
-                    ),
-            );
-            if self.health.as_ref().is_some_and(|h| !h.read_only) && !b.project_ids.is_empty() {
-                list = list.child(
-                    tree::row(2)
-                        .id(SharedString::from(format!("plan-{plan}")))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            if !s.domains.editing() {
-                                s.open_board(&plan, None);
-                                s.start_full_plan(cx);
-                            }
-                            cx.notify();
-                        }))
-                        .child(tree::icon("✦", Theme::accent_blue()))
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(Theme::accent_blue())
-                                .child("智能规划"),
-                        ),
-                );
-            }
         }
         list
     }
 
     pub(super) fn edit_board(&mut self, id: Option<&str>, cx: &mut Context<Self>) {
-        if self.domains.editing() {
-            self.status_message = "请先完成当前业务域编辑".into();
-            self.layout.show_workbench();
-            return;
-        }
         let b = self
             .workbenches()
             .iter()

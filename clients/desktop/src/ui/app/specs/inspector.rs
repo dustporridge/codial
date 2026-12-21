@@ -99,7 +99,25 @@ impl CodialApp {
         self.layout.show_inspector();
         self.inspected = None;
         self.selected_feature = None;
-        self.selected_node_id = Some(format!("project:{project}"));
+        let center = format!("project:{project}");
+        self.selected_node_id = Some(center.clone());
+        let title = self
+            .tree
+            .iter()
+            .find(|p| p.project_id == project)
+            .map(|p| p.project_name.clone())
+            .unwrap_or_else(|| project.clone());
+        let changed = self.layout.active_canvas_center() != Some(&center);
+        if let Some(tab) = self
+            .layout
+            .focus_canvas_center(center, format!("工程 · {title}"))
+        {
+            let default_vp = self.default_viewport();
+            if changed {
+                *self.viewport_mut(tab) = default_vp;
+            }
+        }
+        self.board.clear_focus();
     }
 
     pub(in crate::ui::app) fn inspector_selection(&self) -> Selection {

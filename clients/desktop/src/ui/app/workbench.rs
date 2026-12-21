@@ -19,6 +19,7 @@ struct Focus {
 enum FocusSource {
     Card { feature: Option<String> },
     DomainList { domain: String },
+    ProjectList { project: String },
 }
 
 impl Focus {
@@ -29,7 +30,7 @@ impl Focus {
     fn feature(&self) -> Option<&str> {
         match &self.source {
             FocusSource::Card { feature } => feature.as_deref(),
-            FocusSource::DomainList { .. } => None,
+            FocusSource::DomainList { .. } | FocusSource::ProjectList { .. } => None,
         }
     }
 
@@ -41,6 +42,7 @@ impl Focus {
                     .is_none_or(|id| m.features.iter().any(|f| f.id == id))
         }) && match &self.source {
             FocusSource::Card { .. } => true,
+            FocusSource::ProjectList { project } => self.project == *project,
             FocusSource::DomainList { domain } => g.business_domains.iter().any(|d| {
                 d.id == *domain
                     && d.members
@@ -55,6 +57,7 @@ pub(super) struct State {
     pub(super) mode: CanvasNodeMode,
     overrides: HashSet<String>,
     focus: Option<Focus>,
+    focus_domain: Option<String>,
     only_related: bool,
     show_internal: bool,
     hide_candidates: bool,
@@ -67,6 +70,7 @@ impl Default for State {
             mode: CanvasNodeMode::Standard,
             overrides: HashSet::new(),
             focus: None,
+            focus_domain: None,
             only_related: false,
             show_internal: false,
             hide_candidates: false,
@@ -80,8 +84,27 @@ impl State {
         let focus = self.focus.as_ref()?;
         match &focus.source {
             FocusSource::Card { feature } => Some((&focus.module, feature.as_deref())),
-            FocusSource::DomainList { .. } => None,
+            FocusSource::DomainList { .. } | FocusSource::ProjectList { .. } => None,
         }
+    }
+
+    pub(super) fn clear_focus(&mut self) {
+        self.focus = None;
+        self.focus_domain = None;
+        self.hover_wire = None;
+        self.selected_wire = None;
+    }
+
+    pub(super) fn domain_highlighted(&self, domain: &str) -> bool {
+        self.focus_domain.as_deref() == Some(domain)
+    }
+
+    pub(super) fn toggle_domain(&mut self, domain: &str) {
+        let clear = self.domain_highlighted(domain);
+        self.focus = None;
+        self.hover_wire = None;
+        self.selected_wire = None;
+        self.focus_domain = (!clear).then(|| domain.to_owned());
     }
 
     pub(super) fn member_highlighted(&self, domain: &str, project: &str, module: &str) -> bool {
@@ -94,6 +117,7 @@ impl State {
 
     pub(super) fn toggle_member(&mut self, domain: &str, project: &str, module: &str) {
         let clear = self.member_highlighted(domain, project, module);
+        self.focus_domain = None;
         self.hover_wire = None;
         self.selected_wire = None;
         self.focus = (!clear).then(|| Focus {
@@ -105,7 +129,30 @@ impl State {
         });
     }
 
+    pub(super) fn project_module_highlighted(&self, project: &str, module: &str) -> bool {
+        self.focus.as_ref().is_some_and(|f| {
+            f.project == project
+                && f.module == module
+                && matches!(&f.source, FocusSource::ProjectList { project: id } if id == project)
+        })
+    }
+
+    pub(super) fn toggle_project_module(&mut self, project: &str, module: &str) {
+        let clear = self.project_module_highlighted(project, module);
+        self.focus_domain = None;
+        self.hover_wire = None;
+        self.selected_wire = None;
+        self.focus = (!clear).then(|| Focus {
+            project: project.to_owned(),
+            module: module.to_owned(),
+            source: FocusSource::ProjectList {
+                project: project.to_owned(),
+            },
+        });
+    }
+
     fn focus_card(&mut self, project: &str, module: &str, feature: Option<String>) {
+        self.focus_domain = None;
         self.selected_wire = None;
         self.focus = Some(Focus {
             project: project.to_owned(),
@@ -147,19 +194,33 @@ impl State {
         self.mode = mode;
         self.overrides.clear();
     }
-    pub fn sync(&mut self, g: Option<&Workbench>) {
+    pub fn sync(&mut self, g: Option<&Workbench>, all: Option<&Workbench>) {
         let mode = self.mode;
-        let Some(g) = g else {
+        let active_graph = match self.focus.as_ref().map(|f| &f.source) {
+            Some(FocusSource::ProjectList { .. }) => all.or(g),
+            _ => g.or(all),
+        };
+        let Some(ref_graph) = active_graph else {
             *self = Self {
                 mode,
                 ..Self::default()
             };
             return;
         };
-        let ids: HashSet<_> = g.modules.iter().map(|m| m.id.as_str()).collect();
+        let ids: HashSet<_> = all
+            .unwrap_or(ref_graph)
+            .modules
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect();
         self.overrides.retain(|m| ids.contains(m.as_str()));
-        if self.focus.as_ref().is_some_and(|focus| !focus.valid(g)) {
+        if self.focus.as_ref().is_some_and(|focus| !focus.valid(ref_graph)) {
             self.focus = None;
+        }
+        if self.focus_domain.as_ref().is_some_and(|did| {
+            !ref_graph.business_domains.iter().any(|d| &d.id == did)
+        }) {
+            self.focus_domain = None;
         }
         self.hover_wire = None;
         if let Some((a, b, _)) = &self.selected_wire {
@@ -298,7 +359,89 @@ fn compute_lane_order(g: &Workbench, active_edges: &[&crate::api::types::BoardEd
     order
 }
 
-fn layout(g: &Workbench, state: &State) -> Scene {
+/// Compute multi-column topological layout for modules within a single project:
+/// upstream callers on the left, downstream providers on the right, and isolated
+/// modules wrapped into balanced columns so large projects never collapse into one tall strip.
+fn compute_module_columns(
+    n: usize,
+    active_edges: &[&crate::api::types::BoardEdge],
+    feat_to_mod: &HashMap<&str, usize>,
+) -> Vec<Vec<usize>> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut out_adj: Vec<HashSet<usize>> = vec![HashSet::new(); n];
+    let mut in_deg = vec![0usize; n];
+    let mut has_edge = vec![false; n];
+    for e in active_edges {
+        let (Some(&a), Some(&b)) =
+            (feat_to_mod.get(e.from.as_str()), feat_to_mod.get(e.to.as_str()))
+        else {
+            continue;
+        };
+        if a == b {
+            continue;
+        }
+        has_edge[a] = true;
+        has_edge[b] = true;
+        if out_adj[a].insert(b) {
+            in_deg[b] += 1;
+        }
+    }
+
+    let mut depth = vec![0usize; n];
+    let mut deg = in_deg;
+    let mut queue: std::collections::VecDeque<usize> = (0..n)
+        .filter(|&i| has_edge[i] && deg[i] == 0)
+        .collect();
+    let mut visited = vec![false; n];
+    while let Some(u) = queue.pop_front() {
+        visited[u] = true;
+        for &v in &out_adj[u] {
+            depth[v] = depth[v].max(depth[u] + 1);
+            deg[v] = deg[v].saturating_sub(1);
+            if deg[v] == 0 {
+                queue.push_back(v);
+            }
+        }
+    }
+
+    let max_depth = (0..n)
+        .filter(|&i| visited[i])
+        .map(|i| depth[i])
+        .max()
+        .unwrap_or(0);
+    let mut raw_cols: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut isolated = Vec::new();
+    for i in 0..n {
+        if !has_edge[i] {
+            isolated.push(i);
+        } else if visited[i] {
+            raw_cols.entry(depth[i]).or_default().push(i);
+        } else {
+            raw_cols.entry(max_depth + 1).or_default().push(i);
+        }
+    }
+
+    let mut cols: Vec<Vec<usize>> = raw_cols.into_values().collect();
+    if !isolated.is_empty() {
+        if cols.is_empty() {
+            let num_cols = ((isolated.len() as f32).sqrt().ceil() as usize).clamp(1, 4);
+            let per_col = isolated.len().div_ceil(num_cols);
+            for chunk in isolated.chunks(per_col) {
+                cols.push(chunk.to_vec());
+            }
+        } else {
+            let max_connected_h = cols.iter().map(Vec::len).max().unwrap_or(4).max(4);
+            for chunk in isolated.chunks(max_connected_h) {
+                cols.push(chunk.to_vec());
+            }
+        }
+    }
+    cols
+}
+
+fn layout(g: &Workbench, state: &State, multi_col_modules: bool) -> Scene {
     let allow_internal = state.show_internal || g.projects.len() <= 1;
     let feat_to_mod: HashMap<&str, usize> = g
         .modules
@@ -356,18 +499,32 @@ fn layout(g: &Workbench, state: &State) -> Scene {
         })
         .collect();
 
-    // 4. Topological lane order (upstream left -> downstream right).
-    let lane_order = compute_lane_order(g, &active_edges);
-    let mut proj_col: HashMap<&str, usize> = HashMap::new();
-    for (col, &orig_idx) in lane_order.iter().enumerate() {
-        proj_col.insert(g.projects[orig_idx].id.as_str(), col);
-    }
+    // 4. Compute columns: per-project lanes in multi-project workbench, or module topology columns in single-project view.
+    let (lane_order, mut cols) = if multi_col_modules {
+        (
+            Vec::new(),
+            compute_module_columns(g.modules.len(), &active_edges, &feat_to_mod),
+        )
+    } else {
+        let lane_order = compute_lane_order(g, &active_edges);
+        let mut proj_col: HashMap<&str, usize> = HashMap::new();
+        for (col, &orig_idx) in lane_order.iter().enumerate() {
+            proj_col.insert(g.projects[orig_idx].id.as_str(), col);
+        }
+        let mut cols: Vec<Vec<usize>> = vec![Vec::new(); lane_order.len()];
+        for (mi, m) in g.modules.iter().enumerate() {
+            if let Some(&col) = proj_col.get(m.project_id.as_str()) {
+                cols[col].push(mi);
+            }
+        }
+        (lane_order, cols)
+    };
 
-    // 5. Group modules into columns and run 3-pass barycenter ordering to minimize crossings.
-    let mut cols: Vec<Vec<usize>> = vec![Vec::new(); lane_order.len()];
-    for (mi, m) in g.modules.iter().enumerate() {
-        if let Some(&col) = proj_col.get(m.project_id.as_str()) {
-            cols[col].push(mi);
+    // 5. Run 4-pass barycenter ordering across columns to minimize edge crossings.
+    let mut mod_col_pre = vec![0usize; g.modules.len()];
+    for (c, col_mods) in cols.iter().enumerate() {
+        for &mi in col_mods {
+            mod_col_pre[mi] = c;
         }
     }
     for col_mods in &mut cols {
@@ -395,7 +552,7 @@ fn layout(g: &Workbench, state: &State) -> Scene {
                     let mut sum = 0.0f32;
                     let mut cnt = 0usize;
                     for &nb in &mod_neighbors[mi] {
-                        if g.modules[nb].project_id != g.modules[mi].project_id {
+                        if mod_col_pre[nb] != c {
                             sum += mod_rank[nb];
                             cnt += 1;
                         }
@@ -418,13 +575,38 @@ fn layout(g: &Workbench, state: &State) -> Scene {
     }
 
     // 6. Place module cards and register feature ports.
-    let mut heights = vec![68.; lane_order.len()];
-    let mut counts = vec![0; lane_order.len()];
+    let col_w = if multi_col_modules { 360. } else { LANE };
+    let num_cols = cols.len();
+    let mut heights = vec![68.; num_cols];
+    let mut counts = vec![0; num_cols];
     let mut cards = vec![(0., 0.); g.modules.len()];
     let mut mod_col = vec![0usize; g.modules.len()];
     let mut ports: HashMap<&str, (usize, usize, &str)> = HashMap::new();
     let mut lit = HashSet::new();
     let mut features = HashSet::new();
+    let mut domain_members: HashSet<usize> = HashSet::new();
+    let mut domain_features: HashSet<&str> = HashSet::new();
+    if let Some(did) = state.focus_domain.as_deref()
+        && let Some(dom) = g.business_domains.iter().find(|d| d.id == did)
+    {
+        for mem in &dom.members {
+            if let Some((mi, m)) = g
+                .modules
+                .iter()
+                .enumerate()
+                .find(|(_, m)| m.project_id == mem.project_id && m.id == mem.module_id)
+            {
+                domain_members.insert(mi);
+                lit.insert(mi);
+                for f in &m.features {
+                    if mem.scope == "all" || mem.chain_ids.contains(&f.id) {
+                        domain_features.insert(f.id.as_str());
+                        features.insert(f.id.clone());
+                    }
+                }
+            }
+        }
+    }
 
     for (col, col_mods) in cols.iter().enumerate() {
         for &mi in col_mods {
@@ -432,7 +614,7 @@ fn layout(g: &Workbench, state: &State) -> Scene {
             let vis = &visible_features[mi];
             counts[col] += 1;
             mod_col[mi] = col;
-            cards[mi] = (col as f32 * LANE + (LANE - CARD) / 2., heights[col]);
+            cards[mi] = (col as f32 * col_w + (col_w - CARD) / 2., heights[col]);
             heights[col] += HEAD
                 + if m.progress.is_null() { 0. } else { 36. }
                 + 22.
@@ -479,11 +661,18 @@ fn layout(g: &Workbench, state: &State) -> Scene {
                 .is_some_and(|focus| match focus.feature() {
                     Some(id) => id == edge.from || id == edge.to,
                     None => focus.matches(&g.modules[a]) || focus.matches(&g.modules[b]),
-                });
+                })
+            || (!domain_members.is_empty()
+                && domain_features.contains(edge.from.as_str())
+                && domain_features.contains(edge.to.as_str()));
         if active || wire_hovered {
             lit.extend([a, b]);
             features.extend([edge.from.clone(), edge.to.clone()]);
-        } else if state.only_related && (state.focus.is_some() || state.selected_wire.is_some()) {
+        } else if state.only_related
+            && (state.focus.is_some()
+                || state.focus_domain.is_some()
+                || state.selected_wire.is_some())
+        {
             continue;
         }
         let item = groups
@@ -618,7 +807,7 @@ fn layout(g: &Workbench, state: &State) -> Scene {
         cards,
         visible_features,
         counts,
-        w: LANE * g.projects.len() as f32,
+        w: col_w * num_cols.max(1) as f32,
         h: heights.into_iter().fold(170., f32::max),
         wires,
         lit,
@@ -652,12 +841,14 @@ impl CodialApp {
         m: &BoardModule,
         feature: Option<String>,
         lit: bool,
+        project_view: Option<&str>,
         z: f32,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let id = m.id.clone();
         let project = m.project_id.clone();
         let name = m.name.clone();
+        let keep_project = project_view.map(str::to_owned);
         let key = SharedString::from(format!("board-row-{project:?}-{id:?}-{feature:?}"));
         let selected = self
             .board
@@ -683,20 +874,106 @@ impl CodialApp {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                 cx.stop_propagation();
-                this.board.focus_card(&project, &id, feature.clone());
-                this.selected_node_id = Some(format!("module:{id}"));
-                this.selected_feature = feature.clone();
-                this.inspected = None;
                 if e.click_count() > 1 {
                     this.open_module(&id, &name, feature.clone());
+                } else if let Some(pid) = keep_project.as_deref() {
+                    if feature.is_none() {
+                        this.board.toggle_project_module(pid, &id);
+                    } else {
+                        this.board.focus_card(&project, &id, feature.clone());
+                    }
+                    this.selected_node_id = Some(format!("project:{pid}"));
+                    this.selected_feature = feature.clone();
+                    this.inspected = None;
+                } else {
+                    this.board.focus_card(&project, &id, feature.clone());
+                    this.selected_node_id = Some(format!("module:{id}"));
+                    this.selected_feature = feature.clone();
+                    this.inspected = None;
                 }
                 cx.notify();
             }))
     }
 
+    fn project_board_view(&self, project_id: &str) -> Option<Workbench> {
+        let g = self.facts.workbench.as_ref()?;
+        let modules: Vec<_> = g
+            .modules
+            .iter()
+            .filter(|m| m.project_id == project_id)
+            .cloned()
+            .collect();
+        let features: HashSet<_> = modules
+            .iter()
+            .flat_map(|m| m.features.iter().map(|f| &f.id))
+            .collect();
+        let mut projects: Vec<_> = g
+            .projects
+            .iter()
+            .filter(|p| p.id == project_id)
+            .cloned()
+            .collect();
+        if projects.is_empty() {
+            let name = self
+                .tree
+                .iter()
+                .find(|p| p.project_id == project_id)
+                .map(|p| p.project_name.clone())
+                .unwrap_or_else(|| project_id.to_owned());
+            projects.push(crate::api::types::BoardProject {
+                id: project_id.to_owned(),
+                name,
+            });
+        }
+        Some(Workbench {
+            revision: g.revision.clone(),
+            projects,
+            edges: g
+                .edges
+                .iter()
+                .filter(|e| features.contains(&e.from) && features.contains(&e.to))
+                .cloned()
+                .collect(),
+            modules,
+            ..Default::default()
+        })
+    }
+
+    pub(super) fn render_project_board(
+        &self,
+        project_id: &str,
+        surface: gpui::Stateful<gpui::Div>,
+        tab: u64,
+        vp: CanvasViewport,
+        bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let Some(g) = self.project_board_view(project_id) else {
+            return surface.child(
+                div()
+                    .p(px(36.))
+                    .text_color(Theme::text_secondary())
+                    .child("正在加载工程业务模块…"),
+            );
+        };
+        let board_key = Some(format!("project-board:{project_id}"));
+        self.render_board_scene(
+            &g,
+            &g,
+            None,
+            board_key,
+            Some(project_id),
+            surface,
+            tab,
+            vp,
+            bounds,
+            cx,
+        )
+    }
+
     pub(super) fn render_board(
         &self,
-        mut surface: gpui::Stateful<gpui::Div>,
+        surface: gpui::Stateful<gpui::Div>,
         tab: u64,
         vp: CanvasViewport,
         bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
@@ -710,9 +987,6 @@ impl CodialApp {
                     .child("请在左侧选择或新建项目工作台。"),
             );
         };
-        if !self.domains.canvas() {
-            return self.domain_page(g, tab, cx);
-        }
         if g.projects.is_empty() {
             let id = self.boards.active.clone();
             return surface.child(
@@ -728,19 +1002,36 @@ impl CodialApp {
         let source = g;
         let domain = self.domains.selected(g);
         let filtered = self.domains.project(g);
-        let g = filtered.as_ref().unwrap_or(g);
-        let state = &self.board;
-        let scene = layout(g, state);
-        let (z, dx, dy) = (vp.zoom, vp.pan_x, vp.pan_y);
-        if state.hover_wire.is_some() {
-            surface = surface.cursor_pointer();
-        }
+        let view = filtered.as_ref().unwrap_or(g);
         let board_key = Some(format!(
             "workbench:{}:{}:{}",
             self.boards.active.as_deref().unwrap_or_default(),
             domain.map(|d| d.id.as_str()).unwrap_or("all"),
             self.domains.outside
         ));
+        self.render_board_scene(source, view, domain, board_key, None, surface, tab, vp, bounds, cx)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_board_scene(
+        &self,
+        source: &Workbench,
+        g: &Workbench,
+        domain: Option<&crate::api::types::BusinessDomain>,
+        board_key: Option<String>,
+        project_view: Option<&str>,
+        mut surface: gpui::Stateful<gpui::Div>,
+        tab: u64,
+        vp: CanvasViewport,
+        bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let state = &self.board;
+        let scene = layout(g, state, project_view.is_some());
+        let (z, dx, dy) = (vp.zoom, vp.pan_x, vp.pan_y);
+        if state.hover_wire.is_some() {
+            surface = surface.cursor_pointer();
+        }
         let (gw, gh) = (scene.w, scene.h);
         if (!vp.initialized || vp.last_center != board_key || vp.auto_fit) && gw > 0. {
             let entity = cx.entity();
@@ -781,6 +1072,18 @@ impl CodialApp {
         }
         let x = |v: f32| px(dx + v * z);
         let y = |v: f32| px(dy + v * z);
+        if project_view.is_some() && g.modules.is_empty() {
+            surface = surface.child(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(13.))
+                    .text_color(Theme::text_muted())
+                    .child("当前工程暂无业务模块，可点击右侧「✦ 分类」进行规划"),
+            );
+        }
         for (col, &orig_idx) in scene.lane_order.iter().enumerate() {
             let p = &g.projects[orig_idx];
             let n = scene.counts[col];
@@ -832,7 +1135,8 @@ impl CodialApp {
                     }),
             );
         }
-        let focus = state.focus.is_some() || state.selected_wire.is_some();
+        let focus =
+            state.focus.is_some() || state.focus_domain.is_some() || state.selected_wire.is_some();
         let wires = std::rc::Rc::new(scene.wires);
         let lines = wires.clone();
         surface = surface.child(
@@ -964,7 +1268,15 @@ impl CodialApp {
             let vis_indices = &scene.visible_features[i];
             let open = !vis_indices.is_empty();
             let lit = scene.lit.contains(&i);
-            let chosen = state.focus.as_ref().is_some_and(|f| f.matches(m));
+            let chosen = state.focus.as_ref().is_some_and(|f| f.matches(m))
+                || state.focus_domain.as_deref().is_some_and(|did| {
+                    g.business_domains.iter().any(|d| {
+                        d.id == did
+                            && d.members
+                                .iter()
+                                .any(|mem| mem.project_id == m.project_id && mem.module_id == m.id)
+                    })
+                });
             let key = m.id.clone();
             let member = domain.and_then(|d| {
                 d.members
@@ -1015,7 +1327,7 @@ impl CodialApp {
                 .flex()
                 .flex_col()
                 .child(
-                    self.board_row(m, None, lit, z, cx)
+                    self.board_row(m, None, lit, project_view, z, cx)
                         .h(px(HEAD * z))
                         .when(!chosen, |v| v.bg(Theme::bg_card_header()))
                         .child(
@@ -1112,7 +1424,7 @@ impl CodialApp {
                 let f = &m.features[feat_idx];
                 let hot = scene.features.contains(&f.id);
                 card = card.child(
-                    self.board_row(m, Some(f.id.clone()), hot, z, cx)
+                    self.board_row(m, Some(f.id.clone()), hot, project_view, z, cx)
                         .h(px(ROW * z))
                         .border_t_1()
                         .border_color(Theme::border())
@@ -1222,6 +1534,7 @@ impl CodialApp {
         let hover_bounds = bounds.clone();
         let click_bounds = bounds.clone();
         let click_wires = wires.clone();
+        let keep_project_blank = project_view.map(str::to_owned);
         surface = surface
             .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
                 if let Some((drag_tab, start_pos, orig_x, orig_y)) = this.dragging_canvas {
@@ -1269,12 +1582,18 @@ impl CodialApp {
                             } else {
                                 this.board.selected_wire = Some(wk);
                                 this.board.focus = None;
+                                this.board.focus_domain = None;
                             }
                         } else {
                             this.board.focus = None;
+                            this.board.focus_domain = None;
                             this.board.selected_wire = None;
                             this.selected_feature = None;
-                            this.selected_node_id = None;
+                            if let Some(pid) = keep_project_blank.as_deref() {
+                                this.selected_node_id = Some(format!("project:{pid}"));
+                            } else {
+                                this.selected_node_id = None;
+                            }
                             this.inspected = None;
                         }
                         cx.notify();
@@ -1308,6 +1627,12 @@ impl CodialApp {
                 }))
                 .child(label)
         };
+        let project_hud_title = project_view.map(|pid| {
+            g.projects
+                .first()
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| pid.to_owned())
+        });
         let left_hud = div()
             .id("board-left-hud")
             .occlude()
@@ -1325,15 +1650,35 @@ impl CodialApp {
             .bg(Theme::bg_popover())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(button("‹ 业务域", false).flex_none().on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.open_domain_home();
-                    cx.notify();
-                },
-            )))
-            .when(domain.is_none(), |v| {
-                v.child(div().max_w(px(160.)).truncate().text_size(px(11.5))
-                    .text_color(Theme::text_primary()).child(self.active_board_name().to_owned()))
+            .when(project_view.is_none() && domain.is_some(), |v| {
+                v.child(button("‹ 全部", false).flex_none().on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.enter_workbench_domain(None);
+                        cx.notify();
+                    },
+                )))
+            })
+            .when_some(project_hud_title, |v, pname| {
+                v.child(
+                    div()
+                        .max_w(px(180.))
+                        .truncate()
+                        .px(px(4.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(11.5))
+                        .text_color(Theme::text_primary())
+                        .child(format!("工程 · {pname}")),
+                )
+            })
+            .when(project_view.is_none() && domain.is_none(), |v| {
+                v.child(
+                    div()
+                        .max_w(px(160.))
+                        .truncate()
+                        .text_size(px(11.5))
+                        .text_color(Theme::text_primary())
+                        .child(self.active_board_name().to_owned()),
+                )
             })
             .when_some(domain, |v, d| {
                 v.child(
@@ -1351,11 +1696,11 @@ impl CodialApp {
                     .px(px(4.))
                     .text_size(px(11.))
                     .text_color(Theme::text_secondary())
-                    .child(format!(
-                        "{} 工程 · {} 模块",
-                        g.projects.len(),
-                        g.modules.len()
-                    )),
+                    .child(if project_view.is_some() {
+                        format!("{} 模块", g.modules.len())
+                    } else {
+                        format!("{} 工程 · {} 模块", g.projects.len(), g.modules.len())
+                    }),
             );
 
         let ic = Theme::text_secondary();
@@ -1407,14 +1752,16 @@ impl CodialApp {
                         cx.notify();
                     })),
             )
-            .child(
-                button("同工程", state.show_internal)
-                    .flex_none()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.board.show_internal ^= true;
-                        cx.notify();
-                    })),
-            )
+            .when(project_view.is_none(), |d| {
+                d.child(
+                    button("同工程", state.show_internal)
+                        .flex_none()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.board.show_internal ^= true;
+                            cx.notify();
+                        })),
+                )
+            })
             .child(
                 button("候选", !state.hide_candidates)
                     .flex_none()
@@ -1544,15 +1891,15 @@ mod tests {
             .unwrap(),
         );
         let mut state = State::default();
-        let before = layout(&g, &state);
+        let before = layout(&g, &state, false);
         state.selected_wire = Some(("a".into(), "b".into(), false));
         state.toggle_member("login", "web", "a");
-        state.sync(Some(&g));
+        state.sync(Some(&g), Some(&g));
         assert!(state.selected_wire.is_none());
         assert!(state.member_highlighted("login", "web", "a"));
         assert!(!state.member_highlighted("login", "api", "a"));
         assert_eq!(state.inspector_target(), None);
-        let focused = layout(&g, &state);
+        let focused = layout(&g, &state, false);
         assert_eq!(before.cards, focused.cards);
         assert_eq!(focused.lit, HashSet::from([0, 1]));
         assert_eq!(focused.features.len(), 3);
@@ -1560,13 +1907,13 @@ mod tests {
         state.toggle_member("login", "api", "b");
         assert!(!state.member_highlighted("login", "web", "a"));
         assert!(state.member_highlighted("login", "api", "b"));
-        assert!(layout(&g, &state).wires.iter().all(|wire| wire.active));
+        assert!(layout(&g, &state, false).wires.iter().all(|wire| wire.active));
         state.toggle_member("login", "api", "b");
         assert!(state.focus.is_none());
-        assert!(layout(&g, &state).lit.is_empty());
+        assert!(layout(&g, &state, false).lit.is_empty());
         state.toggle_member("login", "web", "a");
         g.business_domains[0].members.remove(0);
-        state.sync(Some(&g));
+        state.sync(Some(&g), Some(&g));
         assert!(state.focus.is_none());
         state.focus_card("api", "b", Some("h".into()));
         assert_eq!(state.inspector_target(), Some(("b", Some("h"))));
@@ -1583,11 +1930,11 @@ mod tests {
         );
         let mut state = State::default();
         state.toggle_member("d", "api", "a");
-        let scene = layout(&g, &state);
+        let scene = layout(&g, &state, false);
         assert_eq!(scene.lit, HashSet::from([2]));
         assert!(!scene.wires.iter().any(|w| w.active));
         state.toggle_member("d", "web", "a");
-        let scene = layout(&g, &state);
+        let scene = layout(&g, &state, false);
         assert!(!scene.lit.contains(&2));
         assert!(scene.wires.iter().all(|w| !w.internal));
     }
@@ -1597,7 +1944,7 @@ mod tests {
         let g = sample();
         let mut s = State::default();
         // Default is Standard: only features used by active cross-project edges are shown.
-        let std_scene = layout(&g, &s);
+        let std_scene = layout(&g, &s, false);
         assert_eq!(std_scene.lane_order, vec![0, 1]);
         assert_eq!(std_scene.visible_features[0], vec![0, 1]);
         assert_eq!(std_scene.visible_features[1], vec![0]);
@@ -1605,21 +1952,21 @@ mod tests {
 
         // Minimal collapses cards and aggregates the 2 cross-project edges into 1 wire.
         s.set_mode(CanvasNodeMode::Minimal);
-        let collapsed = layout(&g, &s);
+        let collapsed = layout(&g, &s, false);
         assert_eq!(collapsed.wires.len(), 1);
         assert_eq!(collapsed.wires[0].count, 2);
 
         // Enabling internal edges + expanding card "a" reveals all 3 edges with distinct ports.
         s.show_internal = true;
         s.toggle_card("a");
-        let open = layout(&g, &s);
+        let open = layout(&g, &s, false);
         assert_eq!(open.wires.len(), 3);
         assert_ne!(open.wires[0].points[0], open.wires[2].points[0]);
 
         s.focus_card("web", "a", Some("f".into()));
         s.only_related = true;
         s.hide_candidates = true;
-        let filtered = layout(&g, &s);
+        let filtered = layout(&g, &s, false);
         assert_eq!(open.cards, filtered.cards);
         assert_eq!(filtered.wires.len(), 1);
         assert!(filtered.wires[0].active);
@@ -1627,8 +1974,73 @@ mod tests {
 
         s.set_mode(CanvasNodeMode::Full);
         assert!(s.is_open("a") && s.is_open("b"));
-        s.sync(Some(&Workbench::default()));
+        s.sync(Some(&Workbench::default()), Some(&Workbench::default()));
         assert_eq!(s.mode, CanvasNodeMode::Full);
         assert!(s.overrides.is_empty() && s.focus.is_none());
+    }
+
+    #[test]
+    fn project_list_highlight_lights_module_and_connected_nodes() {
+        let mut g: Workbench = serde_json::from_value(serde_json::json!({
+            "projects":[{"id":"web","name":"frontend"}],
+            "modules":[
+                {"projectId":"web","id":"a","name":"登录","entries":1,"exits":1,"features":[{"id":"f","name":"login"}]},
+                {"projectId":"web","id":"b","name":"会话","entries":1,"exits":0,"features":[{"id":"g","name":"session"}]},
+                {"projectId":"web","id":"c","name":"设置","entries":1,"exits":0,"features":[{"id":"h","name":"settings"}]}
+            ],
+            "edges":[{"from":"f","to":"g","label":"calls","candidate":false}]
+        }))
+        .unwrap();
+        let mut state = State::default();
+        state.toggle_project_module("web", "a");
+        assert!(state.project_module_highlighted("web", "a"));
+        state.sync(None, Some(&g));
+        assert!(state.project_module_highlighted("web", "a"));
+        let scene = layout(&g, &state, true);
+        // Connected upstream "a" sits left of downstream "b", and isolated "c" sits in the next column.
+        assert!(scene.cards[0].0 < scene.cards[1].0);
+        assert!(scene.cards[1].0 < scene.cards[2].0);
+        assert_eq!(scene.lit, HashSet::from([0, 1]));
+        assert!(!scene.lit.contains(&2));
+        assert!(scene.wires.iter().all(|w| w.active));
+        state.toggle_project_module("web", "a");
+        assert!(!state.project_module_highlighted("web", "a"));
+        assert!(layout(&g, &state, true).lit.is_empty());
+        state.toggle_project_module("web", "a");
+        g.modules.retain(|m| m.id != "a");
+        state.sync(None, Some(&g));
+        assert!(state.focus.is_none());
+    }
+
+    #[test]
+    fn workbench_domain_list_highlight_lights_domain_members_and_edges() {
+        let mut g = sample();
+        g.modules.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"c","projectId":"api","name":"其他","features":[{"id":"x","name":"x"}],"entries":0,"exits":0
+            }))
+            .unwrap(),
+        );
+        g.business_domains.push(
+            serde_json::from_value(serde_json::json!({
+                "id":"login",
+                "members":[
+                    {"projectId":"web","moduleId":"a","scope":"all"},
+                    {"projectId":"api","moduleId":"b","scope":"all"}
+                ]
+            }))
+            .unwrap(),
+        );
+        let mut state = State::default();
+        state.toggle_domain("login");
+        assert!(state.domain_highlighted("login"));
+        state.sync(Some(&g), Some(&g));
+        let scene = layout(&g, &state, false);
+        assert_eq!(scene.lit, HashSet::from([0, 1]));
+        assert!(!scene.lit.contains(&2));
+        assert!(scene.wires.iter().all(|w| w.active));
+        state.toggle_domain("login");
+        assert!(!state.domain_highlighted("login"));
+        assert!(layout(&g, &state, false).lit.is_empty());
     }
 }

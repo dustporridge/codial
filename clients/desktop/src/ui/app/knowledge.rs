@@ -195,14 +195,13 @@ impl CodialApp {
         }
     }
 
-    /// Compact status document section rendered in the lower half of the Right Pane Inspector
-    /// for Workbench / Project / Domain / Module nodes.
+    /// Compact collapsible status document section rendered in the lower half of the Right Pane
+    /// Inspector for Workbench / Project / Domain / Module nodes.
     pub(super) fn inspector_note_section(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let key = "insp:section:note:closed";
+        let open = !self.expanded_nodes.contains(key);
         let n = &self.inspector_note;
-        if self.inspector_selection().direct_scope(&self.facts).as_ref() != Some(&n.scope) {
-            return div().p(px(12.)).text_size(px(12.)).text_color(Theme::text_secondary())
-                .child(if self.connected { "正在加载状态文档…" } else { "连接服务后可查看节点状态文档" });
-        }
+        let synced = self.inspector_selection().direct_scope(&self.facts).as_ref() == Some(&n.scope);
         let v = &n.data;
         let p = &v["proposal"];
         let writable = self.health.as_ref().is_some_and(|h| !h.read_only);
@@ -221,78 +220,126 @@ impl CodialApp {
             .border_color(Theme::border())
             .child(
                 div()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(Theme::text_primary())
-                    .child("状态文档"),
+                    .id("insp-toggle-note")
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        s.toggle_expand(key.to_owned());
+                        cx.notify();
+                    }))
+                    .child(tree::chevron(open, Theme::text_muted()))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::text_primary())
+                            .child("状态文档"),
+                    ),
             );
 
-        let mut actions = div().flex().items_center().gap(px(4.));
-        if n.editor.is_some() {
-            actions = actions
-                .child(button("insp-discard-note", "取消", false, cx, |s, _| {
-                    s.inspector_note.editor = None;
-                    s.inspector_note.message.clear();
-                    s.inspector_note.scope = Value::Null;
-                }))
-                .child(button("insp-save-note", "保存", true, cx, |s, cx| {
-                    let content = s
-                        .inspector_note
-                        .editor
-                        .as_ref()
-                        .unwrap()
-                        .read(cx)
-                        .text
-                        .clone();
-                    s.note_request_for(NoteSlot::Inspector, "save", json!({"content":content}));
-                }));
-        } else {
-            actions = actions.child(button("insp-refresh-note", "刷新", false, cx, |s, _| {
-                s.inspector_note.scope = Value::Null;
-            }));
-            if !n.busy && !v.is_null() {
-                if p.is_object() && writable {
-                    actions = actions.child(button("insp-reject-note", "拒绝", false, cx, |s, _| {
-                        s.note_request_for(NoteSlot::Inspector, "reject", Value::Null);
+        if open && synced {
+            let mut actions = div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+            if n.editor.is_some() {
+                actions = actions
+                    .child(button("insp-discard-note", "取消", false, cx, |s, _| {
+                        s.inspector_note.editor = None;
+                        s.inspector_note.message.clear();
+                        s.inspector_note.scope = Value::Null;
+                    }))
+                    .child(button("insp-save-note", "保存", true, cx, |s, cx| {
+                        let content = s
+                            .inspector_note
+                            .editor
+                            .as_ref()
+                            .unwrap()
+                            .read(cx)
+                            .text
+                            .clone();
+                        s.note_request_for(NoteSlot::Inspector, "save", json!({"content":content}));
                     }));
-                    if p["stale"] == false {
-                        actions =
-                            actions.child(button("insp-adopt-note", "采纳", true, cx, |s, _| {
-                                s.note_request_for(NoteSlot::Inspector, "adopt", Value::Null);
-                            }));
+            } else {
+                actions = actions.child(button("insp-refresh-note", "刷新", false, cx, |s, _| {
+                    s.inspector_note.scope = Value::Null;
+                }));
+                if !n.busy && !v.is_null() {
+                    if p.is_object() && writable {
+                        actions = actions.child(button("insp-reject-note", "拒绝", false, cx, |s, _| {
+                            s.note_request_for(NoteSlot::Inspector, "reject", Value::Null);
+                        }));
+                        if p["stale"] == false {
+                            actions =
+                                actions.child(button("insp-adopt-note", "采纳", true, cx, |s, _| {
+                                    s.note_request_for(NoteSlot::Inspector, "adopt", Value::Null);
+                                }));
+                        }
+                    } else if writable {
+                        actions = actions
+                            .child(button("insp-edit-note", "编辑", false, cx, |s, cx| {
+                                let v = &s.inspector_note.data;
+                                let initial = if text(&v["content"]).is_empty() {
+                                    format!(
+                                        "# {}\n\n## 职责与边界\n\n## 关键流程\n\n## 协作与契约\n\n## 决策与注意事项\n",
+                                        label(&v["target"])
+                                    )
+                                } else {
+                                    text(&v["content"]).to_owned()
+                                };
+                                s.inspector_note.editor = Some(cx.new(|cx| {
+                                    Composer::document(initial, "维护节点状态文档", 220., cx)
+                                }));
+                            }))
+                            .child(button(
+                                "insp-draft-note",
+                                "Agent 提案",
+                                n.agents,
+                                cx,
+                                |s, _| {
+                                    s.inspector_note.agents ^= true;
+                                    if s.inspector_note.agents {
+                                        s.init_agent();
+                                    }
+                                },
+                            ));
                     }
-                } else if writable {
-                    actions = actions
-                        .child(button("insp-edit-note", "编辑", false, cx, |s, cx| {
-                            let v = &s.inspector_note.data;
-                            let initial = if text(&v["content"]).is_empty() {
-                                format!(
-                                    "# {}\n\n## 职责与边界\n\n## 关键流程\n\n## 协作与契约\n\n## 决策与注意事项\n",
-                                    label(&v["target"])
-                                )
-                            } else {
-                                text(&v["content"]).to_owned()
-                            };
-                            s.inspector_note.editor = Some(cx.new(|cx| {
-                                Composer::document(initial, "维护节点状态文档", 220., cx)
-                            }));
-                        }))
-                        .child(button(
-                            "insp-draft-note",
-                            "Agent 提案",
-                            n.agents,
-                            cx,
-                            |s, _| {
-                                s.inspector_note.agents ^= true;
-                                if s.inspector_note.agents {
-                                    s.init_agent();
-                                }
-                            },
-                        ));
                 }
             }
+            bar = bar.child(actions);
         }
-        bar = bar.child(actions);
+
+        if !open {
+            return div().flex_none().flex().flex_col().child(bar);
+        }
+
+        if !synced {
+            return div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .child(bar)
+                .child(
+                    div()
+                        .p(px(12.))
+                        .text_size(px(12.))
+                        .text_color(Theme::text_secondary())
+                        .child(if self.connected {
+                            "正在加载状态文档…"
+                        } else {
+                            "连接服务后可查看节点状态文档"
+                        }),
+                );
+        }
 
         let mut body = div()
             .id(SharedString::from(format!("insp-note-body-{}", n.scope)))

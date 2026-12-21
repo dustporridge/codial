@@ -51,7 +51,6 @@ enum AsyncMsg {
     Link(u64, collaboration::Update),
     Specs((u64, u64), &'static str, Result<serde_json::Value,String>),
     Document((u64,u64), &'static str, Result<serde_json::Value,String>),
-    DomainWrite(String, Result<(), String>),
     Agent(u64, agent::Update),
     Scanned(Result<(), String>),
     InitialLoaded(u64, Result<BootstrapData, String>),
@@ -633,7 +632,8 @@ impl CodialApp {
     }
 
     fn fetch_relations_if_needed(&mut self, center_id: &str) {
-        if self.relations_cache.contains_key(center_id)
+        if center_id.starts_with("project:")
+            || self.relations_cache.contains_key(center_id)
             || self.relations_loading.contains(center_id)
         {
             return;
@@ -731,7 +731,6 @@ impl CodialApp {
             AsyncMsg::Specs(epoch, op, result) => self.specs_response(epoch, op, result, cx),
             AsyncMsg::Document(tag, op, result) => self.doc_response(tag, op, result),
             AsyncMsg::WorkbenchSaved(root, result) => self.workbench_saved(root, result),
-            AsyncMsg::DomainWrite(root, result) => self.domain_written(root, result),
             AsyncMsg::Agent(epoch, msg) => {
                 if epoch == self.agent_epoch {
                     self.handle_agent(msg, cx);
@@ -1869,10 +1868,8 @@ impl CodialApp {
                 let proj_key = format!("proj:{}", proj.project_id);
                 let proj_open = self.expanded_nodes.contains(&proj_key);
                 let proj_key_click = proj_key.clone();
-                let proj_id_click = proj.project_id.clone();
-                let plan_proj_id = proj.project_id.clone();
-                let plan_proj_name = proj.project_name.clone();
-                let plan_btn_id = format!("plan-proj:{}", proj.project_id);
+                let detail_proj_id = proj.project_id.clone();
+                let detail_btn_id = format!("detail-proj:{}", proj.project_id);
                 let ctx_proj_id = proj.project_id.clone();
                 let ctx_proj_name = proj.project_name.clone();
 
@@ -1883,7 +1880,6 @@ impl CodialApp {
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_expand(proj_key_click.clone());
-                            this.inspect_project(proj_id_click.clone());
                             cx.notify();
                         }))
                         .on_mouse_down(
@@ -1912,7 +1908,7 @@ impl CodialApp {
                         )
                         .child(
                             div()
-                                .id(ElementId::Name(SharedString::from(plan_btn_id)))
+                                .id(ElementId::Name(SharedString::from(detail_btn_id)))
                                 .flex_none()
                                 .h(px(18.0))
                                 .flex()
@@ -1925,14 +1921,10 @@ impl CodialApp {
                                 .hover(|s| s.bg(Theme::bg_selected()))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.start_project_plan(
-                                        plan_proj_id.clone(),
-                                        plan_proj_name.clone(),
-                                        cx,
-                                    );
+                                    this.inspect_project(detail_proj_id.clone());
                                     cx.notify();
                                 }))
-                                .child("✦ 规划"),
+                                .child("详情"),
                         ),
                 );
 
@@ -2627,6 +2619,9 @@ impl CodialApp {
 
         if workbench {
             return self.render_board(surface, tab_id, vp, bounds, cx);
+        }
+        if let Some(pid) = center_id.and_then(|id| id.strip_prefix("project:")) {
+            return self.render_project_board(pid, surface, tab_id, vp, bounds, cx);
         }
         if let Some(raw_view) = view_opt {
             let enriched_view = enrich_interface_methods(raw_view, &self.facts);

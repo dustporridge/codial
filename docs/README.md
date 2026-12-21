@@ -44,7 +44,7 @@ server/  server（CLI/HTTP/SSE/MCP/ACP）→ application → engine → domain
 | L5 工作台内业务域（`core / support` 角色，Agent 提案禁止引用 `auto:*` 模块） | ✅ | [分层归纳规范](./classification/分层归纳规范.md) |
 | MCP Profile 裁剪（`plan / project / classify / module / domain / dev / spec / all`） | ✅ | [静态分析与 Agent 协作规范](./agent/静态分析与Agent协作规范.md) |
 | ACP Agent 托管安装、登录 / 登出、原生会话列表、权限三档 | ✅ | [ACP 接入](./agent/README.md) |
-| 桌面端规划入口包括工程行「✦ 规划」与项目工作台下的「✦ 智能规划」 | ✅ | [桌面客户端规范](./client/桌面客户端规范.md) |
+| 桌面端规划入口统一收口到右侧详情标题旁（工程详情「✦ 分类」与项目工作台详情「✦ 规划」） | ✅ | [桌面客户端规范](./client/桌面客户端规范.md) |
 | L1–L4 解耦分类体系与外挂专家模型路由（`hierarchy` / `UnitClassifyInput v1` / `export-classify`） | ✅ 已落地 | [分类体系与解耦架构简介](./classification/分类体系与解耦架构简介.md) |
 | 账号额度 / 用量展示 | ⏸ 待主流 Agent 配齐后统一做 | — |
 | Spec 驱动开发 | GPUI 桌面端已支持四级常驻知识、Spec 多文档与任务追踪 | [产品规则](./spec/驱动开发与四级关联设计.md) · [工程落地方案](./spec/Spec驱动开发落地方案.md) |

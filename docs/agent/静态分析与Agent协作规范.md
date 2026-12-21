@@ -89,8 +89,8 @@ KlineController.query
 | 任务 | 现状（已落地） |
 | --- | --- |
 | 概要 | `codial_layer_status` 返回 <2 KiB 全局及逐工程健康度（`projects[]`、`parseIssues`、L1 待复核、L3 已确认/自动模块计数、L5 草案与待处理反馈） |
-| 整体规划（`--profile plan`） | 桌面端展开项目工作台后点击「✦ 智能规划」，串联该工作台成员工程的 L1 基础分类 → L3 逐工程业务模块 → L5 跨工程业务域（`apply: true` 一步生效），按需调用 `codial_source_excerpt`，禁用本地源码扫描 |
-| 单工程规划（`--profile project`） | 桌面端工程行「✦ 规划」入口：串联目标工程的 L1 基础分类复核与 L3 业务模块规划（`apply: true` 一步生效），不暴露跨工程 L5 工具 |
+| 整体规划（`--profile plan`） | 桌面端项目工作台详情标题旁「✦ 规划」入口：串联该工作台成员工程的 L1 基础分类 → L3 逐工程业务模块 → L5 跨工程业务域（`apply: true` 一步生效），按需调用 `codial_source_excerpt`，禁用本地源码扫描 |
+| 单工程规划（`--profile project`） | 桌面端工程详情标题旁「✦ 分类」入口：串联目标工程的 L1 基础分类复核与 L3 业务模块规划（`apply: true` 一步生效），不暴露跨工程 L5 工具 |
 | L1（`--profile classify`） | `codial_classify_queue` 支持分页（默认 20，最大 50）与 `mode: review\|all`，移除 `file`，内嵌类/方法精简摘要及带层级的邻居；`codial_unit_digest` 提供单类完整摘要；疑难项可调用受控 `codial_source_excerpt(unitId, method?, reason)`；`codial_classify_units` 强制校验 `fingerprint`、`reason` 与 `evidence` ID |
 | L3（`--profile module`） | `codial_module_plan_context` 移除 `anchorFile`，附带锚点方法摘要、`quality`、`l1Health` 与 `existingModules`；`codial_module_plan_propose` 强制 `evidence` ID（支持 `apply: true` 一步生效）；`codial_module_plan_apply` 支持对象级摘要冲突校验；支持 `codial_layer_feedback` 上报 L1 错误 |
 | L4 | `codial_project_profile`、`codial_exit_points`、`codial_contract_matches` 查看工程边界与匹配 |
