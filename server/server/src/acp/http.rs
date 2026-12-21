@@ -583,7 +583,10 @@ async fn send_prompt(
         module_id: body.module_id.clone(),
         profile: body.profile.clone(),
     });
-    let context_prefix = if session.spec_mode {
+    let is_slash = codial_infra::agent::client::is_slash_command(&body.content);
+    let context_prefix = if is_slash {
+        None
+    } else if session.spec_mode {
         use codial_application::spec::SpecStore;
         if ws.root != session.workspace_root {
             return Err(error(StatusCode::CONFLICT, "工作区已切换"));
@@ -630,7 +633,9 @@ async fn send_prompt(
     let _ = app
         .acp
         .record_user_message(&ws.root, &session, &body.content, target.as_ref());
-    let content = if let Some(name) = body.skill {
+    let content = if is_slash {
+        body.content.trim().to_owned()
+    } else if let Some(name) = body.skill {
         let catalog = codial_infra::capabilities::load()
             .map_err(bad_request)?
             .resolve(&session.agent_id);

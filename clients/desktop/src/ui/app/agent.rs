@@ -129,6 +129,45 @@ enum Page {
     Chat,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SlashCommand {
+    name: String,
+    description: String,
+    input_hint: Option<String>,
+}
+
+fn slash_query(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix('/')?;
+    if rest.contains(char::is_whitespace) {
+        return None;
+    }
+    Some(rest)
+}
+
+fn filter_slash_commands(commands: &[SlashCommand], query: &str) -> Vec<SlashCommand> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return commands.to_vec();
+    }
+    let mut prefix_hits = Vec::new();
+    let mut name_hits = Vec::new();
+    let mut desc_hits = Vec::new();
+    for cmd in commands {
+        let name_lc = cmd.name.to_ascii_lowercase();
+        let desc_lc = cmd.description.to_ascii_lowercase();
+        if name_lc.starts_with(&q) {
+            prefix_hits.push(cmd.clone());
+        } else if name_lc.contains(&q) {
+            name_hits.push(cmd.clone());
+        } else if desc_lc.contains(&q) {
+            desc_hits.push(cmd.clone());
+        }
+    }
+    prefix_hits.extend(name_hits);
+    prefix_hits.extend(desc_hits);
+    prefix_hits
+}
+
 #[derive(Default)]
 pub(super) struct Agent {
     page: Page,
@@ -140,6 +179,10 @@ pub(super) struct Agent {
     agent_menu_open: bool,
     model_menu_open: bool,
     perm_menu_open: bool,
+    slash_menu_open: bool,
+    slash_refreshing: bool,
+    slash_dismissed_text: Option<String>,
+    pub(super) slash_index: usize,
     active_model_hover: Option<String>,
     queued_message: Option<String>,
     interrupting: bool,
@@ -515,6 +558,9 @@ impl Agent {
         self.agent_menu_open = false;
         self.model_menu_open = false;
         self.perm_menu_open = false;
+        self.slash_menu_open = false;
+        self.slash_dismissed_text = None;
+        self.slash_index = 0;
         self.notice.clear();
         self.page = Page::Chat;
     }
@@ -523,7 +569,49 @@ impl Agent {
         self.agent_menu_open = false;
         self.model_menu_open = false;
         self.perm_menu_open = false;
+        self.slash_menu_open = false;
         self.active_model_hover = None;
+    }
+    fn available_commands(&self) -> Vec<SlashCommand> {
+        let live = self.session["availableCommands"].as_array();
+        let cached = self.catalog["agentCapabilities"][&self.agent]["availableCommands"].as_array();
+        let source = live
+            .filter(|a| !a.is_empty())
+            .or(cached)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for item in source {
+            let raw_name = field(item, "name").trim();
+            let name = raw_name.strip_prefix('/').unwrap_or(raw_name).trim();
+            if name.is_empty() {
+                continue;
+            }
+            let description = field(item, "description").trim().to_owned();
+            let input_hint = item
+                .pointer("/input/hint")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            out.push(SlashCommand {
+                name: name.to_owned(),
+                description,
+                input_hint,
+            });
+        }
+        out
+    }
+    fn slash_popup_matches(&self, draft: &str) -> Option<(String, Vec<SlashCommand>, usize)> {
+        let auto_query = slash_query(draft)
+            .filter(|_| self.slash_dismissed_text.as_deref() != Some(draft));
+        if !self.slash_menu_open && auto_query.is_none() {
+            return None;
+        }
+        let query = auto_query.unwrap_or("").to_owned();
+        let all = self.available_commands();
+        let filtered = filter_slash_commands(&all, &query);
+        Some((query, filtered, all.len()))
     }
     fn event(&mut self, v: Value) {
         match field(&v, "type") {
@@ -567,6 +655,15 @@ impl Agent {
                     self.session["capabilities"]["session"]["configOptions"] = opts.clone();
                     let list = opts.as_array().cloned().unwrap_or_default();
                     self.record_session_options(&list);
+                }
+                if v["update"]["sessionUpdate"].as_str() == Some("available_commands_update")
+                    && v["update"]["availableCommands"].is_array()
+                {
+                    let cmds = v["update"]["availableCommands"].clone();
+                    self.session["availableCommands"] = cmds.clone();
+                    if !self.agent.is_empty() {
+                        self.catalog["agentCapabilities"][&self.agent]["availableCommands"] = cmds;
+                    }
                 }
             }
             "permission_request" => {
@@ -617,11 +714,13 @@ impl Agent {
                 self.settings.load(&v);
                 self.catalog = v;
                 if matches!(r, Request::Save) {
+                    self.auto_prepared_agents.clear();
                     self.notice = "已保存".into();
                     self.settings.close();
                 }
             }
             Request::CapSave => {
+                self.auto_prepared_agents.clear();
                 self.settings.caps = v;
                 self.settings.close();
                 self.settings.tools = Value::Null;
@@ -676,9 +775,22 @@ impl Agent {
                 }
             }
             Request::Prepare => {
+                self.slash_refreshing = false;
                 let opts = rows(&v["capabilities"]["session"], "configOptions").to_vec();
-                self.session = v;
-                self.record_session_options(&opts);
+                let resp_agent = field(&v, "agentId").to_owned();
+                let target_agent = if resp_agent.is_empty() {
+                    self.agent.clone()
+                } else {
+                    resp_agent
+                };
+                if v["availableCommands"].is_array() && !target_agent.is_empty() {
+                    self.catalog["agentCapabilities"][&target_agent]["availableCommands"] =
+                        v["availableCommands"].clone();
+                }
+                if target_agent == self.agent && !self.busy {
+                    self.session = v;
+                    self.record_session_options(&opts);
+                }
             }
             Request::StopTask => {
                 self.notice = if v["cancelled"] == true {
@@ -713,6 +825,7 @@ impl Agent {
 const FULL_PLAN_PROMPT: &str = "请对当前项目工作台执行【按需增量】分层规划并直接应用生效（跳过人工锁定项与已同步项，禁止用本地文件/搜索工具扫描源码，仅在摘要不足时按需调用 codial_source_excerpt）：\n1. 先调用 codial_sync_state 查看当前工作台的增量状态；若 `needsAgent` 为 false（L1/L3/L5 均无待处理项），直接汇报已同步完成，无需重复规划；\n2. 仅对 `l1.pending > 0` 的工程，分页读取 codial_classify_queue 并批量提交 codial_classify_units；\n3. 仅对 `l3.pending > 0` 的工程，调用 codial_module_plan_context(projectId, filter: \"auto\") 读取未归属/自动链路，调用 codial_module_plan_propose（带 `apply: true` 与可校验 evidence ID）增量归属，保留已确认模块不变；\n4. 若 `l5.unassignedConfirmedModules` 或 `l5.dirtyDomains` 非空，调用 codial_business_domain_plan_context(filter: \"unassigned\" 或 \"dirty\")，优先使用 codial_business_domain_plan_patch 做局部增量补丁（或 codial_business_domain_plan_propose 带 `apply: true` 新建域），不动未受影响的业务域。\n全程一步到位无需中途停下等待确认；完成后简洁汇报本次增量变更涉及的分类、模块与业务域。";
 
 impl CodialApp {
+    #[allow(dead_code)]
     pub(super) fn spec_agent(&mut self,action:&str,cx:&mut Context<Self>)->Result<(),String>{
         if self.agent.busy || self.agent.loading || self.agent.external_busy{return Err("Agent 忙碌中，请稍后再试".into());}
         let had_draft = !self.composer.read(cx).text.trim().is_empty();
@@ -965,12 +1078,10 @@ impl CodialApp {
         }
     }
 
-    /// If the active logged-in agent has no local cached model/config preferences yet,
-    /// fetch its available models once so the model selector is immediately populated.
-    /// Agents with an existing preference record stay disconnected until the user sends a message.
+    /// Silently warm/sync the active logged-in agent once per app session (Stale-While-Revalidate)
+    /// so models and ACP slash commands stay fresh without blocking user input.
     fn maybe_prepare_uncached_agent(&mut self) {
         if !self.connected
-            || self.agent.loading
             || self.agent.busy
             || self.agent.external_busy
             || self.agent.agent.is_empty()
@@ -978,18 +1089,57 @@ impl CodialApp {
         {
             return;
         }
-        self.agent.ensure_prefs_loaded();
-        if !self.agent.effective_config_options().is_empty() {
+        let id = self.agent.agent.clone();
+        let enabled = rows(&self.agent.catalog, "agents")
+            .iter()
+            .any(|ag| ag["id"] == id && ag["enabled"] != false);
+        if !enabled {
             return;
         }
-        let id = self.agent.agent.clone();
-        if !self.agent.auto_prepared_agents.insert(id.clone()) {
+        self.agent.ensure_prefs_loaded();
+        if !self.agent.auto_prepared_agents.insert(id) {
             return;
+        }
+        self.prepare_agent_silently(false);
+    }
+
+    fn prepare_agent_silently(&mut self, force_fresh: bool) {
+        if !self.connected
+            || self.agent.busy
+            || self.agent.external_busy
+            || self.agent.agent.is_empty()
+        {
+            return;
+        }
+        let old_sid = if force_fresh {
+            self.agent.sid().map(str::to_owned)
+        } else {
+            None
+        };
+        if force_fresh {
+            self.agent.slash_refreshing = true;
+            if old_sid.is_some() {
+                self.agent.session = Value::Null;
+            }
         }
         let mut start = self.agent.scope.clone();
-        start["agentId"] = json!(id);
-        start["chatId"] = json!(self.agent.chat_id);
-        self.agent_request(Request::Prepare, "POST", "sessions".into(), start);
+        start["agentId"] = json!(self.agent.agent);
+        if !force_fresh {
+            start["chatId"] = json!(self.agent.chat_id);
+        }
+        let (client, tx, epoch) = (self.client.clone(), self.tx.clone(), self.agent_epoch);
+        std::thread::spawn(move || {
+            if let Some(sid) = old_sid {
+                let _ = client.acp("DELETE", &endpoint("sessions", &sid, ""), Value::Null);
+            }
+            let result = client
+                .acp("POST", "sessions", start)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AsyncMsg::Agent(
+                epoch,
+                Update::Response(Request::Prepare, result),
+            ));
+        });
     }
     fn agent_request(&mut self, kind: Request, method: &'static str, path: String, body: Value) {
         if self.agent.loading {
@@ -1019,16 +1169,20 @@ impl CodialApp {
         let a = &mut self.agent;
         match update {
             Update::Response(kind, res) => {
-                a.loading = false;
+                if !matches!(kind, Request::Prepare) {
+                    a.loading = false;
+                }
                 match res {
                     Ok(v) => {
                         a.response(kind, v);
-                        if matches!(kind, Request::Agents) {
+                        if matches!(kind, Request::Agents | Request::Save | Request::CapSave) {
                             self.maybe_prepare_uncached_agent();
                         }
                     }
                     Err(e) => {
-                        if matches!(kind, Request::Chat) {
+                        if matches!(kind, Request::Prepare) {
+                            a.slash_refreshing = false;
+                        } else if matches!(kind, Request::Chat) {
                             // Bound or historical chat may have been deleted; clear stale binding and keep fresh tab.
                             if let Some(bk) = a.binding_key.as_deref() {
                                 if a.session_store.bindings.remove(bk).is_some() {
@@ -1047,6 +1201,9 @@ impl CodialApp {
                 let status = field(&task, "status");
                 let refresh = status == "completed" && !a.busy;
                 let task_agent = field(&task, "agentId");
+                if refresh && !task_agent.is_empty() {
+                    a.auto_prepared_agents.remove(task_agent);
+                }
                 let mut closed_modal_name: Option<String> = None;
                 if let Some(modal) = a.settings.login_modal.as_mut()
                     && modal.id == task_agent
@@ -1121,6 +1278,15 @@ impl CodialApp {
                                 *s = status;
                             } else {
                                 tab.messages.push((tag, status));
+                            }
+                        }
+                        "update" => {
+                            if v["update"]["sessionUpdate"].as_str()
+                                == Some("available_commands_update")
+                                && v["update"]["availableCommands"].is_array()
+                            {
+                                tab.session["availableCommands"] =
+                                    v["update"]["availableCommands"].clone();
                             }
                         }
                         "permission_request" => {
@@ -1280,11 +1446,45 @@ impl CodialApp {
         });
     }
 
+    fn apply_slash_command(
+        &mut self,
+        cmd: &SlashCommand,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        let next_text = if cmd.input_hint.is_some() {
+            format!("/{} ", cmd.name)
+        } else {
+            format!("/{}", cmd.name)
+        };
+        self.agent.slash_menu_open = false;
+        self.agent.slash_index = 0;
+        self.agent.slash_dismissed_text = Some(next_text.clone());
+        self.composer.update(cx, |c, cx| {
+            c.replace_with_undo(next_text, cx);
+            if let Some(w) = window {
+                c.focus(w, cx);
+            }
+        });
+    }
+
     pub(super) fn submit_agent(&mut self, cx: &mut Context<Self>) {
         if self.agent.external_busy || self.agent.page != Page::Chat {
             return;
         }
-        let text = self.composer.read(cx).text.trim().to_string();
+        let raw_draft = self.composer.read(cx).text.clone();
+        if let Some((_, filtered, _)) = self.agent.slash_popup_matches(&raw_draft)
+            && !filtered.is_empty()
+        {
+            let idx = self.agent.slash_index.min(filtered.len() - 1);
+            let chosen = filtered[idx].clone();
+            let exact = format!("/{}", chosen.name);
+            if raw_draft.trim() != exact {
+                self.apply_slash_command(&chosen, None, cx);
+                return;
+            }
+        }
+        let text = raw_draft.trim().to_string();
         if self.agent.busy {
             if !text.is_empty() {
                 // First Enter while generating: queue message in waiting state.
@@ -1300,6 +1500,7 @@ impl CodialApp {
             return;
         }
         self.agent.close_popovers();
+        self.agent.slash_dismissed_text = None;
         self.composer.update(cx, |c, cx| c.set(String::new(), cx));
         self.dispatch_turn(text);
     }
@@ -2766,6 +2967,11 @@ impl CodialApp {
             // Square stop icon
             let icon_stop_square = div().w(px(9.0)).h(px(9.0)).rounded(px(2.0)).bg(fg);
 
+            let draft_text = self.composer.read(cx).text.clone();
+            let slash_popup = a.slash_popup_matches(&draft_text);
+            let slash_open = slash_popup.is_some();
+            let slash_total = a.available_commands().len();
+
             let mut dock = div()
                 .relative()
                 .mx(px(10.0))
@@ -2778,7 +2984,232 @@ impl CodialApp {
                 .flex()
                 .flex_col()
                 .gap(px(6.0))
-                .flex_none();
+                .flex_none()
+                .on_key_down(cx.listener(|s, ev: &gpui::KeyDownEvent, w, cx| {
+                    let draft = s.composer.read(cx).text.clone();
+                    let Some((_, filtered, _)) = s.agent.slash_popup_matches(&draft) else {
+                        return;
+                    };
+                    match ev.keystroke.key.as_str() {
+                        "up" if !filtered.is_empty() => {
+                            let len = filtered.len();
+                            s.agent.slash_index = (s.agent.slash_index + len - 1) % len;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                        "down" if !filtered.is_empty() => {
+                            s.agent.slash_index = (s.agent.slash_index + 1) % filtered.len();
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                        "tab" if !filtered.is_empty() => {
+                            let idx = s.agent.slash_index.min(filtered.len() - 1);
+                            let chosen = filtered[idx].clone();
+                            s.apply_slash_command(&chosen, Some(w), cx);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                        "escape" => {
+                            s.agent.slash_menu_open = false;
+                            s.agent.slash_dismissed_text = Some(draft);
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                        _ => {}
+                    }
+                }));
+
+            if let Some((query, filtered, total_cmds)) = slash_popup {
+                let active_idx = if filtered.is_empty() {
+                    0
+                } else {
+                    a.slash_index.min(filtered.len() - 1)
+                };
+                let mut menu = div()
+                    .w_full()
+                    .max_h(px(230.0))
+                    .p(px(5.0))
+                    .rounded(px(8.0))
+                    .bg(Theme::bg_popover())
+                    .border_1()
+                    .border_color(Theme::border_strong())
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0));
+
+                let can_refresh = !a.busy && !a.agent.is_empty() && !a.slash_refreshing;
+                menu = menu.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .px(px(6.0))
+                        .py(px(3.0))
+                        .border_b_1()
+                        .border_color(Theme::border())
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(Theme::text_secondary())
+                                .child(SharedString::from(format!(
+                                    "Agent 命令 ({})",
+                                    filtered.len()
+                                ))),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_size(px(10.0))
+                                        .text_color(Theme::text_muted())
+                                        .child("↑↓ · Tab/Enter · Esc"),
+                                )
+                                .child(
+                                    div()
+                                        .id("slash-header-refresh")
+                                        .px(px(5.0))
+                                        .py(px(1.0))
+                                        .rounded(px(4.0))
+                                        .text_size(px(10.5))
+                                        .text_color(if a.slash_refreshing {
+                                            Theme::accent_blue()
+                                        } else {
+                                            Theme::text_secondary()
+                                        })
+                                        .when(can_refresh, |d| {
+                                            d.cursor_pointer()
+                                                .hover(|s| s.bg(Theme::bg_hover()))
+                                        })
+                                        .tooltip(crate::ui::tree_pane::tooltip(
+                                            "重新探测当前 Agent 的原生 / 命令并更新缓存",
+                                        ))
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            if can_refresh {
+                                                s.prepare_agent_silently(true);
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(if a.slash_refreshing { "刷新中…" } else { "↻" }),
+                                ),
+                        ),
+                );
+
+                if total_cmds == 0 {
+                    menu = menu.child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(8.0))
+                            .text_size(px(11.0))
+                            .text_color(Theme::text_muted())
+                            .child(if a.slash_refreshing {
+                                "正在后台同步当前 Agent 命令…"
+                            } else {
+                                "当前 Agent 尚未上报 / 命令（仍可直接输入 /compact 等命令发送，或点右上角 ↻ 刷新）"
+                            }),
+                    );
+                } else if filtered.is_empty() {
+                    menu = menu.child(
+                        div()
+                            .px(px(8.0))
+                            .py(px(8.0))
+                            .text_size(px(11.0))
+                            .text_color(Theme::text_muted())
+                            .child(SharedString::from(format!(
+                                "没有匹配 \"/{query}\" 的命令，按 Enter 仍会原样发送"
+                            ))),
+                    );
+                } else {
+                    let mut list = div()
+                        .id("slash-cmd-list")
+                        .max_h(px(190.0))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .gap(px(1.0));
+                    for (ci, cmd) in filtered.iter().enumerate() {
+                        let selected = ci == active_idx;
+                        let cmd_click = cmd.clone();
+                        let mut title_row = div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(Theme::accent_blue())
+                                    .child(SharedString::from(format!("/{}", cmd.name))),
+                            );
+                        if let Some(hint) = &cmd.input_hint {
+                            title_row = title_row.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .px(px(4.0))
+                                    .py(px(1.0))
+                                    .rounded(px(3.0))
+                                    .bg(Theme::bg_panel_header())
+                                    .text_size(px(10.0))
+                                    .text_color(Theme::text_muted())
+                                    .child(SharedString::from(hint.clone())),
+                            );
+                        }
+                        let mut item = div()
+                            .id(("slash-cmd", ci))
+                            .px(px(8.0))
+                            .py(px(5.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .bg(if selected {
+                                Theme::bg_selected()
+                            } else {
+                                Theme::bg_popover()
+                            })
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.5))
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                s.apply_slash_command(&cmd_click, Some(w), cx);
+                                cx.notify();
+                            }))
+                            .child(title_row);
+                        if !cmd.description.is_empty() {
+                            item = item.child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(10.5))
+                                    .text_color(Theme::text_secondary())
+                                    .child(SharedString::from(cmd.description.clone())),
+                            );
+                        }
+                        list = list.child(item);
+                    }
+                    menu = menu.child(list);
+                }
+
+                dock = dock.child(
+                    gpui::deferred(
+                        div()
+                            .absolute()
+                            .bottom(px(136.0))
+                            .left(px(0.0))
+                            .right(px(0.0))
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(menu),
+                    )
+                    .with_priority(7),
+                );
+            }
 
             if a.agent_menu_open {
                 let mut menu = div()
@@ -3080,6 +3511,57 @@ impl CodialApp {
                         .gap(px(6.0))
                         .child(
                             div()
+                                .id("slash-popover-btn")
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(3.0))
+                                .px(px(7.0))
+                                .py(px(4.0))
+                                .rounded(px(99.0))
+                                .bg(if slash_open {
+                                    Theme::bg_selected()
+                                } else {
+                                    Theme::bg_panel_header()
+                                })
+                                .border_1()
+                                .border_color(if slash_open {
+                                    Theme::border_active()
+                                } else {
+                                    Theme::border()
+                                })
+                                .cursor_pointer()
+                                .hover(|s| s.bg(Theme::bg_hover()))
+                                .tooltip(crate::ui::tree_pane::tooltip(if slash_total > 0 {
+                                    format!("Agent 原生命令 ({slash_total})，输入 / 也可呼出")
+                                } else {
+                                    "Agent 原生命令（输入 / 呼出）".into()
+                                }))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    let next = !s.agent.slash_menu_open;
+                                    s.agent.close_popovers();
+                                    s.agent.slash_menu_open = next;
+                                    s.agent.slash_index = 0;
+                                    if next {
+                                        s.agent.slash_dismissed_text = None;
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(if slash_open {
+                                            Theme::accent_blue()
+                                        } else {
+                                            Theme::text_secondary()
+                                        })
+                                        .child("/"),
+                                ),
+                        )
+                        .child(
+                            div()
                                 .id("agent-picker-btn")
                                 .flex_none()
                                 .max_w(px(110.0))
@@ -3108,6 +3590,7 @@ impl CodialApp {
                                     s.agent.history_open = false;
                                     s.agent.model_menu_open = false;
                                     s.agent.perm_menu_open = false;
+                                    s.agent.slash_menu_open = false;
                                     cx.notify();
                                 }))
                                 .child(
@@ -3290,6 +3773,39 @@ mod tests {
             a.session_store.bindings.get("plan:ws").map(String::as_str),
             Some("chat-1")
         );
+    }
+
+    #[test]
+    fn slash_command_query_and_filtering_work() {
+        assert_eq!(slash_query("/"), Some(""));
+        assert_eq!(slash_query("/com"), Some("com"));
+        assert_eq!(slash_query("/compact arg"), None);
+        assert_eq!(slash_query("hello /compact"), None);
+
+        let cmds = vec![
+            SlashCommand {
+                name: "review".into(),
+                description: "Review changes".into(),
+                input_hint: Some("<branch>".into()),
+            },
+            SlashCommand {
+                name: "compact".into(),
+                description: "Compact conversation context".into(),
+                input_hint: None,
+            },
+            SlashCommand {
+                name: "clear".into(),
+                description: "Clear history".into(),
+                input_hint: None,
+            },
+        ];
+        let matched = filter_slash_commands(&cmds, "com");
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].name, "compact");
+
+        let by_desc = filter_slash_commands(&cmds, "history");
+        assert_eq!(by_desc.len(), 1);
+        assert_eq!(by_desc[0].name, "clear");
     }
 }
 

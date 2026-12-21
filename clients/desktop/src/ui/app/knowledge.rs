@@ -44,6 +44,7 @@ impl CodialApp {
         n.source = Value::Null;
         n.scope = Value::Null;
     }
+    #[allow(dead_code)]
     pub(in crate::ui::app) fn choose_accepted_note(&mut self) {
         let r = &self.specs.record;
         self.notes.source = json!({"id":r["id"],"revision":r["revision"]});
@@ -448,112 +449,49 @@ impl CodialApp {
     }
     pub(super) fn notes_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
         let n = &self.notes;
-        let mut root = div()
+        let root = div()
             .size_full()
             .min_h_0()
             .flex()
             .flex_col()
             .text_size(px(12.))
             .text_color(Theme::text_primary());
-        if n.legacy {
-            if self.spec.editor.is_none() && !self.spec.busy {
-                root = root.child(row().child(button(
-                    "notes-home",
-                    "返回常驻文档",
-                    false,
-                    cx,
-                    |s, _| s.show_note(Value::Null),
-                )));
-            }
-            return root.child(div().min_h_0().flex_1().child(self.legacy_documents(cx)));
-        }
         let v = &n.data;
-        let p = &v["proposal"];
-        let mut bar = row().p(px(8.)).child(hint(if v.is_null() {
-            "常驻文档".into()
-        } else {
-            label(&v["target"])
-        }));
         let mut body = div()
             .id(SharedString::from(format!("note-{}", n.scope)))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .p(px(12.));
+            .px(px(14.))
+            .py(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(6.));
         if !n.message.is_empty() {
-            body = body.child(hint(n.message.clone()).text_color(Theme::accent_amber()))
+            body = body.child(hint(n.message.clone()).text_color(Theme::accent_amber()));
         }
         if n.busy {
-            return root.child(bar).child(body.child(hint(if n.agents {
-                "Agent 正在生成，完成后请复核差异…"
-            } else {
-                "正在同步文档…"
-            })));
-        }
-        if let Some(e) = &n.editor {
-            bar = bar
-                .child(button("discard-note", "取消", false, cx, |s, _| {
-                    s.notes.editor = None;
-                    s.notes.message.clear();
-                    s.notes.scope = Value::Null
-                }))
-                .child(button("save-note", "保存正文", true, cx, |s, cx| {
-                    let content = s.notes.editor.as_ref().unwrap().read(cx).text.clone();
-                    s.note_request("save", json!({"content":content}))
-                }));
-            return root.child(bar).child(body.child(e.clone()));
-        }
-        bar = bar
-            .child(button(
-                "note-picker",
-                "选择节点",
-                n.choose,
-                cx,
-                |s, _| s.notes.choose ^= true,
-            ))
-            .child(button(
-                "follow-note",
-                "跟随画布",
-                n.pin.is_null(),
-                cx,
-                |s, _| s.show_note(Value::Null),
-            ))
-            .child(button("refresh-note", "刷新", false, cx, |s, _| {
-                s.notes.scope = Value::Null
-            }))
-            .child(button("legacy-note", "旧档案", false, cx, |s, _| {
-                s.notes.legacy = true
-            }));
-        if n.choose {
-            for (i, t) in list(&self.specs.index["targets"]).iter().enumerate() {
-                let scope = t["scope"].clone();
-                body = body.child(row().child(button(
-                    format!("pick-note-{i}"),
-                    label(t),
-                    scope == n.scope,
-                    cx,
-                    move |s, _| s.show_note(scope.clone()),
-                )))
-            }
-            return root.child(bar).child(body);
+            return root.child(body.child(hint("正在读取节点状态文档…")));
         }
         if v.is_null() {
-            return root.child(bar).child(body);
+            return root.child(body.child(hint("暂无节点状态文档")));
         }
         let facts = &v["facts"];
         let current = text(&v["content"]);
-        let writable = self.health.as_ref().is_some_and(|h| !h.read_only);
-        body = body.child(hint(format!(
-            "当前分析 · {} 个模块 · {} 个功能 · {} 条关系{}",
-            list(&facts["modules"]).len(),
-            facts["features"],
-            list(&facts["edges"]).len(),
-            if v["changed"] == true {
-                " · 上次保存后分析结果已变化"
-            } else {
-                ""
-            }
-        )));
+        body = body.child(
+            hint(format!(
+                "当前分析 · {} 个模块 · {} 个功能 · {} 条关系{}",
+                list(&facts["modules"]).len(),
+                facts["features"],
+                list(&facts["edges"]).len(),
+                if v["changed"] == true {
+                    " · 上次保存后分析结果已变化"
+                } else {
+                    ""
+                }
+            ))
+            .text_size(px(11.)),
+        );
         if let Some(count) = facts["analysis"]["chainCount"].as_u64() {
             let stacks = facts["analysis"]["unitCountByStack"]
                 .as_object()
@@ -561,99 +499,19 @@ impl CodialApp {
                 .flatten()
                 .map(|(k, v)| format!("{k} {v}"))
                 .collect::<Vec<_>>();
-            body = body.child(hint(format!(
-                "已扫描 · {count} 条功能链路 · 各技术栈单元数 {}",
-                stacks.join(" / ")
-            )));
-        }
-        if p.is_object() {
-            body = body
-                .child(hint(format!(
-                    "待审 · {} · {}",
-                    text(&p["agentId"]),
-                    if p["specId"].is_null() {
-                        "基于当前事实".to_owned()
-                    } else {
-                        format!("Spec {} v{}", text(&p["specId"]), p["revision"])
-                    }
-                )))
-                .child(documents::difference(current, text(&p["content"])));
-            if p["stale"] == true {
-                body = body.child(hint("提案已过期，请拒绝后重新生成"))
-            }
-            if writable {
-                bar = bar.child(button("reject-note", "拒绝", false, cx, |s, _| {
-                    s.note_request("reject", Value::Null)
-                }));
-                if p["stale"] == false {
-                    bar = bar.child(button(
-                        "adopt-note",
-                        "采纳到本节点",
-                        true,
-                        cx,
-                        |s, _| s.note_request("adopt", Value::Null),
-                    ))
-                }
-            }
-        } else if writable {
-            bar=bar.child(button("edit-note","手动编辑",false,cx,|s,cx|{
-    let v=&s.notes.data;
-    let initial=if text(&v["content"]).is_empty(){format!("# {}\n\n## 职责与边界\n\n## 关键流程\n\n## 协作与契约\n\n## 决策与注意事项\n",label(&v["target"]))}else{text(&v["content"]).to_owned()};
-    s.notes.editor=Some(cx.new(|cx|Composer::document(initial,"维护节点知识",340.,cx)));
-   })).child(button("draft-note","Agent 提案",n.agents,cx,|s,_|{s.notes.agents^=true;if s.notes.agents{s.init_agent()}}));
-            if n.agents {
-                let mut sources = row().child(hint("依据")).child(button(
-                    "from-facts",
-                    "当前事实",
-                    n.source.is_null(),
-                    cx,
-                    |s, _| s.notes.source = Value::Null,
-                ));
-                for r in self.specs.entries().iter().filter(|r| {
-                    matches!(text(&r["stage"]), "accepted" | "archived")
-                        && list(&r["associations"])
-                            .iter()
-                            .any(|a| a["scope"] == n.scope && a["role"] != "reference")
-                }) {
-                    let source = json!({"id":r["id"],"revision":r["revision"]});
-                    sources = sources.child(button(
-                        format!("from-{}", r["id"]),
-                        format!("已验收 · {}", text(&r["title"])),
-                        source == n.source,
-                        cx,
-                        move |s, _| s.notes.source = source.clone(),
-                    ));
-                }
-                let mut agents = row().child(hint(
-                    "选择 Agent 生成提案，发送现有正文、节点事实与选中变更摘要",
-                ));
-                let options = self.agent.available_for_spec();
-                if options.is_empty() {
-                    agents = agents.child(hint("请在设置中接入并登录 Agent"))
-                }
-                for (id, name) in options {
-                    agents = agents.child(button(
-                        format!("draft-{id}"),
-                        name,
-                        false,
-                        cx,
-                        move |s, _| {
-                            let v = &s.notes.source;
-                            s.note_request(
-                                "generate",
-                                json!({"agentId":id,"specId":v["id"],"revision":v["revision"]}),
-                            )
-                        },
-                    ));
-                }
-                body = body.child(sources).child(agents)
-            }
+            body = body.child(
+                hint(format!(
+                    "已扫描 · {count} 条功能链路 · 各技术栈单元数 {}",
+                    stacks.join(" / ")
+                ))
+                .text_size(px(11.)),
+            );
         }
         if current.is_empty() {
-            body = body.child(hint("尚未编写常驻文档，分析和扫描不会自动写入正文。"))
+            body = body.child(hint("尚未编写状态文档"));
         } else {
-            body = body.child(render_markdown(7_000_000, current, cx))
+            body = body.child(render_markdown(7_500_000, current, cx));
         }
-        root.child(bar).child(body)
+        root.child(body)
     }
 }

@@ -378,6 +378,8 @@ pub struct CachedAgentCapabilities {
     pub config_options: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub modes: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub available_commands: Option<serde_json::Value>,
     #[serde(default)]
     pub updated_at: u64,
 }
@@ -401,7 +403,20 @@ pub fn save_agent_capabilities(
     config_options: Option<serde_json::Value>,
     modes: Option<serde_json::Value>,
 ) -> Result<()> {
-    if config_options.is_none() && modes.is_none() {
+    save_agent_capabilities_full(agent_id, config_options, modes, None)
+}
+
+pub fn save_agent_commands(agent_id: &str, available_commands: serde_json::Value) -> Result<()> {
+    save_agent_capabilities_full(agent_id, None, None, Some(available_commands))
+}
+
+fn save_agent_capabilities_full(
+    agent_id: &str,
+    config_options: Option<serde_json::Value>,
+    modes: Option<serde_json::Value>,
+    available_commands: Option<serde_json::Value>,
+) -> Result<()> {
+    if config_options.is_none() && modes.is_none() && available_commands.is_none() {
         return Ok(());
     }
     let path = capabilities_cache_path()?;
@@ -412,6 +427,9 @@ pub fn save_agent_capabilities(
     }
     if let Some(m) = modes {
         entry.modes = Some(m);
+    }
+    if let Some(cmds) = available_commands {
+        entry.available_commands = Some(cmds);
     }
     entry.updated_at = crate::acp_chats::now_millis();
     if let Some(parent) = path.parent() {

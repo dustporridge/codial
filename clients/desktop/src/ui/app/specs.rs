@@ -226,6 +226,7 @@ impl CodialApp {
             _ => {}
         }
     }
+    #[allow(dead_code)]
     fn edit_change(&mut self, old: Value, cx: &mut Context<Self>) {
         let m = &mut self.specs;
         let d = &m.record["definition"];

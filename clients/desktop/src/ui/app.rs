@@ -395,6 +395,11 @@ impl CodialApp {
             cx.notify();
         })
         .detach();
+        cx.observe(&composer, |this, _, cx| {
+            this.agent.slash_index = 0;
+            cx.notify();
+        })
+        .detach();
         let mut app = Self {
             agent: Default::default(),
             agent_epoch: 0,
@@ -545,10 +550,14 @@ impl CodialApp {
         let client = self.client.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let res = client
-                .create_default_workspace()
-                .map(|_| "已新建并切换到默认工作区".to_string())
-                .map_err(|e| format!("{e:#}"));
+            let res = (|| -> anyhow::Result<String> {
+                let created = client.create_default_workspace()?;
+                if let Some(root) = created.get("root").and_then(|v| v.as_str()) {
+                    client.switch_workspace(root)?;
+                }
+                Ok("已新建并切换到默认工作区".to_string())
+            })()
+            .map_err(|e| format!("{e:#}"));
             let _ = tx.send(AsyncMsg::WorkspaceMutated(res));
         });
     }
@@ -1816,6 +1825,9 @@ impl CodialApp {
                                 .text_color(Theme::text_muted())
                                 .hover(|s| {
                                     s.bg(Theme::bg_card()).text_color(Theme::accent_red())
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
@@ -4100,9 +4112,6 @@ impl CodialApp {
 
         let is_spec = self.bottom_panel_tab == BottomPanelTab::Spec;
         let maximized = self.bottom_panel_maximized;
-        let can_create_spec = !self.specs.index.is_null()
-            && !self.specs.busy
-            && self.health.as_ref().is_some_and(|h| !h.read_only);
 
         let tab_btn = |id: &'static str,
                        label: &'static str,
@@ -4184,25 +4193,6 @@ impl CodialApp {
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .when(can_create_spec, |d| {
-                        d.child(
-                            div()
-                                .id("bottom-header-new-spec")
-                                .px(px(6.0))
-                                .py(px(2.0))
-                                .rounded(px(4.0))
-                                .cursor_pointer()
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(Theme::accent_blue())
-                                .hover(|s| s.bg(Theme::bg_hover()))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.new_spec(true, None, cx);
-                                    cx.notify();
-                                }))
-                                .child("＋ 新建"),
-                        )
-                    })
                     .child(
                         div()
                             .id("bottom-panel-maximize")

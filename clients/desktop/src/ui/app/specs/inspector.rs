@@ -399,35 +399,10 @@ impl CodialApp {
         }
         nav = nav.child(div().flex_1());
 
-        if !m.busy {
-            if !m.message.is_empty() {
-                nav = nav.child(button("bottom-reload-doc", "刷新", false, cx, |a, _| {
-                    a.spec_request("index", String::new(), Value::Null)
-                }));
-            } else if !r.is_null()
-                && !on_nodes_tab
-                && self.health.as_ref().is_some_and(|h| !h.read_only)
-                && !matches!(text(&r["stage"]), "archived" | "cancelled")
-            {
-                if matches!(text(&r["stage"]), "draft" | "confirmed") && m.tab != "trace" {
-                    nav = nav.child(button("edit-doc", "编辑", false, cx, |a, cx| {
-                        a.specs.dropdown = "";
-                        a.edit_doc(a.specs.tab, cx)
-                    }));
-                }
-                nav = nav.child(button(
-                    "bottom-spec-nodes",
-                    "关联节点",
-                    false,
-                    cx,
-                    |a, _| {
-                        a.specs.dropdown = "";
-                        a.specs.associations = Some(nodes(&a.specs.record["definition"]));
-                        a.specs.managing = true;
-                        a.specs.picker = "nodes";
-                    },
-                ));
-            }
+        if !m.busy && !m.message.is_empty() {
+            nav = nav.child(button("bottom-reload-doc", "刷新", false, cx, |a, _| {
+                a.spec_request("index", String::new(), Value::Null)
+            }));
         }
 
         // Dropdown menus anchored to `nav`
@@ -475,43 +450,6 @@ impl CodialApp {
                             }))
                             .child(title),
                     );
-                }
-                let can_add = self.health.as_ref().is_some_and(|h| !h.read_only)
-                    && matches!(text(&r["stage"]), "draft" | "confirmed");
-                let addable: Vec<&'static str> = documents::KEYS
-                    .into_iter()
-                    .skip(2)
-                    .filter(|k| !d["supplements"][*k].is_string())
-                    .collect();
-                if can_add && !addable.is_empty() {
-                    menu = menu
-                        .child(div().h(px(1.)).w_full().my(px(2.)).bg(Theme::border()))
-                        .child(
-                            hint("＋ 添加选配文档")
-                                .px(px(8.))
-                                .py(px(2.))
-                                .text_size(px(10.5)),
-                        );
-                    for k in addable {
-                        let label = format!("＋ {}", m.title(k));
-                        menu = menu.child(
-                            div()
-                                .id(SharedString::from(format!("bottom-doc-add-{k}")))
-                                .px(px(8.))
-                                .py(px(4.))
-                                .rounded(px(4.))
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .text_color(Theme::accent_blue())
-                                .hover(|s| s.bg(Theme::bg_hover()))
-                                .on_click(cx.listener(move |a, _, _, cx| {
-                                    a.specs.dropdown = "";
-                                    a.edit_doc(k, cx);
-                                    cx.notify();
-                                }))
-                                .child(label),
-                        );
-                    }
                 }
             }
             nav = nav.child(
@@ -614,10 +552,7 @@ impl CodialApp {
 
         if on_nodes_tab {
             if links.is_empty() && self.notes.pin.is_null() {
-                right_col = right_col.child(
-                    hint("当前 Spec 尚未关联节点，可在「Spec 文档」页点击「关联节点」添加")
-                        .p(px(14.)),
-                );
+                right_col = right_col.child(hint("当前 Spec 暂无关联节点").p(px(14.)));
             } else {
                 right_col = right_col.child(
                     div()
@@ -655,33 +590,8 @@ impl CodialApp {
             .px(px(14.))
             .py(px(10.));
         if r.is_null() {
-            body = body.child(hint(
-                "暂无关联文档，可在左侧选择已有 Spec 或点击顶部「＋ 新建」",
-            ));
+            body = body.child(hint("暂无关联文档，可在左侧选择已有 Spec 查看"));
         } else {
-            if matches!(text(&r["stage"]), "accepted" | "archived") {
-                let mut actions = row().child(hint("复核节点知识"));
-                for (i, node) in links
-                    .iter()
-                    .filter(|v| v["role"] != "reference")
-                    .enumerate()
-                {
-                    let scope = node["scope"].clone();
-                    actions = actions.child(button(
-                        format!("review-note-{i}"),
-                        m.name(&scope),
-                        false,
-                        cx,
-                        move |s, _| {
-                            s.show_note(scope.clone());
-                            if !s.notes.busy && s.notes.editor.is_none() {
-                                s.choose_accepted_note()
-                            }
-                        },
-                    ));
-                }
-                body = body.child(actions);
-            }
             if m.tab == "trace" {
                 return root
                     .child(left_col)

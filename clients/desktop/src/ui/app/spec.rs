@@ -1,3 +1,4 @@
+#![allow(dead_code)]
 use super::agent::button;
 use super::*;
 use crate::api::encode_path_segment;

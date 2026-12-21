@@ -48,10 +48,19 @@ pub struct SessionInfo {
     pub busy: bool,
     pub permission_mode: PermissionMode,
     pub capabilities: Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_commands: Vec<Value>,
 }
 
 impl From<&AcpSession> for SessionInfo {
     fn from(s: &AcpSession) -> Self {
+        let available_commands = s
+            .latest
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get("available_commands_update")
+            .and_then(|u| u["availableCommands"].as_array().cloned())
+            .unwrap_or_default();
         Self {
             session_id: s.session_id.clone(),
             native_session_id: s.native_session_id.clone(),
@@ -65,6 +74,7 @@ impl From<&AcpSession> for SessionInfo {
             busy: s.is_busy(),
             permission_mode: s.permission_mode(),
             capabilities: s.capabilities.clone(),
+            available_commands,
         }
     }
 }

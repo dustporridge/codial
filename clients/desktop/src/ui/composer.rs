@@ -62,7 +62,7 @@ impl Composer {
         Self {
             height: 82.,
             multiline_field: false,
-            hint: "输入消息，Enter 发送 · Shift+Enter 换行".into(),
+            hint: "输入消息或 / 调用命令，Enter 发送 · Shift+Enter 换行".into(),
             focus: cx.focus_handle(),
             text: String::new(),
             cursor: 0,
@@ -86,6 +86,9 @@ impl Composer {
         input.height = height;
         input.hint = hint.into();
         input
+    }
+    pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
     }
     /// Reset composer content and clear undo/redo history (e.g. after sending a message).
     pub fn set(&mut self, text: String, cx: &mut Context<Self>) {

@@ -201,7 +201,7 @@ impl CodialClient {
     }
 
     pub fn switch_workspace(&self, path: &str) -> Result<serde_json::Value> {
-        self.post_json("/api/workspace", &serde_json::json!({ "path": path }))
+        self.post_json("/api/workspace", &serde_json::json!({ "root": path }))
     }
 
     pub fn create_default_workspace(&self) -> Result<serde_json::Value> {

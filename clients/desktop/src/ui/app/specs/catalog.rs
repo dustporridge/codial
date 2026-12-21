@@ -182,6 +182,7 @@ impl CodialApp {
             Value::Null,
         )
     }
+    #[allow(dead_code)]
     pub(in crate::ui::app) fn new_spec(
         &mut self,
         global: bool,

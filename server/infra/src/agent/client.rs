@@ -379,8 +379,26 @@ fn extract_chunk_text(chunk: &agent_client_protocol::v1::schema::ContentChunk) -
     }
 }
 
+/// Returns true if the message is an ACP slash command (e.g. `/compact`, `/review arg`),
+/// which must be forwarded raw without `[Codial Context]` or skill wrappers.
+pub fn is_slash_command(content: &str) -> bool {
+    let trimmed = content.trim();
+    let Some(rest) = trimmed.strip_prefix('/') else {
+        return false;
+    };
+    let token = rest.split_whitespace().next().unwrap_or("");
+    token
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic())
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
+}
+
 type Latest = Arc<std::sync::Mutex<std::collections::BTreeMap<String, serde_json::Value>>>;
 fn forward_notification(
+    agent_id: &str,
     latest: &Latest,
     tx: &broadcast::Sender<StreamEvent>,
     notif: SessionNotification,
@@ -412,6 +430,14 @@ fn forward_notification(
                     update["sessionUpdate"].as_str().unwrap().to_owned(),
                     update.clone(),
                 );
+                if update["sessionUpdate"].as_str() == Some("available_commands_update")
+                    && update["availableCommands"].is_array()
+                {
+                    let _ = crate::acp_config::save_agent_commands(
+                        agent_id,
+                        update["availableCommands"].clone(),
+                    );
+                }
             }
             let _ = tx.send(StreamEvent::Update { update });
         }
@@ -1039,6 +1065,7 @@ async fn spawn_session_inner(
     let runtime = super::discover::runtime(&cfg).await;
     let agent = build_sdk_agent(&cfg, &runtime);
     let cwd_for_task = cwd.clone();
+    let notif_agent_id = cfg.id.clone();
 
     let worker = tokio::spawn(async move {
         let run_result = Client
@@ -1050,11 +1077,12 @@ async fn spawn_session_inner(
                     let changes = changes.clone();
                     let replaying_flag = replaying_cb.clone();
                     let replayed_buf = replayed_cb.clone();
+                    let agent_id = notif_agent_id.clone();
                     async move {
                         if replaying_flag.load(Ordering::Acquire) {
                             record_replayed_notification(&replayed_buf, &notif);
                         }
-                        forward_notification(&changes, &tx, notif);
+                        forward_notification(&agent_id, &changes, &tx, notif);
                         Ok(())
                     }
                 },
@@ -1207,6 +1235,7 @@ async fn spawn_session_inner(
                 }
 
                 let mut first_turn = !is_loaded;
+                let mut last_sent_prefix: Option<String> = None;
                 while let Some(cmd) = cmd_rx.recv().await {
                     match cmd {
                         SessionCommand::ListNativeSessions { cwd, cursor, reply } => {
@@ -1244,16 +1273,32 @@ async fn spawn_session_inner(
                             context_prefix: turn_prefix,
                         } => {
                             inner_busy.store(true, Ordering::Relaxed);
-                            let full_prompt = if first_turn {
+                            let full_prompt = if is_slash_command(&content) {
+                                // ACP slash commands must be sent raw without [Codial Context]
+                                // wrapping, and must not consume `first_turn`.
+                                content.trim().to_owned()
+                            } else if first_turn {
                                 first_turn = false;
                                 let combined;
                                 let prefix = if spec_mode {
-                                    combined=format!("{}\n\n{}",context_prefix,turn_prefix.as_deref().unwrap_or_default());
+                                    combined = format!(
+                                        "{}\n\n{}",
+                                        context_prefix,
+                                        turn_prefix.as_deref().unwrap_or_default()
+                                    );
                                     &combined
-                                } else {turn_prefix.as_deref().unwrap_or(&context_prefix)};
+                                } else {
+                                    turn_prefix.as_deref().unwrap_or(&context_prefix)
+                                };
+                                last_sent_prefix = Some(prefix.to_owned());
                                 format!("{prefix}\n\n[User Request]\n{content}")
                             } else if let Some(prefix) = turn_prefix {
-                                format!("{prefix}\n\n[User Request]\n{content}")
+                                if last_sent_prefix.as_deref() == Some(prefix.as_str()) {
+                                    content
+                                } else {
+                                    last_sent_prefix = Some(prefix.clone());
+                                    format!("{prefix}\n\n[User Request]\n{content}")
+                                }
                             } else {
                                 content
                             };
@@ -1315,6 +1360,27 @@ async fn spawn_session_inner(
 
     match tokio::time::timeout(Duration::from_secs(35), ready_rx).await {
         Ok(Ok(Ok((capabilities, native_session_id, replayed_msgs)))) => {
+            // Many ACP agents emit `available_commands_update` asynchronously right after
+            // `session/new`. Subscribe before checking `latest` to avoid any race, and wait up to
+            // 400ms (returning immediately once received) so initial SessionInfo includes commands.
+            let mut cmd_wait_rx = event_tx.subscribe();
+            let has_cmds = latest
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key("available_commands_update");
+            if !has_cmds {
+                let _ = tokio::time::timeout(Duration::from_millis(400), async {
+                    while let Ok(ev) = cmd_wait_rx.recv().await {
+                        if let StreamEvent::Update { update } = ev {
+                            if update["sessionUpdate"].as_str() == Some("available_commands_update")
+                            {
+                                break;
+                            }
+                        }
+                    }
+                })
+                .await;
+            }
             let config_options = capabilities
                 .pointer("/session/configOptions")
                 .cloned()
@@ -1354,5 +1420,24 @@ async fn spawn_session_inner(
             worker.abort();
             Err(anyhow!("ACP 会话启动超时（35s）"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_slash_command;
+
+    #[test]
+    fn detects_acp_slash_commands_without_false_positives() {
+        assert!(is_slash_command("/compact"));
+        assert!(is_slash_command("  /compact keep decisions "));
+        assert!(is_slash_command("/grill-me"));
+        assert!(is_slash_command("/plugin:install foo"));
+        assert!(!is_slash_command("/Users/alice/main.rs"));
+        assert!(!is_slash_command("// comment"));
+        assert!(!is_slash_command("/123"));
+        assert!(!is_slash_command("/README.md"));
+        assert!(!is_slash_command("请帮我执行 /compact"));
+        assert!(!is_slash_command(""));
     }
 }
