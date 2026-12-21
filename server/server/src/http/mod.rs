@@ -342,8 +342,13 @@ mod tests {
         let (_tmp, router) = test_router(false);
         let get = |path: String| Request::builder().uri(path).body(Body::empty()).unwrap();
         let index = json_body(router.clone().oneshot(get("/api/specs".into())).await.unwrap()).await;
-        assert_eq!(index["targets"][0]["scope"]["kind"], "workspace", "{index}");
-        let body = json!({"action":"create","workspace":index["workspace"],"owner":{"kind":"workspace"},"impacts":[],"title":"test","spec":"- AC1 ok","execution":"- T1 do"});
+        assert_eq!(index["targets"], json!([]));
+        let create = Request::post("/api/workbenches").header("content-type","application/json")
+            .body(Body::from(json!({"root":_tmp.path(),"name":"Example","projectIds":[]}).to_string())).unwrap();
+        let board = json_body(router.clone().oneshot(create).await.unwrap()).await;
+        let index = json_body(router.clone().oneshot(get("/api/specs".into())).await.unwrap()).await;
+        assert_eq!(index["targets"][0]["scope"], json!({"kind":"workbench","workbenchId":board["id"]}), "{index}");
+        let body = json!({"action":"create","workspace":index["workspace"],"owner":index["targets"][0]["scope"],"impacts":[],"title":"test","spec":"- AC1 ok","execution":"- T1 do"});
         let post = |v: Value| Request::post("/api/specs").header("content-type","application/json").body(Body::from(v.to_string())).unwrap();
         let created=json_body(router.clone().oneshot(post(body.clone())).await.unwrap()).await;
         let id=created["id"].as_str().unwrap();
@@ -391,7 +396,7 @@ mod tests {
             .unwrap();
         assert_eq!(read_res.status(), StatusCode::OK);
 
-        for uri in ["/api/scan", "/api/projects", "/api/classify/units"] {
+        for uri in ["/api/workbenches", "/api/scan", "/api/projects", "/api/classify/units"] {
             let write_res = router
                 .clone()
                 .oneshot(

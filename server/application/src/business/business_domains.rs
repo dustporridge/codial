@@ -13,7 +13,7 @@ fn digest(v: &Value) -> String {
     blake3::hash(v.to_string().as_bytes()).to_hex()[..32].to_owned()
 }
 
-fn l3_completion(g: &Value) -> Vec<Value> {
+pub(crate) fn l3_completion(g: &Value) -> Vec<Value> {
     let mut per_project: HashMap<&str, (usize, usize)> = HashMap::new();
     for p in items(g, "projects") {
         if let Some(pid) = p["id"].as_str() {
@@ -112,6 +112,24 @@ fn draft_references_removed_project(draft: &Value, valid_projects: &HashSet<&str
 /// that lost members are marked `dirty: true`.
 pub fn prune_projects(cfg: &mut WorkspaceConfig, valid_projects: &HashSet<&str>) -> bool {
     let mut changed = false;
+    if let Some(boards) = cfg.extra.get_mut("projectWorkbenches").and_then(Value::as_array_mut) {
+        for board in boards {
+            if let Some(ids) = board["projectIds"].as_array_mut() {
+                let before = ids.len();
+                ids.retain(|id| id.as_str().is_some_and(|p| valid_projects.contains(p)));
+                changed |= before != ids.len();
+            }
+            let (domains, removed) = filter_domains_for_projects(items(board, "businessDomains"), valid_projects);
+            if removed {
+                board["businessDomains"] = json!(domains);
+                changed = true;
+            }
+            if draft_references_removed_project(&board["businessDomainDraft"], valid_projects) {
+                board.as_object_mut().unwrap().remove("businessDomainDraft");
+                changed = true;
+            }
+        }
+    }
     if let Some(domains) = cfg
         .extra
         .get("businessDomains")
@@ -341,6 +359,13 @@ fn merge_domains(existing: &[Value], incoming: &Value, by: &str) -> Vec<Value> {
 
 pub fn update(cfg: &mut WorkspaceConfig, facts: &Value, op: &str, args: &Value) -> Result<Value> {
     let g = workbench::project(facts, cfg);
+    if !items(&g,"workbenches").is_empty() || args.get("workbenchId").is_some() {
+        return crate::portfolio::boards::update_domain(cfg, g, op, args);
+    }
+    update_graph(cfg, g, op, args)
+}
+
+pub(crate) fn update_graph(cfg: &mut WorkspaceConfig, g: Value, op: &str, args: &Value) -> Result<Value> {
     let mut current = items(&g, "businessDomains").to_vec();
     let manual = op == "save";
     let (changes, by) = match op {
@@ -524,7 +549,10 @@ pub fn update(cfg: &mut WorkspaceConfig, facts: &Value, op: &str, args: &Value) 
 
 pub fn context(g: &Value, op: &str, args: &Value) -> Result<Value> {
     if op == "business_domains" {
+        let boards: Vec<_> = items(g, "workbenches").iter()
+            .map(|b| json!({"id":b["id"],"name":b["name"],"projectIds":b["projectIds"]})).collect();
         return Ok(json!({
+            "workbenches": boards,
             "revision": g["revision"],
             "l3Completion": g["l3Completion"],
             "businessDomains": g["businessDomains"],

@@ -64,14 +64,24 @@ impl Workspace {
     }
     pub fn configure(&self, op: &str, body: Value, facts: &Value) -> Result<(Self, Value)> {
         ensure!(!self.root.as_os_str().is_empty(), "请先打开工作区");
+        if let Some(root) = body.get("root") {
+            ensure!(*root == self.root.to_string_lossy().as_ref(), "工作区已切换，请刷新");
+        }
         let mut cfg = self.config.clone();
         let response = match op {
-            op if op.starts_with("business-domains/") => crate::business_domains::update(
-                &mut cfg,
-                facts,
-                &op["business-domains/".len()..],
-                &body,
-            )?,
+            "workbenches" => {
+                ensure!(body["root"].is_string(), "请先选择工作区");
+                crate::portfolio::boards::save(&mut cfg, &body)?
+            }
+            op if op.starts_with("business-domains/") => {
+                ensure!(body["workbenchId"].is_string(), "请先选择项目工作台并传入 workbenchId");
+                crate::business_domains::update(
+                    &mut cfg,
+                    facts,
+                    &op["business-domains/".len()..],
+                    &body,
+                )?
+            }
             "profiles" => {
                 let selection: ProfileSelection = serde_json::from_value(body)?;
                 ensure!(

@@ -270,7 +270,7 @@ fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
     };
     Ok(match name {
         "layer_status" => ws.layer_status(&ws.load()?, args["projectId"].as_str())?,
-        "sync_state" => ws.sync_state(&ws.load()?, args["projectId"].as_str())?,
+        "sync_state" => ws.workbench_sync_state(&ws.load()?, args["projectId"].as_str(), args["workbenchId"].as_str())?,
         "method_context" | "unresolved_calls" => {
             codial_application::facts::query(&ws.load()?, &args, name == "unresolved_calls")?
         }
@@ -303,6 +303,11 @@ fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
         }
         "business_domains" | "business_domain_context" | "business_domain_plan_context" => {
             let graph = codial_application::workbench::project(&ws.load()?, &ws.config);
+            let graph = if let Some(id) = args["workbenchId"].as_str() {
+                codial_application::portfolio::boards::select(graph, id)?
+            } else {
+                graph
+            };
             codial_application::business_domains::context(&graph, name, &args)?
         }
         "business_domain_plan_propose" => {
@@ -688,10 +693,16 @@ mod tests {
         assert_eq!(apply_res["applied"], true);
 
         // 2. L5 business domain planning: reject auto:* module, accept confirmed module
+        let current = ws.reopen().unwrap();
+        let (_, board) = current.configure("workbenches",
+            json!({"root":current.root,"name":"Orders","projectIds":["project-1"]}),
+            &current.load().unwrap()).unwrap();
+        let catalog = call_tool(Profile::Domain,"codial_business_domains",json!({})).unwrap();
+        assert_eq!(catalog["workbenches"][0]["id"],board["id"]);
         let dctx = call_tool(
             Profile::Domain,
             "codial_business_domain_plan_context",
-            json!({"limit": 10}),
+            json!({"workbenchId":board["id"],"limit": 10}),
         )
         .unwrap();
         let confirmed = dctx["modules"]
@@ -707,6 +718,7 @@ mod tests {
             .find(|m| m["id"].as_str().is_some_and(|s| s.starts_with("auto:")));
         if let Some(am) = auto_mod {
             let bad = json!({
+                "workbenchId": board["id"],
                 "revision": dctx["revision"],
                 "domains": [{
                     "id": "bd-bad",
@@ -726,6 +738,7 @@ mod tests {
             Profile::Domain,
             "codial_business_domain_plan_propose",
             json!({
+                "workbenchId": board["id"],
                 "revision": dctx["revision"],
                 "domains": [{
                     "id": "bd-order",
@@ -741,7 +754,7 @@ mod tests {
         let bd_apply = call_tool(
             Profile::Domain,
             "codial_business_domain_plan_apply",
-            json!({"proposalId": bd_prop["proposalId"]}),
+            json!({"workbenchId":board["id"],"proposalId": bd_prop["proposalId"]}),
         )
         .unwrap();
         assert_eq!(bd_apply["applied"], true);

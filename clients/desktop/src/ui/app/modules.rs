@@ -65,6 +65,7 @@ impl CodialApp {
                     .p(px(12.))
                     .into_any_element();
             }
+            Selection::Empty => return specs::hint("选择工程或项目工作台查看详情").p(px(12.)).into_any_element(),
             Selection::Project(id) => Some(id),
             _ => None,
         };
@@ -180,8 +181,8 @@ impl CodialApp {
                 )
         } else {
             let domains = self
-                .facts
-                .workbench
+                .boards
+                .view
                 .as_ref()
                 .map(|wb| wb.business_domains.as_slice())
                 .unwrap_or(&[]);
@@ -260,7 +261,7 @@ impl CodialApp {
                         .text_size(px(13.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(Theme::text_primary())
-                        .child(format!("项目总览 · {}", self.current_workspace_name())),
+                        .child(format!("项目总览 · {}", self.active_board_name())),
                 )
                 .child(
                     div()
@@ -1136,6 +1137,8 @@ impl CodialApp {
     }
 
     pub(super) fn open_module(&mut self, id: &str, title: &str, feature: Option<String>) {
+        self.sidebar_collapsed = false;
+        self.layout.show_inspector();
         let center = format!("module:{id}");
         self.interface_popover = None;
         self.inspected = None;
@@ -1334,7 +1337,6 @@ impl CodialApp {
             Some("agent") => "Agent",
             _ => "自动",
         };
-        let docs_id = m.id.clone();
         tree::row(3)
             .when(active, |d| d.bg(Theme::bg_selected()))
             .child(
@@ -1356,21 +1358,6 @@ impl CodialApp {
                     .child(div().min_w_0().flex_1().truncate().child(name.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.open_module(&id, &name, None);
-                        cx.notify();
-                    })),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("docs-{docs_id}")))
-                    .text_size(px(10.5))
-                    .text_color(Theme::accent_blue())
-                    .cursor_pointer()
-                    .px(px(4.0))
-                    .rounded(px(3.0))
-                    .hover(|s| s.bg(Theme::bg_selected()))
-                    .child("文档")
-                    .on_click(cx.listener(move |a, _, _, cx| {
-                        a.show_docs(&docs_id, "module");
                         cx.notify();
                     })),
             )

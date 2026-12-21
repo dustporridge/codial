@@ -33,6 +33,9 @@ struct Editor {
     selected: BTreeMap<String, Option<BTreeSet<String>>>,
 }
 impl Browser {
+    pub(super) fn editing(&self) -> bool {
+        self.busy || self.editor.is_some()
+    }
     pub fn sync(&mut self, g: Option<&Workbench>) {
         if let Some(g) = g {
             if self
@@ -169,11 +172,14 @@ impl CodialApp {
         }
     }
     pub(super) fn enter_workbench_domain(&mut self, id: Option<String>) {
-        self.layout.show_workbench();
-        let tab = self.layout.active_canvas().map(|(id, _)| id).unwrap_or(0);
-        self.enter_domain(id, tab);
+        let owner = id.as_ref().and_then(|did| self.facts.workbench.as_ref()?.workbenches.iter()
+            .find(|b| b.domain_ids.contains(did)).map(|b| b.id.clone()))
+            .or_else(|| self.boards.active.clone());
+        if let Some(board) = owner {
+            self.open_board(&board, id);
+        }
     }
-    fn enter_domain(&mut self, id: Option<String>, tab: u64) {
+    pub(super) fn enter_domain(&mut self, id: Option<String>, tab: u64) {
         let changed = self.domains.active != id;
         self.domains.page = Page::Canvas;
         if changed {
@@ -187,7 +193,7 @@ impl CodialApp {
         self.sync_selection();
     }
     fn edit_domain(&mut self, domain: &BusinessDomain, cx: &mut Context<Self>) {
-        let Some(g) = self.facts.workbench.as_ref() else {
+        let Some(g) = self.boards.view.as_ref() else {
             return;
         };
         let id = if domain.id.is_empty() {
@@ -240,7 +246,7 @@ impl CodialApp {
         self.domains.page = Page::Edit;
     }
     fn save_domain(&mut self, cx: &mut Context<Self>) {
-        let (Some(e), Some(g)) = (self.domains.editor.as_ref(), self.facts.workbench.as_ref())
+        let (Some(e), Some(g)) = (self.domains.editor.as_ref(), self.boards.view.as_ref())
         else {
             return;
         };
@@ -270,7 +276,10 @@ impl CodialApp {
             .collect();
         self.write_domain("save",json!({"revision":e.rev,"domain":{"id":e.id,"name":name,"summary":e.desc.read(cx).text.trim(),"members":members}}));
     }
-    fn write_domain(&mut self, op: &'static str, body: Value) {
+    fn write_domain(&mut self, op: &'static str, mut body: Value) {
+        let Some(id) = &self.boards.active else {return};
+        body["workbenchId"] = json!(id);
+        body["root"] = json!(self.workspace.as_ref().map(|w| &w.root));
         if self.domains.busy {
             return;
         }
@@ -696,7 +705,7 @@ impl CodialApp {
                     cx,
                     |s, cx| {
                         s.domains.notice = match s.plan_business_domains(cx) {
-                            Ok(()) => "已填入全工作区规划提示，发送后可在这里审核提案。".into(),
+                            Ok(()) => "已填入当前项目工作台规划提示，发送后可在这里审核提案。".into(),
                             Err(e) => e,
                         };
                     },

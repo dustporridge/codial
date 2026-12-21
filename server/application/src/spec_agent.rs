@@ -78,12 +78,20 @@ pub fn context(
     mut read: impl FnMut(&Scope) -> Option<String>,
 ) -> Result<Value> {
     let graph = workbench::project(facts, &ws.config);
-    let mut selected = vec![Scope::Workspace];
+    let mut selected = Vec::new();
+    let mut board_projects = std::collections::BTreeSet::new();
     let mut profiles = vec![];
     let associations = r.definition.nodes.associations();
     for node in associations.iter() {
         let t = &node.target;
         match &t.scope {
+            Scope::Workbench { workbench_id } => {
+                let b = items(&graph, "workbenches")
+                    .iter()
+                    .find(|b| b["id"] == *workbench_id)
+                    .context("工作台已失效，请重新绑定")?;
+                board_projects.extend(items(b, "projectIds").iter().filter_map(Value::as_str));
+            }
             Scope::Project { project_id } => ensure!(
                 ws.projects.iter().any(|p| p.id.0 == *project_id),
                 "工程已失效，请重新绑定"
@@ -101,6 +109,15 @@ pub fn context(
         }
         selected.push(t.scope.clone());
         if let Scope::Domain { domain_id } = &t.scope {
+            if let Some(id) = items(&graph, "workbenches")
+                .iter()
+                .find(|b| items(b, "domainIds").iter().any(|d| d == domain_id))
+                .and_then(|b| b["id"].as_str())
+            {
+                selected.push(Scope::Workbench {
+                    workbench_id: id.into(),
+                });
+            }
             let domain = items(&graph, "businessDomains")
                 .iter()
                 .find(|d| d["id"] == *domain_id)
@@ -148,14 +165,18 @@ pub fn context(
         .collect();
     let mut modules = vec![];
     for m in items(&graph, "modules") {
-        let matched = selected_modules.contains(&(
-            m["projectId"].as_str().unwrap_or(""),
-            m["id"].as_str().unwrap_or(""),
-        )) || associations.iter().any(|t| match &t.target.scope {
-            Scope::Project { project_id } => m["projectId"] == *project_id,
-            Scope::Workspace => true,
-            _ => false,
-        });
+        let matched = m["projectId"]
+            .as_str()
+            .is_some_and(|p| board_projects.contains(p))
+            || selected_modules.contains(&(
+                m["projectId"].as_str().unwrap_or(""),
+                m["id"].as_str().unwrap_or(""),
+            ))
+            || associations.iter().any(|t| match &t.target.scope {
+                Scope::Project { project_id } => m["projectId"] == *project_id,
+                Scope::Workspace => true,
+                _ => false,
+            });
         if matched {
             modules.push(json!({"project":m["projectId"],"name":m["name"],"summary":m["summary"],"features":items(m,"features").iter().take(10).collect::<Vec<_>>() }))
         }

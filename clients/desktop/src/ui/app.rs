@@ -3,6 +3,7 @@ use super::composer::Composer;
 use gpui::AppContext;
 mod modules;
 mod workbench;
+mod project_workbenches;
 mod business_domains;
 mod spec;
 mod specs;
@@ -45,6 +46,7 @@ use std::{
 };
 
 enum AsyncMsg {
+    WorkbenchSaved(String, Result<serde_json::Value, String>),
     Note(u64, knowledge::NoteSlot, u64, Result<serde_json::Value, String>),
     Link(u64, collaboration::Update),
     Specs((u64, u64), &'static str, Result<serde_json::Value,String>),
@@ -112,9 +114,11 @@ pub struct CodialApp {
     specs: specs::Manager,
     notes: knowledge::Notes,
     inspector_note: knowledge::Notes,
+    inspector_drafts: HashMap<String, knowledge::Notes>,
     spec: spec::SpecPanel,
     domains: business_domains::Browser,
     board: workbench::State,
+    boards: project_workbenches::Boards,
     agent: agent::Agent,
     agent_epoch: u64,
     composer: gpui::Entity<Composer>,
@@ -422,9 +426,11 @@ impl CodialApp {
             specs: Default::default(),
             notes: Default::default(),
             inspector_note: Default::default(),
+            inspector_drafts: Default::default(),
             spec: Default::default(),
             domains: Default::default(),
             board: Default::default(),
+            boards: Default::default(),
             selected_feature: None,
             connected: false,
             loading: true,
@@ -724,6 +730,7 @@ impl CodialApp {
             }
             AsyncMsg::Specs(epoch, op, result) => self.specs_response(epoch, op, result, cx),
             AsyncMsg::Document(tag, op, result) => self.doc_response(tag, op, result),
+            AsyncMsg::WorkbenchSaved(root, result) => self.workbench_saved(root, result),
             AsyncMsg::DomainWrite(root, result) => self.domain_written(root, result),
             AsyncMsg::Agent(epoch, msg) => {
                 if epoch == self.agent_epoch {
@@ -756,10 +763,12 @@ impl CodialApp {
                     self.board = Default::default();
                     self.board.mode = self.canvas_prefs.canvas_mode;
                     self.domains = Default::default();
+                    self.boards = Default::default();
                     self.spec = Default::default();
                     self.specs = Default::default();
                     self.notes = Default::default();
                     self.inspector_note = Default::default();
+                    self.inspector_drafts.clear();
                     self.linked = Default::default();
                     self.relations_cache.clear();
                     self.unit_detail_cache.clear();
@@ -777,17 +786,6 @@ impl CodialApp {
                     .map(|w| w.projects.clone())
                     .unwrap_or_default();
                 self.tree = build_project_tree(&projects, &data.facts);
-                // Auto-expand projects and first two categories on initial load
-                if self.expanded_nodes.is_empty() {
-                    for p in &self.tree {
-                        self.expanded_nodes.insert(format!("proj:{}", p.project_id));
-                        self.expanded_nodes.insert(format!("base:{}", p.project_id));
-                        for c in p.categories.iter().take(1) {
-                            self.expanded_nodes
-                                .insert(format!("cat:{}:{}", p.project_id, c.category));
-                        }
-                    }
-                }
                 self.status_message = format!(
                     "{} 工程     {} 单元     {} 入口     {} 功能链路     {} 业务模块",
                     projects.len(),
@@ -799,8 +797,7 @@ impl CodialApp {
                 self.health = Some(data.health);
                 self.workspace = Some(data.workspace);
                 self.workspaces = data.workspaces;
-                self.domains.sync(data.facts.workbench.as_ref());
-                self.board.sync(data.facts.workbench.as_ref());
+
                 let unchanged: HashSet<_> = self.facts.project_versions.iter()
                     .filter(|(id,hash)| data.facts.project_versions.get(*id)==Some(*hash))
                     .map(|(id,_)|id.as_str()).collect();
@@ -810,6 +807,7 @@ impl CodialApp {
                 self.relations_cache.retain(|id,_|keep.contains(id));
                 self.unit_detail_cache.retain(|id,_|keep.contains(id));
                 self.facts = data.facts;
+                self.sync_workbenches();
                 self.refresh_docs();
                 if reconnect && self.agent.initialized() {
                     self.init_agent();
@@ -821,10 +819,10 @@ impl CodialApp {
                     }
                     if let Some(id) = self.inspected.clone() {
                         self.fetch_detail_if_needed(&id);
-                    } else if !current.starts_with("module:") {
+                    } else if !current.starts_with("module:") && current != "__workbench__" {
                         self.fetch_detail_if_needed(&current);
                     }
-                } else if let Some(first_unit) = self
+                } else if self.selected_node_id.is_none() && !self.layout.workbench_active() && let Some(first_unit) = self
                     .tree
                     .iter()
                     .flat_map(|p| p.categories.iter())
@@ -1834,10 +1832,6 @@ impl CodialApp {
     }
 
     fn render_project_tree_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let ws_name = self.current_workspace_name();
-        let ws_open = !self.expanded_nodes.contains("ws:closed");
-        let ws_selected = self.selected_node_id.as_deref() == Some("workspace");
-
         let mut root = div()
             .id("project-tree-scroll")
             .track_scroll(&self.tree_scroll)
@@ -1851,225 +1845,10 @@ impl CodialApp {
             .gap(px(0.0))
             .bg(Theme::bg_panel());
 
-        // Depth 0: Workspace root node
-        let mut ws_row = tree::row(0)
-            .id("workspace-root-row")
-            .cursor_pointer()
-            .bg(if ws_selected {
-                Theme::bg_selected()
-            } else {
-                Theme::bg_panel()
-            })
-            .child(
-                div()
-                    .id("workspace-root-toggle")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(tree::chevron(ws_open, Theme::text_muted()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if ws_selected {
-                                Theme::accent_blue()
-                            } else {
-                                Theme::text_primary()
-                            })
-                            .child(SharedString::from(ws_name)),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_expand("ws:closed".to_owned());
-                        this.inspect_overview(None);
-                        cx.notify();
-                    })),
-            );
-        if ws_open {
-            ws_row = ws_row.child(
-                div()
-                    .id("ws-add-project-btn")
-                    .flex_none()
-                    .w(px(20.0))
-                    .h(px(18.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(3.0))
-                    .text_size(px(13.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(Theme::text_secondary())
-                    .cursor_pointer()
-                    .hover(|s| s.bg(Theme::bg_selected()).text_color(Theme::accent_blue()))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.workspace_menu_open = false;
-                        this.project_context_menu = None;
-                        this.add_project_error = None;
-                        this.add_project_modal_open = true;
-                        cx.notify();
-                    }))
-                    .child("＋"),
-            );
-        }
-        root = root.child(ws_row);
-
-        if ws_open {
-            let wb_open = self.expanded_nodes.contains("workbench:domains");
-            let wb_active = self.layout.active_canvas_center() == Some("__workbench__")
-                && self.domains.canvas()
-                && self.domains.active.is_none();
-            root = root.child(
-                tree::row(1)
-                    .bg(if wb_active {
-                        Theme::bg_selected()
-                    } else {
-                        Theme::bg_panel()
-                    })
-                    .child(
-                        div()
-                            .id("workbench-open")
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .text_size(px(12.0))
-                            .text_color(Theme::accent_blue())
-                            .cursor_pointer()
-                            .child(tree::chevron(wb_open, Theme::text_muted()))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .truncate()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("工作台"),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_expand("workbench:domains".to_owned());
-                                this.enter_workbench_domain(None);
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("workspace-smart-plan")
-                            .flex_none()
-                            .h(px(18.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(3.0))
-                            .px(px(6.0))
-                            .rounded(px(3.0))
-                            .text_size(px(10.5))
-                            .text_color(Theme::accent_blue())
-                            .cursor_pointer()
-                            .hover(|s| s.bg(Theme::bg_selected()))
-                            .child("✦")
-                            .child("智能规划")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.start_full_plan(cx);
-                                cx.notify();
-                            })),
-                    ),
-            );
-            if wb_open {
-                if let Some(wb) = self.facts.workbench.as_ref() {
-                    for d in &wb.business_domains {
-                        let did = d.id.clone();
-                        let selected = self.layout.active_canvas_center() == Some("__workbench__")
-                            && self.domains.canvas()
-                            && self.domains.active.as_deref() == Some(d.id.as_str());
-                        root = root.child(
-                            tree::row(2)
-                                .id(ElementId::Name(SharedString::from(format!(
-                                    "wb-dom:{}",
-                                    d.id
-                                ))))
-                                .cursor_pointer()
-                                .bg(if selected {
-                                    Theme::bg_selected()
-                                } else {
-                                    Theme::bg_panel()
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.enter_workbench_domain(Some(did.clone()));
-                                    cx.notify();
-                                }))
-                                .child(tree::icon("◇", Theme::accent_blue()))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(12.0))
-                                        .text_color(if selected {
-                                            Theme::accent_blue()
-                                        } else {
-                                            Theme::text_primary()
-                                        })
-                                        .child(SharedString::from(d.name.clone())),
-                                )
-                                .when(d.dirty, |el| {
-                                    el.child(
-                                        div()
-                                            .px(px(4.0))
-                                            .rounded(px(3.0))
-                                            .bg(Theme::layer_lane_bg("foundation"))
-                                            .text_size(px(9.5))
-                                            .text_color(Theme::accent_amber())
-                                            .child("待复核"),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .text_color(Theme::text_muted())
-                                        .child(format!("{}", d.members.len())),
-                                ),
-                        );
-                    }
-                    let has_pending = wb.pending.is_some();
-                    root = root.child(
-                        tree::row(2)
-                            .id("wb-dom-manage")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_domain_home();
-                                this.layout.show_workbench();
-                                this.sync_selection();
-                                cx.notify();
-                            }))
-                            .child(tree::icon("⚙", Theme::text_muted()))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .truncate()
-                                    .text_size(px(11.5))
-                                    .text_color(if has_pending {
-                                        Theme::accent_amber()
-                                    } else {
-                                        Theme::text_muted()
-                                    })
-                                    .child(if has_pending {
-                                        "管理业务域 · 有待审提案"
-                                    } else if wb.business_domains.is_empty() {
-                                        "管理 / 新建业务域"
-                                    } else {
-                                        "管理业务域"
-                                    }),
-                            ),
-                    );
-                }
-            }
-
+        let resources = !self.expanded_nodes.contains("resources:closed");
+        let workbenches = !self.expanded_nodes.contains("workbenches:closed");
+        root = root.child(self.explorer_group(true, resources, cx));
+        if resources {
             if self.tree.is_empty() {
                 root = root.child(
                     div()
@@ -2079,7 +1858,7 @@ impl CodialApp {
                         .text_size(px(11.5))
                         .text_color(Theme::text_muted())
                         .child(if self.connected {
-                            "当前工作区暂无工程，点击工作区右侧「＋」添加"
+                            "点击「工程资源」右侧的 ＋ 添加工程"
                         } else {
                             "请先连接本机 codial-server（默认 http://127.0.0.1:3780）"
                         }),
@@ -2100,10 +1879,11 @@ impl CodialApp {
                 root = root.child(
                     tree::row(1)
                         .id(ElementId::Name(SharedString::from(proj_key.clone())))
+                        .when(self.selected_node_id.as_deref() == Some(format!("project:{}", proj.project_id).as_str()), |row| row.bg(Theme::bg_selected()))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_expand(proj_key_click.clone());
-                            this.inspect_overview(Some(proj_id_click.clone()));
+                            this.inspect_project(proj_id_click.clone());
                             cx.notify();
                         }))
                         .on_mouse_down(
@@ -2331,6 +2111,11 @@ impl CodialApp {
                 }
             }
         }
+        }
+
+        root = root.child(self.explorer_group(false, workbenches, cx));
+        if workbenches {
+            root = root.child(self.workbench_tree(cx));
         }
 
         div()
@@ -4070,19 +3855,16 @@ impl CodialApp {
             .border_color(Theme::border())
             .child(
                 div()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(Theme::text_primary())
-                    .child("资源管理器"),
-            )
-            .child(
-                div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
                     .gap(px(4.0))
                     .child(
                         div()
-                            .id("tree-ws-dropdown-btn")
+                            .id("tree-ws-dropdownbtn")
+                            .flex_1()
+                            .min_w_0()
                             .h(px(20.0))
                             .flex()
                             .items_center()
@@ -4103,14 +3885,16 @@ impl CodialApp {
                                 this.project_context_menu = None;
                                 cx.notify();
                             }))
+                            .child(div().flex_none().text_size(px(10.5)).text_color(Theme::text_muted()).child("工作区"))
                             .child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(px(11.5))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(Theme::text_secondary())
-                                    .child("工作区"),
+                                    .text_color(Theme::text_primary())
+                                    .flex_1().min_w_0().truncate()
+                                    .child(self.current_workspace_name()),
                             )
-                            .child(tree::chevron(true, Theme::text_muted())),
+                            .child(tree::chevron(self.workspace_menu_open, Theme::text_muted())),
                     )
                     .child(
                         div()
@@ -4819,7 +4603,7 @@ impl Render for CodialApp {
                                     .hover(|s| s.bg(Theme::bg_hover()))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.project_context_menu = None;
-                                        this.inspect_overview(Some(detail_pid.clone()));
+                                        this.inspect_project(detail_pid.clone());
                                         cx.notify();
                                     }))
                                     .child("查看工程详情"),
@@ -4846,6 +4630,9 @@ impl Render for CodialApp {
                     )
                     .with_priority(9),
                 )
+            })
+            .when_some(self.workbench_dialog(cx), |d, dialog| {
+                d.child(gpui::deferred(dialog).with_priority(10))
             })
             .when(self.add_project_modal_open, |d| {
                 d.child(gpui::deferred(self.render_add_project_modal(cx)).with_priority(10))

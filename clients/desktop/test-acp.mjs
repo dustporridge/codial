@@ -68,6 +68,41 @@ try {
         await request(endpoint, {...note, action:'adopt', proposalId:proposal.id});
         if ((await request(query)).content !== '# Draft') throw Error('Lost knowledge document');
     }
+    // Use real HTTP and a scanned project, without touching the user's workspace.
+    async function verifyProjectWorkbenches() {
+        const post = async (path, data) => {
+            const res = await fetch(url + path, {method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(data)});
+            if (!res.ok) throw Error(await res.text());
+            return res.json();
+        };
+        const get = async path => {
+            const res = await fetch(url + path);
+            if (!res.ok) throw Error(await res.text());
+            return res.json();
+        };
+        const {root, workspace: {projects}} = await get('/api/workspace');
+        const projectIds = projects.map(p => p.id);
+        const a = await post('/api/workbenches', {root, name:'A', projectIds});
+        const b = await post('/api/workbenches', {root, name:'B', projectIds:[]});
+        const read = id => get('/api/workbench?workbenchId=' + id);
+        const first = await read(a.id);
+        if (first.projects.length !== 1 || !first.modules.length || (await read(b.id)).modules.length)
+            throw Error('Unexpected workbench membership');
+        const {workbenches} = await get('/api/workbench');
+        const second = workbenches.find(w => w.id === b.id);
+        await post('/api/workbenches', {root, id:b.id, version:second.version, name:'B renamed', projectIds});
+        const domain = {id:'shared-a', name:'Ping', members:[{projectId:projectIds[0], moduleId:first.modules[0].id, scope:'all', role:'core'}]};
+        await post('/api/business-domains/save', {root, workbenchId:a.id, revision:first.revision, domain});
+        const other = await read(b.id);
+        if ((await read(a.id)).businessDomains.length !== 1 || other.businessDomains.length || !other.modules.length)
+            throw Error('Unexpected workbench domain scope');
+        const sync = await get('/api/sync-state?workbenchId=' + b.id);
+        if (sync.revision !== other.revision) throw Error('Mismatch between sync state and workbench');
+        const {targets} = await get('/api/specs');
+        if (targets.filter(t => t.scope.kind === 'workbench').length !== 2 || targets.some(t => t.scope.kind === 'workspace'))
+            throw Error('Unexpected project document targets');
+    }
+    await verifyProjectWorkbenches();
     await run('live_workbench');
     await run('mock_acp_round_trip');
     const prompt = await readFile(auth + '.prompt', 'utf8');

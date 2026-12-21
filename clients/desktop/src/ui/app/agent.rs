@@ -377,7 +377,7 @@ impl Agent {
     }
 }
 
-const FULL_PLAN_PROMPT: &str = "请对当前工作区执行【按需增量】分层规划并直接应用生效（跳过人工锁定项与已同步项，禁止用本地文件/搜索工具扫描源码，仅在摘要不足时按需调用 codial_source_excerpt）：\n1. 先调用 codial_sync_state 查看全工作区增量脏状态；若 `needsAgent` 为 false（L1/L3/L5 均无待处理项），直接汇报已同步完成，无需重复规划；\n2. 仅对 `l1.pending > 0` 的工程，分页读取 codial_classify_queue 并批量提交 codial_classify_units；\n3. 仅对 `l3.pending > 0` 的工程，调用 codial_module_plan_context(projectId, filter: \"auto\") 读取未归属/自动链路，调用 codial_module_plan_propose（带 `apply: true` 与可校验 evidence ID）增量归属，保留已确认模块不变；\n4. 若 `l5.unassignedConfirmedModules` 或 `l5.dirtyDomains` 非空，调用 codial_business_domain_plan_context(filter: \"unassigned\" 或 \"dirty\")，优先使用 codial_business_domain_plan_patch 做局部增量补丁（或 codial_business_domain_plan_propose 带 `apply: true` 新建域），不动未受影响的业务域。\n全程一步到位无需中途停下等待确认；完成后简洁汇报本次增量变更涉及的分类、模块与业务域。";
+const FULL_PLAN_PROMPT: &str = "请对当前项目工作台执行【按需增量】分层规划并直接应用生效（跳过人工锁定项与已同步项，禁止用本地文件/搜索工具扫描源码，仅在摘要不足时按需调用 codial_source_excerpt）：\n1. 先调用 codial_sync_state 查看当前工作台的增量状态；若 `needsAgent` 为 false（L1/L3/L5 均无待处理项），直接汇报已同步完成，无需重复规划；\n2. 仅对 `l1.pending > 0` 的工程，分页读取 codial_classify_queue 并批量提交 codial_classify_units；\n3. 仅对 `l3.pending > 0` 的工程，调用 codial_module_plan_context(projectId, filter: \"auto\") 读取未归属/自动链路，调用 codial_module_plan_propose（带 `apply: true` 与可校验 evidence ID）增量归属，保留已确认模块不变；\n4. 若 `l5.unassignedConfirmedModules` 或 `l5.dirtyDomains` 非空，调用 codial_business_domain_plan_context(filter: \"unassigned\" 或 \"dirty\")，优先使用 codial_business_domain_plan_patch 做局部增量补丁（或 codial_business_domain_plan_propose 带 `apply: true` 新建域），不动未受影响的业务域。\n全程一步到位无需中途停下等待确认；完成后简洁汇报本次增量变更涉及的分类、模块与业务域。";
 const DOMAIN_PROMPT: &str = "请先调用 codial_sync_state 查看 L5 未归属模块与标脏业务域，再调用 codial_business_domain_plan_context(filter: \"unassigned\" 或 \"dirty\"，保持 revision 一致)。仅基于已确认的 L3 业务模块（禁用 auto:*）与跨工程契约增量归纳业务域；主成员用 role: core（单功能全局唯一主域），共享能力用 role: support，共享模块仅选相关功能。禁止读取源码或下钻类与方法；若模块摘要不清请用 codial_layer_feedback 上报。优先通过 codial_business_domain_plan_patch 做局部补丁，或用 codial_business_domain_plan_propose 提交增量草案（附可校验 evidence ID）。";
 
 impl CodialApp {
@@ -406,6 +406,11 @@ impl CodialApp {
         Ok(())
     }
 
+    fn board_prompt(&self, task: &str) -> String {
+        let ids:Vec<_> = self.boards.view.iter().flat_map(|v|v.projects.iter().map(|p| &p.id)).collect();
+        format!("{task}\n本次仅处理工作台 {}，工程范围为 {}。调用 codial_sync_state 和所有 codial_business_domain 开头的工具时都必须传入 workbenchId={}。",self.active_board_name(),json!(ids),self.boards.active.as_deref().unwrap_or_default())
+    }
+
     pub(super) fn start_full_plan(&mut self, cx: &mut Context<Self>) {
         if self.agent.busy || self.agent.loading || self.agent.external_busy {
             self.agent.notice = "Agent 忙碌中，请稍后再试".into();
@@ -419,14 +424,13 @@ impl CodialApp {
         self.agent.scope = next_scope;
         self.agent.page = Page::Chat;
         self.agent.close_popovers();
-        self.expanded_nodes.insert("workbench:domains".to_owned());
-        self.enter_workbench_domain(None);
+
         self.sidebar_collapsed = false;
         self.ordinary_agent();
         self.layout.show_agent();
         self.init_agent();
-        self.composer
-            .update(cx, |c, cx| c.replace_with_undo(FULL_PLAN_PROMPT.into(), cx));
+        let prompt = self.board_prompt(FULL_PLAN_PROMPT);
+        self.composer.update(cx, |c, cx| c.replace_with_undo(prompt, cx));
         if had_draft {
             self.agent.notice = "已填入智能规划提示词，可按 Ctrl+Z 恢复原草稿".into();
         }
@@ -457,8 +461,7 @@ impl CodialApp {
         let prompt = format!(
             "请对工程「{project_name}」（projectId: `{project_id}`）执行【按需增量】基础分类优化与业务模块规划并直接应用生效（跳过人工锁定项与已同步项，禁止用本地文件/搜索工具扫描源码，仅在摘要不足时按需调用 codial_source_excerpt）：\n1. 先调用 codial_sync_state(projectId: \"{project_id}\")；若 `l1.pending == 0` 且 `l3.pending == 0`，直接汇报该工程已同步无需更新；\n2. 仅当 `l1.pending > 0` 时，分页读取 codial_classify_queue 并批量提交 codial_classify_units；\n3. 仅当 `l3.pending > 0` 时，调用 codial_module_plan_context(projectId: \"{project_id}\", filter: \"auto\") 读取未归属/自动链路，调用 codial_module_plan_propose（带 `apply: true` 与可校验 evidence ID）增量归属并直接生效，保留已确认模块不变。\n完成后简洁汇报本次增量修正的分类与新增归属的业务模块。"
         );
-        self.composer
-            .update(cx, |c, cx| c.replace_with_undo(prompt, cx));
+        self.composer.update(cx, |c, cx| c.replace_with_undo(prompt, cx));
         if had_draft {
             self.agent.notice = "已填入工程规划提示词，可按 Ctrl+Z 恢复原草稿".into();
         }
@@ -480,8 +483,8 @@ impl CodialApp {
         self.ordinary_agent();
         self.layout.show_agent();
         self.init_agent();
-        self.composer
-            .update(cx, |c, cx| c.replace_with_undo(DOMAIN_PROMPT.into(), cx));
+        let prompt = self.board_prompt(DOMAIN_PROMPT);
+        self.composer.update(cx, |c, cx| c.replace_with_undo(prompt, cx));
         if had_draft {
             self.agent.notice = "已填入业务域规划提示词，可按 Ctrl+Z 恢复原草稿".into();
         }

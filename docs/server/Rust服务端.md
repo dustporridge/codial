@@ -41,9 +41,26 @@ cargo run -- serve --root ../.codial-home/demo
 
 `init` 使用 `--root` 或当前目录。执行 `project add`、`project remove` 或 `scan` 时，需要明确指定工作区、设置 `CODIAL_WORKSPACE` 或在工作区根目录执行，以免修改其他工程。开发脚本默认传入仓库内的开发工作区。
 
+## 项目工作台接口
+
+先从 `GET /api/workspace` 取得当前 `root` 和 `workspace.projects[].id`。桌面端使用同一个服务端管理多个项目工作台。请求与返回值由[HTTP 路由](../../server/server/src/http/analysis.rs)和[工作台用例](../../server/application/src/portfolio/boards.rs)处理。
+
+| 请求 | 用法 |
+| --- | --- |
+| `POST /api/workbenches` | 新建时传 `root`、`name`、`projectIds`，返回 `id`。名称为 1 至 80 个字符，同工作区内不可重名。工程列表允许为空，须使用已登记且不重复的 ID |
+| `GET /api/workbench` | 获取共享图。目录 `workbenches[]` 提供 `id`、`name`、`projectIds`、`domainIds`、`version`、`revision` 和 `pending`。空工作区可能省略目录字段 |
+| `POST /api/workbenches` 更新 | 在新建参数上增加 `id` 和目录项的 `version`。提交完整工程列表。若已确认业务域或待审草案引用了要移出的工程，先调整相应引用 |
+| `GET /api/workbench?workbenchId=…` | 获取指定工作台的工程、模块、内部连线、业务域和草案。追加 `&businessDomainId=…` 查看域内成员、功能、连线及失效引用 |
+| `GET /api/sync-state?workbenchId=…` | 查询该工作台的分层增量状态。省略 ID 时查看工作区汇总 |
+| `POST /api/business-domains/{action}` | 都要传 `workbenchId`。`save`、`delete` 使用工作台的 `revision`，`approve`、`discard` 使用 `proposalId`。具体载荷见[业务域操作](../classification/功能链路与业务模块.md) |
+
+工作台设置使用 `version` 做并发校验，业务域规划使用对应工作台的 `revision`。两者不可互换。遇到版本冲突，重新读取目录和当前工作台，核对差异后再提交。切换工作区后同步更新 `root`。
+
+从工作台移出工程只改变成员列表。从工作区移除工程则会清理所有工作台对它的引用。涉及数据恢复时先查阅[备份检查](../spec/工作区开发记录与跨设备迁移设计.md)。
+
 ## 分析结果的职责术语
 
-[整体重构方案](../ARCHITECTURE.md)将工程内主链定义为入口层、核心层和出口层。当前接口沿用 `entry`、`function`、`foundation`，支撑层与数据体使用 `support`、`data`。跨工程契约摘要与业务域过滤统一通过 `GET /api/workbench`（及 `?businessDomainId=...`）返回，旧 `/api/domains*` 已下线；后续按统一出口 ID 定位的细粒度查询仍在设计中。
+[整体重构方案](../ARCHITECTURE.md)将工程内主链定义为入口层、核心层和出口层。当前接口沿用 `entry`、`function`、`foundation`，支撑层与数据体使用 `support`、`data`。跨工程契约摘要与业务域过滤统一通过上述工作台接口返回。旧 `/api/domains*` 已下线。
 
 ## 接口与 Agent
 
@@ -53,7 +70,7 @@ cargo run -- serve --root ../.codial-home/demo
 - 扫描返回 `scanStats.parsed` 和 `scanStats.reused`。按工程或栈扫描可传 `projects` 或 `stacks` 字符串数组。`profiles.genericOnly` 关闭框架增强。
 - `POST /api/projects` 默认只登记。Web 和 `api.addProject({ path, scan: true })` 会登记并扫描新增工程。首次扫描失败时，若配置未经其他进程修改，服务端撤销本次登记。SDK 默认扫描超时为 180 秒，其他普通请求为 30 秒。
 - 手动切换、增删工程和扫描共用进程内写锁。复核表使用版本号校验并发写入。独立 CLI 和 MCP 进程写入后，HTTP 服务会检测配置文件和数据库变动。
-- **跨工程工作台与业务域**：`GET /api/workbench`（支持 `?businessDomainId=...`）、`GET /api/layer-status`、`GET /api/sync-state` 与 `GET /api/facts?workbench=1` 输出跨工程模块、`call`/`http` 契约投影与分层增量同步状态；`POST /api/business-domains/{save,delete,approve,discard}` 管理 `codial/workspace.json` 中的 `businessDomains` 与 `businessDomainDraft`。MCP 按 `--profile <plan|project|classify|module|domain|dev|spec|all>` 裁剪工具面，提供 `codial_layer_status`、`codial_sync_state`、`codial_unit_digest`、`codial_source_excerpt`、`codial_layer_feedback`、`codial_business_domain*`（含 `filter: all|unassigned|dirty` 与局部补丁 `codial_business_domain_plan_patch`）、`codial_module_plan_*`（提案工具支持 `apply: true` 一步校验并应用，详见[分层归纳规范](../classification/分层归纳规范.md)与[功能链路与业务模块](../classification/功能链路与业务模块.md)）。
+- 桌面端通过 `GET /api/facts?workbench=1` 一次读取分析事实与工作台目录。MCP 规划时通过 `codial_business_domains` 发现工作台，再以 `workbenchId` 查询和提交，详见[Agent 协作规范](../agent/静态分析与Agent协作规范.md)。
 - **工程删除级联清理与自愈 GC**：移除工程时确定性级联清理 L0 SQLite 缓存（`AnalysisStore::purge_project`）、L1 `reviews`、L3 `modules` / `moduleDrafts` 与 L5 `businessDomains` / `businessDomainDraft`（失去所有 `core` 成员的业务域自动删除，仍有其他工程 `core` 成员的域剔除失效引用并标记 `dirty: true`）；可写服务启动或切换工作区时自动执行 `Workspace::heal_orphans()` 清理历史遗留孤儿引用。
 - **解析器版本自动检测与 L3 自动继承**：`codial_engine::scan::PARSER_VERSION` 标识当前解析器版本；启动或切换工作区时若检测到缓存 `sourceHash` 落后于当前版本，后台自动触发升级重扫并推送 SSE 刷新。L3 模块投影中，同一锚点类若已确认链路全部归属唯一确认模块，该类新增方法产生的新链路自动继承归属（`inherited: true`），无需调用 Agent。
 - 工作区变更使用 `/api/specs`，会话与文档提案使用 `/api/specs/link`。四级常驻文档使用 `/api/knowledge`。旧版 `/api/spec` 与 `/api/spec/finish` 保留兼容。详见[文档类型、状态和存储](../spec/Spec驱动开发落地方案.md)。

@@ -702,16 +702,28 @@ impl CodialApp {
         bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let Some(g) = self.facts.workbench.as_ref() else {
+        let Some(g) = self.boards.view.as_ref() else {
             return surface.child(
                 div()
                     .p(px(36.))
                     .text_color(Theme::text_secondary())
-                    .child("未收到工作台数据，请连接支持工作台的新版服务端并刷新。"),
+                    .child("请在左侧选择或新建项目工作台。"),
             );
         };
         if !self.domains.canvas() {
             return self.domain_page(g, tab, cx);
+        }
+        if g.projects.is_empty() {
+            let id = self.boards.active.clone();
+            return surface.child(
+                div().size_full().flex().flex_col().items_center().justify_center().gap(px(12.))
+                    .text_color(Theme::text_secondary()).text_size(px(13.))
+                    .child(format!("「{}」还没有工程", self.active_board_name()))
+                    .when(self.health.as_ref().is_some_and(|h| !h.read_only), |v| {
+                        v.child(agent::button("empty-board-setup", "选择工程资源", true, cx,
+                            move |s, cx| s.edit_board(id.as_deref(), cx)))
+                    }),
+            );
         }
         let source = g;
         let domain = self.domains.selected(g);
@@ -724,7 +736,8 @@ impl CodialApp {
             surface = surface.cursor_pointer();
         }
         let board_key = Some(format!(
-            "workbench:{}:{}",
+            "workbench:{}:{}:{}",
+            self.boards.active.as_deref().unwrap_or_default(),
             domain.map(|d| d.id.as_str()).unwrap_or("all"),
             self.domains.outside
         ));
@@ -1318,6 +1331,10 @@ impl CodialApp {
                     cx.notify();
                 },
             )))
+            .when(domain.is_none(), |v| {
+                v.child(div().max_w(px(160.)).truncate().text_size(px(11.5))
+                    .text_color(Theme::text_primary()).child(self.active_board_name().to_owned()))
+            })
             .when_some(domain, |v, d| {
                 v.child(
                     div()

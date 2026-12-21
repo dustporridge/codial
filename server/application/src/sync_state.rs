@@ -21,7 +21,18 @@ pub fn summarize(
     reviews: &Reviews,
     project_filter: Option<&str>,
 ) -> Value {
-    let valid_projects: HashSet<&str> = config.projects.iter().map(|p| p.id.0.as_str()).collect();
+    summarize_graph(facts, config, reviews, project_filter, workbench::project(facts, config))
+}
+
+pub(crate) fn summarize_graph(
+    facts: &Value,
+    config: &WorkspaceConfig,
+    reviews: &Reviews,
+    project_filter: Option<&str>,
+    wb: Value,
+) -> Value {
+    let valid_projects: HashSet<&str> = items(&wb, "projects").iter()
+        .filter_map(|p| p["id"].as_str()).collect();
     let units_by_id: HashMap<&str, &Value> = items(facts, "units")
         .iter()
         .filter_map(|u| Some((u["id"].as_str()?, u)))
@@ -40,7 +51,7 @@ pub fn summarize(
 
     for p in &config.projects {
         let pid = &p.id.0;
-        if project_filter.is_some_and(|f| f != pid) {
+        if project_filter.is_some_and(|f| f != pid) || !valid_projects.contains(pid.as_str()) {
             continue;
         }
         l1_unclassified.insert(pid.clone(), 0);
@@ -77,7 +88,7 @@ pub fn summarize(
             .and_then(|u| u["projectId"].as_str())
             .or_else(|| uid.split_once(':').map(|(p, _)| p))
             .unwrap_or_default();
-        if project_filter.is_some_and(|f| f != pid) {
+        if project_filter.is_some_and(|f| f != pid) || !valid_projects.contains(pid) {
             continue;
         }
         match unit_fps.get(uid) {
@@ -150,7 +161,6 @@ pub fn summarize(
     }
 
     // L5 workspace-level metrics
-    let wb = workbench::project(facts, config);
     let mut assigned_modules: HashSet<String> = HashSet::new();
     let mut dirty_domains: Vec<Value> = Vec::new();
     let all_module_ids: HashSet<&str> = items(&wb, "modules")
@@ -184,7 +194,7 @@ pub fn summarize(
     let mut total_auto_modules = 0usize;
     for m in items(&wb, "modules") {
         let pid = s(m, "projectId");
-        if project_filter.is_some_and(|f| f != pid) {
+        if project_filter.is_some_and(|f| f != pid) || !valid_projects.contains(pid) {
             continue;
         }
         let mid = s(m, "id");
@@ -209,7 +219,7 @@ pub fn summarize(
 
     for p in &config.projects {
         let pid = &p.id.0;
-        if project_filter.is_some_and(|f| f != pid) {
+        if project_filter.is_some_and(|f| f != pid) || !valid_projects.contains(pid.as_str()) {
             continue;
         }
         let unc = l1_unclassified.get(pid).copied().unwrap_or(0);
@@ -283,7 +293,7 @@ pub fn summarize(
     let mut outdated_projects: Vec<String> = Vec::new();
     for p in &config.projects {
         let pid = &p.id.0;
-        if project_filter.is_some_and(|f| f != pid) {
+        if project_filter.is_some_and(|f| f != pid) || !valid_projects.contains(pid.as_str()) {
             continue;
         }
         let has_outdated = items(facts, "units").iter().any(|u| {

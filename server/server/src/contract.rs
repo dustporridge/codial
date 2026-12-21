@@ -176,6 +176,7 @@ pub fn describe() -> Value {
         ("saveIntent", "intent"),
         ("writeSpec", "spec"),
         ("finishSpec", "spec/finish"),
+        ("saveProjectWorkbench", "workbenches"),
         ("saveBusinessDomain", "business-domains/save"),
         ("deleteBusinessDomain", "business-domains/delete"),
         ("approveBusinessDomains", "business-domains/approve"),

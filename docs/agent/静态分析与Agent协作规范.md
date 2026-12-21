@@ -42,7 +42,7 @@ flowchart LR
 | L4 契约 | 出口 ID、候选入口 ID、双方功能 ID、协议与匹配依据 | 静态匹配。区分已匹配、候选、未匹配、无法解析。HTTP 方法与路径相同仍需核对目标服务、前缀与代理配置 |
 | L5 业务域 | 业务域 ID，成员引用 `projectId + moduleId + scope` | 跨工程编组，不修改 L3。允许同一模块参与多个域；部分引用必须列出本模块真实功能 ID |
 
-**术语统一（已完成）。** L3 单工程业务模块统一存储于 `modules` / `moduleDrafts`，L5 跨工程业务域统一存储于 `businessDomains` / `businessDomainDraft`，路由为 `/api/business-domains/*`，MCP 工具为 `codial_business_domain*`。旧 `workDomains`、`confirmedDomains`、`codial_domains`、`codial_propose_domains`、`codial_plan_propose`、`codial_facts` 已下线。
+**术语统一（已完成）。** L3 单工程业务模块统一存储于 `modules` / `moduleDrafts`，L5 业务域与草案保存在 `projectWorkbenches[]` 对应工作台的 `businessDomains` / `businessDomainDraft`，路由为 `/api/business-domains/*`，MCP 工具为 `codial_business_domain*`。旧 `workDomains`、`confirmedDomains`、`codial_domains`、`codial_propose_domains`、`codial_plan_propose`、`codial_facts` 已下线。
 
 ### 2.1 声明完整性与调用准确性
 
@@ -89,7 +89,7 @@ KlineController.query
 | 任务 | 现状（已落地） |
 | --- | --- |
 | 概要 | `codial_layer_status` 返回 <2 KiB 全局及逐工程健康度（`projects[]`、`parseIssues`、L1 待复核、L3 已确认/自动模块计数、L5 草案与待处理反馈） |
-| 整体规划（`--profile plan`） | 桌面端工作台行「✦ 智能规划」入口：串联全部工程 L1 基础分类 → L3 逐工程业务模块 → L5 跨工程业务域（`apply: true` 一步生效），按需调用 `codial_source_excerpt`，禁用本地源码扫描 |
+| 整体规划（`--profile plan`） | 桌面端展开项目工作台后点击「✦ 智能规划」，串联该工作台成员工程的 L1 基础分类 → L3 逐工程业务模块 → L5 跨工程业务域（`apply: true` 一步生效），按需调用 `codial_source_excerpt`，禁用本地源码扫描 |
 | 单工程规划（`--profile project`） | 桌面端工程行「✦ 规划」入口：串联目标工程的 L1 基础分类复核与 L3 业务模块规划（`apply: true` 一步生效），不暴露跨工程 L5 工具 |
 | L1（`--profile classify`） | `codial_classify_queue` 支持分页（默认 20，最大 50）与 `mode: review\|all`，移除 `file`，内嵌类/方法精简摘要及带层级的邻居；`codial_unit_digest` 提供单类完整摘要；疑难项可调用受控 `codial_source_excerpt(unitId, method?, reason)`；`codial_classify_units` 强制校验 `fingerprint`、`reason` 与 `evidence` ID |
 | L3（`--profile module`） | `codial_module_plan_context` 移除 `anchorFile`，附带锚点方法摘要、`quality`、`l1Health` 与 `existingModules`；`codial_module_plan_propose` 强制 `evidence` ID（支持 `apply: true` 一步生效）；`codial_module_plan_apply` 支持对象级摘要冲突校验；支持 `codial_layer_feedback` 上报 L1 错误 |
@@ -174,10 +174,11 @@ KlineController.query
 
 `market-kline` 在此代表新建模块，必须检查 ID 未被人工模块或其他工程占用。新模块 ID 禁用 `auto:` 前缀。提交增量只移动列出的功能。同工程再提交会替换未应用草案，不能逐页提交后假设草案自动累积。应用传 `projectId` 和刚返回的 `proposalId`（服务端按涉及链路做对象级冲突校验）。
 
-L3 应用并重读后，再取 L5 的独立 revision。以下为 `codial_business_domain_plan_propose` 的参数：
+L3 应用后，用 `codial_business_domains` 查看项目工作台目录。将同一个 `workbenchId` 传给 `codial_sync_state` 和 `codial_business_domain_plan_context`，读取该工作台的 L5 状态与 revision。提案、补丁和应用必须携带工作台 ID。下面给出 `codial_business_domain_plan_propose` 的参数。
 
 ```json
 {
+  "workbenchId": "<项目工作台ID>",
   "revision": "<业务域规划版本>",
   "domains": [{
     "id": "market-insights",
@@ -193,7 +194,7 @@ L3 应用并重读后，再取 L5 的独立 revision。以下为 `codial_busines
 }
 ```
 
-整模块引用随新功能变化；勾选当前所有功能的 `selected` 只引用现有 ID。一个域内同模块只能出现一次。业务域再次提交会替换工作区待审草案。人工审核用 Desktop 确认，明确要求 Agent 应用时才传 `proposalId` 给应用工具。人工审批与 Agent 应用的保护来源不同。
+整模块引用随新功能变化；勾选当前所有功能的 `selected` 只引用现有 ID。一个域内同模块只能出现一次。业务域再次提交只替换当前工作台的待审草案。人工审核用 Desktop 确认，明确要求 Agent 应用时才传 `workbenchId` 和 `proposalId` 给应用工具。人工审批与 Agent 应用的保护来源不同。
 
 ### 5.2 目标校验顺序
 

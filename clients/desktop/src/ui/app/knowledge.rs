@@ -70,7 +70,7 @@ impl CodialApp {
         let scope = if !n.pin.is_null() {
             n.pin.clone()
         } else if self.specs.scope.is_null() {
-            json!({"kind":"workspace"})
+            return;
         } else {
             self.specs.scope.clone()
         };
@@ -106,7 +106,19 @@ impl CodialApp {
             return;
         };
         let n = &mut self.inspector_note;
-        if n.busy || n.editor.is_some() {
+        if n.busy {
+            return;
+        }
+        if n.scope != scope {
+            // Keep the original base and stamp with unsaved text for conflict checks.
+            if n.editor.is_some() {
+                self.inspector_drafts.insert(n.scope.to_string(), std::mem::take(n));
+            }
+            if let Some(draft) = self.inspector_drafts.remove(&scope.to_string()) {
+                *n = draft;
+            }
+        }
+        if n.editor.is_some() {
             return;
         }
         if scope == n.scope && n.generation == self.generation {
@@ -184,9 +196,13 @@ impl CodialApp {
     }
 
     /// Compact status document section rendered in the lower half of the Right Pane Inspector
-    /// for Workspace / Project / Domain / Module nodes.
+    /// for Workbench / Project / Domain / Module nodes.
     pub(super) fn inspector_note_section(&self, cx: &mut Context<Self>) -> gpui::Div {
         let n = &self.inspector_note;
+        if self.inspector_selection().direct_scope(&self.facts).as_ref() != Some(&n.scope) {
+            return div().p(px(12.)).text_size(px(12.)).text_color(Theme::text_secondary())
+                .child(if self.connected { "正在加载状态文档…" } else { "连接服务后可查看节点状态文档" });
+        }
         let v = &n.data;
         let p = &v["proposal"];
         let writable = self.health.as_ref().is_some_and(|h| !h.read_only);

@@ -70,8 +70,10 @@ async fn paired_documents_and_local_acp() {
     let api = build_router(state.clone(), None).unwrap();
     let specs = "/api/specs";
     let link = "/api/specs/link";
+    let board = ok(&api, "/api/workbenches",json!({"root":root,"name":"项目 A","projectIds":[]})).await;
+    let scope = json!({"kind":"workbench","workbenchId":board["id"]});
     let key = ok(&api, specs, Value::Null).await["workspace"].clone();
-    let create = json!({"action":"create","workspace":key,"owner":{"kind":"workspace"},"title":"paired","impacts":[],"spec":"## 目标\n原文\n## 验收\n- AC1 校验","execution":""});
+    let create = json!({"action":"create","workspace":key,"owner":scope,"title":"paired","impacts":[],"spec":"## 目标\n原文\n## 验收\n- AC1 校验","execution":""});
     let r = ok(&api, specs, create.clone()).await;
     let other = ok(&api, specs, create).await;
     let mut req =
@@ -174,7 +176,7 @@ async fn paired_documents_and_local_acp() {
     req["action"] = json!("propose");
     let stale = ok(&api, link, req.clone()).await;
     req["proposalId"] = stale["proposal"]["id"].clone();
-    let edit = json!({"action":"save","workspace":key,"id":r["id"],"revision":4,"owner":{"kind":"workspace"},"title":"edited","impacts":[],"spec":"- AC1 manually changed","execution":""});
+    let edit = json!({"action":"save","workspace":key,"id":r["id"],"revision":4,"owner":scope,"title":"edited","impacts":[],"spec":"- AC1 manually changed","execution":""});
     ok(&api, specs, edit).await;
     req["revision"] = json!(5);
     req["action"] = json!("adopt");
@@ -186,28 +188,32 @@ async fn paired_documents_and_local_acp() {
     req["action"] = json!("resume");
     assert_eq!(request(&api, link, req).await.0, 409);
     assert!(state.acp.get_session(sid).await.is_err());
-    verify_notes(&api, &key, root).await;
+    verify_notes(&api, &key, root, &scope).await;
     std::fs::write(home.join("verified"), "ok").unwrap();
 }
 
-async fn verify_notes(api: &Router, key: &Value, root: &std::path::Path) {
+async fn verify_notes(api: &Router, key: &Value, root: &std::path::Path, scope: &Value) {
     let path = "/api/knowledge";
     let url = format!(
-        "/api/knowledge?workspace={}&scope=%7B%22kind%22%3A%22workspace%22%7D",
-        key.as_str().unwrap()
+        "/api/knowledge?workspace={}&scope=%7B%22kind%22%3A%22workbench%22%2C%22workbenchId%22%3A%22{}%22%7D",
+        key.as_str().unwrap(), scope["workbenchId"].as_str().unwrap()
     );
     let v = ok(api, &url, Value::Null).await;
-    let mut body = json!({"workspace":key,"scope":{"kind":"workspace"},"action":"generate","agentId":"spec-fixture","base":v["base"],"stamp":v["stamp"]});
+    let mut body = json!({"workspace":key,"scope":scope,"action":"generate","agentId":"spec-fixture","base":v["base"],"stamp":v["stamp"]});
     let draft = ok(api, path, body.clone()).await;
     assert_eq!(draft["proposal"]["content"], "# Draft");
-    let note = root.join(".codial/project.md");
-    assert!(!note.exists());
+    assert!(!root.join(".codial/workbenches").exists());
     body["proposalId"] = draft["proposal"]["id"].clone();
     body["action"] = json!("adopt");
     let saved = ok(api, path, body.clone()).await;
+    let note = std::fs::read_dir(root.join(".codial/workbenches")).unwrap().next().unwrap().unwrap().path().join("project.md");
     assert_eq!(saved["content"], "# Draft");
+    let second = ok(api,"/api/workbenches",json!({"root":root,"name":"项目 B","projectIds":[]})).await;
+    let other = url.replace(scope["workbenchId"].as_str().unwrap(),second["id"].as_str().unwrap());
+    assert_eq!(ok(api,&other,Value::Null).await["content"],"");
+    assert_eq!(ok(api,&url,Value::Null).await["content"],"# Draft");
     assert_eq!(request(api, path, body.clone()).await.0, 409);
-    let mut r=ok(api,"/api/specs",json!({"workspace":key,"action":"create","associations":[{"scope":{"kind":"workspace"},"role":"core"}],"title":"accepted update","spec":"- AC1 check","execution":"- T1 fix"})).await;
+    let mut r=ok(api,"/api/specs",json!({"workspace":key,"action":"create","associations":[{"scope":scope,"role":"core"}],"title":"accepted update","spec":"- AC1 check","execution":"- T1 fix"})).await;
     body["action"] = json!("generate");
     body["specId"] = r["id"].clone();
     body["revision"] = r["revision"].clone();

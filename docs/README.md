@@ -2,11 +2,14 @@
 
 Codial 在本机分析多个工程，使用源码事实构建功能链路、业务模块与跨工程关系。无需接入 Agent 即可扫描、浏览和手工维护 Spec。Agent 可参与分类复核、规划与文档提案。
 
+在桌面端从顶部下拉菜单选择工作区。在「工程资源」旁点「＋」导入工程，再在「项目工作台」旁点「＋」创建工作台并勾选工程。一个工程可以加入多个工作台。点击工程或具体工作台，在右侧「节点详情」查看各自的状态文档。
+
 ## 1. 按任务查阅
 
 | 想做什么 | 建议阅读顺序 |
 |---|---|
 | 本地运行、调试或发布 | [Rust 服务端](./server/Rust服务端.md) → [桌面客户端](./client/桌面客户端规范.md) → [构建与发布](./publishing.md) |
+| 组织多个项目、共享工程、排查画布缺少连线 | [工作区与项目工作台](./ARCHITECTURE.md#工作区与项目工作台) → [画布范围](./client/画布设计规范.md#6-跨工程工作台与业务域画布约定) → [接口与版本](./server/Rust服务端.md#项目工作台接口) |
 | 新建需求、关联多个节点、核对验收 | [四级关联设计](./spec/驱动开发与四级关联设计.md) → [桌面操作](./spec/Spec关联协作.md) → [接口、存储与兼容](./spec/Spec驱动开发落地方案.md) |
 | 启用 Agent、检查权限和会话 | [ACP 接入](./agent/README.md) → [协议与接口](./agent/协议与接口设计.md) |
 | 改进静态分析或定位错误关系 | [源码事实](./classification/源码事实与分析验收.md) → [分层归纳](./classification/分层归纳规范.md) → [回归验收](./classification/模块边界与回归验收.md) |
@@ -38,10 +41,10 @@ server/  server（CLI/HTTP/SSE/MCP/ACP）→ application → engine → domain
 | L1 静态分类 + 人工 / Agent 裁决（指纹 + 理由 + 证据 ID） | ✅ | [Agent 分类修正](./agent/Agent分类修正.md) |
 | L2 功能链路、L3 单工程业务模块（提案 / `apply: true` 一步生效 / 人工锁保护） | ✅ | [功能链路与业务模块](./classification/功能链路与业务模块.md) |
 | L4 HTTP / 调用契约匹配 | 已支持 HTTP 出口匹配与功能投影，逐跳反查仍需完善 | [工程架构](./ARCHITECTURE.md) |
-| L5 跨工程业务域（`core / support` 角色，禁止引用 `auto:*` 模块） | ✅ | [分层归纳规范](./classification/分层归纳规范.md) |
+| L5 工作台内业务域（`core / support` 角色，Agent 提案禁止引用 `auto:*` 模块） | ✅ | [分层归纳规范](./classification/分层归纳规范.md) |
 | MCP Profile 裁剪（`plan / project / classify / module / domain / dev / spec / all`） | ✅ | [静态分析与 Agent 协作规范](./agent/静态分析与Agent协作规范.md) |
 | ACP Agent 托管安装、登录 / 登出、原生会话列表、权限三档 | ✅ | [ACP 接入](./agent/README.md) |
-| 桌面端一键规划：工程行「✦ 规划」、工作台行「✦ 智能规划」 | ✅ | [桌面客户端规范](./client/桌面客户端规范.md) |
+| 桌面端规划入口包括工程行「✦ 规划」与项目工作台下的「✦ 智能规划」 | ✅ | [桌面客户端规范](./client/桌面客户端规范.md) |
 | L1–L4 解耦分类体系与外挂专家模型路由（`hierarchy` / `UnitClassifyInput v1` / `export-classify`） | ✅ 已落地 | [分类体系与解耦架构简介](./classification/分类体系与解耦架构简介.md) |
 | 账号额度 / 用量展示 | ⏸ 待主流 Agent 配齐后统一做 | — |
 | Spec 驱动开发 | GPUI 桌面端已支持四级常驻知识、Spec 多文档与任务追踪 | [产品规则](./spec/驱动开发与四级关联设计.md) · [工程落地方案](./spec/Spec驱动开发落地方案.md) |

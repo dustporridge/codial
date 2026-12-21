@@ -160,6 +160,13 @@ impl Workspace {
         }
         Ok(data)
     }
+    pub fn workbench_sync_state(&self, data: &Value, project_id: Option<&str>, workbench_id: Option<&str>) -> Result<Value> {
+        let Some(id) = workbench_id else {return self.sync_state(data, project_id)};
+        let graph = crate::portfolio::boards::select(crate::workbench::project(data, &self.config), id)?;
+        let reviews = self.repo.reviews(&self.root)?;
+        Ok(crate::sync_state::summarize_graph(data, &self.config, &reviews, project_id, graph))
+    }
+
     pub fn sync_state(&self, data: &Value, project_id: Option<&str>) -> Result<Value> {
         let reviews = self.repo.reviews(&self.root)?;
         Ok(crate::sync_state::summarize(

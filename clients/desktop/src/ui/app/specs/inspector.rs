@@ -35,11 +35,12 @@ pub(in crate::ui::app) enum Selection {
     Module(String),
     Domain(String),
     Project(String),
-    Workspace,
+    Workbench(String),
+    Empty,
 }
 
 impl Selection {
-    /// Returns the direct 4-tier node scope (`workspace / project / domain / module`),
+    /// Returns the direct 4-tier node scope (`workbench / project / domain / module`),
     /// or `None` for class-level (`Unit`) focus which has no standalone status document.
     pub(in crate::ui::app) fn direct_scope(
         &self,
@@ -86,22 +87,19 @@ impl Selection {
             }
             Self::Domain(id) => Some(json!({"kind":"domain","domainId":id})),
             Self::Project(id) => Some(project_scope(id)),
-            Self::Workspace => Some(json!({"kind":"workspace"})),
+            Self::Workbench(id) => Some(json!({"kind":"workbench","workbenchId":id})),
+            Self::Empty => None,
         }
     }
 }
 
 impl CodialApp {
-    pub(in crate::ui::app) fn inspect_overview(&mut self, project: Option<String>) {
+    pub(in crate::ui::app) fn inspect_project(&mut self, project: String) {
         self.sidebar_collapsed = false;
         self.layout.show_inspector();
         self.inspected = None;
         self.selected_feature = None;
-        self.selected_node_id = Some(
-            project
-                .map(|p| format!("project:{p}"))
-                .unwrap_or_else(|| "workspace".into()),
-        );
+        self.selected_node_id = Some(format!("project:{project}"));
     }
 
     pub(in crate::ui::app) fn inspector_selection(&self) -> Selection {
@@ -112,16 +110,13 @@ impl CodialApp {
         if let Some(mid) = id.strip_prefix("module:") {
             return Selection::Module(mid.to_owned());
         }
-        if id == "workspace" {
-            return Selection::Workspace;
-        }
         if let Some(pid) = id.strip_prefix("project:") {
             return Selection::Project(pid.to_owned());
         }
         if let Some(did) = &self.domains.active {
             return Selection::Domain(did.clone());
         }
-        Selection::Workspace
+        self.boards.active.clone().map(Selection::Workbench).unwrap_or(Selection::Empty)
     }
 
     pub(super) fn read_preferred_spec(&mut self) {

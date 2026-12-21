@@ -36,8 +36,13 @@
 
 ## 2. 实际接口
 
+`GET /api/specs` 返回的 `workspace` 用于验证当前工作区。节点关联与知识查询使用 `targets[].scope`，例如 `{"kind":"workbench","workbenchId":"wb-…"}`。空工作区没有可关联节点，仍可先建未绑定的 Spec 草稿。工作台的成员和版本校验见[项目工作台接口](../server/Rust服务端.md#项目工作台接口)。
+
+
 | HTTP | 行为 |
 |---|---|
+| POST /api/workbenches | 创建需 root、name、projectIds。修改再带 id、version。工作台可为空，同一工程可加入多个工作台 |
+| GET /api/workbench | 传 workbenchId 时只返回该工作台内的工程、模块、连线、业务域和待审提案。未指定时返回共享分析图和工作台目录 |
 | GET /api/specs | workspace、targets、list 和 documentTypes。客户端用 key 选择模板，文件名由服务端决定 |
 | GET /api/specs?id=… | 当前 record 和 history。加 rev 参数读取指定快照。record.trace 包括节点编号、引用、缺口和错误 |
 | POST /api/specs | create、save、associate、document、removeDocument 及状态操作。已有记录带 workspace、id、revision。document 同时提交 document 键和 content 正文 |
@@ -52,7 +57,7 @@ Spec 在 draft 阶段允许不完整，confirm 校验需求与验收条目。先
 - 每个 Spec 使用独立的 32 位十六进制 ID。关联由类型和对象 ID 定位，模块键含工程 ID。同一个节点不能重复分配角色。排序、改名与解除关联不复用原编号，重新关联同一节点恢复原编号。
 - revisions 保存完整版本与摘要。新镜像使用 schemaVersion 4，需求文件头含 nodeKeys 和关联。旧版 owner、impacts 与 associations 仍能读取。原模块和业务域 spec.md、dev.md 继续从旧档案预览导入，同一来源不重复导入。
 - 服务端以工作区锁串行写入，检查所有受影响文件，防止覆盖外部改动。单文件上限 512 KiB。版本和 pending 在一个 SQLite 事务中提交，然后逐个替换镜像。中断后下次可写访问按旧内容和目标内容恢复。外部改动冲突时请先保留副本，再按历史版本恢复镜像。
-- 常驻知识正文沿用 .codial/project.md、projects 下的工程和模块档案、domains 下的业务域档案。正文以 Markdown 为准。knowledge 表仅记录上次保存时的事实摘要和当前待审提案。与 Spec 的多版本存储分开。
+- 工作台的项目状态文档保存在 `.codial/workbenches/<工作台键>/project.md`，工程和模块使用 `.codial/projects/`，业务域使用 `.codial/domains/`。正文以 Markdown 为准。knowledge 表仅记录上次保存时的事实摘要和当前待审提案。与 Spec 的多版本存储分开。
 - 生成阶段释放写锁。Agent 回复后重新校验工作区、节点、原文、事实和 Spec 版本。每个节点独立复核，只有已验收或已归档 Spec 的核心、协作节点可根据其验收证据更新。参考节点仅作背景。生成依据是最近一次加载的分析快照，源码变动后应先刷新分析。
 
 ## 4. 兼容旧档案

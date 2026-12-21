@@ -26,6 +26,7 @@ pub(super) fn router() -> Router<App> {
         .route("/api/requirements", get(requirements))
         .route("/api/profiles", get(get_profiles).post(save_profiles))
         .route("/api/intent", get(get_intent).post(save_intent))
+        .route("/api/workbenches", post(save_workbench))
         .route("/api/business-domains/{action}", post(change_business_domain))
         .route("/api/layer-status", get(layer_status))
         .route("/api/sync-state", get(sync_state))
@@ -78,7 +79,11 @@ async fn resource(
     let (ws, data) = app.current.read().await.clone();
     Ok(Json(match key.as_str() {
         "workbench" if q.contains_key("businessDomainId") => {
-            let graph = codial_application::workbench::project(&data, &ws.config);
+            let mut graph = codial_application::workbench::project(&data, &ws.config);
+            if let Some(id) = q.get("workbenchId") {
+                graph = codial_application::portfolio::boards::select(graph, id)
+                    .map_err(|e| ApiError::from_anyhow(StatusCode::NOT_FOUND, e))?;
+            }
             codial_application::business_domains::context(
                 &graph,
                 "business_domain_context",
@@ -88,6 +93,10 @@ async fn resource(
         }
         "workbench" => {
             let mut g = codial_application::workbench::project(&data, &ws.config);
+            if let Some(id) = q.get("workbenchId") {
+                g = codial_application::portfolio::boards::select(g, id)
+                    .map_err(|e| ApiError::from_anyhow(StatusCode::NOT_FOUND, e))?;
+            }
             crate::spec::progress(&ws, &mut g);
             g
         }
@@ -201,7 +210,7 @@ async fn layer_status(State(app): State<App>, Query(q): Query<Filters>) -> Respo
 }
 async fn sync_state(State(app): State<App>, Query(q): Query<Filters>) -> Response {
     let (ws, data) = app.current.read().await.clone();
-    ws.sync_state(&data, q.get("projectId").map(String::as_str))
+    ws.workbench_sync_state(&data, q.get("projectId").map(String::as_str), q.get("workbenchId").map(String::as_str))
         .map(Json)
         .map_err(|e| ApiError::from_anyhow(StatusCode::BAD_REQUEST, e))
 }
@@ -243,6 +252,10 @@ async fn configure_key(app: App, key: &'static str, body: Value) -> Response {
         Ok(Json(response))
     })
     .await
+}
+
+async fn save_workbench(State(app): State<App>, Json(body): Json<Value>) -> Response {
+    configure_key(app, "workbenches", body).await
 }
 
 async fn change_business_domain(

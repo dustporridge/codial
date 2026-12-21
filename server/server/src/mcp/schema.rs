@@ -278,6 +278,12 @@ pub(super) fn schema(name: &str) -> Value {
             }
         }
     }
+    if name == "sync_state" || name.starts_with("business_domain") {
+        fields["workbenchId"] = json!({"type":"string","description":"项目工作台 ID，按工作台规划和写入时必传"});
+    }
+    if matches!(name, "business_domain_plan_propose" | "business_domain_plan_patch" | "business_domain_plan_apply") {
+        required.push("workbenchId");
+    }
     for key in &required {
         if fields[*key].is_null() {
             fields[*key] = string.clone();

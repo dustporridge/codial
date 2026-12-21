@@ -7,13 +7,19 @@ use std::collections::BTreeSet;
 
 pub fn snapshot(ws: &Workspace, facts: &Value, target: &Target) -> Value {
     let graph = workbench::project(facts, &ws.config);
+    let graph = match &target.scope {
+        Scope::Workbench { workbench_id } => {
+            crate::portfolio::boards::select(graph, workbench_id).unwrap_or_default()
+        }
+        _ => graph,
+    };
     let domain = items(&graph, "businessDomains")
         .iter()
         .find(|d| matches!(&target.scope,Scope::Domain{domain_id} if d["id"]==*domain_id));
     let modules: Vec<_> = items(&graph, "modules")
         .iter()
         .filter(|m| match &target.scope {
-            Scope::Workspace => true,
+            Scope::Workspace | Scope::Workbench { .. } => true,
             Scope::Project { project_id } => m["projectId"] == *project_id,
             Scope::Domain { .. } => domain.is_some_and(|d| {
                 items(d, "members")
@@ -41,6 +47,7 @@ pub fn snapshot(ws: &Workspace, facts: &Value, target: &Target) -> Value {
         .collect();
     let include_project = |pid: &Value| match &target.scope {
         Scope::Workspace => true,
+        Scope::Workbench { .. } => items(&graph, "projects").iter().any(|p| &p["id"] == pid),
         Scope::Project { project_id } => pid == project_id,
         _ => modules.iter().any(|m| &m["projectId"] == pid),
     };
@@ -52,7 +59,10 @@ pub fn snapshot(ws: &Workspace, facts: &Value, target: &Target) -> Value {
         .collect();
     let mut v = json!({"target":target,"domain":domain,"modules":modules,"features":ids.len(),"edges":edges});
     v["versions"] = json!(versions);
-    if matches!(target.scope, Scope::Project { .. } | Scope::Workspace) {
+    if matches!(
+        target.scope,
+        Scope::Project { .. } | Scope::Workspace | Scope::Workbench { .. }
+    ) {
         let mut stacks = std::collections::BTreeMap::new();
         for unit in items(facts, "units")
             .iter()
@@ -68,7 +78,7 @@ pub fn snapshot(ws: &Workspace, facts: &Value, target: &Target) -> Value {
             .collect::<Vec<_>>();
         v["analysis"] = json!({"unitCountByStack":stacks,"chainCount":chains.len(),"chainExamples":chains.iter().take(30).map(|c|&c["label"]).collect::<Vec<_>>()});
     }
-    if target.scope == Scope::Workspace {
+    if matches!(target.scope, Scope::Workspace | Scope::Workbench { .. }) {
         v["projects"] = graph["projects"].clone();
         v["businessDomains"] = graph["businessDomains"].clone()
     }
