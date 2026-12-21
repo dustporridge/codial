@@ -373,7 +373,7 @@ impl CodialApp {
         .detach();
 
         let tree_scroll = gpui::ScrollHandle::new();
-        let composer = cx.new(Composer::new);
+        let composer = cx.new(Composer::chat);
         let directory_path = cx.new(|cx| {
             Composer::field(
                 String::new(),

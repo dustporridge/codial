@@ -124,6 +124,7 @@ impl codial_application::spec_agent::CollaborationStore for LocalSpecs {
             agent_id: cfg.id,
             agent_name: cfg.name,
             scope: "workspace".into(),
+            profile: None,
             module_id: None,
             project_id: None,
             created_at: now,

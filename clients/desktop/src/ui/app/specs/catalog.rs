@@ -323,6 +323,11 @@ impl CodialApp {
             .border_r_1()
             .border_color(Theme::border())
             .overflow_hidden()
+            .child(
+                div().flex().items_center().gap(px(4.)).p(px(6.))
+                    .child(button("spec-plan", "Agent 新建 Spec", true, cx, |a, cx| a.start_spec_plan(cx)))
+                    .child(button("spec-reload", "刷新", false, cx, |a, _| a.spec_request("list", String::new(), Value::Null)))
+            )
             .child(list_body)
     }
 

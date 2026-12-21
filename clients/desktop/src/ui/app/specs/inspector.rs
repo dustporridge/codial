@@ -403,6 +403,133 @@ impl CodialApp {
         }
         nav = nav.child(div().flex_1());
 
+        let has_structured_doc = !on_nodes_tab
+            && !r.is_null()
+            && m.tab != "trace"
+            && !documents::body(d, m.tab).trim().is_empty();
+        if has_structured_doc {
+            let doc_id = text(&r["id"]).to_owned();
+            let doc_tab = m.tab;
+            let parsed_for_bar = documents::markdown::parse_structured(documents::body(d, m.tab));
+            let has_sections = !parsed_for_bar.sections.is_empty();
+            if has_sections && !m.raw_mode {
+                let all_item_keys: Vec<String> = parsed_for_bar
+                    .sections
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(si, sec)| {
+                        let did = doc_id.clone();
+                        sec.items
+                            .iter()
+                            .enumerate()
+                            .map(move |(ii, _)| format!("{did}:{doc_tab}:s{si}:i{ii}"))
+                    })
+                    .collect();
+                let all_sec_keys: Vec<String> = (0..parsed_for_bar.sections.len())
+                    .map(|si| format!("{doc_id}:{doc_tab}:s{si}"))
+                    .collect();
+                let any_collapsed = all_sec_keys
+                    .iter()
+                    .any(|k| m.collapsed_sections.contains(k))
+                    || all_item_keys
+                        .iter()
+                        .any(|k| !m.expanded_items.contains(k));
+                let sec_keys_click = all_sec_keys.clone();
+                let item_keys_click = all_item_keys.clone();
+                nav = nav.child(
+                    div()
+                        .id("bottom-spec-expand-all")
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .cursor_pointer()
+                        .text_size(px(10.5))
+                        .text_color(Theme::text_secondary())
+                        .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                        .on_click(cx.listener(move |a, _, _, cx| {
+                            if any_collapsed {
+                                for k in &sec_keys_click {
+                                    a.specs.collapsed_sections.remove(k);
+                                }
+                                for k in &item_keys_click {
+                                    a.specs.expanded_items.insert(k.clone());
+                                }
+                            } else {
+                                for k in &item_keys_click {
+                                    a.specs.expanded_items.remove(k);
+                                }
+                            }
+                            cx.notify();
+                        }))
+                        .child(if any_collapsed {
+                            "展开详情"
+                        } else {
+                            "收起详情"
+                        }),
+                );
+            }
+            if has_sections {
+                let is_raw = m.raw_mode;
+                nav = nav.child(
+                    div()
+                        .id("bottom-spec-view-mode")
+                        .flex()
+                        .items_center()
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(Theme::border())
+                        .bg(Theme::bg_panel())
+                        .overflow_hidden()
+                        .child(
+                            div()
+                                .id("bottom-spec-mode-structured")
+                                .px(px(6.))
+                                .py(px(2.))
+                                .cursor_pointer()
+                                .text_size(px(10.5))
+                                .bg(if !is_raw {
+                                    Theme::bg_selected()
+                                } else {
+                                    Theme::bg_panel()
+                                })
+                                .text_color(if !is_raw {
+                                    Theme::accent_blue()
+                                } else {
+                                    Theme::text_muted()
+                                })
+                                .on_click(cx.listener(|a, _, _, cx| {
+                                    a.specs.raw_mode = false;
+                                    cx.notify();
+                                }))
+                                .child("结构"),
+                        )
+                        .child(
+                            div()
+                                .id("bottom-spec-mode-raw")
+                                .px(px(6.))
+                                .py(px(2.))
+                                .cursor_pointer()
+                                .text_size(px(10.5))
+                                .bg(if is_raw {
+                                    Theme::bg_selected()
+                                } else {
+                                    Theme::bg_panel()
+                                })
+                                .text_color(if is_raw {
+                                    Theme::accent_blue()
+                                } else {
+                                    Theme::text_muted()
+                                })
+                                .on_click(cx.listener(|a, _, _, cx| {
+                                    a.specs.raw_mode = true;
+                                    cx.notify();
+                                }))
+                                .child("原始 MD"),
+                        ),
+                );
+            }
+        }
+
         if !m.busy && !m.message.is_empty() {
             nav = nav.child(button("bottom-reload-doc", "刷新", false, cx, |a, _| {
                 a.spec_request("index", String::new(), Value::Null)
@@ -612,11 +739,258 @@ impl CodialApp {
                     .mt(px(8.)),
                 );
             } else {
-                body = body.child(render_markdown(usize::MAX / 3, doc, cx));
+                let parsed = documents::markdown::parse_structured(doc);
+                if m.raw_mode || parsed.sections.is_empty() {
+                    body = body.child(render_markdown(usize::MAX / 3, doc, cx));
+                } else {
+                    body = body.child(self.render_structured_spec_doc(
+                        text(&r["id"]),
+                        m.tab,
+                        &parsed,
+                        cx,
+                    ));
+                }
             }
         }
         right_col = right_col.child(body);
         root.child(left_col).child(right_col)
+    }
+
+    fn render_structured_spec_doc(
+        &self,
+        spec_id: &str,
+        tab: &str,
+        parsed: &documents::markdown::StructuredDoc,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let m = &self.specs;
+        let mut wrap = div().flex().flex_col().gap(px(8.)).pb(px(12.));
+
+        if !parsed.preamble.is_empty() {
+            wrap = wrap.child(render_markdown(usize::MAX / 3 - 10_000, &parsed.preamble, cx));
+        }
+
+        for (si, sec) in parsed.sections.iter().enumerate() {
+            let sec_key = format!("{spec_id}:{tab}:s{si}");
+            let sec_open = !m.collapsed_sections.contains(&sec_key);
+            let sec_key_click = sec_key.clone();
+
+            let badge = if !sec.checklist.is_empty() {
+                let done = sec.checklist.iter().filter(|(d, _)| *d).count();
+                Some(format!("{done}/{}", sec.checklist.len()))
+            } else if !sec.items.is_empty() {
+                Some(format!("{} 项", sec.items.len()))
+            } else {
+                None
+            };
+
+            let mut card = div()
+                .rounded(px(6.))
+                .border_1()
+                .border_color(Theme::border())
+                .bg(Theme::bg_card())
+                .overflow_hidden()
+                .flex()
+                .flex_col();
+
+            card = card.child(
+                div()
+                    .id(SharedString::from(format!("spec-sec-{si}")))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .bg(Theme::bg_panel_header())
+                    .when(sec_open, |d| d.border_b_1().border_color(Theme::border()))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(Theme::bg_hover()))
+                    .on_click(cx.listener(move |a, _, _, cx| {
+                        if !a.specs.collapsed_sections.remove(&sec_key_click) {
+                            a.specs.collapsed_sections.insert(sec_key_click.clone());
+                        }
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .min_w_0()
+                            .flex_1()
+                            .child(tree::chevron(sec_open, Theme::accent_blue()))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(Theme::text_primary())
+                                    .child(sec.title.clone()),
+                            ),
+                    )
+                    .when_some(badge, |d, b| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(4.))
+                                .bg(Theme::bg_panel())
+                                .text_size(px(10.))
+                                .text_color(Theme::text_muted())
+                                .child(b),
+                        )
+                    }),
+            );
+
+            if sec_open {
+                let mut content = div().flex().flex_col().gap(px(5.)).px(px(10.)).py(px(8.));
+
+                if !sec.checklist.is_empty() {
+                    let mut cl = div().flex().flex_col().gap(px(4.));
+                    for (done, label) in &sec.checklist {
+                        cl = cl.child(
+                            div()
+                                .flex()
+                                .items_start()
+                                .gap(px(6.))
+                                .text_size(px(12.))
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .mt(px(1.))
+                                        .text_size(px(11.))
+                                        .text_color(if *done {
+                                            Theme::accent_green()
+                                        } else {
+                                            Theme::text_muted()
+                                        })
+                                        .child(if *done { "✓" } else { "○" }),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_color(if *done {
+                                            Theme::text_muted()
+                                        } else {
+                                            Theme::text_primary()
+                                        })
+                                        .child(label.clone()),
+                                ),
+                        );
+                    }
+                    content = content.child(cl);
+                } else if !sec.intro.is_empty() {
+                    content = content.child(render_markdown(
+                        usize::MAX / 3 - 20_000 - si * 1000,
+                        &sec.intro,
+                        cx,
+                    ));
+                }
+
+                for (ii, item) in sec.items.iter().enumerate() {
+                    let item_key = format!("{spec_id}:{tab}:s{si}:i{ii}");
+                    let item_open = m.expanded_items.contains(&item_key);
+                    let has_detail = !item.detail.trim().is_empty();
+                    let item_key_click = item_key.clone();
+
+                    let mut item_box = div()
+                        .rounded(px(5.))
+                        .border_1()
+                        .border_color(if item_open {
+                            Theme::border_active()
+                        } else {
+                            Theme::border()
+                        })
+                        .bg(Theme::bg_panel())
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col();
+
+                    let mut header = div()
+                        .id(SharedString::from(format!("spec-item-{si}-{ii}")))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(8.))
+                        .py(px(5.))
+                        .when(has_detail, |d| {
+                            d.cursor_pointer()
+                                .hover(|s| s.bg(Theme::bg_hover()))
+                                .on_click(cx.listener(move |a, _, _, cx| {
+                                    if !a.specs.expanded_items.remove(&item_key_click) {
+                                        a.specs.expanded_items.insert(item_key_click.clone());
+                                    }
+                                    cx.notify();
+                                }))
+                        })
+                        .child(if has_detail {
+                            tree::chevron(item_open, Theme::text_muted()).into_any_element()
+                        } else {
+                            div()
+                                .w(px(12.))
+                                .text_size(px(10.))
+                                .text_color(Theme::text_muted())
+                                .child("·")
+                                .into_any_element()
+                        })
+                        .child(
+                            div()
+                                .flex_none()
+                                .px(px(5.))
+                                .py(px(1.))
+                                .rounded(px(3.))
+                                .bg(Theme::bg_card())
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(Theme::accent_blue())
+                                .child(item.tag.clone()),
+                        );
+
+                    if !item.summary.is_empty() {
+                        header = header.child(
+                            div()
+                                .id(SharedString::from(format!("spec-item-sum-{si}-{ii}")))
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(Theme::text_primary())
+                                .tooltip(tree::tooltip(item.summary.clone()))
+                                .child(item.summary.clone()),
+                        );
+                    }
+
+                    item_box = item_box.child(header);
+
+                    if item_open && has_detail {
+                        item_box = item_box.child(
+                            div()
+                                .px(px(10.))
+                                .py(px(8.))
+                                .border_t_1()
+                                .border_color(Theme::border())
+                                .bg(Theme::bg_card())
+                                .child(render_markdown(
+                                    usize::MAX / 3 - 50_000 - si * 1000 - ii * 10,
+                                    &item.detail,
+                                    cx,
+                                )),
+                        );
+                    }
+
+                    content = content.child(item_box);
+                }
+
+                card = card.child(content);
+            }
+
+            wrap = wrap.child(card);
+        }
+
+        wrap
     }
 }
 

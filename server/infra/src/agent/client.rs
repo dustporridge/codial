@@ -157,6 +157,8 @@ type PendingPermissions = Arc<Mutex<HashMap<String, oneshot::Sender<RequestPermi
 
 pub struct AcpSession {
     pub spec_mode: bool,
+    pub profile: &'static str,
+    pub read_only: bool,
     pub workspace_root: PathBuf,
     pub capabilities: serde_json::Value,
     pub latest: Arc<std::sync::Mutex<std::collections::BTreeMap<String, serde_json::Value>>>,
@@ -998,7 +1000,9 @@ async fn spawn_session_inner(
         !super::discover::legacy_codex(&cfg),
         "旧版 Codex 适配器可能返回过期模型，请打开 Agent 设置，点击升级并验证"
     );
-    let spec_mode = target.effective_profile() == "spec";
+    let profile = target.effective_profile();
+    let planning = profile == "spec-plan";
+    let spec_mode = profile == "spec";
     let read_only = read_only || spec_mode;
     let session_workspace = workspace_root.clone();
     let mcp_server = build_codial_mcp_server(
@@ -1012,7 +1016,7 @@ async fn spawn_session_inner(
     let mut http = vec![];
     let mut names = vec!["codial".to_owned()];
     for item in catalog.servers {
-        if read_only {
+        if read_only || planning {
             continue;
         }
         if item.transport == "http" {
@@ -1111,6 +1115,9 @@ async fn spawn_session_inner(
                         if spec_mode && !should_auto_approve(PermissionMode::Auto,true,kind_str.as_deref()){
                             return responder.respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled));
                         }
+                        if planning && matches!(kind_str.as_deref(), Some("Edit" | "Delete" | "Move")) {
+                            return responder.respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled));
+                        }
                         let current_mode = *mode_ref.lock().unwrap_or_else(|e| e.into_inner());
                         if should_auto_approve(current_mode, read_only, kind_str.as_deref()) {
                             let auto_opt = req
@@ -1141,6 +1148,7 @@ async fn spawn_session_inner(
                         let options = req
                             .options
                             .iter()
+                            .filter(|o| !planning || format!("{:?}", o.kind) != "AllowAlways")
                             .map(|o| PermissionOptionDto {
                                 option_id: o.option_id.to_string(),
                                 name: o.name.clone(),
@@ -1416,6 +1424,8 @@ async fn spawn_session_inner(
             Ok((
                 Arc::new(AcpSession {
                     spec_mode,
+                    profile,
+                    read_only,
                     workspace_root: session_workspace,
                     capabilities,
                     latest,

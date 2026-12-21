@@ -18,6 +18,16 @@ pub(super) fn schema(name: &str) -> Value {
     let mut fields = json!({});
     let mut required = vec![];
     match name {
+        "spec_targets" => fields["query"] = string.clone(),
+        "spec_create" => {
+            required.extend(["workspaceKey", "title", "spec", "execution", "associations"]);
+            fields["associations"] = json!({"type":"array","minItems":1,"items":{
+                "type":"object","additionalProperties":false,"required":["role","scope"],
+                "properties":{"role":{"type":"string","enum":["core","collaborator","reference"]},
+                "scope":{"type":"object","required":["kind"],"additionalProperties":false,"properties":{
+                    "kind":{"type":"string","enum":["workspace","project","domain","module"]},
+                    "projectId":string,"domainId":string,"moduleId":string}}}}});
+        }
         "spec_get" | "spec_context" => {
             fields["specId"] = string.clone();
             required.push("specId");
@@ -294,19 +304,21 @@ pub(super) fn schema(name: &str) -> Value {
         "source_excerpt" => "受控按需源码摘录：仅在结构化摘要不足以判断时调用。按 unitId + method 返回最多 80 行精确方法切片，必填 reason，禁止用于批量扫描源码。",
         "layer_feedback" => "上行反馈：上层分析发现下层分类/链路/模块错误时提交结构化反馈，进入下层复核队列，不在上层强行绕过。",
         "change_summary" => "读取最近一次代码扫描的单元、链路、模块、契约变化及受影响的业务域，按需复核新增功能归属。",
+        "spec_targets" => "查询当前工作区的 workspaceKey 和可绑定的真实节点 scope，可用 query 按节点标签筛选。",
+        "spec_create" => "仅新建独立草稿，严禁执行。用 spec_targets 的 workspaceKey 与 scope，至少一个 core。需求文档 spec 必须包含标准 5 个一级目录（## 背景与现状、## 目标、## 功能需求、## 验收标准、## 非目标），开发文档 execution 必须包含标准 5 个一级目录（## 总体设计、## 改造方案、## 风险与兼容、## 测试方案、## 任务清单）。每个一级目录下按模块/端拆分二级条目时使用「### 主题」紧跟「> 概括：一句话摘要」再写详情（或「### 主题：一句话摘要」）。同时保留追踪行：需求含 - FR1 内容 与 - AC1 [FR1] 内容，开发任务清单含 - [ ] T1 [AC1] [N1] 内容（N1 起按 associations 顺序，逐项覆盖）。相同草稿重试返回原 ID。",
         "spec_get" => "读取 Spec 当前版本、确认状态、需求、开发与选配文档及 FR、AC、任务、节点之间的引用。",
         "spec_context" => "按独立 specId 读取关联工程知识与功能摘要，仅供设计讨论。",
         "spec_read" => "获取项目、工程、模块档案，需求、开发文档及各自 revision、当前功能、业务域和依赖。",
         "spec_check" => "核对当前模块任务、验收清单、代码功能和依赖。仅汇报清单，不代表测试通过。",
-        "spec_write" => "按 spec_read 对应文档 revision 保存 Markdown。档案保留三节，决策只追加。需求 spec 和开发 dev 用 status: active、相同 change 和 Markdown 复选框。验收归档由用户确认。",
+        "spec_write" => "按 spec_read 对应文档 revision 保存 Markdown。档案保留三节，决策只追加。需求 spec（## 背景与现状 / ## 目标 / ## 功能需求 / ## 验收标准 / ## 非目标）和开发 dev（## 总体设计 / ## 改造方案 / ## 风险与兼容 / ## 测试方案 / ## 任务清单）需按标准一级目录与「### 主题 + > 概括：一句话摘要 + 详情」格式编写，并使用 status: active、相同 change 和 Markdown 复选框。验收归档由用户确认。",
         "business_domains" => "列出跨工程业务域、各工程 L3 完成度及待审核草案。人工业务域不可覆盖。",
         "business_domain_context" => "按业务域 id 查看工程、成员、域内功能关系及失效引用。",
         "business_domain_plan_context" => "按模块分页读取跨工程业务域规划证据与出边，保持 revision 一致，按 nextOffset 翻页至 null。不读取类、方法与源码。",
-        "business_domain_plan_propose" => "提交增量业务域提案，替换上一份草案。仅引用已确认模块（禁用 auto:*），核心成员用 role: core（单功能全局唯一主域），共享能力用 role: support，必填可校验 evidence ID。",
+        "business_domain_plan_propose" => "提交增量业务域提案，替换上一份草案。仅引用已确认模块（禁用 auto:*），核心成员用 role: core（单功能全局唯一主域），共享能力用 role: support。evidence 用 module（完整模块 ID）、feature、chain、edge 或 contract。",
         "business_domain_plan_patch" => "对跨工程业务域执行局部增量补丁（addMembers / removeMembers / upsertDomains / removeDomainIds），无需重传未受影响的业务域，自动清除 dirty 标记并校验 core 唯一性。",
         "business_domain_plan_apply" => "仅在用户明确要求应用时，按 proposalId 应用指定业务域草案，保留未提及项与人工项。",
         "module_plan_context" => "分页读取工程功能、锚点方法摘要、链路质量、L1 健康度、人工锁和待应用提案。按 nextOffset 翻页至 null，优先处理未归属/自动链路。",
-        "module_plan_propose" => "用最新 revision 提交工程级业务模块增量提案。按业务职责归纳核心实现方法，必填可校验 evidence ID。每条链路仅一个主归属，跳过 locked。返回 proposalId，尚未应用。",
+        "module_plan_propose" => "用最新 revision 提交工程级业务模块增量提案。按业务职责归纳核心实现方法。evidence 仅接受 chain 或 feature（chainId）、unit（anchorUnitId）、table 的真实 ID。每条链路仅一个主归属，跳过 locked。apply:true 直接应用，否则返回待应用 proposalId。",
         "module_plan_apply" => "按 projectId 和 proposalId 应用指定业务模块提案（支持对象级冲突校验）。保留未涉及的链路和人工确认项。",
         "skill_list" => "List enabled Codial skills for this agent",
         "skill_get" => "Read instructions for a selected Codial skill by name",

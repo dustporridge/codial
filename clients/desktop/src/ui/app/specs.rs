@@ -28,6 +28,9 @@ pub(super) struct Manager {
     pub(super) tab: &'static str,
     pub(super) pane_mode: &'static str,
     pub(super) dropdown: &'static str,
+    pub(super) raw_mode: bool,
+    pub(super) collapsed_sections: HashSet<String>,
+    pub(super) expanded_items: HashSet<String>,
     evidence: Option<(String, gpui::Entity<Composer>)>,
     pub(super) confirm: String,
 }

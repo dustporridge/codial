@@ -111,6 +111,7 @@ struct ChatTabSnapshot {
     pending_cancel: bool,
     user_stopped: bool,
     expanded_tool_groups: HashSet<usize>,
+    expanded_user_messages: HashSet<usize>,
     external_busy: bool,
     skill: String,
     draft: String,
@@ -191,6 +192,7 @@ pub(super) struct Agent {
     pending_cancel: bool,
     user_stopped: bool,
     expanded_tool_groups: HashSet<usize>,
+    expanded_user_messages: HashSet<usize>,
     prefs: HashMap<String, AgentPrefEntry>,
     prefs_loaded: bool,
     session_store: SessionStore,
@@ -290,6 +292,7 @@ impl Agent {
                 pending_cancel: self.pending_cancel,
                 user_stopped: self.user_stopped,
                 expanded_tool_groups: self.expanded_tool_groups.clone(),
+                expanded_user_messages: self.expanded_user_messages.clone(),
                 external_busy: self.external_busy,
                 skill: self.skill.clone(),
                 draft: String::new(),
@@ -299,6 +302,9 @@ impl Agent {
         }
     }
     fn effective_permission_mode(&self) -> &str {
+        if self.scope["profile"] == "spec-plan" {
+            return "review";
+        }
         self.permission_mode
             .as_deref()
             .or(self.session["permissionMode"].as_str())
@@ -400,6 +406,7 @@ impl Agent {
             slot.pending_cancel = self.pending_cancel;
             slot.user_stopped = self.user_stopped;
             slot.expanded_tool_groups = self.expanded_tool_groups.clone();
+            slot.expanded_user_messages = self.expanded_user_messages.clone();
             slot.external_busy = self.external_busy;
             slot.skill = self.skill.clone();
             slot.draft = current_draft;
@@ -427,6 +434,7 @@ impl Agent {
         self.pending_cancel = snap.pending_cancel;
         self.user_stopped = snap.user_stopped;
         self.expanded_tool_groups = snap.expanded_tool_groups.clone();
+        self.expanded_user_messages = snap.expanded_user_messages.clone();
         self.external_busy = snap.external_busy;
         self.skill = snap.skill.clone();
         self.session_configs = snap.session_configs.clone();
@@ -566,6 +574,7 @@ impl Agent {
         self.pending_cancel = false;
         self.user_stopped = false;
         self.expanded_tool_groups.clear();
+        self.expanded_user_messages.clear();
         self.history_open = false;
         self.agent_menu_open = false;
         self.model_menu_open = false;
@@ -585,6 +594,9 @@ impl Agent {
         self.active_model_hover = None;
     }
     fn available_commands(&self) -> Vec<SlashCommand> {
+        if self.scope["profile"] == "spec-plan" {
+            return Vec::new();
+        }
         let live = self.session["availableCommands"].as_array();
         let cached = self.catalog["agentCapabilities"][&self.agent]["availableCommands"].as_array();
         let source = live
@@ -775,6 +787,9 @@ impl Agent {
                 self.agent = field(summary, "agentId").into();
                 self.chat_id = Some(cid.clone());
                 self.scope = json!({"scope":summary["scope"],"projectId":summary["projectId"],"moduleId":summary["moduleId"]});
+                if summary["profile"] == "spec-plan" {
+                    self.scope["profile"] = json!("spec-plan");
+                }
                 self.restore_session_pref(&cid);
                 self.messages = rows(chat, "messages")
                     .iter()
@@ -1018,6 +1033,28 @@ impl CodialApp {
         if had_draft {
             self.agent.notice = draft_notice.into();
         }
+    }
+
+    pub(super) fn start_spec_plan(&mut self, cx: &mut Context<Self>) {
+        self.agent.ensure_prefs_loaded();
+        self.agent.page = Page::Chat;
+        self.agent.close_popovers();
+        self.sidebar_collapsed = false;
+        self.ordinary_agent();
+        self.layout.show_agent();
+        self.init_agent();
+        self.open_new_chat_tab(
+            "Spec 规划".into(),
+            json!({"scope":"workspace","profile":"spec-plan"}),
+            None,
+            cx,
+        );
+        self.composer.update(cx, |c, cx| c.set(
+            "请先根据以下需求和工程事实规划一份独立 Spec，关联相关节点。信息不足时先向我确认，明确后创建需求与开发草稿，等待人工审核，不执行开发。
+
+需求描述：".into(), cx,
+        ));
+        cx.notify();
     }
 
     pub(super) fn start_full_plan(&mut self, cx: &mut Context<Self>) {
@@ -1264,6 +1301,11 @@ impl CodialApp {
             Update::Stream(tid, v) => {
                 let event_type = field(&v, "type").to_owned();
                 let terminal = matches!(event_type.as_str(), "done" | "error");
+                let refresh_specs = terminal && if tid == a.active_tab_id {
+                    a.scope["profile"] == "spec-plan"
+                } else {
+                    a.tabs.iter().any(|t| t.id == tid && t.scope["profile"] == "spec-plan")
+                };
                 if tid == a.active_tab_id {
                     a.event(v);
                     if terminal {
@@ -1347,6 +1389,9 @@ impl CodialApp {
                     if let Some(next) = next_for_bg {
                         self.dispatch_turn_for_tab(tid, next);
                     }
+                }
+                if refresh_specs {
+                    self.spec_request("list", String::new(), Value::Null);
                 }
             }
             Update::Failure(tid, e) => {
@@ -2346,8 +2391,23 @@ impl CodialApp {
             let is_user = role == "user";
             let content = text.clone();
             if is_user {
-                // User input: proportional left margin (18%) and natural shrink-wrapped width
-                let bubble = crate::ui::selectable::with_selection_group(
+                let estimated_lines: usize = content
+                    .split('\n')
+                    .map(|line| {
+                        let units: usize = line
+                            .chars()
+                            .map(|c| if c.is_ascii() { 1 } else { 2 })
+                            .sum();
+                        (units / 44) + 1
+                    })
+                    .sum();
+                let collapsible = estimated_lines > 6;
+                let expanded = a.expanded_user_messages.contains(&msg_idx);
+                let bubble_group = SharedString::from(format!("user-msg-grp-{msg_idx}"));
+
+                // User input: proportional left margin (18%) and natural shrink-wrapped width.
+                // Long user messages default to max 6 lines (114px + 14px padding) with hover expand button.
+                let text_el = crate::ui::selectable::with_selection_group(
                     format!("msg-{msg_idx}"),
                     || {
                         crate::ui::selectable::selectable_styled_text_with_format(
@@ -2360,17 +2420,61 @@ impl CodialApp {
                             },
                         )
                         .max_w_full()
-                        .rounded(px(8.0))
                         .px(px(10.0))
                         .py(px(7.0))
-                        .bg(Theme::bg_selected())
-                        .border_1()
-                        .border_color(Theme::border())
                         .text_size(px(12.5))
                         .line_height(px(19.0))
                         .text_color(Theme::text_primary())
                     },
                 );
+                let mut bubble = div()
+                    .relative()
+                    .group(bubble_group.clone())
+                    .max_w_full()
+                    .rounded(px(8.0))
+                    .bg(Theme::bg_selected())
+                    .border_1()
+                    .border_color(Theme::border())
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .max_w_full()
+                            .when(collapsible && !expanded, |d| {
+                                d.max_h(px(128.0)).overflow_hidden()
+                            })
+                            .child(text_el),
+                    );
+                if collapsible {
+                    bubble = bubble.child(
+                        div()
+                            .id(SharedString::from(format!("user-msg-toggle-{msg_idx}")))
+                            .invisible()
+                            .group_hover(bubble_group, |s| s.visible())
+                            .absolute()
+                            .bottom(px(5.0))
+                            .right(px(6.0))
+                            .px(px(7.0))
+                            .py(px(2.0))
+                            .rounded(px(99.0))
+                            .bg(Theme::bg_popover())
+                            .border_1()
+                            .border_color(Theme::border_strong())
+                            .cursor_pointer()
+                            .text_size(px(10.5))
+                            .text_color(Theme::accent_blue())
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                cx.stop_propagation();
+                                let chat = if linked { &mut s.linked.chat } else { &mut s.agent };
+                                if !chat.expanded_user_messages.remove(&msg_idx) {
+                                    chat.expanded_user_messages.insert(msg_idx);
+                                }
+                                cx.notify();
+                            }))
+                            .child(if expanded { "收起 ▴" } else { "展开 ▾" }),
+                    );
+                }
                 log = log.child(
                     div()
                         .w_full()
@@ -3207,18 +3311,20 @@ impl CodialApp {
 
             let mut dock = div()
                 .relative()
-                .mx(px(10.0))
-                .mb(px(10.0))
+                .mx(px(8.0))
+                .mb(px(8.0))
                 .border_1()
-                .border_color(Theme::border())
-                .rounded(px(10.))
-                .p(px(8.))
+                .border_color(Theme::border_strong())
+                .rounded(px(11.))
+                .px(px(8.))
+                .pt(px(6.))
+                .pb(px(5.))
                 .bg(Theme::bg_card())
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(px(3.0))
                 .flex_none()
-                .on_key_down(cx.listener(|s, ev: &gpui::KeyDownEvent, w, cx| {
+                .capture_key_down(cx.listener(|s, ev: &gpui::KeyDownEvent, w, cx| {
                     let draft = s.composer.read(cx).text.clone();
                     let Some((_, filtered, _)) = s.agent.slash_popup_matches(&draft) else {
                         return;
@@ -3258,108 +3364,79 @@ impl CodialApp {
                 } else {
                     a.slash_index.min(filtered.len() - 1)
                 };
+                let can_refresh = !a.busy && !a.agent.is_empty() && !a.slash_refreshing;
                 let mut menu = div()
                     .w_full()
-                    .max_h(px(230.0))
-                    .p(px(5.0))
-                    .rounded(px(8.0))
+                    .max_h(px(240.0))
+                    .p(px(4.0))
+                    .rounded(px(10.0))
                     .bg(Theme::bg_popover())
                     .border_1()
                     .border_color(Theme::border_strong())
                     .flex()
-                    .flex_col()
-                    .gap(px(2.0));
-
-                let can_refresh = !a.busy && !a.agent.is_empty() && !a.slash_refreshing;
-                menu = menu.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(6.0))
-                        .px(px(6.0))
-                        .py(px(3.0))
-                        .border_b_1()
-                        .border_color(Theme::border())
-                        .child(
-                            div()
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(Theme::text_secondary())
-                                .child(SharedString::from(format!(
-                                    "Agent 命令 ({})",
-                                    filtered.len()
-                                ))),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .text_color(Theme::text_muted())
-                                        .child("↑↓ · Tab/Enter · Esc"),
-                                )
-                                .child(
-                                    div()
-                                        .id("slash-header-refresh")
-                                        .px(px(5.0))
-                                        .py(px(1.0))
-                                        .rounded(px(4.0))
-                                        .text_size(px(10.5))
-                                        .text_color(if a.slash_refreshing {
-                                            Theme::accent_blue()
-                                        } else {
-                                            Theme::text_secondary()
-                                        })
-                                        .when(can_refresh, |d| {
-                                            d.cursor_pointer()
-                                                .hover(|s| s.bg(Theme::bg_hover()))
-                                        })
-                                        .tooltip(crate::ui::tree_pane::tooltip(
-                                            "重新探测当前 Agent 的原生 / 命令并更新缓存",
-                                        ))
-                                        .on_click(cx.listener(move |s, _, _, cx| {
-                                            if can_refresh {
-                                                s.prepare_agent_silently(true);
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .child(if a.slash_refreshing { "刷新中…" } else { "↻" }),
-                                ),
-                        ),
-                );
+                    .flex_col();
 
                 if total_cmds == 0 {
                     menu = menu.child(
                         div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.0))
                             .px(px(8.0))
-                            .py(px(8.0))
-                            .text_size(px(11.0))
-                            .text_color(Theme::text_muted())
-                            .child(if a.slash_refreshing {
-                                "正在后台同步当前 Agent 命令…"
-                            } else {
-                                "当前 Agent 尚未上报 / 命令（仍可直接输入 /compact 等命令发送，或点右上角 ↻ 刷新）"
-                            }),
+                            .py(px(6.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(11.5))
+                                    .text_color(Theme::text_muted())
+                                    .child(if a.slash_refreshing {
+                                        "正在同步命令…"
+                                    } else {
+                                        "暂无上报命令，可直接输入发送"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("slash-header-refresh")
+                                    .flex_none()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .text_size(px(11.0))
+                                    .text_color(if a.slash_refreshing {
+                                        Theme::accent_blue()
+                                    } else {
+                                        Theme::text_secondary()
+                                    })
+                                    .when(can_refresh, |d| {
+                                        d.cursor_pointer().hover(|s| s.bg(Theme::bg_hover()))
+                                    })
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        if can_refresh {
+                                            s.prepare_agent_silently(true);
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(if a.slash_refreshing { "刷新中…" } else { "↻ 刷新" }),
+                            ),
                     );
                 } else if filtered.is_empty() {
                     menu = menu.child(
                         div()
-                            .px(px(8.0))
-                            .py(px(8.0))
-                            .text_size(px(11.0))
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .text_size(px(11.5))
                             .text_color(Theme::text_muted())
                             .child(SharedString::from(format!(
-                                "没有匹配 \"/{query}\" 的命令，按 Enter 仍会原样发送"
+                                "无匹配 \"/{query}\"，按 Enter 仍会原样发送"
                             ))),
                     );
                 } else {
                     let mut list = div()
                         .id("slash-cmd-list")
-                        .max_h(px(190.0))
+                        .max_h(px(228.0))
                         .overflow_y_scroll()
                         .flex()
                         .flex_col()
@@ -3367,61 +3444,60 @@ impl CodialApp {
                     for (ci, cmd) in filtered.iter().enumerate() {
                         let selected = ci == active_idx;
                         let cmd_click = cmd.clone();
-                        let mut title_row = div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(Theme::accent_blue())
-                                    .child(SharedString::from(format!("/{}", cmd.name))),
-                            );
-                        if let Some(hint) = &cmd.input_hint {
-                            title_row = title_row.child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .px(px(4.0))
-                                    .py(px(1.0))
-                                    .rounded(px(3.0))
-                                    .bg(Theme::bg_panel_header())
-                                    .text_size(px(10.0))
-                                    .text_color(Theme::text_muted())
-                                    .child(SharedString::from(hint.clone())),
-                            );
-                        }
                         let mut item = div()
                             .id(("slash-cmd", ci))
-                            .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(5.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(6.0))
                             .cursor_pointer()
                             .bg(if selected {
-                                Theme::bg_selected()
+                                Theme::bg_hover()
                             } else {
                                 Theme::bg_popover()
                             })
                             .hover(|s| s.bg(Theme::bg_hover()))
-                            .flex()
-                            .flex_col()
-                            .gap(px(1.5))
                             .on_click(cx.listener(move |s, _, w, cx| {
                                 s.apply_slash_command(&cmd_click, Some(w), cx);
                                 cx.notify();
                             }))
-                            .child(title_row);
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .w(px(14.0))
+                                    .text_size(px(11.5))
+                                    .text_color(Theme::text_muted())
+                                    .child("/"),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(Theme::text_primary())
+                                    .child(SharedString::from(cmd.name.clone())),
+                            );
                         if !cmd.description.is_empty() {
                             item = item.child(
                                 div()
+                                    .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(10.5))
-                                    .text_color(Theme::text_secondary())
+                                    .text_size(px(11.5))
+                                    .text_color(Theme::text_muted())
                                     .child(SharedString::from(cmd.description.clone())),
+                            );
+                        } else if let Some(hint) = &cmd.input_hint {
+                            item = item.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.0))
+                                    .text_color(Theme::text_muted())
+                                    .child(SharedString::from(hint.clone())),
                             );
                         }
                         list = list.child(item);
@@ -3433,7 +3509,8 @@ impl CodialApp {
                     gpui::deferred(
                         div()
                             .absolute()
-                            .bottom(px(136.0))
+                            .bottom(gpui::relative(1.0))
+                            .mb(px(6.0))
                             .left(px(0.0))
                             .right(px(0.0))
                             .occlude()
@@ -3606,7 +3683,9 @@ impl CodialApp {
             // Composer stays editable even while generating!
             dock = dock.child(self.composer.clone());
 
-            // Composer bottom action bar: [Model · Effort ▾]   [🛡 Perm ▾]  [● ↑ / ■]
+            // Composer bottom action bar inside the unified input box:
+            // [/] [Agent ▾] [Model ▾]    [🛡 Perm ▾] [● ↑ / ■]
+            let transparent = gpui::rgba(0x00000000);
             let mut right_actions = div().flex().items_center().gap(px(6.0)).flex_none();
             right_actions = right_actions.child(
                 div()
@@ -3614,29 +3693,29 @@ impl CodialApp {
                     .flex()
                     .items_center()
                     .gap(px(4.0))
-                    .px(px(7.0))
+                    .px(px(8.0))
                     .py(px(4.0))
                     .rounded(px(99.0))
                     .bg(if a.perm_menu_open {
-                        Theme::bg_selected()
+                        Theme::bg_hover()
                     } else {
-                        Theme::bg_panel_header()
-                    })
-                    .border_1()
-                    .border_color(if a.perm_menu_open {
-                        Theme::border_active()
-                    } else {
-                        Theme::border()
+                        transparent
                     })
                     .cursor_pointer()
                     .hover(|s| s.bg(Theme::bg_hover()))
-                    .text_size(px(11.0))
-                    .text_color(Theme::text_secondary())
+                    .text_size(px(11.5))
+                    .text_color(if a.perm_menu_open {
+                        Theme::text_primary()
+                    } else {
+                        Theme::text_secondary()
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.agent.perm_menu_open = !s.agent.perm_menu_open;
                         s.agent.model_menu_open = false;
                         s.agent.agent_menu_open = false;
                         s.agent.history_open = false;
+                        s.agent.slash_menu_open = false;
                         cx.notify();
                     }))
                     .child(perm_icon)
@@ -3648,7 +3727,6 @@ impl CodialApp {
                             .child("▾"),
                     ),
             );
-
             if a.busy && has_draft {
                 // While generating AND user typed a follow-up: offer both compact stop + circular queue-send
                 right_actions = right_actions
@@ -3734,34 +3812,29 @@ impl CodialApp {
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(6.0))
+                .gap(px(4.0))
+                .pt(px(2.0))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(6.0))
+                        .gap(px(2.0))
                         .child(
                             div()
                                 .id("slash-popover-btn")
                                 .flex_none()
                                 .flex()
                                 .items_center()
-                                .gap(px(3.0))
-                                .px(px(7.0))
-                                .py(px(4.0))
+                                .justify_center()
+                                .w(px(24.0))
+                                .h(px(24.0))
                                 .rounded(px(99.0))
                                 .bg(if slash_open {
-                                    Theme::bg_selected()
+                                    Theme::bg_hover()
                                 } else {
-                                    Theme::bg_panel_header()
-                                })
-                                .border_1()
-                                .border_color(if slash_open {
-                                    Theme::border_active()
-                                } else {
-                                    Theme::border()
+                                    transparent
                                 })
                                 .cursor_pointer()
                                 .hover(|s| s.bg(Theme::bg_hover()))
@@ -3783,7 +3856,7 @@ impl CodialApp {
                                 }))
                                 .child(
                                     div()
-                                        .text_size(px(11.0))
+                                        .text_size(px(12.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if slash_open {
                                             Theme::accent_blue()
@@ -3797,7 +3870,7 @@ impl CodialApp {
                             div()
                                 .id("agent-picker-btn")
                                 .flex_none()
-                                .max_w(px(110.0))
+                                .max_w(px(112.0))
                                 .flex()
                                 .items_center()
                                 .gap(px(4.0))
@@ -3805,15 +3878,9 @@ impl CodialApp {
                                 .py(px(4.0))
                                 .rounded(px(99.0))
                                 .bg(if a.agent_menu_open {
-                                    Theme::bg_selected()
+                                    Theme::bg_hover()
                                 } else {
-                                    Theme::bg_panel_header()
-                                })
-                                .border_1()
-                                .border_color(if a.agent_menu_open {
-                                    Theme::border_active()
-                                } else {
-                                    Theme::border()
+                                    transparent
                                 })
                                 .cursor_pointer()
                                 .hover(|s| s.bg(Theme::bg_hover()))
@@ -3830,7 +3897,7 @@ impl CodialApp {
                                     div()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(11.0))
+                                        .text_size(px(11.5))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(Theme::text_primary())
                                         .child(SharedString::from(current_agent_name.to_owned())),
@@ -3854,15 +3921,9 @@ impl CodialApp {
                                 .py(px(4.0))
                                 .rounded(px(99.0))
                                 .bg(if a.model_menu_open {
-                                    Theme::bg_selected()
+                                    Theme::bg_hover()
                                 } else {
-                                    Theme::bg_panel_header()
-                                })
-                                .border_1()
-                                .border_color(if a.model_menu_open {
-                                    Theme::border_active()
-                                } else {
-                                    Theme::border()
+                                    transparent
                                 })
                                 .cursor_pointer()
                                 .hover(|s| s.bg(Theme::bg_hover()))
@@ -3873,13 +3934,14 @@ impl CodialApp {
                                     s.agent.perm_menu_open = false;
                                     s.agent.agent_menu_open = false;
                                     s.agent.history_open = false;
+                                    s.agent.slash_menu_open = false;
                                     cx.notify();
                                 }))
                                 .child(
                                     div()
                                         .min_w_0()
                                         .truncate()
-                                        .text_size(px(11.0))
+                                        .text_size(px(11.5))
                                         .text_color(Theme::text_primary())
                                         .child(SharedString::from(model_pill_text)),
                                 )
@@ -3958,6 +4020,27 @@ mod tests {
         );
         assert_eq!(a.agent, "new");
         assert!(a.sid().is_none());
+    }
+
+    #[test]
+    fn spec_plan_is_isolated_from_the_previous_tab() {
+        let mut a = Agent {
+            prefs_loaded: true,
+            permission_mode: Some("turbo".into()),
+            scope: json!({"scope":"workspace"}),
+            ..Default::default()
+        };
+        a.ensure_tabs_initialized();
+        let previous = a.active_tab_id;
+        a.open_new_tab_inner(
+            "原对话".into(), "Spec 规划".into(),
+            json!({"scope":"workspace","profile":"spec-plan"}), None,
+        );
+        a.catalog = json!({"permissionMode":"turbo"});
+        assert_eq!(a.effective_permission_mode(), "review");
+        assert!(a.available_commands().is_empty());
+        assert_eq!(a.switch_tab_inner(previous, String::new()).as_deref(), Some("原对话"));
+        assert_eq!(a.effective_permission_mode(), "turbo");
     }
 
     #[test]

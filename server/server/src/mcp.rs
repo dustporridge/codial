@@ -18,6 +18,7 @@ pub enum Profile {
     Domain,
     Dev,
     Spec,
+    SpecPlan,
 }
 
 impl Profile {
@@ -30,12 +31,25 @@ impl Profile {
             "domain" => Self::Domain,
             "dev" => Self::Dev,
             "spec" => Self::Spec,
+            "spec-plan" => Self::SpecPlan,
             _ => Self::All,
         }
     }
 
     fn read_tools(self) -> &'static [&'static str] {
         match self {
+            Self::SpecPlan => &[
+                "spec_targets",
+                "spec_get",
+                "spec_context",
+                "project_profile",
+                "functional_chains",
+                "business_domains",
+                "business_domain_context",
+                "contract_matches",
+                "relations",
+                "unit_digest",
+            ],
             Self::Spec => &[
                 "spec_get",
                 "spec_context",
@@ -126,6 +140,9 @@ impl Profile {
                 "skill_get",
             ],
             Self::All => &[
+                "spec_targets",
+                "spec_get",
+                "spec_context",
                 "layer_status",
                 "sync_state",
                 "skill_list",
@@ -171,6 +188,7 @@ impl Profile {
     fn write_tools(self) -> &'static [&'static str] {
         match self {
             Self::Spec => &[],
+            Self::SpecPlan => &["spec_create"],
             Self::Plan => &[
                 "review_responsibility",
                 "classify_units",
@@ -207,6 +225,7 @@ impl Profile {
                 "layer_feedback",
             ],
             Self::All => &[
+                "spec_create",
                 "scan",
                 "review_responsibility",
                 "classify_units",
@@ -269,6 +288,22 @@ fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
         serde_json::from_value(fields).map_err(anyhow::Error::from)
     };
     Ok(match name {
+        "spec_targets" => {
+            use codial_application::spec;
+            let query = args["query"].as_str().unwrap_or("").to_lowercase();
+            let targets = spec::scopes(&ws, &ws.load()?)
+                .into_iter()
+                .filter(|t| t.label.to_lowercase().contains(&query))
+                .collect::<Vec<_>>();
+            json!({"workspaceKey":spec::key(&ws),"targets":targets})
+        }
+        "spec_create" => {
+            use codial_application::spec;
+            let targets = spec::scopes(&ws, &ws.load()?);
+            let store = codial_infra::spec::LocalSpecs::open(&ws.root)?;
+            let r = spec::agent_draft(&ws, &store, &targets, args, store.new_id()?)?;
+            json!({"specId":r["id"],"title":r["definition"]["title"],"stage":r["stage"],"revision":r["revision"],"nodes":r["trace"]["nodes"]})
+        }
         "layer_status" => ws.layer_status(&ws.load()?, args["projectId"].as_str())?,
         "sync_state" => ws.sync_state(&ws.load()?, args["projectId"].as_str())?,
         "method_context" | "unresolved_calls" => {
@@ -466,6 +501,65 @@ mod tests {
         let init_res = execute(&ws, &json!({"method": "initialize"}), true, Profile::All).unwrap();
         assert_eq!(init_res["serverInfo"]["name"], "codial");
         assert!(execute(&ws, &json!({"method": "ping"}), true, Profile::All).is_ok());
+    }
+
+    #[test]
+    fn spec_planning_creates_only_a_valid_idempotent_draft() {
+        use codial_application::spec::SpecStore;
+        let (_tmp, ws) = test_workspace();
+        let profile = Profile::parse("spec-plan");
+        let targets = call(&ws, "spec_targets", json!({})).unwrap();
+        let draft = json!({
+            "workspaceKey":targets["workspaceKey"],
+            "title":"任务中断",
+            "associations":[{"role":"core","scope":targets["targets"][0]["scope"]}],
+            "spec":"- FR1 中断任务\n- AC1 [FR1] 重复中断不报错",
+            "execution":"- T1 [AC1] [N1] 检查中断状态"
+        });
+        let send = |p, ro, args: Value| {
+            execute(
+                &ws,
+                &json!({"method":"tools/call","params":{"name":"codial_spec_create","arguments":args}}),
+                ro,
+                p,
+            )
+        };
+        assert!(send(Profile::Spec, false, draft.clone()).is_err());
+        assert!(send(profile, true, draft.clone()).is_err());
+        for (k, v) in [
+            ("action", json!("start")),
+            ("workspaceKey", json!("other")),
+            (
+                "associations",
+                json!([{"role":"core","scope":{"kind":"project","projectId":"gone"}}]),
+            ),
+            ("associations", json!([])),
+            ("spec", json!("no FR")),
+            ("execution", json!("- T1 [AC1] [N2] missing node")),
+        ] {
+            let mut bad = draft.clone();
+            bad[k] = v;
+            assert_eq!(send(profile, false, bad).unwrap()["isError"], true);
+        }
+        let first = send(profile, false, draft.clone()).unwrap();
+        assert_eq!(first, send(profile, false, draft.clone()).unwrap());
+        let created: Value =
+            serde_json::from_str(first["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(created["stage"], "draft");
+        let mut changed = draft;
+        changed["execution"] = json!("- T1 [AC1] [N1] 不同的任务");
+        assert_eq!(send(profile, false, changed).unwrap()["isError"], true);
+        let store = codial_infra::spec::LocalSpecs::read_only(&ws.root)
+            .unwrap()
+            .unwrap();
+        assert_eq!(store.list().unwrap().len(), 1);
+        assert_eq!(
+            store
+                .history(created["specId"].as_str().unwrap())
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
@@ -688,7 +782,7 @@ mod tests {
         assert_eq!(apply_res["applied"], true);
 
         // 2. L5 business domain planning: reject auto:* module, accept confirmed module
-        let catalog = call_tool(Profile::Domain,"codial_business_domains",json!({})).unwrap();
+        let catalog = call_tool(Profile::Domain, "codial_business_domains", json!({})).unwrap();
         assert!(catalog["businessDomains"].is_array());
         let dctx = call_tool(
             Profile::Domain,

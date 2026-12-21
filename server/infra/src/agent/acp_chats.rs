@@ -151,6 +151,7 @@ mod tests {
                 agent_id: "codex".into(),
                 agent_name: "Codex".into(),
                 scope: "workspace".into(),
+                profile: None,
                 project_id: None,
                 module_id: None,
                 created_at: updated_at,

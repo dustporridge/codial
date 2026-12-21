@@ -524,7 +524,8 @@ impl AcpManager {
                     .values()
                     .find(|s| {
                         !s.is_closed()
-                            && s.spec_mode == spec_mode
+                            && s.profile == target.effective_profile()
+                            && s.read_only == read_only
                             && s.workspace_root == ws.root
                             && s.agent_id == cfg.id
                             && s.chat_id().as_deref() == Some(cid)
@@ -532,8 +533,8 @@ impl AcpManager {
                     .cloned()
             };
             if let Some(session) = existing {
-                if let Some(mode) = permission_mode {
-                    session.set_permission_mode(mode);
+                if permission_mode.is_some() {
+                    session.set_permission_mode(effective_mode);
                 }
                 return Ok(SessionInfo::from(session.as_ref()));
             }
@@ -550,7 +551,7 @@ impl AcpManager {
         }
 
         // 2. Claim a warm session if available for the same (agent_id, cwd) or (agent_id, ws.root).
-        let claimed = if spec_mode {
+        let claimed = if target.effective_profile() != "plan" {
             None
         } else {
             let mut guard = self.warm_sessions.write().await;
@@ -558,7 +559,10 @@ impl AcpManager {
             let key_root = (cfg.id.clone(), ws.root.clone());
             let entry = guard.remove(&key_exact).or_else(|| guard.remove(&key_root));
             entry.and_then(|e| {
-                if e.created_at.elapsed() < WARM_SESSION_TTL && !e.session.is_closed() {
+                if e.created_at.elapsed() < WARM_SESSION_TTL
+                    && !e.session.is_closed()
+                    && e.session.read_only == read_only
+                {
                     Some(e.session)
                 } else {
                     e.session.close();
@@ -626,6 +630,7 @@ impl AcpManager {
                     agent_id: session.agent_id.clone(),
                     agent_name: session.agent_name.clone(),
                     scope: scope_label(scope).to_owned(),
+                    profile: (session.profile == "spec-plan").then(|| session.profile.into()),
                     project_id: target
                         .and_then(|t| t.project_id.clone())
                         .or_else(|| session.project_id.clone()),

@@ -36,6 +36,15 @@
 
 ## 2. 实际接口
 
+### Agent 创建独立草稿
+
+- ACP 启动和每轮消息都指定 `scope=workspace`、`profile=spec-plan`。不要复用架构规划的预热连接。历史会话保留规划模式，服务端只注入 Codial MCP。此模式下 Codial 的写工具仅有 `codial_spec_create`，只读运行时也会去掉它。
+- `codial_spec_targets(query?)` 按标签查询，返回工作区校验值 `workspaceKey` 和真实的 `targets[].scope`。创建参数仅允许 `workspaceKey`、`title`、`spec`、`execution`、`associations`。每项关联包含 `scope` 和 `role`，至少一个核心节点。N1 起按提交顺序分配。服务端按当前事实重新解析节点和标签。
+- 创建前拒绝缺失覆盖、重复编号与失效引用。需求、验收、任务分别写成独立的 Markdown 列表项，例如 `- FR1 发起中断`、`- AC1 [FR1] 同一任务只提交一次`、`- T1 [AC1] [N1] 验证连续点击`。人工编辑的中间草稿仍可不完整。
+- 创建返回 `specId`、`stage`、`revision` 和关联节点。响应丢失时先查询目录。同名且定义完全相同的活动草稿重试复用原 ID，其他同名活动记录拒绝覆盖。通过 `codial_spec_get` 或工作区 HTTP 接口回读。创建不会绑定对话、执行任务或写入工程源码。
+
+### 工作区接口
+
 `GET /api/specs` 返回的 `workspace` 用于验证当前工作区。项目工作台使用 `{"kind":"workspace"}`，空工作区也能绑定项目级 Spec。见[项目工作台接口](../server/Rust服务端.md#项目工作台接口)。
 
 
@@ -49,7 +58,7 @@
 | GET /api/knowledge | workspace 和 URL 编码的 scope JSON。返回 target、facts、content、base、stamp、changed 与 proposal |
 | POST /api/knowledge | workspace、scope、action。save 要求 content，generate 要求 agentId，可附 specId 与 revision。adopt、reject 需要 proposalId。除拒绝外都校验正文摘要 base 与事实摘要 stamp |
 
-Spec 在 draft 阶段允许不完整，confirm 校验需求与验收条目。先确认需求再由 Agent 起草开发方案。start 检查任务编号、节点与显式引用，进入 running。progress 保存任务完成情况或证据，任务变化清空现有证据。review 要求任务全部完成，accept 要求每项 AC 有人工证据。accepted 可归档，修改需求需重新确认。历史证据保留在对应快照中。Agent 不能代替人工验收。
+Spec 在 draft 阶段允许不完整，confirm 校验需求与验收条目。规划会话可在新建时一并附上待审开发方案。已绑定 Spec 的开发文档提案仍需先确认需求。start 检查任务编号、节点与显式引用，进入 running。progress 保存任务完成情况或证据，任务变化清空现有证据。review 要求任务全部完成，accept 要求每项 AC 有人工证据。accepted 可归档，修改需求需重新确认。历史证据保留在对应快照中。Agent 不能代替人工验收。
 
 ## 3. 存储与恢复
 

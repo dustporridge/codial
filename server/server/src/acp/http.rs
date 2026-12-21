@@ -238,7 +238,7 @@ async fn set_session_permission_mode(
         .await
         .map_err(|e| error(StatusCode::NOT_FOUND, &e.to_string()))?;
     session.set_permission_mode(body.mode);
-    Ok(Json(json!({ "ok": true, "permissionMode": body.mode })))
+    Ok(Json(json!({ "ok": true, "permissionMode": session.permission_mode() })))
 }
 
 async fn delete_agent(State(app): State<App>, Path(id): Path<String>) -> Response {
@@ -472,12 +472,12 @@ async fn list_chats(State(app): State<App>) -> Response {
     let root = app.current.read().await.0.root.clone();
     let chats = codial_infra::acp_chats::list(&root)
         .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
-    let mut chats=json!(chats);
-    if let Some(store)=codial_infra::spec::LocalSpecs::read_only(&root).map_err(bad_request)? {
-        let links=store.chat_specs().map_err(bad_request)?;
-        for row in chats.as_array_mut().into_iter().flatten(){
-            if let Some(spec)=row["id"].as_str().and_then(|id|links.get(id)){
-                row["specId"]=json!(spec);
+    let mut chats = json!(chats);
+    if let Some(store) = codial_infra::spec::LocalSpecs::read_only(&root).map_err(bad_request)? {
+        let links = store.chat_specs().map_err(bad_request)?;
+        for row in chats.as_array_mut().into_iter().flatten() {
+            if let Some(spec) = row["id"].as_str().and_then(|id| links.get(id)) {
+                row["specId"] = json!(spec);
             }
         }
     }
@@ -584,6 +584,25 @@ async fn send_prompt(
         profile: body.profile.clone(),
     });
     let is_slash = codial_infra::agent::client::is_slash_command(&body.content);
+    if session.profile == "spec-plan"
+        || target
+            .as_ref()
+            .is_some_and(|t| t.effective_profile() == "spec-plan")
+    {
+        if ws.root != session.workspace_root
+            || session.profile != "spec-plan"
+            || !target
+                .as_ref()
+                .is_some_and(|t| t.effective_profile() == "spec-plan")
+            || is_slash
+            || body.skill.is_some()
+        {
+            return Err(error(
+                StatusCode::CONFLICT,
+                "请使用当前工作区的 Spec 规划会话，仅支持发送需求文本",
+            ));
+        }
+    }
     let context_prefix = if is_slash {
         None
     } else if session.spec_mode {

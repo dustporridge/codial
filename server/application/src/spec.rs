@@ -105,6 +105,45 @@ pub fn command(
     body: Value,
     new_id: String,
 ) -> Result<Value> {
+    command_inner(store, targets, body, new_id, false)
+}
+
+/// Creation through MCP has a narrower contract than an editable local draft.
+pub fn agent_draft(
+    ws: &Workspace,
+    store: &dyn SpecStore,
+    targets: &[Target],
+    mut body: Value,
+    new_id: String,
+) -> Result<Value> {
+    ensure!(
+        body["workspaceKey"] == key(ws),
+        "工作区不匹配，请重新查询 spec_targets"
+    );
+    ensure!(
+        body.as_object().is_some_and(|m| m.keys().all(|k| matches!(
+            k.as_str(),
+            "workspaceKey" | "title" | "spec" | "execution" | "associations"
+        ))),
+        "仅允许新建草稿，不能指定操作、状态或已有记录"
+    );
+    ensure!(
+        body["associations"]
+            .as_array()
+            .is_some_and(|nodes| nodes.iter().any(|n| n["role"] == "core")),
+        "请指定至少一个核心节点"
+    );
+    body["action"] = "create".into();
+    command_inner(store, targets, body, new_id, true)
+}
+
+fn command_inner(
+    store: &dyn SpecStore,
+    targets: &[Target],
+    body: Value,
+    new_id: String,
+    agent_create: bool,
+) -> Result<Value> {
     let action = body["action"].as_str().context("缺少操作")?;
     ensure!(
         matches!(
@@ -263,6 +302,29 @@ pub fn command(
         .map_err(anyhow::Error::msg)?;
     } else if !matches!(action, "create" | "associate") {
         r.advance(action).map_err(anyhow::Error::msg)?
+    }
+    if agent_create {
+        let trace = r.trace();
+        ensure!(
+            trace.errors.is_empty() && trace.gaps.is_empty(),
+            "请补全 FR、AC、T、节点引用后重试：{}",
+            [trace.errors, trace.gaps].concat().join("；")
+        );
+        // The local store holds its writer lock throughout lookup and commit.
+        for item in store.list()? {
+            if item["title"] != r.definition.title
+                || matches!(item["stage"].as_str(), Some("cancelled" | "archived"))
+            {
+                continue;
+            }
+            let saved = store.current(item["id"].as_str().context("缺少 Spec ID")?)?;
+            ensure!(
+                saved.stage == Stage::Draft && saved.definition == r.definition,
+                "同名 Spec 已存在（{}），请先用 spec_get 核对，不能覆盖",
+                saved.id
+            );
+            return Ok(saved.view());
+        }
     }
     r.revision += 1;
     r.updated = now;

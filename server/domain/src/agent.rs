@@ -43,6 +43,8 @@ pub struct ChatSummary {
     pub agent_name: String,
     pub scope: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module_id: Option<String>,
