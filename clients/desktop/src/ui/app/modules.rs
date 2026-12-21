@@ -1,5 +1,5 @@
 use super::*;
-use super::{agent::button, specs::inspector::Selection};
+use super::specs::inspector::Selection;
 use crate::api::types::{BusinessModule, Feature};
 use std::collections::HashSet;
 
@@ -68,7 +68,6 @@ impl CodialApp {
             _ => None,
         };
 
-        let writable = self.health.as_ref().is_some_and(|h| !h.read_only);
         let title_bar = if let Some(pid) = project.as_deref() {
             let name = self
                 .tree
@@ -76,14 +75,6 @@ impl CodialApp {
                 .find(|p| p.project_id == pid)
                 .map(|p| p.project_name.as_str())
                 .unwrap_or(pid);
-            let plan_pid = pid.to_owned();
-            let plan_name = name.to_owned();
-            let (pending, tip) = self.project_sync_badge(pid);
-            let btn_label = if pending > 0 {
-                format!("✦ 同步工程 ({pending})")
-            } else {
-                "✓ 已同步".to_owned()
-            };
             div()
                 .flex_none()
                 .flex()
@@ -104,32 +95,7 @@ impl CodialApp {
                         .text_color(Theme::text_primary())
                         .child(format!("工程 · {name}")),
                 )
-                .when(writable, |el| {
-                    el.child(
-                        button(
-                            format!("proj-classify-{pid}"),
-                            btn_label,
-                            pending > 0,
-                            cx,
-                            move |s, cx| {
-                                s.start_project_plan(plan_pid.clone(), plan_name.clone(), cx);
-                            },
-                        )
-                        .tooltip(tree::tooltip(tip)),
-                    )
-                })
         } else {
-            let has_projects = self
-                .facts
-                .workbench
-                .as_ref()
-                .is_some_and(|wb| !wb.projects.is_empty());
-            let (pending, tip) = self.workspace_sync_badge();
-            let btn_label = if pending > 0 {
-                format!("✦ 一键同步 ({pending})")
-            } else {
-                "✓ 已同步".to_owned()
-            };
             div()
                 .flex_none()
                 .flex()
@@ -150,20 +116,6 @@ impl CodialApp {
                         .text_color(Theme::text_primary())
                         .child(format!("项目总览 · {}", self.current_workspace_name())),
                 )
-                .when(writable && has_projects, |el| {
-                    el.child(
-                        button(
-                            "board-plan-btn",
-                            btn_label,
-                            pending > 0,
-                            cx,
-                            |s, cx| {
-                                s.start_full_plan(cx);
-                            },
-                        )
-                        .tooltip(tree::tooltip(tip)),
-                    )
-                })
         };
 
         div()

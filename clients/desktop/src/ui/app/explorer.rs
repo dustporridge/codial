@@ -122,13 +122,9 @@ impl CodialApp {
                             .text_size(px(9.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(Theme::primary_fg())
-                            .tooltip(tree::tooltip(wb_tip.clone()))
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.start_full_plan(cx);
-                                cx.notify();
-                            }))
+                            .tooltip(tree::tooltip(format!(
+                                "{wb_tip}\n可在 Agent 输入 /codial 同步"
+                            )))
                             .child(format!("{wb_pending}")),
                     )
                 })

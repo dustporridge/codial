@@ -93,10 +93,77 @@ fn save_session_store(store: &SessionStore) {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct ActiveTool {
-    kind: &'static str,
-    label: String,
-    hint: String,
+enum ToolChip {
+    CodialWorkspace,
+    CodialProject { project_id: String, name: String },
+    SpecCreate,
+    SpecRun { spec_id: String, title: String },
+    SpecCheck { spec_id: String, title: String },
+    Native { name: String },
+}
+
+impl ToolChip {
+    fn icon(&self) -> &'static str {
+        match self {
+            Self::CodialWorkspace | Self::CodialProject { .. } => "✦",
+            Self::SpecCreate | Self::SpecRun { .. } | Self::SpecCheck { .. } => "✦",
+            Self::Native { name } => native_cmd_icon(name),
+        }
+    }
+
+    fn label(&self) -> String {
+        match self {
+            Self::CodialWorkspace => "codial · 工作台".into(),
+            Self::CodialProject { name, .. } => format!("codial · {name}"),
+            Self::SpecCreate => "spec-create".into(),
+            Self::SpecRun { title, .. } => format!("spec-run · {title}"),
+            Self::SpecCheck { title, .. } => format!("spec-check · {title}"),
+            Self::Native { name } => name.clone(),
+        }
+    }
+
+    fn is_platform(&self) -> bool {
+        !matches!(self, Self::Native { .. })
+    }
+}
+
+fn native_cmd_icon(name: &str) -> &'static str {
+    match name.to_ascii_lowercase().as_str() {
+        "compact" => "⇕",
+        "goal" => "⏱",
+        "browser" => "🌐",
+        "plan" => "☰",
+        "schedule" => "◔",
+        "teamwork" => "⌘",
+        "grill-me" => "💬",
+        "btw" => "✎",
+        _ => "/",
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SlashStage {
+    #[default]
+    Root,
+    CodialTarget,
+    SpecRunTarget,
+    SpecCheckTarget,
+}
+
+#[derive(Clone, Debug)]
+enum SlashOptionAction {
+    EnterStage(SlashStage),
+    AttachChip(ToolChip),
+}
+
+#[derive(Clone, Debug)]
+struct SlashOption {
+    icon: &'static str,
+    name: String,
+    description: String,
+    badge: Option<String>,
+    is_platform: bool,
+    action: SlashOptionAction,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,6 +172,7 @@ struct QueuedTurn {
     content: String,
     action: Option<String>,
     action_project_id: Option<String>,
+    action_spec_id: Option<String>,
 }
 
 impl QueuedTurn {
@@ -114,6 +182,7 @@ impl QueuedTurn {
             content: text,
             action: None,
             action_project_id: None,
+            action_spec_id: None,
         }
     }
 }
@@ -133,7 +202,7 @@ struct ChatTabSnapshot {
     busy: bool,
     accepted: bool,
     queued_messages: VecDeque<QueuedTurn>,
-    active_tool: Option<ActiveTool>,
+    active_tools: Vec<ToolChip>,
     interrupting: bool,
     pending_cancel: bool,
     user_stopped: bool,
@@ -166,12 +235,24 @@ struct SlashCommand {
     input_hint: Option<String>,
 }
 
-fn slash_query(text: &str) -> Option<&str> {
-    let rest = text.strip_prefix('/')?;
+/// Detects `/<query>` only when `/` starts the current cursor line (ignoring leading spaces),
+/// returning `(slash_byte_start, cursor_byte_end, query_after_slash)`.
+fn slash_line_range(text: &str, cursor: usize) -> Option<(usize, usize, &str)> {
+    let cur = text.floor_char_boundary(cursor.min(text.len()));
+    let line_start = text[..cur].rfind('\n').map_or(0, |i| i + 1);
+    let prefix = &text[line_start..cur];
+    let trimmed = prefix.trim_start_matches([' ', '\t']);
+    let rest = trimmed.strip_prefix('/')?;
     if rest.contains(char::is_whitespace) {
         return None;
     }
-    Some(rest)
+    let slash_pos = cur - trimmed.len();
+    Some((slash_pos, cur, rest))
+}
+
+#[cfg(test)]
+fn slash_query(text: &str) -> Option<&str> {
+    slash_line_range(text, text.len()).map(|(_, _, q)| q)
 }
 
 fn filter_slash_commands(commands: &[SlashCommand], query: &str) -> Vec<SlashCommand> {
@@ -210,12 +291,13 @@ pub(super) struct Agent {
     model_menu_open: bool,
     perm_menu_open: bool,
     slash_menu_open: bool,
+    slash_stage: SlashStage,
     slash_refreshing: bool,
     slash_dismissed_text: Option<String>,
     pub(super) slash_index: usize,
     active_model_hover: Option<String>,
     queued_messages: VecDeque<QueuedTurn>,
-    active_tool: Option<ActiveTool>,
+    active_tools: Vec<ToolChip>,
     interrupting: bool,
     pending_cancel: bool,
     user_stopped: bool,
@@ -316,7 +398,7 @@ impl Agent {
                 busy: self.busy,
                 accepted: self.accepted,
                 queued_messages: self.queued_messages.clone(),
-                active_tool: self.active_tool.clone(),
+                active_tools: self.active_tools.clone(),
                 interrupting: self.interrupting,
                 pending_cancel: self.pending_cancel,
                 user_stopped: self.user_stopped,
@@ -431,7 +513,7 @@ impl Agent {
             slot.busy = self.busy;
             slot.accepted = self.accepted;
             slot.queued_messages = self.queued_messages.clone();
-            slot.active_tool = self.active_tool.clone();
+            slot.active_tools = self.active_tools.clone();
             slot.interrupting = self.interrupting;
             slot.pending_cancel = self.pending_cancel;
             slot.user_stopped = self.user_stopped;
@@ -460,7 +542,7 @@ impl Agent {
         self.busy = snap.busy;
         self.accepted = snap.accepted;
         self.queued_messages = snap.queued_messages.clone();
-        self.active_tool = snap.active_tool.clone();
+        self.active_tools = snap.active_tools.clone();
         self.interrupting = snap.interrupting;
         self.pending_cancel = snap.pending_cancel;
         self.user_stopped = snap.user_stopped;
@@ -601,7 +683,7 @@ impl Agent {
         self.messages.clear();
         self.pending.clear();
         self.queued_messages.clear();
-        self.active_tool = None;
+        self.active_tools.clear();
         self.interrupting = false;
         self.pending_cancel = false;
         self.user_stopped = false;
@@ -612,6 +694,7 @@ impl Agent {
         self.model_menu_open = false;
         self.perm_menu_open = false;
         self.slash_menu_open = false;
+        self.slash_stage = SlashStage::Root;
         self.slash_dismissed_text = None;
         self.slash_index = 0;
         self.notice.clear();
@@ -623,6 +706,7 @@ impl Agent {
         self.model_menu_open = false;
         self.perm_menu_open = false;
         self.slash_menu_open = false;
+        self.slash_stage = SlashStage::Root;
         self.active_model_hover = None;
     }
     fn available_commands(&self) -> Vec<SlashCommand> {
@@ -657,17 +741,6 @@ impl Agent {
             });
         }
         out
-    }
-    fn slash_popup_matches(&self, draft: &str) -> Option<(String, Vec<SlashCommand>, usize)> {
-        let auto_query = slash_query(draft)
-            .filter(|_| self.slash_dismissed_text.as_deref() != Some(draft));
-        if !self.slash_menu_open && auto_query.is_none() {
-            return None;
-        }
-        let query = auto_query.unwrap_or("").to_owned();
-        let all = self.available_commands();
-        let filtered = filter_slash_commands(&all, &query);
-        Some((query, filtered, all.len()))
     }
     fn event(&mut self, v: Value) {
         match field(&v, "type") {
@@ -1051,82 +1124,6 @@ impl CodialApp {
             self.open_new_chat_tab(tab_title, next_scope.clone(), Some(binding_key), cx);
         }
         self.agent.scope = next_scope;
-    }
-
-    fn enqueue_or_dispatch_turn(&mut self, turn: QueuedTurn) {
-        if self.agent.busy {
-            self.agent.queued_messages.push_back(turn);
-        } else {
-            self.dispatch_turn(turn);
-        }
-    }
-
-    pub(super) fn start_spec_plan(&mut self, cx: &mut Context<Self>) {
-        self.agent.ensure_prefs_loaded();
-        self.agent.page = Page::Chat;
-        self.agent.close_popovers();
-        self.sidebar_collapsed = false;
-        self.ordinary_agent();
-        self.layout.show_agent();
-        self.init_agent();
-        self.open_new_chat_tab(
-            "Spec 规划".into(),
-            json!({"scope":"workspace","profile":"spec-plan"}),
-            None,
-            cx,
-        );
-        self.agent.active_tool = Some(ActiveTool {
-            kind: "spec_plan",
-            label: "Spec 规划".into(),
-            hint: "输入你的需求描述，Enter 发送…".into(),
-        });
-        self.composer.update(cx, |c, cx| c.set(String::new(), cx));
-        cx.notify();
-    }
-
-    pub(super) fn start_full_plan(&mut self, cx: &mut Context<Self>) {
-        let ws = self.workspace_binding_prefix();
-        let binding_key = format!("plan:{ws}");
-        let tab_title = "架构规划".to_owned();
-        let next_scope = json!({"scope":"workspace","profile":"plan"});
-        let (pending, _) = self.workspace_sync_badge();
-        let display = if pending > 0 {
-            format!("✦ 一键同步 · 工作台（{pending} 项待同步）")
-        } else {
-            "✦ 一键同步 · 工作台".to_owned()
-        };
-        self.open_bound_plan_tab(binding_key, tab_title, next_scope, cx);
-        self.enqueue_or_dispatch_turn(QueuedTurn {
-            display: display.clone(),
-            content: display,
-            action: Some("sync_workspace".into()),
-            action_project_id: None,
-        });
-    }
-
-    pub(super) fn start_project_plan(
-        &mut self,
-        project_id: String,
-        project_name: String,
-        cx: &mut Context<Self>,
-    ) {
-        let ws = self.workspace_binding_prefix();
-        let binding_key = format!("plan:{ws}");
-        let tab_title = "架构规划".to_owned();
-        let next_scope = json!({"scope":"workspace","profile":"plan"});
-        let (pending, _) = self.project_sync_badge(&project_id);
-        let display = if pending > 0 {
-            format!("✦ 同步工程 · {project_name}（{pending} 项待同步）")
-        } else {
-            format!("✦ 同步工程 · {project_name}")
-        };
-        self.open_bound_plan_tab(binding_key, tab_title, next_scope, cx);
-        self.enqueue_or_dispatch_turn(QueuedTurn {
-            display: display.clone(),
-            content: display,
-            action: Some("sync_project".into()),
-            action_project_id: Some(project_id),
-        });
     }
 
     pub(super) fn init_agent(&mut self) {
@@ -1600,6 +1597,9 @@ impl CodialApp {
         if let Some(pid) = turn.action_project_id {
             prompt["projectId"] = json!(pid);
         }
+        if let Some(sid_spec) = turn.action_spec_id {
+            prompt["specId"] = json!(sid_spec);
+        }
         if let Some(sk) = skill {
             prompt["skill"] = json!(sk);
         }
@@ -1675,76 +1675,388 @@ impl CodialApp {
         });
     }
 
-    fn apply_slash_command(
+    fn slash_menu_options(&self, draft: &str, cursor: usize) -> Option<(SlashStage, String, Vec<SlashOption>, usize)> {
+        let line_match = slash_line_range(draft, cursor)
+            .filter(|_| self.agent.slash_dismissed_text.as_deref() != Some(draft));
+        if !self.agent.slash_menu_open && line_match.is_none() {
+            return None;
+        }
+        let stage = self.agent.slash_stage;
+        let query = line_match.map(|(_, _, q)| q).unwrap_or("").to_owned();
+        let q_lc = query.trim().to_ascii_lowercase();
+
+        match stage {
+            SlashStage::Root => {
+                let mut opts = Vec::new();
+                let (wb_pending, _) = self.workspace_sync_badge();
+                let platform = [
+                    SlashOption {
+                        icon: "✦",
+                        name: "codial".into(),
+                        description: "按需增量同步工作台或指定工程（L1/L3/L5）".into(),
+                        badge: (wb_pending > 0).then(|| format!("{wb_pending}")),
+                        is_platform: true,
+                        action: SlashOptionAction::EnterStage(SlashStage::CodialTarget),
+                    },
+                    SlashOption {
+                        icon: "✦",
+                        name: "spec-create".into(),
+                        description: "新建 Spec 需求与开发草稿（按标准 5 节格式）".into(),
+                        badge: None,
+                        is_platform: true,
+                        action: SlashOptionAction::AttachChip(ToolChip::SpecCreate),
+                    },
+                    SlashOption {
+                        icon: "✦",
+                        name: "spec-run".into(),
+                        description: "选择 Spec 按开发文档与任务清单执行落地".into(),
+                        badge: None,
+                        is_platform: true,
+                        action: SlashOptionAction::EnterStage(SlashStage::SpecRunTarget),
+                    },
+                    SlashOption {
+                        icon: "✦",
+                        name: "spec-check".into(),
+                        description: "选择 Spec 执行只读验收核对与差距分析".into(),
+                        badge: None,
+                        is_platform: true,
+                        action: SlashOptionAction::EnterStage(SlashStage::SpecCheckTarget),
+                    },
+                ];
+                for p in platform {
+                    if q_lc.is_empty()
+                        || p.name.to_ascii_lowercase().contains(&q_lc)
+                        || p.description.to_ascii_lowercase().contains(&q_lc)
+                    {
+                        opts.push(p);
+                    }
+                }
+                let native_all = self.agent.available_commands();
+                let native_filtered = filter_slash_commands(&native_all, &query);
+                for cmd in native_filtered {
+                    opts.push(SlashOption {
+                        icon: native_cmd_icon(&cmd.name),
+                        name: cmd.name.clone(),
+                        description: if !cmd.description.is_empty() {
+                            cmd.description
+                        } else {
+                            cmd.input_hint.unwrap_or_default()
+                        },
+                        badge: None,
+                        is_platform: false,
+                        action: SlashOptionAction::AttachChip(ToolChip::Native { name: cmd.name }),
+                    });
+                }
+                let total = 4 + native_all.len();
+                Some((stage, query, opts, total))
+            }
+            SlashStage::CodialTarget => {
+                let mut opts = Vec::new();
+                let (wb_pending, _) = self.workspace_sync_badge();
+                opts.push(SlashOption {
+                    icon: "◈",
+                    name: "全部工作台".into(),
+                    description: "自底向上按需同步全部工程与跨工程业务域".into(),
+                    badge: Some(if wb_pending > 0 {
+                        format!("{wb_pending} 待同步")
+                    } else {
+                        "已同步".into()
+                    }),
+                    is_platform: true,
+                    action: SlashOptionAction::AttachChip(ToolChip::CodialWorkspace),
+                });
+                for proj in &self.tree {
+                    let (p_pending, _) = self.project_sync_badge(&proj.project_id);
+                    opts.push(SlashOption {
+                        icon: "▪",
+                        name: proj.project_name.clone(),
+                        description: format!("同步工程 {} 的 L1 基础分类与 L3 业务模块", proj.project_id),
+                        badge: Some(if p_pending > 0 {
+                            format!("{p_pending} 待同步")
+                        } else {
+                            "已同步".into()
+                        }),
+                        is_platform: true,
+                        action: SlashOptionAction::AttachChip(ToolChip::CodialProject {
+                            project_id: proj.project_id.clone(),
+                            name: proj.project_name.clone(),
+                        }),
+                    });
+                }
+                let total = opts.len();
+                Some((stage, query, opts, total))
+            }
+            SlashStage::SpecRunTarget | SlashStage::SpecCheckTarget => {
+                let is_run = stage == SlashStage::SpecRunTarget;
+                let mut opts = Vec::new();
+                for entry in self.specs.entries() {
+                    let sid = entry["id"].as_str().unwrap_or_default().to_owned();
+                    if sid.is_empty() {
+                        continue;
+                    }
+                    let title = entry["title"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(&sid)
+                        .to_owned();
+                    let st = specs::stage(entry).to_owned();
+                    let chip = if is_run {
+                        ToolChip::SpecRun {
+                            spec_id: sid.clone(),
+                            title: title.clone(),
+                        }
+                    } else {
+                        ToolChip::SpecCheck {
+                            spec_id: sid.clone(),
+                            title: title.clone(),
+                        }
+                    };
+                    opts.push(SlashOption {
+                        icon: if is_run { "▶" } else { "✓" },
+                        name: title,
+                        description: sid,
+                        badge: Some(st),
+                        is_platform: true,
+                        action: SlashOptionAction::AttachChip(chip),
+                    });
+                }
+                let total = opts.len();
+                Some((stage, query, opts, total))
+            }
+        }
+    }
+
+    fn apply_slash_option(
         &mut self,
-        cmd: &SlashCommand,
+        opt: &SlashOption,
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        let next_text = if cmd.input_hint.is_some() {
-            format!("/{} ", cmd.name)
-        } else {
-            format!("/{}", cmd.name)
-        };
-        self.agent.slash_menu_open = false;
-        self.agent.slash_index = 0;
-        self.agent.slash_dismissed_text = Some(next_text.clone());
-        self.composer.update(cx, |c, cx| {
-            c.replace_with_undo(next_text, cx);
-            if let Some(w) = window {
-                c.focus(w, cx);
+        match &opt.action {
+            SlashOptionAction::EnterStage(next_stage) => {
+                self.agent.slash_menu_open = true;
+                self.agent.slash_stage = *next_stage;
+                self.agent.slash_index = 0;
+                if matches!(
+                    next_stage,
+                    SlashStage::SpecRunTarget | SlashStage::SpecCheckTarget
+                ) && self.specs.entries().is_empty()
+                {
+                    self.spec_request("index", String::new(), Value::Null);
+                }
+                return;
             }
-        });
+            SlashOptionAction::AttachChip(chip) => {
+                // Remove the line-start `/<query>` trigger from composer, keeping surrounding text intact.
+                let (draft, cursor) = {
+                    let c = self.composer.read(cx);
+                    (c.text.clone(), c.cursor)
+                };
+                if let Some((start, end, _)) = slash_line_range(&draft, cursor) {
+                    let mut next = String::with_capacity(draft.len() - (end - start));
+                    next.push_str(&draft[..start]);
+                    next.push_str(&draft[end..]);
+                    self.composer.update(cx, |c, cx| {
+                        c.replace_with_undo(next, cx);
+                        if let Some(w) = window {
+                            c.focus(w, cx);
+                        }
+                    });
+                } else if let Some(w) = window {
+                    self.composer.update(cx, |c, cx| c.focus(w, cx));
+                }
+
+                // Route to dedicated tab if needed for SpecCreate / Codial
+                match chip {
+                    ToolChip::SpecCreate => {
+                        if self.agent.scope["profile"] != "spec-plan" {
+                            if !self.agent.messages.is_empty() {
+                                self.open_new_chat_tab(
+                                    "Spec 规划".into(),
+                                    json!({"scope":"workspace","profile":"spec-plan"}),
+                                    None,
+                                    cx,
+                                );
+                            } else {
+                                self.agent.scope =
+                                    json!({"scope":"workspace","profile":"spec-plan"});
+                                if self.agent.tab_title.is_empty() {
+                                    self.agent.tab_title = "Spec 规划".into();
+                                }
+                            }
+                        }
+                    }
+                    ToolChip::CodialWorkspace | ToolChip::CodialProject { .. } => {
+                        let ws = self.workspace_binding_prefix();
+                        let binding_key = format!("plan:{ws}");
+                        self.open_bound_plan_tab(
+                            binding_key,
+                            "架构规划".into(),
+                            json!({"scope":"workspace","profile":"plan"}),
+                            cx,
+                        );
+                    }
+                    _ => {}
+                }
+
+                if chip.is_platform() {
+                    self.agent.active_tools.retain(|t| !t.is_platform());
+                    self.agent.active_tools.insert(0, chip.clone());
+                } else if !self.agent.active_tools.contains(chip) {
+                    self.agent.active_tools.push(chip.clone());
+                }
+                self.agent.slash_menu_open = false;
+                self.agent.slash_stage = SlashStage::Root;
+                self.agent.slash_index = 0;
+                self.agent.slash_dismissed_text = None;
+            }
+        }
+    }
+
+    fn build_turn_from_chips(&self, text: String, chips: &[ToolChip]) -> Option<QueuedTurn> {
+        let trimmed = text.trim().to_owned();
+        if chips.is_empty() {
+            return (!trimmed.is_empty()).then(|| QueuedTurn::plain(trimmed));
+        }
+        // Platform tool chip takes priority
+        if let Some(platform) = chips.iter().find(|c| c.is_platform()) {
+            let header = format!("{} {}", platform.icon(), platform.label());
+            let display = if trimmed.is_empty() {
+                header.clone()
+            } else {
+                format!("{header}\n{trimmed}")
+            };
+            let content = if trimmed.is_empty() {
+                header
+            } else {
+                trimmed.clone()
+            };
+            return match platform {
+                ToolChip::CodialWorkspace => Some(QueuedTurn {
+                    display,
+                    content,
+                    action: Some("sync_workspace".into()),
+                    action_project_id: None,
+                    action_spec_id: None,
+                }),
+                ToolChip::CodialProject { project_id, .. } => Some(QueuedTurn {
+                    display,
+                    content,
+                    action: Some("sync_project".into()),
+                    action_project_id: Some(project_id.clone()),
+                    action_spec_id: None,
+                }),
+                ToolChip::SpecCreate => {
+                    if trimmed.is_empty() {
+                        return None;
+                    }
+                    Some(QueuedTurn {
+                        display,
+                        content: trimmed,
+                        action: Some("spec_create".into()),
+                        action_project_id: None,
+                        action_spec_id: None,
+                    })
+                }
+                ToolChip::SpecRun { spec_id, .. } => Some(QueuedTurn {
+                    display,
+                    content,
+                    action: Some("spec_run".into()),
+                    action_project_id: None,
+                    action_spec_id: Some(spec_id.clone()),
+                }),
+                ToolChip::SpecCheck { spec_id, .. } => Some(QueuedTurn {
+                    display,
+                    content,
+                    action: Some("spec_check".into()),
+                    action_project_id: None,
+                    action_spec_id: Some(spec_id.clone()),
+                }),
+                ToolChip::Native { .. } => None,
+            };
+        }
+
+        // Native ACP command chips (e.g. [compact] or [goal, browser] + user text)
+        let native_cmds: Vec<&str> = chips
+            .iter()
+            .filter_map(|c| match c {
+                ToolChip::Native { name } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        if native_cmds.is_empty() {
+            return (!trimmed.is_empty()).then(|| QueuedTurn::plain(trimmed));
+        }
+        let wire_prefix = native_cmds
+            .iter()
+            .map(|n| format!("/{n}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let display_prefix = chips
+            .iter()
+            .map(|c| format!("{} {}", c.icon(), c.label()))
+            .collect::<Vec<_>>()
+            .join("  ");
+        let content = if trimmed.is_empty() {
+            wire_prefix
+        } else {
+            format!("{wire_prefix} {trimmed}")
+        };
+        let display = if trimmed.is_empty() {
+            display_prefix
+        } else {
+            format!("{display_prefix}\n{trimmed}")
+        };
+        Some(QueuedTurn {
+            display,
+            content,
+            action: None,
+            action_project_id: None,
+            action_spec_id: None,
+        })
     }
 
     pub(super) fn submit_agent(&mut self, cx: &mut Context<Self>) {
         if self.agent.external_busy || self.agent.page != Page::Chat {
             return;
         }
-        let raw_draft = self.composer.read(cx).text.clone();
-        if let Some((_, filtered, _)) = self.agent.slash_popup_matches(&raw_draft)
-            && !filtered.is_empty()
-        {
-            let idx = self.agent.slash_index.min(filtered.len() - 1);
-            let chosen = filtered[idx].clone();
-            let exact = format!("/{}", chosen.name);
-            if raw_draft.trim() != exact {
-                self.apply_slash_command(&chosen, None, cx);
-                return;
-            }
-        }
-        let text = raw_draft.trim().to_string();
-        let make_turn = |text: String, tool: Option<&ActiveTool>| -> QueuedTurn {
-            if let Some(t) = tool {
-                QueuedTurn {
-                    display: format!("✦ {}\n{text}", t.label),
-                    content: text,
-                    action: Some(t.kind.to_owned()),
-                    action_project_id: None,
-                }
-            } else {
-                QueuedTurn::plain(text)
-            }
+        let (raw_draft, cursor) = {
+            let c = self.composer.read(cx);
+            (c.text.clone(), c.cursor)
         };
+        if let Some((_, _, options, _)) = self.slash_menu_options(&raw_draft, cursor)
+            && !options.is_empty()
+        {
+            let idx = self.agent.slash_index.min(options.len() - 1);
+            let chosen = options[idx].clone();
+            self.apply_slash_option(&chosen, None, cx);
+            return;
+        }
+        let chips = self.agent.active_tools.clone();
+        let text = raw_draft.trim().to_string();
         if self.agent.busy {
-            if !text.is_empty() {
-                // Append to FIFO queue while generating instead of overwriting.
-                let turn = make_turn(text, self.agent.active_tool.as_ref());
+            if let Some(turn) = self.build_turn_from_chips(text, &chips) {
                 self.agent.queued_messages.push_back(turn);
+                self.agent.active_tools.clear();
                 self.composer.update(cx, |c, cx| c.set(String::new(), cx));
             } else if !self.agent.queued_messages.is_empty() {
-                // Empty Enter while queued: interrupt current turn and send head immediately.
                 self.interrupt_and_send_queued();
             }
             return;
         }
-        if self.agent.loading || text.is_empty() {
+        if self.agent.loading {
             return;
         }
+        let Some(turn) = self.build_turn_from_chips(text, &chips) else {
+            if chips.iter().any(|c| matches!(c, ToolChip::SpecCreate)) {
+                self.agent.notice = "请先输入需求描述再发送".into();
+            }
+            return;
+        };
         self.agent.close_popovers();
         self.agent.slash_dismissed_text = None;
+        self.agent.active_tools.clear();
         self.composer.update(cx, |c, cx| c.set(String::new(), cx));
-        let turn = make_turn(text, self.agent.active_tool.as_ref());
         self.dispatch_turn(turn);
     }
 }
@@ -3337,7 +3649,7 @@ impl CodialApp {
                 _ => ("🛡", "Auto"),
             };
 
-            let has_draft = !self.composer.read(cx).text.trim().is_empty();
+            let has_draft = !self.composer.read(cx).text.trim().is_empty() || !a.active_tools.is_empty();
             let fg = Theme::primary_fg();
             // Upward arrow drawn with crisp vector PathBuilder (no rotated-border artifacts)
             let icon_arrow_up = gpui::canvas(
@@ -3363,10 +3675,13 @@ impl CodialApp {
             // Square stop icon
             let icon_stop_square = div().w(px(9.0)).h(px(9.0)).rounded(px(2.0)).bg(fg);
 
-            let draft_text = self.composer.read(cx).text.clone();
-            let slash_popup = a.slash_popup_matches(&draft_text);
+            let (draft_text, draft_cursor) = {
+                let c = self.composer.read(cx);
+                (c.text.clone(), c.cursor)
+            };
+            let slash_popup = self.slash_menu_options(&draft_text, draft_cursor);
             let slash_open = slash_popup.is_some();
-            let slash_total = a.available_commands().len();
+            let slash_total = 4 + a.available_commands().len();
 
             let mut dock = div()
                 .relative()
@@ -3384,32 +3699,51 @@ impl CodialApp {
                 .gap(px(3.0))
                 .flex_none()
                 .capture_key_down(cx.listener(|s, ev: &gpui::KeyDownEvent, w, cx| {
-                    let draft = s.composer.read(cx).text.clone();
-                    let Some((_, filtered, _)) = s.agent.slash_popup_matches(&draft) else {
+                    let (draft, cursor) = {
+                        let c = s.composer.read(cx);
+                        (c.text.clone(), c.cursor)
+                    };
+                    // Backspace on empty composer removes the last attached tool chip.
+                    if ev.keystroke.key == "backspace"
+                        && draft.is_empty()
+                        && !s.agent.active_tools.is_empty()
+                        && s.slash_menu_options(&draft, cursor).is_none()
+                    {
+                        s.agent.active_tools.pop();
+                        cx.stop_propagation();
+                        cx.notify();
+                        return;
+                    }
+                    let Some((stage, _, options, _)) = s.slash_menu_options(&draft, cursor) else {
                         return;
                     };
                     match ev.keystroke.key.as_str() {
-                        "up" if !filtered.is_empty() => {
-                            let len = filtered.len();
+                        "up" if !options.is_empty() => {
+                            let len = options.len();
                             s.agent.slash_index = (s.agent.slash_index + len - 1) % len;
                             cx.stop_propagation();
                             cx.notify();
                         }
-                        "down" if !filtered.is_empty() => {
-                            s.agent.slash_index = (s.agent.slash_index + 1) % filtered.len();
+                        "down" if !options.is_empty() => {
+                            s.agent.slash_index = (s.agent.slash_index + 1) % options.len();
                             cx.stop_propagation();
                             cx.notify();
                         }
-                        "tab" if !filtered.is_empty() => {
-                            let idx = s.agent.slash_index.min(filtered.len() - 1);
-                            let chosen = filtered[idx].clone();
-                            s.apply_slash_command(&chosen, Some(w), cx);
+                        "tab" if !options.is_empty() => {
+                            let idx = s.agent.slash_index.min(options.len() - 1);
+                            let chosen = options[idx].clone();
+                            s.apply_slash_option(&chosen, Some(w), cx);
                             cx.stop_propagation();
                             cx.notify();
                         }
                         "escape" => {
-                            s.agent.slash_menu_open = false;
-                            s.agent.slash_dismissed_text = Some(draft);
+                            if stage != SlashStage::Root {
+                                s.agent.slash_stage = SlashStage::Root;
+                                s.agent.slash_index = 0;
+                            } else {
+                                s.agent.slash_menu_open = false;
+                                s.agent.slash_dismissed_text = Some(draft);
+                            }
                             cx.stop_propagation();
                             cx.notify();
                         }
@@ -3417,16 +3751,15 @@ impl CodialApp {
                     }
                 }));
 
-            if let Some((query, filtered, total_cmds)) = slash_popup {
-                let active_idx = if filtered.is_empty() {
+            if let Some((stage, query, options, _total_cmds)) = slash_popup {
+                let active_idx = if options.is_empty() {
                     0
                 } else {
-                    a.slash_index.min(filtered.len() - 1)
+                    a.slash_index.min(options.len() - 1)
                 };
-                let can_refresh = !a.busy && !a.agent.is_empty() && !a.slash_refreshing;
                 let mut menu = div()
                     .w_full()
-                    .max_h(px(240.0))
+                    .max_h(px(248.0))
                     .p(px(4.0))
                     .rounded(px(10.0))
                     .bg(Theme::bg_popover())
@@ -3435,74 +3768,60 @@ impl CodialApp {
                     .flex()
                     .flex_col();
 
-                if total_cmds == 0 {
+                if stage != SlashStage::Root {
+                    let sub_title = match stage {
+                        SlashStage::CodialTarget => "← 选择同步目标（Esc 返回）",
+                        SlashStage::SpecRunTarget => "← 选择要执行的 Spec（Esc 返回）",
+                        SlashStage::SpecCheckTarget => "← 选择要核对的 Spec（Esc 返回）",
+                        SlashStage::Root => "",
+                    };
                     menu = menu.child(
                         div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .px(px(8.0))
-                            .py(px(6.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(11.5))
-                                    .text_color(Theme::text_muted())
-                                    .child(if a.slash_refreshing {
-                                        "正在同步命令…"
-                                    } else {
-                                        "暂无上报命令，可直接输入发送"
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .id("slash-header-refresh")
-                                    .flex_none()
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded(px(4.0))
-                                    .text_size(px(11.0))
-                                    .text_color(if a.slash_refreshing {
-                                        Theme::accent_blue()
-                                    } else {
-                                        Theme::text_secondary()
-                                    })
-                                    .when(can_refresh, |d| {
-                                        d.cursor_pointer().hover(|s| s.bg(Theme::bg_hover()))
-                                    })
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        if can_refresh {
-                                            s.prepare_agent_silently(true);
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .child(if a.slash_refreshing { "刷新中…" } else { "↻ 刷新" }),
-                            ),
+                            .id("slash-stage-back")
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .mb(px(2.0))
+                            .border_b_1()
+                            .border_color(Theme::border())
+                            .cursor_pointer()
+                            .text_size(px(11.0))
+                            .text_color(Theme::text_secondary())
+                            .hover(|s| s.text_color(Theme::text_primary()))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.agent.slash_stage = SlashStage::Root;
+                                s.agent.slash_index = 0;
+                                cx.notify();
+                            }))
+                            .child(sub_title),
                     );
-                } else if filtered.is_empty() {
+                }
+
+                if options.is_empty() {
+                    let empty_msg = match stage {
+                        SlashStage::SpecRunTarget | SlashStage::SpecCheckTarget => {
+                            "当前工作区暂无 Spec，可先使用 /spec-create 新建".to_owned()
+                        }
+                        _ => format!("无匹配 \"/{query}\"，按 Enter 仍会原样发送"),
+                    };
                     menu = menu.child(
                         div()
                             .px(px(10.0))
                             .py(px(7.0))
                             .text_size(px(11.5))
                             .text_color(Theme::text_muted())
-                            .child(SharedString::from(format!(
-                                "无匹配 \"/{query}\"，按 Enter 仍会原样发送"
-                            ))),
+                            .child(SharedString::from(empty_msg)),
                     );
                 } else {
                     let mut list = div()
                         .id("slash-cmd-list")
-                        .max_h(px(228.0))
+                        .max_h(px(220.0))
                         .overflow_y_scroll()
                         .flex()
                         .flex_col()
                         .gap(px(1.0));
-                    for (ci, cmd) in filtered.iter().enumerate() {
+                    for (ci, opt) in options.iter().enumerate() {
                         let selected = ci == active_idx;
-                        let cmd_click = cmd.clone();
+                        let opt_click = opt.clone();
                         let mut item = div()
                             .id(("slash-cmd", ci))
                             .flex()
@@ -3519,7 +3838,7 @@ impl CodialApp {
                             })
                             .hover(|s| s.bg(Theme::bg_hover()))
                             .on_click(cx.listener(move |s, _, w, cx| {
-                                s.apply_slash_command(&cmd_click, Some(w), cx);
+                                s.apply_slash_option(&opt_click, Some(w), cx);
                                 cx.notify();
                             }))
                             .child(
@@ -3527,8 +3846,12 @@ impl CodialApp {
                                     .flex_none()
                                     .w(px(14.0))
                                     .text_size(px(11.5))
-                                    .text_color(Theme::text_muted())
-                                    .child("/"),
+                                    .text_color(if opt.is_platform {
+                                        Theme::accent_blue()
+                                    } else {
+                                        Theme::text_muted()
+                                    })
+                                    .child(opt.icon),
                             )
                             .child(
                                 div()
@@ -3536,9 +3859,9 @@ impl CodialApp {
                                     .text_size(px(12.0))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(Theme::text_primary())
-                                    .child(SharedString::from(cmd.name.clone())),
+                                    .child(SharedString::from(opt.name.clone())),
                             );
-                        if !cmd.description.is_empty() {
+                        if !opt.description.is_empty() {
                             item = item.child(
                                 div()
                                     .flex_1()
@@ -3546,17 +3869,20 @@ impl CodialApp {
                                     .truncate()
                                     .text_size(px(11.5))
                                     .text_color(Theme::text_muted())
-                                    .child(SharedString::from(cmd.description.clone())),
+                                    .child(SharedString::from(opt.description.clone())),
                             );
-                        } else if let Some(hint) = &cmd.input_hint {
+                        }
+                        if let Some(badge) = &opt.badge {
                             item = item.child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(11.0))
-                                    .text_color(Theme::text_muted())
-                                    .child(SharedString::from(hint.clone())),
+                                    .flex_none()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .bg(Theme::bg_card())
+                                    .text_size(px(10.0))
+                                    .text_color(Theme::text_secondary())
+                                    .child(SharedString::from(badge.clone())),
                             );
                         }
                         list = list.child(item);
@@ -3739,61 +4065,84 @@ impl CodialApp {
                 );
             }
 
-            // Active tool chip (e.g. [✦ Spec 规划 ×]) inside unified input box
-            if let Some(tool) = &a.active_tool {
-                dock = dock.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .px(px(2.0))
-                        .pb(px(1.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .px(px(8.0))
-                                .py(px(2.5))
-                                .rounded(px(99.0))
-                                .bg(Theme::bg_selected())
-                                .border_1()
-                                .border_color(Theme::accent_blue())
-                                .text_size(px(11.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(Theme::accent_blue())
-                                .child(format!("✦ {}", tool.label))
-                                .child(
-                                    div()
-                                        .id("active-tool-clear")
-                                        .px(px(2.0))
-                                        .rounded(px(99.0))
-                                        .cursor_pointer()
-                                        .text_color(Theme::text_muted())
-                                        .hover(|s| s.text_color(Theme::text_primary()))
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_click(cx.listener(|s, _, _, cx| {
-                                            s.agent.active_tool = None;
-                                            if s.agent.scope["profile"] == "spec-plan" {
+            // Active tool chips row inside unified input box (icon + bold command name)
+            if !a.active_tools.is_empty() {
+                let mut chips_row = div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.0))
+                    .px(px(4.0))
+                    .pt(px(1.0));
+                for (ti, chip) in a.active_tools.iter().enumerate() {
+                    let chip_grp = SharedString::from(format!("tool-chip-grp-{ti}"));
+                    let is_platform = chip.is_platform();
+                    let rm_idx = ti;
+                    chips_row = chips_row.child(
+                        div()
+                            .group(chip_grp.clone())
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(5.0))
+                            .bg(if is_platform {
+                                Theme::bg_selected()
+                            } else {
+                                Theme::bg_panel_header()
+                            })
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(if is_platform {
+                                        Theme::accent_blue()
+                                    } else {
+                                        Theme::text_muted()
+                                    })
+                                    .child(chip.icon()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if is_platform {
+                                        Theme::accent_blue()
+                                    } else {
+                                        Theme::text_primary()
+                                    })
+                                    .child(SharedString::from(chip.label())),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("tool-chip-rm-{ti}")))
+                                    .invisible()
+                                    .group_hover(chip_grp, |s| s.visible())
+                                    .px(px(2.0))
+                                    .cursor_pointer()
+                                    .text_size(px(10.5))
+                                    .text_color(Theme::text_muted())
+                                    .hover(|s| s.text_color(Theme::text_primary()))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        if rm_idx < s.agent.active_tools.len() {
+                                            let removed = s.agent.active_tools.remove(rm_idx);
+                                            if matches!(removed, ToolChip::SpecCreate)
+                                                && s.agent.scope["profile"] == "spec-plan"
+                                            {
                                                 s.agent.scope = json!({"scope":"workspace"});
                                             }
-                                            cx.notify();
-                                        }))
-                                        .child("×"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(10.5))
-                                .text_color(Theme::text_muted())
-                                .child(SharedString::from(tool.hint.clone())),
-                        ),
-                );
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child("×"),
+                            ),
+                    );
+                }
+                dock = dock.child(chips_row);
             }
 
             // Composer stays editable even while generating!
