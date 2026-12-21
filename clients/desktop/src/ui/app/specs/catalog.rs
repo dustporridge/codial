@@ -73,8 +73,9 @@ fn group(item: &Value) -> usize {
 }
 
 impl Manager {
-    pub(super) fn editing(&self) -> bool {
+    pub(in crate::ui::app) fn editing(&self) -> bool {
         self.writing
+            || self.editor.is_some()
             || self.form.is_some()
             || self.evidence.is_some()
             || self.associations.is_some()

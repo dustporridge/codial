@@ -1,5 +1,5 @@
 //! Markdown section selection and bounded review of the changed lines.
-pub(super) fn sections(body: &str) -> Vec<(&str, &str)> {
+pub(in crate::ui::app) fn sections(body: &str) -> Vec<(&str, &str)> {
     let mut headings = Vec::new();
     let mut offset = 0;
     let mut fence = None;
@@ -29,7 +29,7 @@ pub(super) fn sections(body: &str) -> Vec<(&str, &str)> {
         .collect()
 }
 
-pub(super) fn changes<'a>(before: &'a str, after: &'a str) -> (&'a str, &'a str) {
+pub(in crate::ui::app) fn changes<'a>(before: &'a str, after: &'a str) -> (&'a str, &'a str) {
     let prefix = before
         .split_inclusive('\n')
         .zip(after.split_inclusive('\n'))

@@ -100,5 +100,6 @@ impl<T> Repository for T where
 {
 }
 
+pub mod knowledge;
 pub mod spec;
 pub mod spec_agent;

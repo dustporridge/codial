@@ -237,69 +237,6 @@ impl CodialApp {
         Some(root)
     }
 
-    #[allow(dead_code)]
-    fn related_list(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let m = &self.specs;
-        let items: Vec<_> = m
-            .entries()
-            .iter()
-            .filter(|r| associated(r, &m.scope))
-            .collect();
-        let mut head = row().child(
-            div()
-                .flex_1()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(format!("关联 Spec ({})", items.len())),
-        );
-        if !m.index.is_null() && !m.busy && self.health.as_ref().is_some_and(|h| !h.read_only) {
-            head = head
-                .child(button("node-attach", "关联已有", false, cx, |a, _| {
-                    a.specs.managing = true;
-                    a.specs.picker = "attach"
-                }))
-                .child(button("node-new", "＋ 新建", false, cx, |a, cx| {
-                    a.new_spec(false, None, cx)
-                }))
-        }
-        let mut root = div().flex_none().px(px(12.)).pt(px(9.)).child(head);
-        let mut rows = div()
-            .id(SharedString::from(format!("spec-related-{}", m.scope)))
-            .max_h(px(98.))
-            .overflow_y_scroll();
-        for item in items {
-            let id = text(&item["id"]).to_owned();
-            rows = rows.child(
-                div()
-                    .id(SharedString::from(format!("spec-related-{id}")))
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .py(px(5.))
-                    .px(px(4.))
-                    .rounded(px(4.))
-                    .cursor_pointer()
-                    .when(m.record["id"] == item["id"], |d| {
-                        d.bg(Theme::bg_selected()).text_color(Theme::accent_blue())
-                    })
-                    .hover(|d| d.bg(Theme::bg_hover()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(text(&item["title"]).to_owned()),
-                    )
-                    .child(hint(role_label(role(item, &m.scope).unwrap_or_default())))
-                    .child(hint(stage(item)))
-                    .on_click(cx.listener(move |a, _, _, cx| {
-                        a.select_spec(&id, false);
-                        cx.notify()
-                    })),
-            )
-        }
-        root = root.child(hint(m.name(&m.scope)).my(px(4.)));
-        root.child(rows)
-    }
     pub(in crate::ui::app) fn bottom_panel_spec_summary(&self) -> String {
         let m = &self.specs;
         if !m.record.is_null() {
@@ -326,6 +263,9 @@ impl CodialApp {
 
     pub(in crate::ui::app) fn render_spec_bottom_panel(&self, cx: &mut Context<Self>) -> gpui::Div {
         let m = &self.specs;
+        if let Some((key, e)) = &m.editor {
+            return self.doc_editor(key, e, cx);
+        }
         if m.managing {
             return self.manage_records(cx);
         }
@@ -371,10 +311,7 @@ impl CodialApp {
                     .text_size(px(12.0))
                     .child(format!("关联 Spec ({})", items.len())),
             );
-            if !m.index.is_null()
-                && !m.busy
-                && self.health.as_ref().is_some_and(|h| !h.read_only)
-            {
+            if !m.index.is_null() && !m.busy && self.health.as_ref().is_some_and(|h| !h.read_only) {
                 head = head
                     .child(button("node-attach", "关联", false, cx, |a, _| {
                         a.specs.managing = true;
@@ -385,7 +322,10 @@ impl CodialApp {
                     }));
             }
             let mut rows = div()
-                .id(SharedString::from(format!("bottom-spec-related-{}", m.scope)))
+                .id(SharedString::from(format!(
+                    "bottom-spec-related-{}",
+                    m.scope
+                )))
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
@@ -459,7 +399,12 @@ impl CodialApp {
             .py(px(6.))
             .border_b_1()
             .border_color(Theme::border());
-        for (key, title) in [("spec", "需求设计"), ("execution", "开发验证")] {
+        for key in documents::enabled(d).chain(["trace"]) {
+            let title = if key == "trace" {
+                "追踪".into()
+            } else {
+                m.title(key)
+            };
             nav = nav.child(button(
                 format!("bottom-doc-{key}"),
                 title,
@@ -481,14 +426,45 @@ impl CodialApp {
                 && self.health.as_ref().is_some_and(|h| !h.read_only)
                 && !matches!(text(&r["stage"]), "archived" | "cancelled")
             {
-                nav = nav.child(button("bottom-spec-nodes", "关联节点", false, cx, |a, _| {
-                    a.specs.associations = Some(nodes(&a.specs.record["definition"]));
-                    a.specs.managing = true;
-                    a.specs.picker = "nodes";
-                }));
+                if matches!(text(&r["stage"]), "draft" | "confirmed") {
+                    if m.tab != "trace" {
+                        nav = nav.child(button("edit-doc", "编辑", false, cx, |a, cx| {
+                            a.edit_doc(a.specs.tab, cx)
+                        }));
+                    }
+                    if documents::enabled(d).count() < documents::KEYS.len() {
+                        nav = nav.child(button(
+                            "add-doc",
+                            "＋ 文档",
+                            m.confirm == "add",
+                            cx,
+                            |a, _| {
+                                a.specs.confirm = if a.specs.confirm == "add" {
+                                    String::new()
+                                } else {
+                                    "add".into()
+                                }
+                            },
+                        ))
+                    }
+                }
+                nav = nav.child(button(
+                    "bottom-spec-nodes",
+                    "关联节点",
+                    false,
+                    cx,
+                    |a, _| {
+                        a.specs.associations = Some(nodes(&a.specs.record["definition"]));
+                        a.specs.managing = true;
+                        a.specs.picker = "nodes";
+                    },
+                ));
             }
             if !m.index.is_null() {
                 nav = nav.child(button("bottom-doc-more", "管理", false, cx, |a, _| {
+                    if a.specs.tab == "trace" {
+                        a.specs.tab = "spec"
+                    }
                     a.specs.managing = true
                 }))
             }
@@ -528,9 +504,56 @@ impl CodialApp {
             .px(px(14.))
             .py(px(10.));
         if r.is_null() {
-            body = body.child(hint("暂无关联文档，可在左侧选择已有 Spec 或点击「＋ 新建」"));
+            body = body.child(hint(
+                "暂无关联文档，可在左侧选择已有 Spec 或点击「＋ 新建」",
+            ));
         } else {
-            let doc = text(&d[m.tab]);
+            if matches!(text(&r["stage"]), "accepted" | "archived") {
+                let mut actions = row().child(hint("复核节点知识"));
+                for (i, node) in nodes(d)
+                    .into_iter()
+                    .filter(|v| v["role"] != "reference")
+                    .enumerate()
+                {
+                    let scope = node["scope"].clone();
+                    actions = actions.child(button(
+                        format!("review-note-{i}"),
+                        m.name(&scope),
+                        false,
+                        cx,
+                        move |s, _| {
+                            s.show_note(scope.clone());
+                            if !s.notes.busy && s.notes.editor.is_none() {
+                                s.choose_accepted_note()
+                            }
+                        },
+                    ));
+                }
+                body = body.child(actions);
+            }
+            if m.confirm == "add" {
+                let mut menu = row().mb(px(9.));
+                for k in documents::KEYS
+                    .into_iter()
+                    .skip(2)
+                    .filter(|k| !d["supplements"][*k].is_string())
+                {
+                    menu = menu.child(button(
+                        format!("new-{k}"),
+                        m.title(k),
+                        false,
+                        cx,
+                        move |a, cx| a.edit_doc(k, cx),
+                    ));
+                }
+                body = body.child(menu);
+            }
+            if m.tab == "trace" {
+                return root
+                    .child(left_col)
+                    .child(right_col.child(body.child(documents::trace(r))));
+            }
+            let doc = documents::body(d, m.tab);
             if doc.trim().is_empty() {
                 body = body.child(
                     hint(if m.tab == "execution" {
@@ -546,107 +569,6 @@ impl CodialApp {
         }
         right_col = right_col.child(body);
         root.child(left_col).child(right_col)
-    }
-
-    #[allow(dead_code)]
-    pub(in crate::ui::app) fn node_documents(&self, tab: u64, cx: &mut Context<Self>) -> gpui::Div {
-        let m = &self.specs;
-        if m.managing {
-            return self.manage_records(cx);
-        }
-        let mut root = div()
-            .size_full()
-            .min_h_0()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .text_size(px(13.))
-            .text_color(Theme::text_primary())
-            .overflow_hidden();
-        if !self.connected {
-            return root.child(hint("连接服务后可查看 Spec").p(px(12.)));
-        }
-        if !m.directory {
-            if m.scope.is_null() {
-                return root.child(hint("当前节点暂无可用的 Spec 范围").p(px(12.)));
-            }
-            root = root.child(self.related_list(cx));
-        }
-        let r = &m.record;
-        let d = &r["definition"];
-        let mut nav = row().flex_none().px(px(12.)).py(px(9.));
-        for (key, title) in [("spec", "需求设计"), ("execution", "开发验证")] {
-            nav = nav.child(button(
-                format!("node-doc-{key}"),
-                title,
-                key == m.tab,
-                cx,
-                move |a, _| a.specs.tab = key,
-            ));
-        }
-        nav = nav.child(div().flex_1());
-        if !m.busy {
-            if !m.message.is_empty() {
-                nav = nav.child(button("reload-doc", "刷新", false, cx, |a, _| {
-                    a.spec_request("index", String::new(), Value::Null)
-                }));
-            } else if !r.is_null()
-                && self.health.as_ref().is_some_and(|h| !h.read_only)
-                && !matches!(text(&r["stage"]), "archived" | "cancelled")
-            {
-                nav = nav.child(button("spec-nodes", "关联节点", false, cx, |a, _| {
-                    a.specs.associations = Some(nodes(&a.specs.record["definition"]));
-                    a.specs.managing = true;
-                    a.specs.picker = "nodes";
-                }));
-            }
-            if !m.index.is_null() {
-                nav = nav.child(button("doc-more", "更多", false, cx, |a, _| {
-                    a.specs.managing = true
-                }))
-            }
-        }
-        root = root.child(nav);
-        if m.busy {
-            return root.child(hint("正在读取文档…").px(px(12.)));
-        }
-        if !m.message.is_empty() {
-            root = root.child(
-                hint(m.message.clone())
-                    .px(px(12.))
-                    .text_color(Theme::accent_amber()),
-            )
-        }
-        let mut body = div()
-            .id(SharedString::from(format!(
-                "node-doc-{tab}-{}-{}",
-                text(&r["id"]),
-                m.tab
-            )))
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(px(12.))
-            .pb(px(12.));
-        if !r.is_null() {
-            body = body.child(hint(format!("{} · v{}", stage(r), r["revision"])).mb(px(7.)));
-        } else {
-            return root.child(body.child(hint("暂无关联文档")));
-        }
-        let doc = text(&d[m.tab]);
-        if doc.trim().is_empty() {
-            body = body.child(
-                hint(if m.tab == "execution" {
-                    "暂无开发验证文档"
-                } else {
-                    "暂无需求设计文档"
-                })
-                .mt(px(14.)),
-            )
-        } else {
-            body = body.child(render_markdown(usize::MAX / 3, doc, cx))
-        }
-        root.child(body)
     }
 }
 

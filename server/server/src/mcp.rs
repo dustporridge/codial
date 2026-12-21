@@ -237,7 +237,7 @@ fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
         return if name == "spec_context" {
             store.spec_context(ws, &ws.load()?, &r)
         } else {
-            Ok(json!(r))
+            Ok(r.view())
         };
     }
     if matches!(name, "skill_list" | "skill_get") {

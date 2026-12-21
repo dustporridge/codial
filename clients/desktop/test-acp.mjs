@@ -45,6 +45,29 @@ try {
         const {result} = JSON.parse(execFileSync(binary, builtin.args, {env, input, encoding:'utf8'}));
         return new Set(result.tools.map(t => t.name));
     }
+    async function verifyKnowledgeAndCatalog() {
+        const request = async (path, body) => {
+            const response = await fetch(url + path, body && {
+                method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body)
+            });
+            if (!response.ok) throw Error(await response.text());
+            return response.json();
+        };
+        const {workspace, targets, documentTypes} = await request('/api/specs');
+        if (documentTypes.filter(t => t.required).length !== 2 || documentTypes.length !== 7)
+            throw Error('Unexpected document catalog');
+        const {scope} = targets.find(t => t.scope.kind === 'project');
+        const endpoint = '/api/knowledge';
+        const query = endpoint + '?' + new URLSearchParams({workspace, scope:JSON.stringify(scope)});
+        const {base, stamp, facts} = await request(query);
+        if (!Object.keys(facts.analysis.unitCountByStack).length) throw Error('Missing project facts');
+        const note = {workspace, scope, base, stamp};
+        const draft = await request(endpoint, {...note, action:'generate', agentId:'desktop-fixture'});
+        if (draft.content || draft.proposal.content !== '# Draft') throw Error('Expected a pending draft');
+        const {proposal} = await request(query);
+        await request(endpoint, {...note, action:'adopt', proposalId:proposal.id});
+        if ((await request(query)).content !== '# Draft') throw Error('Lost knowledge document');
+    }
     await run('live_workbench');
     await run('mock_acp_round_trip');
     const prompt = await readFile(auth + '.prompt', 'utf8');
@@ -62,6 +85,7 @@ try {
     for (const name of spec) {
         if (!readOnly.has(name)) throw Error('Unexpected Spec tool ' + name);
     }
+    await verifyKnowledgeAndCatalog();
 } finally {
     if (server.exitCode === null && server.signalCode === null) {
         const closed = once(server, 'close');

@@ -53,22 +53,22 @@ cargo run -- serve --root ../.codial-home/demo
 - 扫描返回 `scanStats.parsed` 和 `scanStats.reused`。按工程或栈扫描可传 `projects` 或 `stacks` 字符串数组。`profiles.genericOnly` 关闭框架增强。
 - `POST /api/projects` 默认只登记。Web 和 `api.addProject({ path, scan: true })` 会登记并扫描新增工程。首次扫描失败时，若配置未经其他进程修改，服务端撤销本次登记。SDK 默认扫描超时为 180 秒，其他普通请求为 30 秒。
 - 手动切换、增删工程和扫描共用进程内写锁。复核表使用版本号校验并发写入。独立 CLI 和 MCP 进程写入后，HTTP 服务会检测配置文件和数据库变动。
-- **跨工程工作台与业务域**：`GET /api/workbench`（支持 `?businessDomainId=...`）、`GET /api/layer-status`、`GET /api/sync-state` 与 `GET /api/facts?workbench=1` 输出跨工程模块、`call`/`http` 契约投影与分层增量同步状态；`POST /api/business-domains/{save,delete,approve,discard}` 管理 `codial/workspace.json` 中的 `businessDomains` 与 `businessDomainDraft`。MCP 按 `--profile <plan|project|classify|module|domain|dev|all>` 裁剪工具面，提供 `codial_layer_status`、`codial_sync_state`、`codial_unit_digest`、`codial_source_excerpt`、`codial_layer_feedback`、`codial_business_domain*`（含 `filter: all|unassigned|dirty` 与局部补丁 `codial_business_domain_plan_patch`）、`codial_module_plan_*`（提案工具支持 `apply: true` 一步校验并应用，详见[分层归纳规范](../analysis/分层归纳规范.md)与[功能链路与业务模块](../analysis/功能链路与业务模块.md)）。
+- **跨工程工作台与业务域**：`GET /api/workbench`（支持 `?businessDomainId=...`）、`GET /api/layer-status`、`GET /api/sync-state` 与 `GET /api/facts?workbench=1` 输出跨工程模块、`call`/`http` 契约投影与分层增量同步状态；`POST /api/business-domains/{save,delete,approve,discard}` 管理 `codial/workspace.json` 中的 `businessDomains` 与 `businessDomainDraft`。MCP 按 `--profile <plan|project|classify|module|domain|dev|spec|all>` 裁剪工具面，提供 `codial_layer_status`、`codial_sync_state`、`codial_unit_digest`、`codial_source_excerpt`、`codial_layer_feedback`、`codial_business_domain*`（含 `filter: all|unassigned|dirty` 与局部补丁 `codial_business_domain_plan_patch`）、`codial_module_plan_*`（提案工具支持 `apply: true` 一步校验并应用，详见[分层归纳规范](../analysis/分层归纳规范.md)与[功能链路与业务模块](../analysis/功能链路与业务模块.md)）。
 - **工程删除级联清理与自愈 GC**：移除工程时确定性级联清理 L0 SQLite 缓存（`AnalysisStore::purge_project`）、L1 `reviews`、L3 `modules` / `moduleDrafts` 与 L5 `businessDomains` / `businessDomainDraft`（失去所有 `core` 成员的业务域自动删除，仍有其他工程 `core` 成员的域剔除失效引用并标记 `dirty: true`）；可写服务启动或切换工作区时自动执行 `Workspace::heal_orphans()` 清理历史遗留孤儿引用。
 - **解析器版本自动检测与 L3 自动继承**：`codial_engine::scan::PARSER_VERSION` 标识当前解析器版本；启动或切换工作区时若检测到缓存 `sourceHash` 落后于当前版本，后台自动触发升级重扫并推送 SSE 刷新。L3 模块投影中，同一锚点类若已确认链路全部归属唯一确认模块，该类新增方法产生的新链路自动继承归属（`inherited: true`），无需调用 Agent。
-- **结构化档案与 Spec/Dev 追踪**：`GET/POST /api/spec` 与 `POST /api/spec/finish` 读写工作区 `.codial/` 下的模块或业务域档案（共用 `project`、`spec`、`dev`，模块模式另含 `engineering`、`module`，业务域模式另含 `domain`）。[四种归属与独立 Spec](./Spec驱动开发落地方案.md) 使用单独的 GET/POST /api/specs。旧版接口具备符号链接/重解析点安全校验、512 KiB 上限、`.spec.lock` 文件锁与 `revision` 乐观并发检查；验收归档将 `spec.md` 与 `dev.md` 快照写入 `archive/<timestamp>/` 并重置为 `idle`。MCP 提供 `codial_spec_read`、`codial_spec_check`、`codial_spec_write`。
+- 工作区变更使用 `/api/specs`，会话与文档提案使用 `/api/specs/link`。四级常驻文档使用 `/api/knowledge`。旧版 `/api/spec` 与 `/api/spec/finish` 保留兼容。详见[文档类型、状态和存储](./Spec驱动开发落地方案.md)。
 - **增量监听与变更影响摘要**：可写服务启动后，后台 `incremental::watch` 每 1.5 秒检查 `.codial/` 文档与各工程源码摘要，防抖后仅重扫变更工程，计算 `units / features / modules / edges / affectedModules / affectedDomains / affectedChains` 差异写入 `codial/last-impact.json` 并通过 SSE 推送变更；MCP 提供 `codial_change_summary` 读取最近一次影响摘要。
 
 ## 数据库和本地文档
 
 SQLite 文件通过只读连接提取元数据。外部数据库通过 `tbls` 提取元数据，服务进程从 PATH 或 `CODIAL_TBLS` 环境变量定位程序。连接串可通过 `CODIAL_DSN_` 前缀的环境变量引用，传给子进程时使用 `TBLS_DSN`。Windows 下含密码、连接串或自定义连接参数的配置使用当前用户的 DPAPI 保护，连接查询不返回这些字段。其他平台通过环境变量提供敏感连接串。
 
-知识文档和 Skill 写到工作区的 `codial/docs` 和 `codial/skills`，重名时生成带序号的文件。撤销标注只改变关联记录，保留已生成的文档。
+标注生成的文档和 Skill 写到工作区的 `codial/docs` 和 `codial/skills`，重名时生成带序号的文件。撤销标注只改变关联记录，保留已生成的文档。
 
 ## 开发入口
 
 - [领域模型](../../server/domain/src/analysis.rs) 与[复核规则](../../server/domain/src/review.rs)
 - [扫描](../../server/engine/src/scan.rs)、[语言解析](../../server/engine/src/syntax/mod.rs) 和[调用图](../../server/engine/src/graph.rs)
 - [工作区用例](../../server/application/src/workspace.rs)、[复核](../../server/application/src/review/mod.rs)、[增量同步状态](../../server/application/src/sync_state.rs)、[结构摘要与摘录](../../server/application/src/analysis/digest.rs)、[模块聚合](../../server/application/src/analysis/views.rs)、[工作台投影](../../server/application/src/portfolio/workbench.rs) 和[业务域](../../server/application/src/business/business_domains.rs)
-- [SQLite](../../server/infra/src/snapshot.rs)、[原生 HTTP](../../server/server/src/http/mod.rs)、[增量监听](../../server/server/src/http/incremental.rs)、[规范文档](../../server/server/src/spec.rs) 和 [MCP](../../server/server/src/mcp.rs)
+- [SQLite](../../server/infra/src/snapshot.rs)、[原生 HTTP](../../server/server/src/http/mod.rs)、[增量监听](../../server/server/src/http/incremental.rs)、[Spec 与知识接口](../../server/server/src/http/spec.rs)、[旧档案](../../server/infra/src/spec/legacy.rs) 和 [MCP](../../server/server/src/mcp.rs)
 - [Web SDK 联调](../../tests/native/server.test.mjs) 和 [npm 离线安装](../../tests/pack/smoke.mjs)

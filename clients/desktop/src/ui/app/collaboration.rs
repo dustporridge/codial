@@ -1,5 +1,4 @@
 //! Spec mode and ordinary chat share the Agent panel, with separate inputs and sessions.
-mod document;
 mod recommend;
 mod view;
 use super::{
@@ -41,6 +40,7 @@ pub(super) struct Linked {
     choosing: bool,
     retry: Option<Value>,
     recommendations: Vec<Value>,
+    suggested_docs: Vec<&'static str>,
 }
 pub(super) enum Update {
     Loaded(Result<Value, String>),
@@ -50,6 +50,9 @@ pub(super) enum Update {
     Cancelled(Result<Value, String>),
 }
 impl Linked {
+    pub(super) fn history(&self) -> Value {
+        self.data["history"].clone()
+    }
     fn waiting(&self) -> bool {
         self.pending || self.chat.busy
     }
@@ -67,8 +70,11 @@ impl CodialApp {
         if l.data["record"]["id"] == self.specs.record["id"] && !l.data.is_null() {
             l.data["record"] = self.specs.record.clone();
             l.recommendations.clear();
+            l.suggested_docs.clear();
             l.section = None;
-            if self.specs.record["stage"] == "draft" {
+            if l.data["proposal"].is_null()
+                && !documents::enabled(&self.specs.record["definition"]).any(|k| k == l.tab)
+            {
                 l.tab = "spec"
             }
         }
@@ -167,6 +173,7 @@ impl CodialApp {
                         {
                             l.section = None;
                             l.recommendations.clear();
+                            l.suggested_docs.clear();
                         }
                         if l.data["active"] != data["active"]
                             || l.data["chat"].is_null()
@@ -197,11 +204,14 @@ impl CodialApp {
                             if l.mode == Mode::Discussion {
                                 l.mode = Mode::Review
                             }
-                            l.tab = if data["proposal"]["document"] == "execution" {
-                                "execution"
-                            } else {
-                                "spec"
-                            }
+                            l.tab = documents::key(text(&data["proposal"]["document"]))
+                                .unwrap_or("spec");
+                        }
+                        if data["proposal"].is_null()
+                            && !documents::enabled(&data["record"]["definition"])
+                                .any(|k| k == l.tab)
+                        {
+                            l.tab = "spec";
                         }
                         l.data = data;
                         let patch = json!({"record":l.data["record"],"active":l.data["active"],"history":l.data["history"]});
@@ -229,9 +239,10 @@ impl CodialApp {
                             return;
                         }
                         match recommend::parse(&p) {
-                            Ok(nodes) => {
-                                if nodes.is_empty() {
-                                    l.notice = "暂无新增节点建议".into()
+                            Ok((nodes, docs)) => {
+                                l.suggested_docs = docs;
+                                if nodes.is_empty() && l.suggested_docs.is_empty() {
+                                    l.notice = "暂无新增建议".into()
                                 }
                                 l.recommendations = nodes
                             }
@@ -280,13 +291,16 @@ impl CodialApp {
         let mut body = l.request("propose");
         let section = l.section.clone();
         let content = if let Some(candidates) = candidates {
-            if candidates.is_empty() {
-                l.notice = "暂无其他可选节点".into();
-                return;
-            }
+            let available = documents::KEYS
+                .into_iter()
+                .skip(2)
+                .filter(|k| l.data["record"]["definition"]["supplements"][*k].is_null())
+                .collect::<Vec<_>>();
+            body["available"] = json!(available);
             l.recommendations.clear();
+            l.suggested_docs.clear();
             body["action"] = json!("recommend");
-            let prompt = recommend::prompt(&candidates, &input);
+            let prompt = recommend::prompt(&candidates, &available, &input);
             body["candidates"] = Value::Array(candidates);
             prompt
         } else if generate {
@@ -294,10 +308,10 @@ impl CodialApp {
                 l.notice = "请先处理当前提案".into();
                 return;
             }
-            let task = if l.tab == "execution" {
-                "根据已确认设计输出开发验证计划。每个任务一行，格式为 - T1 任务内容，依次编号。描述涉及模块、前置依赖、各 AC 的验证方式。不要声称已经执行。"
-            } else {
-                "输出需求设计，包含目标、非目标、影响范围、设计和风险。验收标准每项一行，格式为 - AC1 验收条件，依次编号。"
+            let task=match l.tab{
+             "execution"=>"根据已确认需求输出设计方案、任务清单、测试标准、风险和回滚。每项任务格式 - T1 [AC1] [N1] 内容，引用真实验收与节点编号，没有节点时省略节点。不得声称已经执行。".to_owned(),
+             "spec"=>"输出背景、目标、功能需求、验收标准和不做什么。每项一行，格式 - FR1 功能需求 和 - AC1 [FR1] 验收条件。".to_owned(),
+             key=>format!("只修订{}，保留未涉及的内容。结构参考 {}。当前正文 {}",self.specs.title(key),text(&self.specs.metadata(key)["template"]),documents::body(&l.data["record"]["definition"],key).chars().take(18000).collect::<String>())
             };
             body["document"] = json!(l.tab);
             body["section"] = json!(section);
@@ -319,14 +333,7 @@ impl CodialApp {
         l.chat.begin_link(if turn == Turn::Recommend {
             format!("推荐关联节点 {input}")
         } else if generate {
-            format!(
-                "生成{}提案  {input}",
-                if l.tab == "execution" {
-                    "开发计划"
-                } else {
-                    "需求设计"
-                }
-            )
+            format!("生成{}提案  {input}", self.specs.title(l.tab))
         } else {
             input
         });

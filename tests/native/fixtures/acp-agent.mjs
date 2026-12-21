@@ -29,6 +29,12 @@ for await (const line of createInterface({input: process.stdin})) {
       break;
     case 'session/prompt':
       writeFileSync(process.argv[2]+'.prompt',JSON.stringify(params.prompt));
+      if(JSON.stringify(params.prompt).includes('Codial 节点知识提案')){
+        const content = JSON.stringify(params.prompt).includes('verified-note') ? '# Updated' : '# Draft';
+        send({method:'session/update',params:{sessionId:'fixture',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:content}}}});
+        send({id,result:{stopReason:'end_turn'}});
+        break;
+      }
       if(JSON.stringify(params.prompt).includes('say-hello')){
         send({method:'session/update',params:{sessionId:'fixture',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'hello-codial'}}}});
         send({id,result:{stopReason:'end_turn'}});

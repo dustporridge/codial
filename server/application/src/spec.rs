@@ -1,7 +1,7 @@
 use crate::{query::items, workbench, workspace::Workspace};
 use anyhow::{ensure, Context, Result};
 use codial_domain::spec::*;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::BTreeSet;
 
 pub trait SpecStore {
@@ -106,6 +106,25 @@ pub fn command(
     new_id: String,
 ) -> Result<Value> {
     let action = body["action"].as_str().context("缺少操作")?;
+    ensure!(
+        matches!(
+            action,
+            "create"
+                | "save"
+                | "associate"
+                | "progress"
+                | "confirm"
+                | "start"
+                | "accept"
+                | "review"
+                | "return"
+                | "archive"
+                | "cancel"
+                | "document"
+                | "removeDocument"
+        ),
+        "无效操作"
+    );
     let previous = if action == "create" {
         None
     } else {
@@ -123,12 +142,37 @@ pub fn command(
             !title.is_empty() && title.len() <= 512,
             "请填写标题（最多 512 字节）"
         );
-        let definition = Definition {
+        let mut definition = Definition {
+            supplements: previous
+                .as_ref()
+                .map(|r| r.definition.supplements.clone())
+                .unwrap_or_default(),
+            format_version: previous
+                .as_ref()
+                .map(|r| r.definition.format_version)
+                .unwrap_or(4),
+            node_keys: previous
+                .as_ref()
+                .map(|r| r.definition.node_keys.clone())
+                .unwrap_or_default(),
             title: title.into(),
             nodes: resolve_nodes(targets, &body)?,
             spec: body["spec"].as_str().context("缺少需求")?.into(),
             execution: body["execution"].as_str().context("缺少计划")?.into(),
         };
+        if previous.is_none() {
+            if let Some(values) = body.get("supplements") {
+                for (k, v) in values.as_object().context("选配文档格式错误")? {
+                    ensure!(
+                        !document::lookup(k).map_err(anyhow::Error::msg)?.required,
+                        "基础文档不能重复"
+                    );
+                    definition
+                        .change_document(k, Some(v.as_str().context("需要正文")?.into()))
+                        .map_err(anyhow::Error::msg)?;
+                }
+            }
+        }
         let mut record = Record {
             id: new_id,
             revision: 0,
@@ -161,6 +205,17 @@ pub fn command(
     } else {
         previous.clone().context("无效操作")?
     };
+    if let Some(old) = &previous {
+        if r.definition.node_keys.is_empty() {
+            r.definition.node_keys = old
+                .definition
+                .nodes
+                .associations()
+                .iter()
+                .map(|n| n.target.scope.clone())
+                .collect()
+        }
+    }
     if action == "associate" {
         ensure!(
             !matches!(r.stage, Stage::Archived | Stage::Cancelled),
@@ -168,6 +223,10 @@ pub fn command(
         );
         ensure!(body.get("associations").is_some(), "缺少节点列表");
         r.definition.nodes = resolve_nodes(targets, &body)?;
+    }
+    r.definition.number_nodes();
+    if action == "associate" && !matches!(r.stage, Stage::Draft | Stage::Confirmed) {
+        ensure!(r.trace().errors.is_empty(), "仍有任务引用该节点");
     }
     if action == "progress" {
         r.evidence = serde_json::from_value(body["evidence"].clone())?;
@@ -186,12 +245,28 @@ pub fn command(
             );
         }
     }
-    if !matches!(action, "create" | "associate") {
+    if matches!(action, "document" | "removeDocument") {
+        let key = body["document"].as_str().context("缺少文档类型")?;
+        let content = if action == "document" {
+            Some(body["content"].as_str().context("缺少正文")?.to_string())
+        } else {
+            None
+        };
+        r.definition
+            .change_document(key, content)
+            .map_err(anyhow::Error::msg)?;
+        r.advance(match key {
+            "spec" => "save",
+            "execution" if r.stage == Stage::Confirmed => "plan",
+            _ => "supplement",
+        })
+        .map_err(anyhow::Error::msg)?;
+    } else if !matches!(action, "create" | "associate") {
         r.advance(action).map_err(anyhow::Error::msg)?
     }
     r.revision += 1;
     r.updated = now;
     r.action = action.to_owned();
     store.commit(&r, previous.as_ref())?;
-    Ok(json!(r))
+    Ok(r.view())
 }

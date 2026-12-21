@@ -22,11 +22,15 @@ impl Proposal {
             self.spec_id == record.id && self.revision == record.revision,
             "提案基于旧版本，请重新生成"
         );
-        let before = match (self.document.as_str(), record.stage) {
-            ("spec", Stage::Draft | Stage::Confirmed) => &record.definition.spec,
-            ("execution", Stage::Confirmed) => &record.definition.execution,
-            _ => anyhow::bail!("需求仅可在草稿或已确认阶段修改，计划需要先确认设计"),
-        };
+        ensure!(
+            matches!(record.stage, Stage::Draft | Stage::Confirmed)
+                && (self.document != "execution" || record.stage == Stage::Confirmed),
+            "开发文档请先确认需求，执行阶段不能提案"
+        );
+        let before = record
+            .definition
+            .body(&self.document)
+            .context("请先添加对应文档")?;
         ensure!(!self.replacement.trim().is_empty(), "提案不能为空");
         let after = if let Some(part) = &self.section {
             ensure!(
@@ -44,12 +48,13 @@ impl Proposal {
     pub fn apply(&self, old: &Record) -> Result<Record> {
         let mut next = old.clone();
         let changed = self.preview(old)?;
-        let op = if self.document == "spec" {
-            next.definition.spec = changed;
-            "save"
-        } else {
-            next.definition.execution = changed;
-            "plan"
+        next.definition
+            .change_document(&self.document, Some(changed))
+            .map_err(anyhow::Error::msg)?;
+        let op = match self.document.as_str() {
+            "spec" => "save",
+            "execution" => "plan",
+            _ => "supplement",
         };
         next.advance(op).map_err(anyhow::Error::msg)?;
         next.action = format!("proposal:{}:{}", self.document, self.id);
@@ -158,7 +163,7 @@ pub fn context(
     let d = &r.definition;
     Ok(
         json!({"specId":r.id,"revision":r.revision,"stage":r.stage,"title":d.title,"associations":associations,"spec":excerpt(&d.spec,7000),"execution":excerpt(&d.execution,5000),
- "knowledge":docs,"omittedScopes":scopes.len().saturating_sub(16),
+ "supplements":d.supplements.iter().map(|(k,v)|(k,excerpt(v,1400))).collect::<std::collections::BTreeMap<_,_>>(),"trace":excerpt(&json!(r.trace()).to_string(),3000),"knowledge":docs,"omittedScopes":scopes.len().saturating_sub(16),
  "domains":excerpt(&json!(profiles).to_string(),2500),"modules":excerpt(&json!(modules).to_string(),6000)}),
     )
 }

@@ -188,9 +188,12 @@ impl CodialApp {
         let l = &self.linked;
         let r = &l.data["record"];
         let p = &l.data["proposal"];
-        let doc = text(&r["definition"][l.tab]);
+        let doc = documents::body(&r["definition"], l.tab);
         let mut nav = strip();
-        for (key, name) in [("spec", "需求设计"), ("execution", "开发验证")] {
+        let enabled = documents::enabled(&r["definition"]).collect::<Vec<_>>();
+        let removed = documents::key(text(&p["document"])).filter(|k| !enabled.contains(k));
+        for key in enabled.into_iter().chain(removed) {
+            let name = self.specs.title(key);
             let name = if p["document"] == key {
                 format!("{name} · 提案")
             } else {
@@ -230,7 +233,7 @@ impl CodialApp {
                         if l.tab == "spec" {
                             "采纳为草稿"
                         } else {
-                            "采纳计划"
+                            "采纳文档"
                         },
                         true,
                         cx,
@@ -246,27 +249,10 @@ impl CodialApp {
                 .unwrap_or("已解除关联");
             body = body.child(hint(format!("来源  {} · 基于 v{}", source, p["revision"])));
             let old = p["section"].as_str().unwrap_or(doc);
-            let (deleted, added) = if stale {
-                ("", text(&p["replacement"]))
-            } else {
-                document::changes(old, text(&p["replacement"]))
-            };
-            for (what, content, color) in [
-                ("− 原内容", deleted, Theme::accent_red()),
-                ("＋ 提案", added, Theme::accent_green()),
-            ] {
-                if !content.is_empty() {
-                    body = body
-                        .child(div().mt(px(9.)).text_color(color).child(what))
-                        .child(
-                            div()
-                                .pl(px(9.))
-                                .border_l_1()
-                                .border_color(color)
-                                .child(content.to_owned()),
-                        );
-                }
-            }
+            body = body.child(documents::difference(
+                if stale { "" } else { old },
+                text(&p["replacement"]),
+            ));
             body = body.child(div().mt(px(12.)).mb(px(6.)).child(hint("当前文档")));
         } else if !l.waiting() && p.is_null() {
             if !doc.trim().is_empty() && l.tab == "spec" && r["stage"] == "draft" {
@@ -286,9 +272,9 @@ impl CodialApp {
             if l.tab == "execution" && r["stage"] == "draft" {
                 body = body.child(hint("先确认需求设计，再生成计划。"))
             }
-            let sections = document::sections(doc);
+            let sections = documents::markdown::sections(doc);
             if !sections.is_empty()
-                && (r["stage"] == "confirmed" || (r["stage"] == "draft" && l.tab == "spec"))
+                && (r["stage"] == "confirmed" || (r["stage"] == "draft" && l.tab != "execution"))
             {
                 let mut parts = row().mb(px(10.)).child(hint("修订范围")).child(button(
                     "whole",
@@ -330,11 +316,7 @@ impl CodialApp {
         let chat = &data["chat"];
         let r = &data["record"];
         let closed = matches!(text(&r["stage"]), "archived" | "cancelled");
-        let mut head = strip().child(hint(if l.tab == "execution" {
-            "开发验证"
-        } else {
-            "需求设计"
-        }));
+        let mut head = strip().child(hint(self.specs.title(l.tab)));
         if chat.is_object() {
             head = head.child(
                 div()
@@ -343,25 +325,19 @@ impl CodialApp {
             )
         }
         if !l.waiting() && chat.is_object() {
-            if r["stage"] == "confirmed" && data["proposal"].is_null() {
-                head = head.child(button(
-                    "switch-doc",
-                    if l.tab == "spec" {
-                        "切换到计划"
-                    } else {
-                        "切换到设计"
-                    },
-                    false,
-                    cx,
-                    |a, _| {
-                        a.linked.tab = if a.linked.tab == "spec" {
-                            "execution"
-                        } else {
-                            "spec"
-                        };
-                        a.linked.section = None;
-                    },
-                ));
+            if data["proposal"].is_null() {
+                for k in documents::enabled(&r["definition"]).filter(|k| *k != l.tab) {
+                    head = head.child(button(
+                        format!("switch-{k}"),
+                        self.specs.title(k),
+                        false,
+                        cx,
+                        move |s, _| {
+                            s.linked.tab = k;
+                            s.linked.section = None
+                        },
+                    ));
+                }
             }
             head = head.child(button(
                 "sessions",
@@ -484,6 +460,15 @@ impl CodialApp {
             footer = footer.child(button("discuss", "发送", false, cx, |s, cx| {
                 s.link_send(Turn::Message, cx)
             }));
+            for &k in &l.suggested_docs {
+                footer = footer.child(button(
+                    format!("suggest-{k}"),
+                    format!("预览添加 · {}", self.specs.title(k)),
+                    false,
+                    cx,
+                    move |s, cx| s.preview_doc(s.linked.data["record"].clone(), k, cx),
+                ))
+            }
             if !l.recommendations.is_empty() {
                 footer = footer.child(button(
                     "preview-nodes",
@@ -504,21 +489,21 @@ impl CodialApp {
             {
                 footer = footer.child(button(
                     "recommend-nodes",
-                    "推荐节点",
+                    "推荐节点与文档",
                     false,
                     cx,
                     |s, cx| s.link_send(Turn::Recommend, cx),
                 ));
             }
             if data["proposal"].is_null()
-                && (r["stage"] == "confirmed" || r["stage"] == "draft" && l.tab == "spec")
+                && (r["stage"] == "confirmed" || r["stage"] == "draft" && l.tab != "execution")
             {
                 let name = if l.section.is_some() {
                     "修订选中章节"
                 } else if l.tab == "execution" {
                     "生成开发计划"
                 } else {
-                    "生成需求设计"
+                    "生成文档提案"
                 };
                 footer = footer.child(button("generate", name, true, cx, |s, cx| {
                     s.link_send(Turn::Document, cx)

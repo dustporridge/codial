@@ -8,26 +8,27 @@ pub(super) struct Manager {
     identity: Option<inspector::Selection>,
     index_generation: Option<u64>,
     selection_generation: u64,
-    managing: bool,
-    directory: bool,
+    pub(super) managing: bool,
+    pub(super) directory: bool,
     bind_after_save: Option<String>,
     associations: Option<Vec<Value>>,
     search: Option<gpui::Entity<Composer>>,
     remembered: HashMap<String, String>,
     writing: bool,
-    index: Value,
-    scope: Value,
+    pub(super) index: Value,
+    pub(super) editor: Option<(&'static str, gpui::Entity<Composer>)>,
+    pub(super) scope: Value,
     pub(super) record: Value,
-    history: Value,
+    pub(super) history: Value,
     legacy: Value,
-    preview: Value,
+    pub(super) preview: Value,
     form: Option<Form>,
-    busy: bool,
+    pub(super) busy: bool,
     pub(super) message: String,
-    picker: &'static str,
+    pub(super) picker: &'static str,
     pub(super) tab: &'static str,
     evidence: Option<(String, gpui::Entity<Composer>)>,
-    confirm: String,
+    pub(super) confirm: String,
 }
 struct Form {
     title: gpui::Entity<Composer>,
@@ -75,12 +76,14 @@ pub(super) fn stage(r: &Value) -> &'static str {
         _ => "未知",
     }
 }
-fn lines<'a>(v: &'a Value, prefix: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
-    text(v).lines().filter_map(move |s| {
-        let (id, body) = s.trim().strip_prefix("- ")?.split_once(' ')?;
-        let n = id.strip_prefix(prefix)?;
-        (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some((id, body))
-    })
+pub(super) fn lines<'a>(
+    record: &'a Value,
+    prefix: &'a str,
+) -> impl Iterator<Item = (&'a str, &'a str)> {
+    list(&record["trace"]["rows"])
+        .iter()
+        .filter(move |row| row["kind"] == prefix)
+        .map(|row| (text(&row["id"]), text(&row["title"])))
 }
 impl Manager {
     fn name(&self, s: &Value) -> String {
@@ -100,6 +103,7 @@ impl CodialApp {
         let m = &mut self.specs;
         m.sync_summary(&data["record"]);
         if !m.busy
+            && m.editor.is_none()
             && m.form.is_none()
             && m.evidence.is_none()
             && m.associations.is_none()
@@ -111,7 +115,7 @@ impl CodialApp {
             m.confirm.clear();
         }
     }
-    fn spec_request(&mut self, op: &'static str, query: String, body: Value) {
+    pub(super) fn spec_request(&mut self, op: &'static str, query: String, body: Value) {
         let m = &mut self.specs;
         if m.busy {
             return;
@@ -174,6 +178,11 @@ impl CodialApp {
                 m.record = v["record"].clone();
                 m.history = v["history"].clone();
                 m.preview = Value::Null;
+                if !matches!(m.tab, "history" | "trace")
+                    && !documents::enabled(&m.record["definition"]).any(|key| key == m.tab)
+                {
+                    m.tab = "spec"
+                }
             }
             "write" => {
                 m.sync_summary(&v);
@@ -183,10 +192,18 @@ impl CodialApp {
                         m.directory = true
                     }
                 }
+                if let Some((k, _)) = m.editor.take() {
+                    m.tab = if documents::enabled(&v["definition"]).any(|key| key == k) {
+                        k
+                    } else {
+                        "spec"
+                    };
+                }
                 m.associations = None;
                 m.form = None;
                 m.evidence = None;
                 m.record = v;
+                m.preview = Value::Null;
                 m.legacy = Value::Null;
                 m.picker = "";
                 let id = text(&m.record["id"]).to_owned();
@@ -219,23 +236,24 @@ impl CodialApp {
         } else if !old.is_null() {
             text(&old["spec"])
         } else {
-            ""
+            text(&m.metadata("spec")["template"])
         };
         let plan = if !new {
             text(&d["execution"])
         } else if !old.is_null() {
             text(&old["execution"])
         } else {
-            ""
+            text(&m.metadata("execution")["template"])
         };
+        let (spec, plan) = (spec.to_owned(), plan.to_owned());
         m.picker = "";
         m.tab = "spec";
         m.message.clear();
         m.managing = true;
         m.form = Some(Form {
             title: field(text(&d["title"]), "变更标题", 42., cx),
-            spec: field(spec, "需求设计", 330., cx),
-            execution: field(plan, "开发验证", 330., cx),
+            spec: field(&spec, "需求设计", 330., cx),
+            execution: field(&plan, "开发验证", 330., cx),
             nodes: if !new {
                 nodes(d)
             } else if (!m.directory || !old.is_null()) && !m.scope.is_null() {
@@ -382,9 +400,9 @@ impl CodialApp {
                 )));
             }
             body = body
-                .child(hint("需求设计 · 可先填写初步需求").my(px(7.)))
+                .child(hint("需求文档 · 可先填写初步需求").my(px(7.)))
                 .child(f.spec.clone())
-                .child(hint("开发验证 · 可稍后生成").my(px(7.)))
+                .child(hint("开发文档 · 可稍后生成").my(px(7.)))
                 .child(f.execution.clone());
         } else if r.is_null() {
             head = head.child(hint(if m.directory {
@@ -452,11 +470,12 @@ impl CodialApp {
             let d = &r["definition"];
             head = head.child(hint(format!("{}   v{}", stage(r), r["revision"])));
             if m.evidence.is_none() {
-                for (key, name) in [
-                    ("spec", "需求设计"),
-                    ("execution", "开发验证"),
-                    ("history", "历史版本"),
-                ] {
+                for key in documents::enabled(d).chain(["history"]) {
+                    let name = if key == "history" {
+                        "历史版本".into()
+                    } else {
+                        m.title(key)
+                    };
                     head = head.child(button(key, name, m.tab == key, cx, move |a, _| {
                         a.specs.tab = key;
                         a.specs.confirm.clear()
@@ -511,18 +530,24 @@ impl CodialApp {
                         .child(hint(format!(
                             "{} 个关联节点",
                             nodes(&m.preview["definition"]).len()
-                        )))
-                        .child(crate::ui::markdown::render_markdown(
-                            usize::MAX / 4,
-                            text(&m.preview["definition"]["spec"]),
-                            cx,
-                        ))
-                        .child(crate::ui::markdown::render_markdown(
-                            usize::MAX / 5,
-                            text(&m.preview["definition"]["execution"]),
-                            cx,
-                        ));
-                    for (id, title) in lines(&m.preview["definition"]["execution"], "T") {
+                        )));
+                    let past = &m.preview["definition"];
+                    for (i, k) in documents::KEYS.into_iter().enumerate() {
+                        let old = documents::body(past, k);
+                        let now = documents::body(d, k);
+                        if !old.is_empty() || !now.is_empty() {
+                            body = body.child(hint(m.title(k))).child(
+                                crate::ui::markdown::render_markdown(usize::MAX / (4 + i), old, cx),
+                            );
+                            if old != now {
+                                body = body
+                                    .child(hint("与当前版本比较"))
+                                    .child(documents::difference(old, now))
+                            }
+                        }
+                    }
+                    body = body.child(documents::trace(&m.preview));
+                    for (id, title) in lines(&m.preview, "T") {
                         let status = if list(&m.preview["done"]).iter().any(|v| v == id) {
                             "✓"
                         } else {
@@ -530,7 +555,7 @@ impl CodialApp {
                         };
                         body = body.child(hint(format!("{status} {id}  {title}")));
                     }
-                    for (id, title) in lines(&m.preview["definition"]["spec"], "AC") {
+                    for (id, title) in lines(&m.preview, "AC") {
                         body = body.child(hint(format!(
                             "{id} {title}  {}",
                             text(&m.preview["evidence"][id])
@@ -580,7 +605,7 @@ impl CodialApp {
                     if active && r["stage"] == "running" {
                         body=body.child(hint("完成全部任务后再提交验收。调整任务完成情况会清空本版证据，旧证据保留在历史版本。"));
                     }
-                    for (id, title) in lines(&d["execution"], "T") {
+                    for (id, title) in lines(r, "T") {
                         let checked = list(&r["done"]).iter().any(|k| k == id);
                         let name = format!("{}  {id}  {title}", if checked { "✓" } else { "□" });
                         if active && r["stage"] == "running" {
@@ -607,7 +632,7 @@ impl CodialApp {
                             body = body.child(hint(name))
                         }
                     }
-                    for (id, title) in lines(&d["spec"], "AC") {
+                    for (id, title) in lines(r, "AC") {
                         let proof = text(&r["evidence"][id]).to_owned();
                         body = body
                             .child(div().mt(px(8.)).child(format!("{id}  {title}")))
@@ -633,7 +658,7 @@ impl CodialApp {
                 }
                 body = body.child(crate::ui::markdown::render_markdown(
                     usize::MAX / 3,
-                    text(&d[m.tab]),
+                    documents::body(d, m.tab),
                     cx,
                 ));
             }
@@ -657,7 +682,7 @@ mod tests {
     }
     #[test]
     fn task_display_uses_stable_ids() {
-        let md = json!("- T2 第二项\n- Type 说明\n- T1 第一项");
+        let md = json!({"trace":{"rows":[{"kind":"T","id":"T2","title":"第二项"},{"kind":"AC","id":"AC1","title":"说明"},{"kind":"T","id":"T1","title":"第一项"}]}});
         assert_eq!(
             lines(&md, "T").collect::<Vec<_>>(),
             vec![("T2", "第二项"), ("T1", "第一项")]

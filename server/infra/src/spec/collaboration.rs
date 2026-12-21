@@ -12,18 +12,7 @@ use rusqlite::OptionalExtension;
 impl LocalSpecs {
     pub fn spec_context(&self, ws: &Workspace, facts: &Value, r: &Record) -> Result<Value> {
         spec_agent::context(ws, facts, r, |scope| {
-            let path = match scope {
-                Scope::Workspace => legacy::path(&self.root, "", "", "project"),
-                Scope::Project { project_id } => {
-                    legacy::path(&self.root, project_id, "", "engineering")
-                }
-                Scope::Domain { domain_id } => legacy::domain_path(&self.root, domain_id, "domain"),
-                Scope::Module {
-                    project_id,
-                    module_id,
-                } => legacy::path(&self.root, project_id, module_id, "module"),
-            }
-            .ok()?;
+            let path = self.note_path(scope).ok()?;
             read(&path).ok().flatten()
         })
     }
@@ -180,7 +169,7 @@ impl codial_application::spec_agent::CollaborationStore for LocalSpecs {
         };
         let p = self.proposal(id)?;
         Ok(
-            json!({"record":r,"chat":chat,"active":active,"links":links,"proposal":p,"history":self.history(id)?}),
+            json!({"record":r.view(),"chat":chat,"active":active,"links":links,"proposal":p,"history":self.history(id)?}),
         )
     }
 }

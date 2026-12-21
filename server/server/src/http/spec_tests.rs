@@ -186,5 +186,44 @@ async fn paired_documents_and_local_acp() {
     req["action"] = json!("resume");
     assert_eq!(request(&api, link, req).await.0, 409);
     assert!(state.acp.get_session(sid).await.is_err());
+    verify_notes(&api, &key, root).await;
     std::fs::write(home.join("verified"), "ok").unwrap();
+}
+
+async fn verify_notes(api: &Router, key: &Value, root: &std::path::Path) {
+    let path = "/api/knowledge";
+    let url = format!(
+        "/api/knowledge?workspace={}&scope=%7B%22kind%22%3A%22workspace%22%7D",
+        key.as_str().unwrap()
+    );
+    let v = ok(api, &url, Value::Null).await;
+    let mut body = json!({"workspace":key,"scope":{"kind":"workspace"},"action":"generate","agentId":"spec-fixture","base":v["base"],"stamp":v["stamp"]});
+    let draft = ok(api, path, body.clone()).await;
+    assert_eq!(draft["proposal"]["content"], "# Draft");
+    let note = root.join(".codial/project.md");
+    assert!(!note.exists());
+    body["proposalId"] = draft["proposal"]["id"].clone();
+    body["action"] = json!("adopt");
+    let saved = ok(api, path, body.clone()).await;
+    assert_eq!(saved["content"], "# Draft");
+    assert_eq!(request(api, path, body.clone()).await.0, 409);
+    let mut r=ok(api,"/api/specs",json!({"workspace":key,"action":"create","associations":[{"scope":{"kind":"workspace"},"role":"core"}],"title":"accepted update","spec":"- AC1 check","execution":"- T1 fix"})).await;
+    body["action"] = json!("generate");
+    body["specId"] = r["id"].clone();
+    body["revision"] = r["revision"].clone();
+    body["base"] = saved["base"].clone();
+    assert_eq!(request(api, path, body.clone()).await.0, 409);
+    for op in [
+        "confirm", "start", "progress", "review", "progress", "accept",
+    ] {
+        r=ok(api,"/api/specs",json!({"action":op,"id":r["id"],"revision":r["revision"],"workspace":key,"done":["T1"],"evidence":{"AC1":"verified-note"}})).await;
+    }
+    body["revision"] = r["revision"].clone();
+    let proposal = ok(api, path, body.clone()).await;
+    assert_eq!(proposal["proposal"]["content"], "# Updated");
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "# Draft");
+    body["proposalId"] = proposal["proposal"]["id"].clone();
+    body["action"] = json!("adopt");
+    ok(api, path, body).await;
+    assert_eq!(std::fs::read_to_string(note).unwrap(), "# Updated");
 }

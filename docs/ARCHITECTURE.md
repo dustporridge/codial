@@ -19,13 +19,13 @@ Web / Rust GPUI 桌面端 ── SDK 或 HTTP + SSE ─┐
 
 | 模块 | 职责 | 仓库内依赖 |
 | --- | --- | --- |
-| [domain](../server/domain/src/lib.rs) | 工程配置、分类、代码单元、链路、复核规则 | 无 |
+| [domain](../server/domain/src/lib.rs) | 工程配置、分类、代码单元、链路、复核规则与 Spec 版本约束 | 无 |
 | [engine](../server/engine/src/scan.rs) | 语法树、结构信号、引用和方法级调用图 | domain |
-| [application](../server/application/src/lib.rs) | 工作区用例、扫描编排、复核、结构摘要与源码摘录、模块视图、跨工程工作台投影与业务域、仓储接口 | domain、engine |
+| [application](../server/application/src/lib.rs) | 工作区用例、扫描编排、复核、结构摘要与源码摘录、模块视图、跨工程工作台投影与业务域、Spec 和知识用例、仓储接口 | domain、engine |
 | [infra](../server/infra/src/lib.rs) | 配置和索引文件、SQLite 读写、并发校验 | application、domain |
 | [server](../server/server/src/main.rs) | CLI、HTTP、SSE、增量监听、`.codial/` 规范文档、MCP、OpenAPI 与依赖装配 | application、domain、infra |
 | [SDK](../clients/sdk/src/sdk/index.ts) | 浏览器与 Node 通用的 HTTP 客户端 | OpenAPI 类型及客户端 DTO |
-| [Desktop](../clients/desktop/README.md) | 独立 Rust GPUI 桌面工作台（关系画布、跨工程工作台/业务域、Spec/Dev 文档、ACP Agent） | HTTP + SSE |
+| [Desktop](../clients/desktop/README.md) | 独立 Rust GPUI 桌面工作台（关系画布、跨工程工作台/业务域、常驻文档与多节点 Spec、ACP Agent） | HTTP + SSE |
 
 同一 Rust 进程内以库调用分析引擎。Web 宿主脚本只负责运行和打包。未来桌面或 IDE 客户端可以复用同平台服务端，或独立根据 OpenAPI 生成客户端。
 
@@ -37,9 +37,13 @@ Web / Rust GPUI 桌面端 ── SDK 或 HTTP + SSE ─┐
 4. 从入口链中选择第一个核心层节点及可用的方法作为功能锚点，必要时回退到首节点。随后派生工程模块和 HTTP 关联。模块提案在确认前和生效结果分开。Agent 不能修改人工裁决。
 5. 服务端发布新的内存快照并通过 SSE 通知前端。MCP 或 CLI 独立进程修改本地工作区后由服务端检测文件变化。
 
-工作区配置位于 `codial/workspace.json`（含单工程模块 `modules` / `moduleDrafts` 与跨工程业务域 `businessDomains` / `businessDomainDraft`）。Rust 原生分析和复核库位于 `codial/analysis.sqlite3`，最近一次增量扫描影响摘要位于 `codial/last-impact.json`。项目、工程、业务域、模块档案与 `spec`/`dev` 需求开发清单位于 `<workspace>/.codial/`。全局索引默认位于用户目录 `.codial/workspaces.json`，可通过 `CODIAL_HOME` 隔离。旧版数据库不参与加载。
+工作区配置位于 `codial/workspace.json`（含单工程模块 `modules` / `moduleDrafts` 与跨工程业务域 `businessDomains` / `businessDomainDraft`）。Rust 原生分析和复核库位于 `codial/analysis.sqlite3`，最近一次增量扫描影响摘要位于 `codial/last-impact.json`。全局索引默认位于用户目录 `.codial/workspaces.json`，可通过 `CODIAL_HOME` 隔离。旧版数据库不参与加载。
 
-[Spec 驱动开发管理与后续架构](./server/Spec驱动开发落地方案.md)将一次变更建模为工作区内独立对象。Domain 管理规则，Application 编排开发流程，Infra 保存档案与执行记录，Server 对接 HTTP、MCP 和 ACP。Engine 提供源码事实和影响分析，扫描与重建索引不得修改开发记录。
+### 开发记录与扫描隔离
+
+项目、工程、业务域和模块各有一份常驻 Markdown，保存在工作区的 `.codial/`。每次可独立验收的变更建立一份 Spec，通过稳定 ID 与节点多对多关联。版本、人工证据和提案保存在 `codial/spec.sqlite3`，文档镜像在 `.codial/specs/<id>/`。扫描只更新事实和投影，常驻正文由用户手工编辑或审核提案后更新。
+
+[桌面端](./clients/Spec关联协作.md)通过 HTTP 管理 Spec 和知识。Agent 通过只读 MCP 获取上下文。职责划分、当前接口及旧档案兼容见[Spec 管理](./server/Spec驱动开发落地方案.md)，恢复前核对[备份范围](./server/工作区开发记录与跨设备迁移设计.md)。
 
 扫描并发上限为 4 个工程，且不超过可用并行度。目前按行持久化，启动会装载工作区快照。工程分页读取和模块聚合仍有显著的内存开销。分析覆盖范围和回归入口见[源码事实与分析验收](./analysis/源码事实与分析验收.md)。
 

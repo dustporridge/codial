@@ -1,4 +1,6 @@
 //! Human-managed changes. Definitions are versioned independently of scan results.
+pub mod document;
+pub mod trace;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -75,6 +77,12 @@ pub struct Definition {
     pub nodes: Nodes,
     pub spec: String,
     pub execution: String,
+    #[serde(default)]
+    pub supplements: BTreeMap<String, String>,
+    #[serde(default)]
+    pub format_version: u8,
+    #[serde(default)]
+    pub node_keys: Vec<Scope>,
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -102,7 +110,19 @@ pub struct Record {
     pub source: Option<String>,
 }
 pub fn entries(body: &str) -> Vec<(String, String)> {
+    let mut fence = None;
     body.lines()
+        .filter(|line| {
+            let s = line.trim_start();
+            if let Some(f) = fence {
+                if s.starts_with(f) {
+                    fence = None
+                }
+                return false;
+            }
+            fence = ["```", "~~~"].into_iter().find(|f| s.starts_with(f));
+            fence.is_none()
+        })
         .filter_map(|s| {
             let (key, text) = s.trim().strip_prefix("- ")?.split_once(' ')?;
             Some((key.to_owned(), text.trim().to_owned()))
@@ -134,7 +154,14 @@ impl Record {
     pub fn advance(&mut self, action: &str) -> Result<(), &'static str> {
         use Stage::*;
         let d = &self.definition;
+        if matches!(action, "plan" | "start" | "accept") && !self.trace().errors.is_empty() {
+            return Err("存在无效编号、内容或引用，请检查追踪页");
+        }
+        if action == "confirm" && self.trace().invalid_requirements {
+            return Err("请检查需求编号、内容与引用");
+        }
         self.stage = match (self.stage, action) {
+            (Draft | Confirmed, "supplement") => self.stage,
             (Draft, "confirm") => {
                 ids(&d.spec, "AC")?;
                 Confirmed

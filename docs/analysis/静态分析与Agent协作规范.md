@@ -95,7 +95,8 @@ KlineController.query
 | L3（`--profile module`） | `codial_module_plan_context` 移除 `anchorFile`，附带锚点方法摘要、`quality`、`l1Health` 与 `existingModules`；`codial_module_plan_propose` 强制 `evidence` ID（支持 `apply: true` 一步生效）；`codial_module_plan_apply` 支持对象级摘要冲突校验；支持 `codial_layer_feedback` 上报 L1 错误 |
 | L4 | `codial_project_profile`、`codial_exit_points`、`codial_contract_matches` 查看工程边界与匹配 |
 | L5（`--profile domain`） | `codial_business_domains`、`codial_business_domain_context`、`codial_business_domain_plan_context`（首页返回已有域与草案，不暴露类/方法/源码摘录）；`codial_business_domain_plan_propose` 禁用 `auto:*`、支持 `role: core\|support` 并校验单功能主域唯一与 `evidence` ID（支持 `apply: true` 一步生效） |
-| 研发（`--profile dev`） | `codial_spec_read` / `codial_spec_write` / `codial_spec_check` / `codial_change_summary` / `codial_scan`，保留完整代码读写能力 |
+| 文档协作（`--profile spec`） | `codial_spec_get` 读取当前版本、文档和追踪关系，`codial_spec_context` 读取上下文。只开放查询，生成的提案由用户复核 |
+| 旧档案与研发（`--profile dev`） | `codial_spec_read` / `codial_spec_write` / `codial_spec_check` / `codial_change_summary` / `codial_scan`，保留完整代码读写能力 |
 
 **可观测审计**：Desktop 工具调用折叠栏实时统计并展示 `Codial 工具调用 / 受控源码摘录 / 外部读源码` 次数，外部读源码 > 0 时高亮提示。
 

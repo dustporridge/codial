@@ -6,6 +6,8 @@ mod workbench;
 mod business_domains;
 mod spec;
 mod specs;
+mod documents;
+mod knowledge;
 mod collaboration;
 use crate::{
     api::{
@@ -43,6 +45,7 @@ use std::{
 };
 
 enum AsyncMsg {
+    Note(u64, u64, Result<serde_json::Value, String>),
     Link(u64, collaboration::Update),
     Specs((u64, u64), &'static str, Result<serde_json::Value,String>),
     Document((u64,u64), &'static str, Result<serde_json::Value,String>),
@@ -108,6 +111,7 @@ pub(super) enum BottomPanelTab {
 pub struct CodialApp {
     linked: collaboration::Linked,
     specs: specs::Manager,
+    notes: knowledge::Notes,
     spec: spec::SpecPanel,
     domains: business_domains::Browser,
     board: workbench::State,
@@ -417,6 +421,7 @@ impl CodialApp {
             scanning: false,
             linked: Default::default(),
             specs: Default::default(),
+            notes: Default::default(),
             spec: Default::default(),
             domains: Default::default(),
             board: Default::default(),
@@ -718,6 +723,7 @@ impl CodialApp {
                     self.on_link(event, cx)
                 }
             }
+            AsyncMsg::Note(epoch, serial, result) => self.receive_note(epoch, serial, result),
             AsyncMsg::Specs(epoch, op, result) => self.specs_response(epoch, op, result, cx),
             AsyncMsg::Document(tag, op, result) => self.doc_response(tag, op, result),
             AsyncMsg::DomainWrite(root, result) => self.domain_written(root, result),
@@ -754,6 +760,7 @@ impl CodialApp {
                     self.domains = Default::default();
                     self.spec = Default::default();
                     self.specs = Default::default();
+                    self.notes = Default::default();
                     self.linked = Default::default();
                     self.relations_cache.clear();
                     self.unit_detail_cache.clear();
@@ -4635,7 +4642,7 @@ impl CodialApp {
                                     this.open_bottom_panel(BottomPanelTab::Docs);
                                     cx.notify();
                                 }))
-                                .child("文档档案"),
+                                .child("常驻文档"),
                         ),
                 )
                 .child(
@@ -4737,7 +4744,7 @@ impl CodialApp {
                     ))
                     .child(tab_btn(
                         "bottom-tab-docs",
-                        "文档档案",
+                        "常驻文档",
                         None,
                         is_docs,
                         BottomPanelTab::Docs,
@@ -4786,7 +4793,7 @@ impl CodialApp {
 
         let body = match self.bottom_panel_tab {
             BottomPanelTab::Spec => self.render_spec_bottom_panel(cx),
-            BottomPanelTab::Docs => self.legacy_documents(cx),
+            BottomPanelTab::Docs => self.notes_panel(cx),
         };
 
         let mut panel = div()
@@ -4822,6 +4829,7 @@ impl CodialApp {
 impl Render for CodialApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_inspector();
+        self.follow_note();
         let total_width: f32 = window.bounds().size.width.into();
         let left_occupied = if self.left_sidebar_collapsed {
             28.0

@@ -1,4 +1,5 @@
 mod collaboration;
+mod knowledge;
 pub mod legacy;
 #[cfg(test)]
 mod tests;
@@ -17,28 +18,43 @@ pub struct LocalSpecs {
     db: Connection,
     _lock: Option<fs::File>,
 }
-fn docs(r: &Record) -> Result<[String; 2]> {
+use std::collections::{BTreeMap, BTreeSet};
+fn docs(r: &Record) -> Result<BTreeMap<&'static str, String>> {
     let d = &r.definition;
-    let schema = match d.nodes {
-        Nodes::Legacy { .. } => 2,
-        Nodes::Current { .. } => 3,
+    let schema = if d.format_version == 4 {
+        4
+    } else {
+        match d.nodes {
+            Nodes::Legacy { .. } => 2,
+            Nodes::Current { .. } => 3,
+        }
     };
     let mut meta = json!({"schemaVersion":schema,"specId":r.id,"title":d.title});
     if let (Value::Object(dst), Value::Object(src)) = (&mut meta, json!(d.nodes)) {
         dst.extend(src)
     }
-    let pair = [
-        format!("---\n{}\n---\n{}", meta, d.spec),
-        format!(
-            "---\n{}\n---\n{}",
-            json!({"schemaVersion":schema,"specId":r.id}),
-            d.execution
-        ),
-    ];
-    for text in &pair {
-        ensure!(text.len() <= 512 * 1024, "文档超过 512 KiB")
+    if schema == 4 {
+        meta["nodeKeys"] = json!(d.node_keys);
     }
-    Ok(pair)
+    let mut out = BTreeMap::new();
+    for kind in document::TYPES {
+        if let Some(body) = d.body(kind.key) {
+            let file = match (schema, kind.key) {
+                (2 | 3, "spec") => "spec.md",
+                (2 | 3, "execution") => "execution.md",
+                _ => kind.file,
+            };
+            let header = if kind.key == "spec" {
+                meta.clone()
+            } else {
+                json!({"schemaVersion":schema,"specId":r.id})
+            };
+            let text = format!("---\n{header}\n---\n{body}");
+            ensure!(text.len() <= 512 * 1024, "文档超过 512 KiB");
+            out.insert(file, text);
+        }
+    }
+    Ok(out)
 }
 impl LocalSpecs {
     /// A read-only workspace must never create files or replay interrupted writes.
@@ -86,6 +102,7 @@ impl LocalSpecs {
  CREATE UNIQUE INDEX IF NOT EXISTS active_chat ON spec_links(spec) WHERE active=1;
  CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY, spec TEXT NOT NULL, rev INTEGER NOT NULL, chat TEXT NOT NULL, payload TEXT NOT NULL);
  CREATE INDEX IF NOT EXISTS proposal_spec ON proposals(spec,rev);
+ CREATE TABLE IF NOT EXISTS knowledge(scope TEXT PRIMARY KEY,stamp TEXT,proposal TEXT);
  CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY,body TEXT NOT NULL);")?;
         Ok(Self {
             root: root.into(),
@@ -106,7 +123,7 @@ impl LocalSpecs {
             .db
             .query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))?)
     }
-    fn paths(&self, id: &str) -> Result<[PathBuf; 2]> {
+    fn directory(&self, id: &str) -> Result<PathBuf> {
         ensure!(
             id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()),
             "无效 ID"
@@ -115,7 +132,7 @@ impl LocalSpecs {
         safe(&base)?;
         let dir = base.join(id);
         safe(&dir)?;
-        Ok([dir.join("spec.md"), dir.join("execution.md")])
+        Ok(dir)
     }
     fn latest(&self, id: &str) -> Result<Record> {
         let raw: String = self
@@ -129,22 +146,29 @@ impl LocalSpecs {
         Ok(serde_json::from_str(&raw)?)
     }
     fn apply(&self, next: &Record, old: Option<&Record>) -> Result<()> {
-        let pair = docs(next)?;
-        let before = old.map(docs).transpose()?;
-        for (i, p) in self.paths(&next.id)?.iter().enumerate() {
-            let actual = read(p)?;
-            if actual.as_ref() == Some(&pair[i]) {
+        let dir = self.directory(&next.id)?;
+        let after = docs(next)?;
+        let before = old.map(docs).transpose()?.unwrap_or_default();
+        for file in before
+            .keys()
+            .chain(after.keys())
+            .copied()
+            .collect::<BTreeSet<_>>()
+        {
+            let p = dir.join(file);
+            let actual = read(&p)?;
+            if actual.as_ref() == after.get(file) {
                 continue;
             }
             ensure!(
-                actual.as_ref() == before.as_ref().map(|v| &v[i]),
+                actual.as_ref() == before.get(file),
                 "文件已在外部变化，已停止覆盖"
             );
-            store(
-                p,
-                &pair[i],
-                &actual.as_deref().map(digest).unwrap_or_default(),
-            )?;
+            if let Some(text) = after.get(file) {
+                store(&p, text, &actual.as_deref().map(digest).unwrap_or_default())?;
+            } else {
+                fs::remove_file(p)?;
+            }
         }
         self.db
             .execute("DELETE FROM pending WHERE id=?", [&next.id])?;
@@ -168,9 +192,10 @@ impl SpecStore for LocalSpecs {
             self.recover(id)?;
         }
         let r = self.latest(id)?;
-        for (p, doc) in self.paths(id)?.iter().zip(docs(&r)?) {
+        let dir = self.directory(id)?;
+        for (file, doc) in docs(&r)? {
             ensure!(
-                read(p)?.as_ref() == Some(&doc),
+                read(&dir.join(file))?.as_ref() == Some(&doc),
                 "Markdown 已被外部修改。为防覆盖，请对照历史版本恢复原文件，再通过编辑器提交变更"
             );
         }
@@ -205,8 +230,15 @@ impl SpecStore for LocalSpecs {
         Ok(out)
     }
     fn commit(&self, r: &Record, old: Option<&Record>) -> Result<()> {
-        docs(r)?;
-        self.paths(&r.id)?;
+        let after = docs(r)?;
+        let dir = self.directory(&r.id)?;
+        let before = old.map(docs).transpose()?.unwrap_or_default();
+        for file in before.keys().chain(after.keys()) {
+            ensure!(
+                read(&dir.join(file))?.as_ref() == before.get(file),
+                "文件已在外部变化，已停止覆盖"
+            );
+        }
         let d = &r.definition;
         let summary = json!({"id":r.id,"title":d.title,"associations":d.nodes.associations(),"stage":r.stage,"updated":r.updated,"revision":r.revision,"action":r.action,"source":r.source,"done":r.done.len()});
         let tx = self.db.unchecked_transaction()?;

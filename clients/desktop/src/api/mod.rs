@@ -121,8 +121,17 @@ impl CodialClient {
         let url = format!("{}{}", self.base_url, path);
         let body_str = body.to_string();
         let started = std::time::Instant::now();
-        let resp = match self
-            .agent
+        let generation_agent;
+        let http = if path == "/api/knowledge" && body["action"] == "generate" {
+            generation_agent = ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(3))
+                .timeout_read(Duration::from_secs(180))
+                .build();
+            &generation_agent
+        } else {
+            &self.agent
+        };
+        let resp = match http
             .post(&url)
             .set("Content-Type", "application/json")
             .send_string(&body_str)

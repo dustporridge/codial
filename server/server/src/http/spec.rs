@@ -1,3 +1,4 @@
+mod knowledge;
 use super::{run_blocking, try_lock_mutation, ApiError, App, Response};
 use axum::{
     extract::{Query, State},
@@ -11,6 +12,10 @@ use serde_json::{json, Value};
 
 pub(super) fn router() -> Router<App> {
     Router::new()
+        .route(
+            "/api/knowledge",
+            get(knowledge::read).post(knowledge::write),
+        )
         .route("/api/specs", get(query).post(change))
         .route("/api/specs/link", axum::routing::post(link))
 }
@@ -66,7 +71,7 @@ async fn operate(app: App, body: Value, write: bool, linked: bool) -> Response {
             let store = if app.read_only {
                 let Some(store) = LocalSpecs::read_only(&ws.root)? else {
                     return Ok(
-                        json!({"workspace":key,"targets":spec::scopes(&ws,&facts),"list":[]}),
+                        json!({"workspace":key,"documentTypes":codial_domain::spec::document::TYPES,"targets":spec::scopes(&ws,&facts),"list":[]}),
                     );
                 };
                 store
@@ -86,9 +91,9 @@ async fn operate(app: App, body: Value, write: bool, linked: bool) -> Response {
             }
             if let Some(id) = body["id"].as_str() {
                 if let Some(rev) = body["rev"].as_str() {
-                    return Ok(json!(store.version(id, rev.parse()?)?));
+                    return Ok(store.version(id, rev.parse()?)?.view());
                 }
-                return Ok(json!({"record":store.current(id)?,"history":store.history(id)?}));
+                return Ok(json!({"record":store.current(id)?.view(),"history":store.history(id)?}));
             }
             if let Some(scope) = body["legacy"].as_str() {
                 let scope = serde_json::from_str(scope)?;
@@ -98,7 +103,7 @@ async fn operate(app: App, body: Value, write: bool, linked: bool) -> Response {
                 );
                 return Ok(json!(store.legacy(&scope)?));
             }
-            Ok(json!({"workspace":key,"targets":spec::scopes(&ws,&facts),"list":store.list()?}))
+            Ok(json!({"workspace":key,"documentTypes":codial_domain::spec::document::TYPES,"targets":spec::scopes(&ws,&facts),"list":store.list()?}))
         })()
         .map_err(|e| ApiError::from_anyhow(StatusCode::CONFLICT, e))?;
         if write {

@@ -89,7 +89,8 @@ fn recovery_external_edits_and_import() -> Result<()> {
     let r = run(&s, req.clone())?;
     assert!(run(&s, req).is_err());
     let id = r["id"].as_str().unwrap();
-    let paths = s.paths(id)?;
+    let dir = s.directory(id)?;
+    let paths = [dir.join("requirements.md"), dir.join("development.md")];
     fs::remove_file(&paths[1])?;
     s.db.execute("INSERT INTO pending VALUES (?, 'null')", [id])?;
     assert_eq!(s.current(id)?.revision, 1);
@@ -166,5 +167,145 @@ fn workspace_spec_can_link_multiple_cores_without_losing_history() -> Result<()>
     );
     req["associations"] = json!([]);
     assert_eq!(run(&store, req)?["definition"]["associations"], json!([]));
+    Ok(())
+}
+
+#[test]
+fn document_registry_mirrors_history_and_legacy_v3() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let s = LocalSpecs::open(tmp.path())?;
+    let mut r = run(
+        &s,
+        json!({"action":"create","title":"test","spec":"- AC1 ok","execution":"- T1 task","associations":[]}),
+    )?;
+    let uid = r["id"].as_str().unwrap().to_owned();
+    let dir = s.directory(&uid)?;
+    assert!(dir.join("development.md").exists() && dir.join("requirements.md").exists());
+    for kind in document::TYPES.iter().filter(|k| !k.required) {
+        let add = json!({"action":"document","document":kind.key,"content":kind.template,"id":uid,"revision":r["revision"]});
+        if kind.key == "ui" {
+            fs::write(dir.join(kind.file), "external")?;
+            assert!(run(&s, add.clone()).is_err());
+            assert_eq!(s.current(&uid)?.revision, 1);
+            fs::remove_file(dir.join(kind.file))?;
+        }
+        r = run(&s, add)?;
+        let rev = r["revision"].as_u64().unwrap();
+        assert!(fs::read_to_string(dir.join(kind.file))?.ends_with(kind.template));
+        let old = s.current(&uid)?;
+        let proposal = codial_application::spec_agent::Proposal {
+            id: "p".into(),
+            spec_id: uid.clone(),
+            revision: rev,
+            chat_id: "c".into(),
+            document: kind.key.into(),
+            section: Some(kind.template.lines().next().unwrap().into()),
+            replacement: "## revised".into(),
+        };
+        let next = proposal.apply(&old)?;
+        assert!(next
+            .definition
+            .body(kind.key)
+            .unwrap()
+            .starts_with("## revised"));
+        assert_eq!(next.definition.spec, old.definition.spec);
+        r = run(
+            &s,
+            json!({"id":uid,"revision":rev,"action":"removeDocument","document":kind.key}),
+        )?;
+        assert!(!dir.join(kind.file).exists());
+        assert_eq!(
+            s.version(&uid, rev)?.definition.body(kind.key),
+            Some(kind.template)
+        );
+        assert!(proposal.apply(&s.current(&uid)?).is_err());
+    }
+    for k in ["spec", "execution", "../x"] {
+        assert!(run(
+            &s,
+            json!({"id":uid,"revision":r["revision"],"action":"removeDocument","document":k})
+        )
+        .is_err());
+    }
+    let mut old = r;
+    old["id"] = json!(s.new_id()?);
+    old["revision"] = json!(1);
+    for key in ["formatVersion", "nodeKeys", "supplements"] {
+        old["definition"].as_object_mut().unwrap().remove(key);
+    }
+    let record: Record = serde_json::from_value(old.clone())?;
+    s.commit(&record, None)?;
+    step(&s, &old, "confirm")?;
+    let dir = s.directory(&record.id)?;
+    assert!(
+        dir.join("spec.md").exists()
+            && dir.join("execution.md").exists()
+            && !dir.join("development.md").exists()
+    );
+    Ok(())
+}
+
+#[test]
+fn tracking_reorder_is_stable_and_bad_links_block_start() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let s = LocalSpecs::open(tmp.path())?;
+    let nodes = |indexes: &[usize]| {
+        indexes
+            .iter()
+            .map(|&i| json!({"scope":targets()[i].scope,"role":"core"}))
+            .collect::<Vec<_>>()
+    };
+    let initial = run(
+        &s,
+        json!({"action":"create","title":"trace","associations":nodes(&[3,4]),"spec":"- FR1 requirement\n- AC1 [FR1] expected\n~~~\n- AC1 ignored\n~~~","execution":"- T1 [N1] [AC1] implement"}),
+    )?;
+    let associate = |r: &Value, idx: &[usize]| {
+        run(
+            &s,
+            json!({"action":"associate","id":r["id"],"revision":r["revision"],"associations":nodes(idx)}),
+        )
+    };
+    let r = associate(&initial, &[4, 3])?;
+    assert_eq!(
+        r["trace"]["nodes"]["N1"]["scope"],
+        json!(targets()[3].scope)
+    );
+    assert_eq!(r["trace"]["gaps"], json!([]));
+    let r = step(&s, &r, "confirm")?;
+    let r = associate(&r, &[4, 1])?;
+    assert_eq!(
+        r["trace"]["nodes"]["N3"]["scope"],
+        json!(targets()[1].scope)
+    );
+    assert!(step(&s, &r, "start").is_err());
+    let r = associate(&r, &[4, 3])?;
+    let r = step(&s, &r, "start")?;
+    assert!(associate(&r, &[4]).is_err());
+    Ok(())
+}
+
+#[test]
+fn four_scopes_keep_isolated_notes_and_reject_stale_facts() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let s = LocalSpecs::open(tmp.path())?;
+    for (i, t) in targets().iter().enumerate() {
+        let state = |stamp| LocalSpecs::note_state(tmp.path(), Some(&s), t, json!({"scan":stamp}));
+        let first = state(1)?;
+        let edit =
+            json!({"action":"save","content":format!("note{i}"),"base":"","stamp":first["stamp"]});
+        s.update_note(&t.scope, &first, &edit, None)?;
+        let v = state(1)?;
+        assert!(s.update_note(&t.scope, &v, &edit, None).is_err());
+        let req = json!({"action":"generate","base":v["base"],"stamp":v["stamp"]});
+        s.update_note(&t.scope, &v, &req, Some("draft"))?;
+        let next = state(2)?;
+        assert_eq!(next["changed"], true);
+        assert_eq!(next["proposal"]["stale"], true);
+        let mut adopt = json!({"action":"adopt","base":v["base"],"stamp":next["stamp"],"proposalId":next["proposal"]["id"]});
+        assert!(s.update_note(&t.scope, &next, &adopt, None).is_err());
+        adopt["action"] = json!("reject");
+        s.update_note(&t.scope, &next, &adopt, None)?;
+        assert_eq!(state(2)?["content"], format!("note{i}"));
+    }
     Ok(())
 }

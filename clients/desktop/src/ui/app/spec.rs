@@ -11,8 +11,8 @@ pub(super) struct SpecPanel {
     pub(super) domain_id: String,
     kind: String,
     data: Value,
-    editor: Option<gpui::Entity<Composer>>,
-    busy: bool,
+    pub(super) editor: Option<gpui::Entity<Composer>>,
+    pub(super) busy: bool,
     serial: u64,
     message: String,
     confirm: bool,
@@ -86,6 +86,9 @@ fn editable(v: &Value, k: &str) -> String {
 }
 impl CodialApp {
     pub(super) fn show_docs(&mut self, id: &str, k: &str) {
+        if self.notes.editor.is_some() || self.notes.busy {
+            return;
+        }
         if self.spec.editor.is_some() || self.spec.busy {
             self.spec.message = "请先完成当前文档的保存或取消编辑".into();
             return;
@@ -100,6 +103,11 @@ impl CodialApp {
         else {
             return;
         };
+        if k == "module" && !self.notes.legacy {
+            self.show_note(json!({"kind":"module","projectId":project_id,"moduleId":id}));
+            return;
+        }
+        self.notes.legacy = true;
         self.spec.expanded = true;
         self.open_bottom_panel(BottomPanelTab::Docs);
         self.spec.id = id.into();
@@ -111,6 +119,9 @@ impl CodialApp {
         self.request_doc("read", json!({}));
     }
     pub(super) fn show_domain_docs(&mut self, domain_id: &str, k: &str) {
+        if self.notes.editor.is_some() || self.notes.busy {
+            return;
+        }
         if self.spec.editor.is_some() || self.spec.busy {
             self.spec.message = "请先完成当前文档的保存或取消编辑".into();
             return;
@@ -125,6 +136,7 @@ impl CodialApp {
         }
         self.spec.expanded = true;
         self.open_bottom_panel(BottomPanelTab::Docs);
+        self.notes.legacy = true;
         self.spec.id.clear();
         self.spec.project.clear();
         self.spec.domain_id = domain_id.into();
@@ -142,12 +154,11 @@ impl CodialApp {
             return;
         }
         if !self.spec.domain_id.is_empty() {
-            if !self
-                .facts
-                .workbench
-                .as_ref()
-                .is_some_and(|wb| wb.business_domains.iter().any(|d| d.id == self.spec.domain_id))
-            {
+            if !self.facts.workbench.as_ref().is_some_and(|wb| {
+                wb.business_domains
+                    .iter()
+                    .any(|d| d.id == self.spec.domain_id)
+            }) {
                 self.spec = Default::default();
                 return;
             }
