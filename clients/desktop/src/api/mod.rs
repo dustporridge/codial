@@ -204,8 +204,10 @@ impl CodialClient {
         self.post_json("/api/workspace", &serde_json::json!({ "root": path }))
     }
 
-    pub fn create_default_workspace(&self) -> Result<serde_json::Value> {
-        self.post_json("/api/workspaces/create", &serde_json::json!({}))
+    pub fn open_workspace(&self, root: &str, name: &str) -> Result<serde_json::Value> {
+        self.post_json("/api/workspace", &serde_json::json!({
+            "root": root, "name": name, "initialize": true
+        }))
     }
 
     pub fn remove_workspace(&self, id: &str, path: &str) -> Result<serde_json::Value> {
@@ -215,8 +217,8 @@ impl CodialClient {
         )
     }
 
-    pub fn add_project(&self, path: &str, name: Option<&str>) -> Result<serde_json::Value> {
-        let mut body = serde_json::json!({ "path": path, "scan": true });
+    pub fn add_project(&self, root: &str, path: &str, name: Option<&str>, create: bool) -> Result<serde_json::Value> {
+        let mut body = serde_json::json!({ "root": root, "path": path, "scan": !create, "create": create });
         if let Some(n) = name.filter(|s| !s.trim().is_empty()) {
             body["name"] = serde_json::json!(n.trim());
         }
@@ -243,6 +245,9 @@ impl CodialClient {
             .with_context(|| format!("read response body from {url}"))?;
         let val: serde_json::Value =
             serde_json::from_str(&text).with_context(|| format!("decode JSON from {url}"))?;
+        if let Some(error) = val["error"].as_str() {
+            anyhow::bail!("{error}");
+        }
         if val["cancelled"].as_bool().unwrap_or(false) {
             return Ok(None);
         }

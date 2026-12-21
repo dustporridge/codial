@@ -137,6 +137,16 @@ async fn guard_readonly_writes(
             "Workspace is read-only",
         )));
     }
+    // Never resolve a workspace-relative file against the server's current directory.
+    let path = req.uri().path();
+    if !matches!(path, "/api/health" | "/api/events" | "/api/workspace" | "/api/workspaces"
+        | "/api/workspaces/remove" | "/api/workspaces/create" | "/api/pick/directory"
+        | "/api/facts" | "/api/projects" | "/api/workbench")
+        && !path.starts_with("/api/acp/agents")
+        && app.current.read().await.0.root.as_os_str().is_empty()
+    {
+        return Err(error(StatusCode::CONFLICT, "请先选择工作区目录"));
+    }
     Ok(next.run(req).await)
 }
 
@@ -262,7 +272,7 @@ pub async fn serve(
     web: Option<PathBuf>,
     read_only: bool,
 ) -> anyhow::Result<()> {
-    if !read_only {
+    if !read_only && !ws.root.as_os_str().is_empty() {
         if let Err(err) = ws.heal_orphans() {
             tracing::warn!(%err, "failed to heal orphaned workspace references on startup");
         }
@@ -342,12 +352,7 @@ mod tests {
         let (_tmp, router) = test_router(false);
         let get = |path: String| Request::builder().uri(path).body(Body::empty()).unwrap();
         let index = json_body(router.clone().oneshot(get("/api/specs".into())).await.unwrap()).await;
-        assert_eq!(index["targets"], json!([]));
-        let create = Request::post("/api/workbenches").header("content-type","application/json")
-            .body(Body::from(json!({"root":_tmp.path(),"name":"Example","projectIds":[]}).to_string())).unwrap();
-        let board = json_body(router.clone().oneshot(create).await.unwrap()).await;
-        let index = json_body(router.clone().oneshot(get("/api/specs".into())).await.unwrap()).await;
-        assert_eq!(index["targets"][0]["scope"], json!({"kind":"workbench","workbenchId":board["id"]}), "{index}");
+        assert_eq!(index["targets"][0]["scope"], json!({"kind":"workspace"}), "{index}");
         let body = json!({"action":"create","workspace":index["workspace"],"owner":index["targets"][0]["scope"],"impacts":[],"title":"test","spec":"- AC1 ok","execution":"- T1 do"});
         let post = |v: Value| Request::post("/api/specs").header("content-type","application/json").body(Body::from(v.to_string())).unwrap();
         let created=json_body(router.clone().oneshot(post(body.clone())).await.unwrap()).await;
@@ -396,7 +401,7 @@ mod tests {
             .unwrap();
         assert_eq!(read_res.status(), StatusCode::OK);
 
-        for uri in ["/api/workbenches", "/api/scan", "/api/projects", "/api/classify/units"] {
+        for uri in ["/api/workspace", "/api/scan", "/api/projects", "/api/classify/units"] {
             let write_res = router
                 .clone()
                 .oneshot(

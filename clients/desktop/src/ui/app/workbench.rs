@@ -95,10 +95,12 @@ impl State {
         self.selected_wire = None;
     }
 
+    #[allow(dead_code)]
     pub(super) fn domain_highlighted(&self, domain: &str) -> bool {
         self.focus_domain.as_deref() == Some(domain)
     }
 
+    #[allow(dead_code)]
     pub(super) fn toggle_domain(&mut self, domain: &str) {
         let clear = self.domain_highlighted(domain);
         self.focus = None;
@@ -194,12 +196,8 @@ impl State {
         self.mode = mode;
         self.overrides.clear();
     }
-    pub fn sync(&mut self, g: Option<&Workbench>, all: Option<&Workbench>) {
+    pub fn sync(&mut self, active_graph: Option<&Workbench>) {
         let mode = self.mode;
-        let active_graph = match self.focus.as_ref().map(|f| &f.source) {
-            Some(FocusSource::ProjectList { .. }) => all.or(g),
-            _ => g.or(all),
-        };
         let Some(ref_graph) = active_graph else {
             *self = Self {
                 mode,
@@ -207,8 +205,7 @@ impl State {
             };
             return;
         };
-        let ids: HashSet<_> = all
-            .unwrap_or(ref_graph)
+        let ids: HashSet<_> = ref_graph
             .modules
             .iter()
             .map(|m| m.id.as_str())
@@ -979,23 +976,32 @@ impl CodialApp {
         bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let Some(g) = self.boards.view.as_ref() else {
-            return surface.child(
-                div()
-                    .p(px(36.))
-                    .text_color(Theme::text_secondary())
-                    .child("请在左侧选择或新建项目工作台。"),
-            );
+        if !self.has_workspace() {
+            let mut empty = div().size_full().flex().flex_col().items_center().justify_center()
+                .gap(px(12.)).text_color(Theme::text_secondary()).text_size(px(13.));
+            if self.connected && !self.loading {
+                empty = empty.child("选择一个目录作为工作区根目录。")
+                    .child(agent::button("empty-choose-root", "新建或打开工作区", true, cx,
+                        |s, cx| s.open_directory_form(DirectoryMode::Workspace, cx)));
+            } else {
+                empty = empty.child("正在加载工作区…");
+            }
+            return surface.child(empty);
+        }
+        let Some(g) = self.facts.workbench.as_ref() else {
+            return surface.child("正在加载项目工作台…");
         };
         if g.projects.is_empty() {
-            let id = self.boards.active.clone();
             return surface.child(
                 div().size_full().flex().flex_col().items_center().justify_center().gap(px(12.))
                     .text_color(Theme::text_secondary()).text_size(px(13.))
-                    .child(format!("「{}」还没有工程", self.active_board_name()))
-                    .when(self.health.as_ref().is_some_and(|h| !h.read_only), |v| {
-                        v.child(agent::button("empty-board-setup", "选择工程资源", true, cx,
-                            move |s, cx| s.edit_board(id.as_deref(), cx)))
+                    .child(format!("「{}」还没有工程", self.current_workspace_name()))
+                    .when(self.can_add_project(), |v| {
+                        v.child(div().flex().gap(px(8.))
+                            .child(agent::button("empty-import", "导入工程", true, cx,
+                                |s, cx| s.open_directory_form(DirectoryMode::Import, cx)))
+                            .child(agent::button("empty-create", "新建工程", false, cx,
+                                |s, cx| s.open_directory_form(DirectoryMode::Create, cx))))
                     }),
             );
         }
@@ -1004,8 +1010,7 @@ impl CodialApp {
         let filtered = self.domains.project(g);
         let view = filtered.as_ref().unwrap_or(g);
         let board_key = Some(format!(
-            "workbench:{}:{}:{}",
-            self.boards.active.as_deref().unwrap_or_default(),
+            "workbench:{}:{}",
             domain.map(|d| d.id.as_str()).unwrap_or("all"),
             self.domains.outside
         ));
@@ -1677,7 +1682,7 @@ impl CodialApp {
                         .truncate()
                         .text_size(px(11.5))
                         .text_color(Theme::text_primary())
-                        .child(self.active_board_name().to_owned()),
+                        .child(self.current_workspace_name()),
                 )
             })
             .when_some(domain, |v, d| {
@@ -1894,7 +1899,7 @@ mod tests {
         let before = layout(&g, &state, false);
         state.selected_wire = Some(("a".into(), "b".into(), false));
         state.toggle_member("login", "web", "a");
-        state.sync(Some(&g), Some(&g));
+        state.sync(Some(&g));
         assert!(state.selected_wire.is_none());
         assert!(state.member_highlighted("login", "web", "a"));
         assert!(!state.member_highlighted("login", "api", "a"));
@@ -1913,7 +1918,7 @@ mod tests {
         assert!(layout(&g, &state, false).lit.is_empty());
         state.toggle_member("login", "web", "a");
         g.business_domains[0].members.remove(0);
-        state.sync(Some(&g), Some(&g));
+        state.sync(Some(&g));
         assert!(state.focus.is_none());
         state.focus_card("api", "b", Some("h".into()));
         assert_eq!(state.inspector_target(), Some(("b", Some("h"))));
@@ -1974,7 +1979,7 @@ mod tests {
 
         s.set_mode(CanvasNodeMode::Full);
         assert!(s.is_open("a") && s.is_open("b"));
-        s.sync(Some(&Workbench::default()), Some(&Workbench::default()));
+        s.sync(Some(&Workbench::default()));
         assert_eq!(s.mode, CanvasNodeMode::Full);
         assert!(s.overrides.is_empty() && s.focus.is_none());
     }
@@ -1994,7 +1999,7 @@ mod tests {
         let mut state = State::default();
         state.toggle_project_module("web", "a");
         assert!(state.project_module_highlighted("web", "a"));
-        state.sync(None, Some(&g));
+        state.sync(Some(&g));
         assert!(state.project_module_highlighted("web", "a"));
         let scene = layout(&g, &state, true);
         // Connected upstream "a" sits left of downstream "b", and isolated "c" sits in the next column.
@@ -2008,7 +2013,7 @@ mod tests {
         assert!(layout(&g, &state, true).lit.is_empty());
         state.toggle_project_module("web", "a");
         g.modules.retain(|m| m.id != "a");
-        state.sync(None, Some(&g));
+        state.sync(Some(&g));
         assert!(state.focus.is_none());
     }
 
@@ -2034,7 +2039,7 @@ mod tests {
         let mut state = State::default();
         state.toggle_domain("login");
         assert!(state.domain_highlighted("login"));
-        state.sync(Some(&g), Some(&g));
+        state.sync(Some(&g));
         let scene = layout(&g, &state, false);
         assert_eq!(scene.lit, HashSet::from([0, 1]));
         assert!(!scene.lit.contains(&2));

@@ -52,16 +52,6 @@ pub(super) fn path(root: &Path, project: &str, module: &str, kind: &str) -> Resu
     Ok(p)
 }
 
-pub(super) fn workbench_path(root: &Path, id: &str) -> Result<PathBuf> {
-    ensure!(!root.as_os_str().is_empty() && !id.is_empty(), "请先打开项目工作台");
-    let mut p = root.to_path_buf();
-    for part in [".codial", "workbenches", &key(id), "project.md"] {
-        p.push(part);
-        safe(&p)?;
-    }
-    Ok(p)
-}
-
 pub(super) fn domain_path(root: &Path, domain: &str, kind: &str) -> Result<PathBuf> {
     ensure!(!root.as_os_str().is_empty(), "请先打开工作区");
     ensure!(DOMAIN_KINDS.contains(&kind), "未知业务域文档类型");
@@ -348,18 +338,6 @@ pub fn stamps(
         for k in &MODULE_KINDS[2..] {
             if let Ok(fp) = path(&ws.root, text(m, "projectId"), text(m, "id"), k) {
                 add_path(fp);
-            }
-        }
-    }
-    for b in codial_application::portfolio::boards::list(&ws.config) {
-        if let Ok(fp) = workbench_path(&ws.root, text(b, "id")) {
-            add_path(fp);
-        }
-        for d in items(b, "businessDomains") {
-            for k in &DOMAIN_KINDS[1..] {
-                if let Ok(fp) = domain_path(&ws.root, text(d, "id"), k) {
-                    add_path(fp);
-                }
             }
         }
     }

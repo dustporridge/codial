@@ -12,9 +12,6 @@ use std::collections::{BTreeMap, BTreeSet};
 )]
 pub enum Scope {
     Workspace,
-    Workbench {
-        workbench_id: String,
-    },
     Project {
         project_id: String,
     },

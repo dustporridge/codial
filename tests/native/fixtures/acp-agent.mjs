@@ -36,6 +36,7 @@ for await (const line of createInterface({input: process.stdin})) {
         break;
       }
       if(JSON.stringify(params.prompt).includes('say-hello')){
+        writeFileSync(process.argv[2]+'.hello-prompt',JSON.stringify(params.prompt));
         send({method:'session/update',params:{sessionId:'fixture',update:{sessionUpdate:'agent_message_chunk',content:{type:'text',text:'hello-codial'}}}});
         send({id,result:{stopReason:'end_turn'}});
         break;

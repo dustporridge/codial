@@ -3,7 +3,8 @@ use super::composer::Composer;
 use gpui::AppContext;
 mod modules;
 mod workbench;
-mod project_workbenches;
+mod explorer;
+use explorer::DirectoryMode;
 mod business_domains;
 mod spec;
 mod specs;
@@ -46,7 +47,7 @@ use std::{
 };
 
 enum AsyncMsg {
-    WorkbenchSaved(String, Result<serde_json::Value, String>),
+    DirectorySubmitted(Result<(), String>),
     Note(u64, knowledge::NoteSlot, u64, Result<serde_json::Value, String>),
     Link(u64, collaboration::Update),
     Specs((u64, u64), &'static str, Result<serde_json::Value,String>),
@@ -117,7 +118,6 @@ pub struct CodialApp {
     spec: spec::SpecPanel,
     domains: business_domains::Browser,
     board: workbench::State,
-    boards: project_workbenches::Boards,
     agent: agent::Agent,
     agent_epoch: u64,
     composer: gpui::Entity<Composer>,
@@ -154,11 +154,11 @@ pub struct CodialApp {
     workspaces: Vec<WorkspaceRecord>,
     workspace_menu_open: bool,
     project_context_menu: Option<(String, String, gpui::Point<gpui::Pixels>)>,
-    add_project_modal_open: bool,
-    add_project_busy: bool,
-    add_project_error: Option<String>,
-    add_project_path: gpui::Entity<Composer>,
-    add_project_name: gpui::Entity<Composer>,
+    directory_mode: Option<DirectoryMode>,
+    directory_busy: bool,
+    directory_error: Option<String>,
+    directory_path: gpui::Entity<Composer>,
+    directory_name: gpui::Entity<Composer>,
 
     // Facts & project tree
     facts: FactsSnapshot,
@@ -374,18 +374,18 @@ impl CodialApp {
 
         let tree_scroll = gpui::ScrollHandle::new();
         let composer = cx.new(Composer::new);
-        let add_project_path = cx.new(|cx| {
+        let directory_path = cx.new(|cx| {
             Composer::field(
                 String::new(),
-                "输入或浏览选择本地工程目录路径…",
+                "输入绝对路径或浏览本地目录…",
                 32.0,
                 cx,
             )
         });
-        let add_project_name = cx.new(|cx| {
+        let directory_name = cx.new(|cx| {
             Composer::field(
                 String::new(),
-                "工程名称（留空默认取目录名）",
+                "输入名称…",
                 32.0,
                 cx,
             )
@@ -434,7 +434,6 @@ impl CodialApp {
             spec: Default::default(),
             domains: Default::default(),
             board: Default::default(),
-            boards: Default::default(),
             selected_feature: None,
             connected: false,
             loading: true,
@@ -444,11 +443,11 @@ impl CodialApp {
             workspaces: Vec::new(),
             workspace_menu_open: false,
             project_context_menu: None,
-            add_project_modal_open: false,
-            add_project_busy: false,
-            add_project_error: None,
-            add_project_path,
-            add_project_name,
+            directory_mode: None,
+            directory_busy: false,
+            directory_error: None,
+            directory_path,
+            directory_name,
             facts: FactsSnapshot::default(),
             tree: Vec::new(),
             expanded_nodes: HashSet::new(),
@@ -542,26 +541,6 @@ impl CodialApp {
         });
     }
 
-    fn trigger_create_default_workspace(&mut self) {
-        self.workspace_menu_open = false;
-        self.project_context_menu = None;
-        self.loading = true;
-        self.status_message = "正在新建默认工作区…".into();
-        let client = self.client.clone();
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let res = (|| -> anyhow::Result<String> {
-                let created = client.create_default_workspace()?;
-                if let Some(root) = created.get("root").and_then(|v| v.as_str()) {
-                    client.switch_workspace(root)?;
-                }
-                Ok("已新建并切换到默认工作区".to_string())
-            })()
-            .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(AsyncMsg::WorkspaceMutated(res));
-        });
-    }
-
     fn trigger_remove_workspace(&mut self, id: String, path: String) {
         self.workspace_menu_open = false;
         self.loading = true;
@@ -578,38 +557,13 @@ impl CodialApp {
     }
 
     fn trigger_pick_directory(&mut self) {
-        self.add_project_error = None;
+        self.directory_busy = true;
+        self.directory_error = None;
         let client = self.client.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let res = client.pick_directory().map_err(|e| format!("{e:#}"));
             let _ = tx.send(AsyncMsg::DirectoryPicked(res));
-        });
-    }
-
-    fn trigger_add_project(&mut self, cx: &mut Context<Self>) {
-        let path = self.add_project_path.read(cx).text.trim().to_string();
-        if path.is_empty() {
-            self.add_project_error = Some("请先输入或选择工程目录路径".into());
-            return;
-        }
-        let name = self.add_project_name.read(cx).text.trim().to_string();
-        self.add_project_busy = true;
-        self.add_project_error = None;
-        self.status_message = format!("正在添加并扫描工程: {path}");
-        let client = self.client.clone();
-        let tx = self.tx.clone();
-        std::thread::spawn(move || {
-            let opt_name = if name.is_empty() {
-                None
-            } else {
-                Some(name.as_str())
-            };
-            let res = client
-                .add_project(&path, opt_name)
-                .map(|_| format!("已添加工程: {path}"))
-                .map_err(|e| format!("{e:#}"));
-            let _ = tx.send(AsyncMsg::ProjectMutated(res));
         });
     }
 
@@ -703,7 +657,7 @@ impl CodialApp {
             self.inspected = self
                 .selected_node_id
                 .clone()
-                .filter(|s| !s.starts_with("module:"));
+                .filter(|s| !s.starts_with("module:") && !s.starts_with("project:"));
         }
     }
 
@@ -739,7 +693,6 @@ impl CodialApp {
             }
             AsyncMsg::Specs(epoch, op, result) => self.specs_response(epoch, op, result, cx),
             AsyncMsg::Document(tag, op, result) => self.doc_response(tag, op, result),
-            AsyncMsg::WorkbenchSaved(root, result) => self.workbench_saved(root, result),
             AsyncMsg::Agent(epoch, msg) => {
                 if epoch == self.agent_epoch {
                     self.handle_agent(msg, cx);
@@ -767,11 +720,12 @@ impl CodialApp {
                     self.composer.update(cx, |c, cx| c.set(String::new(), cx));
                     self.layout = PaneLayout::default_workbench();
                     self.expanded_nodes.clear();
+                    self.directory_mode = None;
+                    self.directory_busy = false;
                     self.canvas_viewports.clear();
                     self.board = Default::default();
                     self.board.mode = self.canvas_prefs.canvas_mode;
                     self.domains = Default::default();
-                    self.boards = Default::default();
                     self.spec = Default::default();
                     self.specs = Default::default();
                     self.notes = Default::default();
@@ -815,31 +769,22 @@ impl CodialApp {
                 self.relations_cache.retain(|id,_|keep.contains(id));
                 self.unit_detail_cache.retain(|id,_|keep.contains(id));
                 self.facts = data.facts;
-                self.sync_workbenches();
+                self.domains.sync(self.facts.workbench.as_ref());
+                self.board.sync(self.facts.workbench.as_ref());
                 self.refresh_docs();
                 if reconnect && self.agent.initialized() {
                     self.init_agent();
                 }
-                // Re-fetch currently focused canvas node if any, otherwise pick first core/entry unit
+                // Only refresh a selected code node. A workspace opens on its overview.
                 if let Some(current) = self.layout.active_canvas_center().map(str::to_string) {
                     for id in self.layout.canvas_centers() {
                         self.fetch_relations_if_needed(&id);
                     }
                     if let Some(id) = self.inspected.clone() {
                         self.fetch_detail_if_needed(&id);
-                    } else if !current.starts_with("module:") && current != "__workbench__" {
+                    } else if !current.starts_with("module:") && !current.starts_with("project:") {
                         self.fetch_detail_if_needed(&current);
                     }
-                } else if self.selected_node_id.is_none() && !self.layout.workbench_active() && let Some(first_unit) = self
-                    .tree
-                    .iter()
-                    .flat_map(|p| p.categories.iter())
-                    .flat_map(|c| c.units.iter())
-                    .next()
-                {
-                    let uid = first_unit.unit_id.clone();
-                    let label = first_unit.label.clone();
-                    self.select_node(uid, label);
                 }
             }
             AsyncMsg::InitialLoaded(_, Err(err)) => {
@@ -898,39 +843,30 @@ impl CodialApp {
                 self.status_message = format!("工作区操作失败: {err}");
             }
             AsyncMsg::ProjectMutated(Ok(msg)) => {
-                self.add_project_busy = false;
-                self.add_project_modal_open = false;
-                self.add_project_error = None;
-                self.add_project_path
-                    .update(cx, |c, cx| c.set(String::new(), cx));
-                self.add_project_name
-                    .update(cx, |c, cx| c.set(String::new(), cx));
                 self.status_message = msg;
                 self.trigger_refresh();
             }
             AsyncMsg::ProjectMutated(Err(err)) => {
                 self.loading = false;
-                self.add_project_busy = false;
-                self.add_project_error = Some(err.clone());
                 self.status_message = format!("工程操作失败: {err}");
             }
-            AsyncMsg::DirectoryPicked(Ok(Some(path))) => {
-                let fallback_name = std::path::Path::new(&path)
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default()
-                    .to_string();
-                self.add_project_path
-                    .update(cx, |c, cx| c.set(path.clone(), cx));
-                if self.add_project_name.read(cx).text.trim().is_empty() && !fallback_name.is_empty()
-                {
-                    self.add_project_name
-                        .update(cx, |c, cx| c.set(fallback_name, cx));
+            AsyncMsg::DirectorySubmitted(result) => {
+                self.directory_busy = false;
+                match result {
+                    Ok(()) => {
+                        self.directory_mode = None;
+                        self.trigger_refresh();
+                    }
+                    Err(error) => self.directory_error = Some(error),
                 }
             }
-            AsyncMsg::DirectoryPicked(Ok(None)) => {}
-            AsyncMsg::DirectoryPicked(Err(err)) => {
-                self.add_project_error = Some(format!("打开目录选择框失败: {err}"));
+            AsyncMsg::DirectoryPicked(result) => {
+                self.directory_busy = false;
+                match result {
+                    Ok(Some(path)) => self.directory_path.update(cx, |c, cx| c.set(path, cx)),
+                    Ok(None) => {}
+                    Err(err) => self.directory_error = Some(format!("打开目录选择框失败: {err}")),
+                }
             }
             AsyncMsg::ServerLaunched(Ok(bin)) => {
                 self.status_message = format!("已启动服务端 ({bin})，正在重连…");
@@ -1725,9 +1661,9 @@ impl CodialApp {
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .child(
+            .when(self.health.as_ref().is_some_and(|h| !h.read_only), |d| d.child(
                 div()
-                    .id("ws-create-default-btn")
+                    .id("ws-choose-directory")
                     .flex()
                     .items_center()
                     .gap(px(6.0))
@@ -1740,11 +1676,11 @@ impl CodialApp {
                     .text_color(Theme::accent_blue())
                     .hover(|s| s.bg(Theme::bg_hover()))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.trigger_create_default_workspace();
+                        this.open_directory_form(DirectoryMode::Workspace, cx);
                         cx.notify();
                     }))
-                    .child("+ 新增默认工作区"),
-            )
+                    .child("＋ 新建或打开工作区…"),
+            ))
             .child(div().h(px(1.0)).w_full().my(px(2.0)).bg(Theme::border()));
 
         if self.workspaces.is_empty() {
@@ -1856,152 +1792,137 @@ impl CodialApp {
             .gap(px(0.0))
             .bg(Theme::bg_panel());
 
-        let resources = !self.expanded_nodes.contains("resources:closed");
-        let workbenches = !self.expanded_nodes.contains("workbenches:closed");
-        root = root.child(self.explorer_group(true, resources, cx));
-        if resources {
-            if self.tree.is_empty() {
-                root = root.child(
-                    div()
-                        .pl(px(tree::label_left(1)))
-                        .pr(px(10.0))
-                        .py(px(8.0))
-                        .text_size(px(11.5))
-                        .text_color(Theme::text_muted())
-                        .child(if self.connected {
-                            "点击「工程资源」右侧的 ＋ 添加工程"
-                        } else {
-                            "请先连接本机 codial-server（默认 http://127.0.0.1:3780）"
+        root = root.child(self.workbench_tree(cx));
+        for proj in &self.tree {
+            let proj_key = format!("proj:{}", proj.project_id);
+            let proj_open = self.expanded_nodes.contains(&proj_key);
+            let proj_key_click = proj_key.clone();
+            let detail_proj_id = proj.project_id.clone();
+            let detail_btn_id = format!("detail-proj:{}", proj.project_id);
+            let ctx_proj_id = proj.project_id.clone();
+            let ctx_proj_name = proj.project_name.clone();
+
+            root = root.child(
+                tree::row(0)
+                    .id(ElementId::Name(SharedString::from(proj_key.clone())))
+                    .when(self.selected_node_id.as_deref() == Some(format!("project:{}", proj.project_id).as_str()), |row| row.bg(Theme::bg_selected()))
+                    .cursor_pointer()
+                    .tooltip(tree::tooltip(proj.project_name.clone()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_expand(proj_key_click.clone());
+                        cx.notify();
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.workspace_menu_open = false;
+                            this.project_context_menu = Some((
+                                ctx_proj_id.clone(),
+                                ctx_proj_name.clone(),
+                                ev.position,
+                            ));
+                            cx.notify();
                         }),
-                );
+                    )
+                    .child(tree::chevron(proj_open, Theme::text_muted()))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::text_primary())
+                            .child(SharedString::from(proj.project_name.clone())),
+                    )
+                    .child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(detail_btn_id)))
+                            .flex_none()
+                            .h(px(18.0))
+                            .flex()
+                            .items_center()
+                            .px(px(5.0))
+                            .rounded(px(3.0))
+                            .text_size(px(10.5))
+                            .text_color(Theme::accent_blue())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_selected()))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.inspect_project(detail_proj_id.clone());
+                                cx.notify();
+                            }))
+                            .child("详情"),
+                    ),
+            );
+
+            if !proj_open {
+                continue;
             }
 
-            for proj in &self.tree {
-                let proj_key = format!("proj:{}", proj.project_id);
-                let proj_open = self.expanded_nodes.contains(&proj_key);
-                let proj_key_click = proj_key.clone();
-                let detail_proj_id = proj.project_id.clone();
-                let detail_btn_id = format!("detail-proj:{}", proj.project_id);
-                let ctx_proj_id = proj.project_id.clone();
-                let ctx_proj_name = proj.project_name.clone();
+            let base = format!("base:{}", proj.project_id);
+            root = root.child(self.project_sections(proj, cx));
+            if !self.expanded_nodes.contains(&base) {
+                continue;
+            }
+            for cat in &proj.categories {
+                let cat_key = format!("cat:{}:{}", proj.project_id, cat.category);
+                let cat_open = self.expanded_nodes.contains(&cat_key);
+                let cat_key_click = cat_key.clone();
+                let cat_color = Theme::layer_color(cat.category);
 
                 root = root.child(
-                    tree::row(1)
-                        .id(ElementId::Name(SharedString::from(proj_key.clone())))
-                        .when(self.selected_node_id.as_deref() == Some(format!("project:{}", proj.project_id).as_str()), |row| row.bg(Theme::bg_selected()))
+                    tree::row(2)
+                        .id(ElementId::Name(SharedString::from(cat_key.clone())))
+                        .justify_between()
                         .cursor_pointer()
-                        .tooltip(tree::tooltip(proj.project_name.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_expand(proj_key_click.clone());
+                            this.toggle_expand(cat_key_click.clone());
                             cx.notify();
                         }))
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                cx.stop_propagation();
-                                this.workspace_menu_open = false;
-                                this.project_context_menu = Some((
-                                    ctx_proj_id.clone(),
-                                    ctx_proj_name.clone(),
-                                    ev.position,
-                                ));
-                                cx.notify();
-                            }),
-                        )
-                        .child(tree::chevron(proj_open, Theme::text_muted()))
                         .child(
                             div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(Theme::text_primary())
-                                .child(SharedString::from(proj.project_name.clone())),
-                        )
-                        .child(
-                            div()
-                                .id(ElementId::Name(SharedString::from(detail_btn_id)))
-                                .flex_none()
-                                .h(px(18.0))
                                 .flex()
                                 .items_center()
-                                .px(px(5.0))
-                                .rounded(px(3.0))
-                                .text_size(px(10.5))
-                                .text_color(Theme::accent_blue())
-                                .cursor_pointer()
-                                .hover(|s| s.bg(Theme::bg_selected()))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.inspect_project(detail_proj_id.clone());
-                                    cx.notify();
-                                }))
-                                .child("详情"),
+                                .gap(px(4.0))
+                                .child(tree::chevron(cat_open, cat_color))
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(Theme::text_secondary())
+                                        .child(Theme::layer_label(cat.category)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(Theme::text_muted())
+                                .child(format!("{}", cat.units.len())),
                         ),
                 );
 
-                if !proj_open {
+                if !cat_open {
                     continue;
                 }
 
-                let base = format!("base:{}", proj.project_id);
-                root = root.child(self.project_sections(proj, cx));
-                if !self.expanded_nodes.contains(&base) {
-                    continue;
-                }
-                for cat in &proj.categories {
-                    let cat_key = format!("cat:{}:{}", proj.project_id, cat.category);
-                    let cat_open = self.expanded_nodes.contains(&cat_key);
-                    let cat_key_click = cat_key.clone();
-                    let cat_color = Theme::layer_color(cat.category);
+                for unit in &cat.units {
+                    let inspected_base = self
+                        .inspected
+                        .as_deref()
+                        .map(|s| s.split('#').next().unwrap_or(s));
+                    let is_selected = inspected_base == Some(unit.unit_id.as_str());
+                    let unit_id_click = unit.unit_id.clone();
+                    let unit_label_click = unit.label.clone();
+                    let method_count = unit.primary_methods.len() + unit.helper_methods.len();
+                    let methods_key = format!("unit-methods:{}", unit.unit_id);
+                    let methods_open =
+                        method_count > 0 && self.expanded_nodes.contains(&methods_key);
+                    let methods_key_click = methods_key.clone();
 
-                    root = root.child(
-                        tree::row(3)
-                            .id(ElementId::Name(SharedString::from(cat_key.clone())))
-                            .justify_between()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.toggle_expand(cat_key_click.clone());
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(4.0))
-                                    .child(tree::chevron(cat_open, cat_color))
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(Theme::text_secondary())
-                                            .child(Theme::layer_label(cat.category)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.0))
-                                    .text_color(Theme::text_muted())
-                                    .child(format!("{}", cat.units.len())),
-                            ),
-                    );
-
-                    if !cat_open {
-                        continue;
-                    }
-
-                    for unit in &cat.units {
-                        let inspected_base = self
-                            .inspected
-                            .as_deref()
-                            .map(|s| s.split('#').next().unwrap_or(s));
-                        let is_selected = inspected_base == Some(unit.unit_id.as_str());
-                        let unit_id_click = unit.unit_id.clone();
-                        let unit_label_click = unit.label.clone();
-                        let method_count = unit.primary_methods.len() + unit.helper_methods.len();
-
-                        let mut row = tree::row(4)
+                    let mut row = tree::row(3)
                         .id(ElementId::Name(SharedString::from(format!(
                             "row-{}",
                             unit.unit_id
@@ -2017,6 +1938,30 @@ impl CodialApp {
                             this.select_node(unit_id_click.clone(), unit_label_click.clone());
                             cx.notify();
                         }))
+                        .child(if method_count > 0 {
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "unit-toggle-{}",
+                                    unit.unit_id
+                                ))))
+                                .w(px(14.0))
+                                .h(px(18.0))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_expand(methods_key_click.clone());
+                                    cx.notify();
+                                }))
+                                .child(tree::chevron(methods_open, Theme::text_muted()))
+                                .into_any_element()
+                        } else {
+                            div().w(px(14.0)).flex_none().into_any_element()
+                        })
                         .child(
                             div()
                                 .flex()
@@ -2048,81 +1993,135 @@ impl CodialApp {
                                 ),
                         );
 
-                    let mut right_meta = div().flex().flex_none().items_center().gap(px(5.0));
+                let mut right_meta = div().flex().flex_none().items_center().gap(px(5.0));
 
-                    // Purple I / I N badge for implemented interfaces, or 无实现 tag
-                    if !unit.interfaces.is_empty() {
-                        let badge_label = if unit.interfaces.len() > 1 {
-                            format!("I {}", unit.interfaces.len())
+                // Purple I / I N badge for implemented interfaces, or 无实现 tag
+                if !unit.interfaces.is_empty() {
+                    let badge_label = if unit.interfaces.len() > 1 {
+                        format!("I {}", unit.interfaces.len())
+                    } else {
+                        "I".to_string()
+                    };
+                    let owner_id = unit.unit_id.clone();
+                    let ifaces = unit.interfaces.clone();
+                    right_meta = right_meta.child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "iface-badge-{}",
+                                unit.unit_id
+                            ))))
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(Theme::accent_purple_dim())
+                            .text_size(px(10.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::accent_purple())
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.interface_popover = Some(InterfacePopoverState {
+                                    owner_unit_id: owner_id.clone(),
+                                    interfaces: ifaces.clone(),
+                                    active_index: 0,
+                                });
+                                cx.notify();
+                            }))
+                            .child(badge_label),
+                    );
+                } else if unit.unimplemented {
+                    right_meta = right_meta.child(
+                        div()
+                            .px(px(4.0))
+                            .py(px(1.0))
+                            .rounded(px(3.0))
+                            .bg(Theme::bg_card())
+                            .text_size(px(9.0))
+                            .text_color(Theme::text_muted())
+                            .child("无实现"),
+                    );
+                }
+
+                if method_count > 0 {
+                    right_meta = right_meta.child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(Theme::text_muted())
+                            .child(method_count.to_string()),
+                    );
+                }
+
+                row = row.child(right_meta);
+
+                root = root.child(
+                    row.anchor_scroll(
+                        (self.reveal_target.as_ref() == Some(&unit.unit_id))
+                            .then(|| self.tree_anchor.clone()),
+                    ),
+                );
+
+                if methods_open {
+                    for m in unit.primary_methods.iter().chain(unit.helper_methods.iter()) {
+                        let mid = m.id.clone();
+                        let active = self.inspected.as_deref() == Some(mid.as_str());
+                        let display = if m.name.contains('(') {
+                            m.name.clone()
                         } else {
-                            "I".to_string()
+                            format!("{}()", m.name)
                         };
-                        let owner_id = unit.unit_id.clone();
-                        let ifaces = unit.interfaces.clone();
-                        right_meta = right_meta.child(
-                            div()
+                        let uid = unit.unit_id.clone();
+                        let ulabel = unit.label.clone();
+                        let is_helper = m.helper;
+                        root = root.child(
+                            tree::row(4)
                                 .id(ElementId::Name(SharedString::from(format!(
-                                    "iface-badge-{}",
-                                    unit.unit_id
+                                    "tree-m-{mid}"
                                 ))))
-                                .px(px(5.0))
-                                .py(px(1.0))
-                                .rounded(px(4.0))
-                                .bg(Theme::accent_purple_dim())
-                                .text_size(px(10.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(Theme::accent_purple())
                                 .cursor_pointer()
+                                .tooltip(tree::tooltip(display.clone()))
+                                .when(active, |r| r.bg(Theme::bg_selected()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.interface_popover = Some(InterfacePopoverState {
-                                        owner_unit_id: owner_id.clone(),
-                                        interfaces: ifaces.clone(),
-                                        active_index: 0,
-                                    });
+                                    this.focus_method_in_canvas(&uid, &ulabel, &mid);
                                     cx.notify();
                                 }))
-                                .child(badge_label),
-                        );
-                    } else if unit.unimplemented {
-                        right_meta = right_meta.child(
-                            div()
-                                .px(px(4.0))
-                                .py(px(1.0))
-                                .rounded(px(3.0))
-                                .bg(Theme::bg_card())
-                                .text_size(px(9.0))
-                                .text_color(Theme::text_muted())
-                                .child("无实现"),
+                                .child(tree::icon(
+                                    "ƒ",
+                                    if is_helper {
+                                        Theme::text_muted()
+                                    } else {
+                                        Theme::accent_green()
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(11.0))
+                                        .text_color(if active {
+                                            Theme::accent_blue()
+                                        } else if is_helper {
+                                            Theme::text_muted()
+                                        } else {
+                                            Theme::text_secondary()
+                                        })
+                                        .child(SharedString::from(display)),
+                                )
+                                .when(is_helper, |r| {
+                                    r.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(9.5))
+                                            .text_color(Theme::text_muted())
+                                            .child("辅"),
+                                    )
+                                }),
                         );
                     }
-
-                    if method_count > 0 {
-                        right_meta = right_meta.child(
-                            div()
-                                .text_size(px(10.0))
-                                .text_color(Theme::text_muted())
-                                .child(method_count.to_string()),
-                        );
-                    }
-
-                    row = row.child(right_meta);
-
-                    root = root.child(
-                        row.anchor_scroll(
-                            (self.reveal_target.as_ref() == Some(&unit.unit_id))
-                                .then(|| self.tree_anchor.clone()),
-                        ),
-                    );
                 }
             }
         }
-        }
-
-        root = root.child(self.explorer_group(false, workbenches, cx));
-        if workbenches {
-            root = root.child(self.workbench_tree(cx));
-        }
+    }
 
         div()
             .relative()
@@ -2145,202 +2144,6 @@ impl CodialApp {
                         .child(self.render_interface_popover(pop, cx)),
                 )
             })
-    }
-
-    fn render_add_project_modal(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let busy = self.add_project_busy;
-        div()
-            .id("add-project-backdrop")
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(gpui::rgba(0x00000066))
-            .occlude()
-            .on_click(cx.listener(|this, _, _, cx| {
-                if !this.add_project_busy {
-                    this.add_project_modal_open = false;
-                    cx.notify();
-                }
-            }))
-            .child(
-                div()
-                    .id("add-project-dialog")
-                    .w(px(440.0))
-                    .p(px(16.0))
-                    .rounded(px(8.0))
-                    .bg(Theme::bg_popover())
-                    .border_1()
-                    .border_color(Theme::border_strong())
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(|_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(Theme::text_primary())
-                                    .child("新增工程目录"),
-                            )
-                            .child(
-                                div()
-                                    .id("add-project-close")
-                                    .px(px(6.0))
-                                    .py(px(2.0))
-                                    .rounded(px(4.0))
-                                    .cursor_pointer()
-                                    .text_size(px(13.0))
-                                    .text_color(Theme::text_muted())
-                                    .hover(|s| {
-                                        s.bg(Theme::bg_hover()).text_color(Theme::text_primary())
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if !this.add_project_busy {
-                                            this.add_project_modal_open = false;
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .child("×"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(5.0))
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(Theme::text_secondary())
-                                    .child("工程目录路径"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .rounded(px(4.0))
-                                            .border_1()
-                                            .border_color(Theme::border())
-                                            .bg(Theme::bg_card())
-                                            .child(self.add_project_path.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("add-project-browse")
-                                            .px(px(10.0))
-                                            .h(px(34.0))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .rounded(px(4.0))
-                                            .bg(Theme::bg_card())
-                                            .border_1()
-                                            .border_color(Theme::border())
-                                            .cursor_pointer()
-                                            .text_size(px(11.0))
-                                            .text_color(Theme::text_primary())
-                                            .hover(|s| s.bg(Theme::bg_hover()))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if !this.add_project_busy {
-                                                    this.trigger_pick_directory();
-                                                    cx.notify();
-                                                }
-                                            }))
-                                            .child("浏览…"),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(5.0))
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .text_color(Theme::text_secondary())
-                                    .child("工程名称（可选）"),
-                            )
-                            .child(
-                                div()
-                                    .rounded(px(4.0))
-                                    .border_1()
-                                    .border_color(Theme::border())
-                                    .bg(Theme::bg_card())
-                                    .child(self.add_project_name.clone()),
-                            ),
-                    )
-                    .when_some(self.add_project_error.as_ref(), |d, err| {
-                        d.child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(Theme::accent_red())
-                                .child(SharedString::from(err.clone())),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap(px(8.0))
-                            .pt(px(4.0))
-                            .child(
-                                div()
-                                    .id("add-project-cancel")
-                                    .px(px(12.0))
-                                    .py(px(5.0))
-                                    .rounded(px(4.0))
-                                    .bg(Theme::bg_card())
-                                    .border_1()
-                                    .border_color(Theme::border())
-                                    .cursor_pointer()
-                                    .text_size(px(11.5))
-                                    .text_color(Theme::text_secondary())
-                                    .hover(|s| s.bg(Theme::bg_hover()))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if !this.add_project_busy {
-                                            this.add_project_modal_open = false;
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .child("取消"),
-                            )
-                            .child(
-                                div()
-                                    .id("add-project-submit")
-                                    .px(px(14.0))
-                                    .py(px(5.0))
-                                    .rounded(px(4.0))
-                                    .bg(Theme::accent_blue())
-                                    .cursor_pointer()
-                                    .when(busy, |d| d.opacity(0.6))
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(Theme::primary_fg())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if !this.add_project_busy {
-                                            this.trigger_add_project(cx);
-                                            cx.notify();
-                                        }
-                                    }))
-                                    .child(if busy { "添加并扫描中…" } else { "添加并扫描" }),
-                            ),
-                    ),
-            )
     }
 
     fn render_interface_popover(
@@ -3872,6 +3675,8 @@ impl CodialApp {
                     .child(
                         div()
                             .id("tree-ws-dropdownbtn")
+                            .tooltip(tree::tooltip(self.workspace.as_ref().map(|w| w.root.clone())
+                                .filter(|r| !r.is_empty()).unwrap_or_else(|| "新建或打开工作区".into())))
                             .flex_1()
                             .min_w_0()
                             .h(px(20.0))
@@ -3905,6 +3710,15 @@ impl CodialApp {
                             )
                             .child(tree::chevron(self.workspace_menu_open, Theme::text_muted())),
                     )
+                    .when(self.can_add_project(), |row| row.child(
+                        div().id("ws-add-project-btn").flex_none().w(px(20.)).h(px(20.))
+                            .flex().items_center().justify_center().rounded(px(4.))
+                            .cursor_pointer().text_size(px(15.)).text_color(Theme::text_secondary())
+                            .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::accent_blue()))
+                            .tooltip(tree::tooltip("导入或新建工程"))
+                            .on_click(cx.listener(|s, _, _, cx| s.open_directory_form(DirectoryMode::Import, cx)))
+                            .child("＋"),
+                    ))
                     .child(
                         div()
                             .id("collapse-left-sidebar-btn")
@@ -4618,11 +4432,8 @@ impl Render for CodialApp {
                     .with_priority(9),
                 )
             })
-            .when_some(self.workbench_dialog(cx), |d, dialog| {
-                d.child(gpui::deferred(dialog).with_priority(10))
-            })
-            .when(self.add_project_modal_open, |d| {
-                d.child(gpui::deferred(self.render_add_project_modal(cx)).with_priority(10))
+            .when_some(self.directory_mode, |d, mode| {
+                d.child(gpui::deferred(self.render_directory_form(mode, cx)).with_priority(10))
             })
             .when_some(self.render_agent_login_modal(cx), |d, modal| {
                 d.child(gpui::deferred(modal).with_priority(10))

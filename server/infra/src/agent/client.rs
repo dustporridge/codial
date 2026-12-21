@@ -1308,25 +1308,48 @@ async fn spawn_session_inner(
                             );
                             let pending = cx.send_request(prompt_req).block_task();
                             tokio::pin!(pending);
+                            let mut cancel_deadline: Option<std::pin::Pin<Box<tokio::time::Sleep>>> =
+                                None;
                             let result = loop {
-                                tokio::select!{
-                                    result=&mut pending=>break result,
-                                    cmd=cmd_rx.recv()=>match cmd{
-                                        Some(SessionCommand::Cancel)=>{
-                                            perm_map_for_cancel.lock().await.clear();
-                                            let _=cx.send_notification(CancelNotification::new(acp_session_id.clone()));
+                                tokio::select! {
+                                    result = &mut pending => break result,
+                                    _ = async {
+                                        match cancel_deadline.as_mut() {
+                                            Some(sleep) => sleep.as_mut().await,
+                                            None => std::future::pending::<()>().await,
                                         }
-                                        Some(SessionCommand::Configure{reply,..})=>{let _=reply.send(Err(anyhow!("正在执行对话")));},
-                                        Some(SessionCommand::ListNativeSessions{cwd,cursor,reply})=>{
+                                    } => {
+                                        perm_map_for_cancel.lock().await.clear();
+                                        inner_busy.store(false, Ordering::Release);
+                                        let _ = inner_event_tx.send(StreamEvent::Done {
+                                            stop_reason: Some("cancelled".to_owned()),
+                                        });
+                                        // Force-exit the connection closure to drop the stuck ACP
+                                        // transport/child process so `session.is_closed()` becomes
+                                        // true and the next turn cleanly respawns via `chatId`.
+                                        return Ok(());
+                                    }
+                                    cmd = cmd_rx.recv() => match cmd {
+                                        Some(SessionCommand::Cancel) => {
+                                            perm_map_for_cancel.lock().await.clear();
+                                            let _ = cx.send_notification(CancelNotification::new(acp_session_id.clone()));
+                                            if cancel_deadline.is_none() {
+                                                cancel_deadline = Some(Box::pin(tokio::time::sleep(Duration::from_secs(3))));
+                                            }
+                                        }
+                                        Some(SessionCommand::Configure { reply, .. }) => {
+                                            let _ = reply.send(Err(anyhow!("正在执行对话")));
+                                        }
+                                        Some(SessionCommand::ListNativeSessions { cwd, cursor, reply }) => {
                                             let res = query_native_sessions(&cx, list_supported, load_supported, cwd, cursor).await;
                                             let _ = reply.send(res);
                                         }
-                                        Some(SessionCommand::Prompt{..})=>continue,
-                                        _=>return Ok(()),
+                                        Some(SessionCommand::Prompt { .. }) => continue,
+                                        _ => return Ok(()),
                                     }
                                 }
                             };
-                            inner_busy.store(false, Ordering::Relaxed);
+                            inner_busy.store(false, Ordering::Release);
                             match result {
                                 Ok(resp) => {
                                     let _ = inner_event_tx.send(StreamEvent::Done {

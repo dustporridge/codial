@@ -57,8 +57,7 @@ pub(super) fn hint(s: impl Into<SharedString>) -> gpui::Div {
 }
 pub(super) fn label(t: &Value) -> String {
     let kind = match text(&t["scope"]["kind"]) {
-        "workbench" => "项目工作台",
-        "workspace" => "工作区",
+        "workspace" => "项目工作台",
         "project" => "工程",
         "module" => "模块",
         "domain" => "业务域",

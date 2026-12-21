@@ -75,11 +75,8 @@ impl Workspace {
             .filter(|s| !s.is_empty());
         let response = match action {
             "create" | "register" | "switch" => {
-                let root = if action == "create" {
-                    let parent = match body["baseDir"].as_str().filter(|p| !p.is_empty()) {
-                        Some(p) => std::path::absolute(p)?,
-                        None => repo.workspace_base()?,
-                    };
+                let root = if action == "create" && body.get("root").is_none() {
+                    let parent = std::path::absolute(required(&body, "baseDir")?)?;
                     let leaf = name.unwrap_or("workspace");
                     ensure!(
                         Path::new(leaf).file_name().and_then(|s| s.to_str()) == Some(leaf)
@@ -94,9 +91,11 @@ impl Workspace {
                     }
                     root
                 } else {
-                    std::path::absolute(required(&body, "root")?)?
+                    let root = required(&body, "root")?;
+                    ensure!(Path::new(root).is_absolute(), "请指定工作区的绝对路径");
+                    std::path::absolute(root)?
                 };
-                let next = if action == "switch" {
+                let next = if action == "switch" && body["initialize"] != true {
                     Self::open(root.clone(), repo.clone())?
                 } else {
                     self.prepare_root(root.clone(), name)?
@@ -181,7 +180,7 @@ impl Workspace {
     }
 }
 
-fn closed_workspace(repo: Arc<dyn Repository>) -> Result<Workspace> {
+pub fn closed_workspace(repo: Arc<dyn Repository>) -> Result<Workspace> {
     Workspace::from_config(
         PathBuf::new(),
         serde_json::from_value(json!({"name":"","projects":[]}))?,

@@ -17,6 +17,10 @@ pub struct Health {
 
 #[derive(Deserialize, ToSchema)]
 pub struct AddProject {
+    /// With create=true, path is a single new directory name under root.
+    #[serde(default)]
+    pub create: bool,
+    pub root: Option<String>,
     /// Analyze only the newly registered project before publishing the workspace.
     #[serde(default)]
     pub scan: bool,
@@ -176,7 +180,6 @@ pub fn describe() -> Value {
         ("saveIntent", "intent"),
         ("writeSpec", "spec"),
         ("finishSpec", "spec/finish"),
-        ("saveProjectWorkbench", "workbenches"),
         ("saveBusinessDomain", "business-domains/save"),
         ("deleteBusinessDomain", "business-domains/delete"),
         ("approveBusinessDomains", "business-domains/approve"),

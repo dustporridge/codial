@@ -98,21 +98,16 @@ impl Browser {
 
 impl CodialApp {
     pub(super) fn enter_workbench_domain(&mut self, id: Option<String>) {
-        let owner = id
-            .as_ref()
-            .and_then(|did| {
-                self.facts
-                    .workbench
-                    .as_ref()?
-                    .workbenches
-                    .iter()
-                    .find(|b| b.domain_ids.contains(did))
-                    .map(|b| b.id.clone())
-            })
-            .or_else(|| self.boards.active.clone());
-        if let Some(board) = owner {
-            self.open_board(&board, id);
-        }
+        self.board = Default::default();
+        self.board.mode = self.canvas_prefs.canvas_mode;
+        self.layout.show_workbench();
+        self.sidebar_collapsed = false;
+        self.layout.show_inspector();
+        let tab = self.layout.active_canvas().map(|(id, _)| id).unwrap_or(0);
+        self.enter_domain(id, tab);
+        self.inspected = None;
+        self.selected_feature = None;
+        self.selected_node_id = None;
     }
 
     pub(super) fn enter_domain(&mut self, id: Option<String>, tab: u64) {

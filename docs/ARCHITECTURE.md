@@ -41,17 +41,17 @@ Web / Rust GPUI 桌面端 ── SDK 或 HTTP + SSE ─┐
 
 ### 工作区与项目工作台
 
-工作区管理工程资源、分析快照、项目工作台目录和 Spec 记录。新工作区可以没有工作台。导入工程后即可查看分类、功能链路和工程模块，创建工作台时只引用已有工程 ID。
+一个工作区绑定一个用户指定的根目录，拥有唯一的项目工作台。工作台直接展示工作区的全部工程和业务域，工程无需二次添加。工作区配置位于根目录的 `codial/workspace.json`。
 
 | 对象 | 稳定标识 | 数据归属与影响范围 |
 | --- | --- | --- |
-| 工程资源 | `projectId` | `projects` 登记工程，`modules` 和 `moduleDrafts` 记录工程内模块与草案。分类复核、模块调整对引用该工程的所有工作台可见 |
-| 项目工作台 | `workbenchId` | `projectWorkbenches[]` 中每项保存名称、`projectIds`、`businessDomains` 和可选的 `businessDomainDraft`。重命名保留 ID |
-| 业务域 | `domainId` | 归属一个工作台，按工程、模块和可选功能 ID 引用成员。域 ID 在工作区内唯一，功能的核心归属按工作台分别校验 |
+| 工程 | `projectId` | `projects` 登记本地或外部工程，`modules` 和 `moduleDrafts` 记录工程内模块与草案 |
+| 项目工作台 | 工作区根目录 | 直接使用工作区名称。业务域和待审草案保存在工作区配置的 `businessDomains` 与 `businessDomainDraft` |
+| 业务域 | `domainId` | 按工程、模块和可选功能 ID 引用成员。域 ID 和功能的核心归属在工作区内唯一 |
 
-[共享分析图](../server/application/src/portfolio/workbench.rs)先在工作区范围内投影模块和调用关系。[工作台筛选](../server/application/src/portfolio/boards.rs)再按成员工程保留模块以及两端都可见的连线。桌面端从一次快照得到目录和共享图，在[本地切换视图](../clients/desktop/src/ui/app/project_workbenches.rs)。工作台划分影响画布和业务规划，文件访问权限仍由工作区及 Agent 配置控制。
+[工作台投影](../server/application/src/portfolio/workbench.rs)根据当前工作区生成模块和调用关系。[桌面资源管理器](../clients/desktop/src/ui/app/explorer.rs)将项目工作台与工程作为同级节点展示，工作台展开后显示业务域。
 
-例如，「量化分析」引用 `frontend`、`backend`、`quantor`，「数据采集」引用 `backend`、`collector`。两边共用 `backend` 的工程文档与模块。后者可以独立定义采集业务域，前者的项目文档和业务域不随之改变。
+例如，「量化分析平台」工作区包含 frontend、backend、quantor、collector。量化计算域和数据采集域都可以引用 backend 的模块。
 
 ### 开发记录与扫描隔离
 
@@ -78,7 +78,7 @@ Web / Rust GPUI 桌面端 ── SDK 或 HTTP + SSE ─┐
 L0 声明、关系与边界证据 → L1 单元和方法职责
 L0 关系 + L1 有效职责 → L2 功能链路 → L3 工程内模块
 L0 出入口 + L2 功能归属 → L4 跨工程契约与功能投影
-所选工作台的 L3 工程内模块 + L4 关联证据 → L5 业务域
+当前工作区的 L3 工程内模块 + L4 关联证据 → L5 业务域
 ```
 
 | 对象 | 归属与最小字段 | 约束 |
@@ -125,7 +125,7 @@ L0 出入口 + L2 功能归属 → L4 跨工程契约与功能投影
 | 支撑层、数据体 | 辅助行为、数据结构 | `category: support`、`category: data` |
 
 - 第一期统一 UI 和分类语义，保留已有序列化值、方法裁决和筛选参数。`foundation` 是出口层的兼容字段。未分类仍用 `unclassified`。若后续改 Rust 枚举名，用显式序列化映射和往返测试守住协议。
-- 跨工程契约摘要现通过 `GET /api/workbench`（支持 `workbenchId` 和 `businessDomainId` 筛选）与 `/api/business-domains/*` 提供（旧 `/api/domains*` 与 `/api/plan/*` 已下线）。后续继续完善逐跳反查。只读的 `GET /api/projects/{id}/profile`、`GET /api/exit-points` 和 `GET /api/contract-matches` 及同语义 MCP 查询的可用性以服务端路由和工具注册为准。
+- 跨工程契约摘要现通过 `GET /api/workbench`（支持 `businessDomainId` 筛选）与 `/api/business-domains/*` 提供（旧 `/api/domains*` 与 `/api/plan/*` 已下线）。后续继续完善逐跳反查。只读的 `GET /api/projects/{id}/profile`、`GET /api/exit-points` 和 `GET /api/contract-matches` 及同语义 MCP 查询的可用性以服务端路由和工具注册为准。
 - 数据结构变化时更新扫描缓存和图签名版本，重建派生数据。确认记录按目标 ID 与证据指纹校验。保留兼容读取后再考虑移除旧字段，独立编译和分发流程沿用[发布指南](./publishing.md)。
 
 ## 4. 分析引擎长期开发顺序

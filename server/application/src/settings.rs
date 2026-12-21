@@ -69,12 +69,7 @@ impl Workspace {
         }
         let mut cfg = self.config.clone();
         let response = match op {
-            "workbenches" => {
-                ensure!(body["root"].is_string(), "请先选择工作区");
-                crate::portfolio::boards::save(&mut cfg, &body)?
-            }
             op if op.starts_with("business-domains/") => {
-                ensure!(body["workbenchId"].is_string(), "请先选择项目工作台并传入 workbenchId");
                 crate::business_domains::update(
                     &mut cfg,
                     facts,

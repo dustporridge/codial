@@ -26,7 +26,7 @@ use codial_domain::review::Reviews;
 use codial_domain::workspace::{ProjectConfig, WorkspaceConfig};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub use workspace::Workspace;
 
@@ -86,7 +86,6 @@ pub trait DatabaseRepo: Send + Sync {
 pub trait RegistryRepo: Send + Sync {
     fn index(&self) -> Result<Index>;
     fn save_index(&self, previous: &Index, next: &Index) -> Result<()>;
-    fn workspace_base(&self) -> Result<PathBuf>;
 }
 
 /// 组合持久化门面：任何实现上述五个聚合端口的类型自动实现 `Repository`。

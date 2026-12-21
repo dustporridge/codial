@@ -8,13 +8,14 @@ const root = await mkdtemp(join(tmpdir(), 'codial-desktop-acp-'));
 const binary = process.env.CODIAL_TEST_BINARY || resolve('../../server/target/debug', process.platform === 'win32' ? 'codial.exe' : 'codial');
 const env = { ...process.env, CODIAL_HOME: join(root, 'home') };
 const auth = join(root, 'authorized');
+delete env.CODIAL_WORKSPACE;
 
 const project = join(root, 'sample');
 await mkdir(project);
 await writeFile(join(project, 'app.py'), 'from fastapi import FastAPI\napp = FastAPI()\n@app.get("/ping")\ndef ping():\n    return "ok"\n');
 execFileSync(binary, ['init', '--root', root, '--project', project], {env});
 execFileSync(binary, ['scan', '--root', root], {env});
-const server = spawn(binary, ['serve', '--no-static', '--root', root, '--port', '0'], {env, stdio:['ignore','ignore','pipe']});
+const server = spawn(binary, ['serve', '--no-static', '--port', '0'], {cwd:project, env, stdio:['ignore','ignore','pipe']});
 try {
     const url = await new Promise((ok, fail) => {
         let log = '';
@@ -26,6 +27,12 @@ try {
         });
         server.once('error', fail);
     });
+    const closed = await (await fetch(url + '/api/workspace')).json();
+    if (closed.root || closed.workspace !== null) throw Error('Expected first launch without a default workspace');
+    const opened = await fetch(url + '/api/workspace', {
+        method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({root, initialize:true})
+    });
+    if (!opened.ok) throw Error(await opened.text());
     const res = await fetch(url + '/api/acp/agents/desktop-fixture', {
         method: 'PUT', headers: {'Content-Type':'application/json'},
         body: JSON.stringify({id:'desktop-fixture', name:'Desktop fixture', command:process.execPath,
@@ -69,7 +76,7 @@ try {
         if ((await request(query)).content !== '# Draft') throw Error('Lost knowledge document');
     }
     // Use real HTTP and a scanned project, without touching the user's workspace.
-    async function verifyProjectWorkbenches() {
+    async function verifyWorkspaceWorkbench() {
         const post = async (path, data) => {
             const res = await fetch(url + path, {method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(data)});
             if (!res.ok) throw Error(await res.text());
@@ -82,30 +89,24 @@ try {
         };
         const {root, workspace: {projects}} = await get('/api/workspace');
         const projectIds = projects.map(p => p.id);
-        const a = await post('/api/workbenches', {root, name:'A', projectIds});
-        const b = await post('/api/workbenches', {root, name:'B', projectIds:[]});
-        const read = id => get('/api/workbench?workbenchId=' + id);
-        const first = await read(a.id);
-        if (first.projects.length !== 1 || !first.modules.length || (await read(b.id)).modules.length)
-            throw Error('Unexpected workbench membership');
-        const {workbenches} = await get('/api/workbench');
-        const second = workbenches.find(w => w.id === b.id);
-        await post('/api/workbenches', {root, id:b.id, version:second.version, name:'B renamed', projectIds});
+        const first = await get('/api/workbench');
+        if (first.projects.length !== 1 || !first.modules.length || first.workbenches)
+            throw Error('Every project should be included without configuring a board');
         const domain = {id:'shared-a', name:'Ping', members:[{projectId:projectIds[0], moduleId:first.modules[0].id, scope:'all', role:'core'}]};
-        await post('/api/business-domains/save', {root, workbenchId:a.id, revision:first.revision, domain});
-        const other = await read(b.id);
-        if ((await read(a.id)).businessDomains.length !== 1 || other.businessDomains.length || !other.modules.length)
-            throw Error('Unexpected workbench domain scope');
-        const sync = await get('/api/sync-state?workbenchId=' + b.id);
-        if (sync.revision !== other.revision) throw Error('Mismatch between sync state and workbench');
+        await post('/api/business-domains/save', {root, revision:first.revision, domain});
+        const board = await get('/api/workbench');
+        if (board.businessDomains.length !== 1) throw Error('Missing workspace domain');
+        const sync = await get('/api/sync-state');
+        if (sync.revision !== board.revision) throw Error('Mismatch between sync state and workbench');
         const {targets} = await get('/api/specs');
-        if (targets.filter(t => t.scope.kind === 'workbench').length !== 2 || targets.some(t => t.scope.kind === 'workspace'))
+        if (targets.filter(t => t.scope.kind === 'workspace').length !== 1 || targets.some(t => t.scope.kind === 'workbench'))
             throw Error('Unexpected project document targets');
     }
-    await verifyProjectWorkbenches();
+    await verifyWorkspaceWorkbench();
     await run('live_workbench');
     await run('mock_acp_round_trip');
-    const prompt = await readFile(auth + '.prompt', 'utf8');
+    // Only the first turn carries the context unless the workspace context changes.
+    const prompt = await readFile(auth + '.hello-prompt', 'utf8');
     if (!prompt.includes('codial_business_domain_plan_context')) throw Error('Missing business domain ACP instructions');
     const plan = await builtinTools();
     for (const name of ['business_domains','business_domain_plan_context','business_domain_plan_propose','business_domain_plan_patch','business_domain_plan_apply']) {

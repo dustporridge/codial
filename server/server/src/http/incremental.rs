@@ -143,8 +143,8 @@ pub async fn watch(app: App) {
             root = Some(ws.root.clone());
         }
         let (w, f) = (ws.clone(), facts.clone());
-        let scan = !app.read_only
-            && (!items(&facts, "units").is_empty() || facts["generatedAt"].is_string());
+        // Empty projects have no snapshot yet. Watch for their first source files too.
+        let scan = !app.read_only && !ws.projects.is_empty();
         let Ok((next, marks)) = tokio::task::spawn_blocking(move || {
             let stamps = crate::spec::stamps(&w, &f);
             let mut marks = BTreeMap::new();

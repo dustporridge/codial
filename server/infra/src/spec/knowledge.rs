@@ -7,7 +7,6 @@ impl LocalSpecs {
     }
     fn note_file(root: &Path, scope: &Scope) -> Result<PathBuf> {
         match scope {
-            Scope::Workbench { workbench_id } => legacy::workbench_path(root, workbench_id),
             Scope::Workspace => legacy::path(root, "", "", "project"),
             Scope::Project { project_id } => legacy::path(root, project_id, "", "engineering"),
             Scope::Domain { domain_id } => legacy::domain_path(root, domain_id, "domain"),

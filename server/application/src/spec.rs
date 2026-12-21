@@ -12,17 +12,10 @@ pub trait SpecStore {
     fn legacy(&self, owner: &Scope) -> Result<Vec<Value>>;
 }
 pub fn scopes(ws: &Workspace, facts: &Value) -> Vec<Target> {
-    let mut targets = Vec::new();
-    for b in crate::portfolio::boards::list(&ws.config) {
-        if let (Some(id), Some(name)) = (b["id"].as_str(), b["name"].as_str()) {
-            targets.push(Target {
-                scope: Scope::Workbench {
-                    workbench_id: id.into(),
-                },
-                label: name.into(),
-            });
-        }
-    }
+    let mut targets = vec![Target {
+        scope: Scope::Workspace,
+        label: ws.name.clone(),
+    }];
     for p in &ws.projects {
         targets.push(Target {
             scope: Scope::Project {

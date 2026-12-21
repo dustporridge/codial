@@ -120,11 +120,10 @@ pub fn project(data: &Value, config: &WorkspaceConfig) -> Value {
         modules,
         edges,
     };
-    let graph = crate::business_domains::decorate(
+    crate::business_domains::decorate(
         serde_json::to_value(graph).expect("WorkbenchGraph serializes"),
         config,
-    );
-    super::boards::catalog(graph, config)
+    )
 }
 
 /// Resolves 4-tier upward lineage (Unit -> Features -> Modules -> Domains) for any selected entity.

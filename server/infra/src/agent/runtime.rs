@@ -802,12 +802,18 @@ impl AcpManager {
     }
 
     pub async fn get_session(&self, id: &str) -> Result<Arc<AcpSession>> {
-        self.sessions
+        let session = self
+            .sessions
             .read()
             .await
             .get(id)
             .cloned()
-            .context("ACP 会话不存在或已关闭")
+            .context("ACP 会话不存在或已关闭")?;
+        if session.is_closed() {
+            self.sessions.write().await.remove(id);
+            anyhow::bail!("ACP 会话不存在或已关闭");
+        }
+        Ok(session)
     }
 
     pub async fn close_session(&self, id: &str) -> bool {

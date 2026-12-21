@@ -29,17 +29,20 @@ pub(crate) async fn projects(State(app): State<App>) -> Json<Value> {
 
 #[utoipa::path(post, path="/api/projects",request_body=AddProject,responses((status=200,body=[WorkspaceProject])))]
 pub(crate) async fn add_project(State(app): State<App>, Json(input): Json<AddProject>) -> Response {
-    update(
-        app,
+    let change = if input.create {
+        if input.root.is_none() {
+            return Err(super::error(StatusCode::BAD_REQUEST, "新建工程需要指定工作区"));
+        }
+        Change::Create(input.path)
+    } else {
         Change::Add(app_projects::AddProject {
             path: input.path,
             id: input.id,
             name: input.name,
             stacks: input.stacks,
-        }),
-        input.scan,
-    )
-    .await
+        })
+    };
+    update(app, change, input.scan, input.root).await
 }
 
 #[utoipa::path(post, path="/api/projects/remove",request_body=RemoveProject,responses((status=200,body=[WorkspaceProject])))]
@@ -51,15 +54,19 @@ pub(crate) async fn remove_project(
         app,
         Change::Remove(app_projects::RemoveProject { id: input.id }),
         false,
+        None,
     )
     .await
 }
 
-async fn update(app: App, change: Change, scan: bool) -> Response {
+async fn update(app: App, change: Change, scan: bool, root: Option<String>) -> Response {
     let guard = try_lock_mutation(&app, "Workspace is busy")?;
     run_blocking("Project update failed", move || {
         let _guard = guard;
         let (ws, facts) = app.current.blocking_read().clone();
+        if root.as_deref().is_some_and(|r| r != ws.root.to_string_lossy()) {
+            return Err(super::error(StatusCode::CONFLICT, "工作区已切换，请刷新"));
+        }
         let (next, data) = match change {
             Change::Add(input) if scan => ws
                 .import_project(input)

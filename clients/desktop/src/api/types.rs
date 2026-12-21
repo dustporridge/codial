@@ -469,20 +469,7 @@ pub struct SourceLayer {
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(default, rename_all = "camelCase")]
-pub struct ProjectWorkbench {
-    pub id: String,
-    pub name: String,
-    pub version: String,
-    pub revision: String,
-    pub project_ids: Vec<String>,
-    pub domain_ids: Vec<String>,
-    pub pending: Option<BusinessDraft>,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
-#[serde(default, rename_all = "camelCase")]
 pub struct Workbench {
-    pub workbenches: Vec<ProjectWorkbench>,
     pub revision: String,
     pub business_domains: Vec<BusinessDomain>,
     pub pending: Option<BusinessDraft>,

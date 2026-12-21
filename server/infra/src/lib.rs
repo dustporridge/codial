@@ -58,9 +58,6 @@ impl RegistryRepo for LocalStore {
     fn save_index(&self, previous: &Index, next: &Index) -> Result<()> {
         registry::save(previous, next)
     }
-    fn workspace_base(&self) -> Result<std::path::PathBuf> {
-        registry::base()
-    }
 }
 
 impl WorkspaceRepo for LocalStore {

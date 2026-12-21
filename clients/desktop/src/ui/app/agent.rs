@@ -106,8 +106,10 @@ struct ChatTabSnapshot {
     notice: String,
     busy: bool,
     accepted: bool,
-    queued_message: Option<String>,
+    queued_messages: VecDeque<String>,
     interrupting: bool,
+    pending_cancel: bool,
+    user_stopped: bool,
     expanded_tool_groups: HashSet<usize>,
     external_busy: bool,
     skill: String,
@@ -184,8 +186,10 @@ pub(super) struct Agent {
     slash_dismissed_text: Option<String>,
     pub(super) slash_index: usize,
     active_model_hover: Option<String>,
-    queued_message: Option<String>,
+    queued_messages: VecDeque<String>,
     interrupting: bool,
+    pending_cancel: bool,
+    user_stopped: bool,
     expanded_tool_groups: HashSet<usize>,
     prefs: HashMap<String, AgentPrefEntry>,
     prefs_loaded: bool,
@@ -281,8 +285,10 @@ impl Agent {
                 notice: self.notice.clone(),
                 busy: self.busy,
                 accepted: self.accepted,
-                queued_message: self.queued_message.clone(),
+                queued_messages: self.queued_messages.clone(),
                 interrupting: self.interrupting,
+                pending_cancel: self.pending_cancel,
+                user_stopped: self.user_stopped,
                 expanded_tool_groups: self.expanded_tool_groups.clone(),
                 external_busy: self.external_busy,
                 skill: self.skill.clone(),
@@ -389,8 +395,10 @@ impl Agent {
             slot.notice = self.notice.clone();
             slot.busy = self.busy;
             slot.accepted = self.accepted;
-            slot.queued_message = self.queued_message.clone();
+            slot.queued_messages = self.queued_messages.clone();
             slot.interrupting = self.interrupting;
+            slot.pending_cancel = self.pending_cancel;
+            slot.user_stopped = self.user_stopped;
             slot.expanded_tool_groups = self.expanded_tool_groups.clone();
             slot.external_busy = self.external_busy;
             slot.skill = self.skill.clone();
@@ -414,8 +422,10 @@ impl Agent {
         self.notice = snap.notice.clone();
         self.busy = snap.busy;
         self.accepted = snap.accepted;
-        self.queued_message = snap.queued_message.clone();
+        self.queued_messages = snap.queued_messages.clone();
         self.interrupting = snap.interrupting;
+        self.pending_cancel = snap.pending_cancel;
+        self.user_stopped = snap.user_stopped;
         self.expanded_tool_groups = snap.expanded_tool_groups.clone();
         self.external_busy = snap.external_busy;
         self.skill = snap.skill.clone();
@@ -551,8 +561,10 @@ impl Agent {
         self.chat_id = None;
         self.messages.clear();
         self.pending.clear();
-        self.queued_message = None;
+        self.queued_messages.clear();
         self.interrupting = false;
+        self.pending_cancel = false;
+        self.user_stopped = false;
         self.expanded_tool_groups.clear();
         self.history_open = false;
         self.agent_menu_open = false;
@@ -676,7 +688,7 @@ impl Agent {
                 self.pending.clear();
                 self.notice = if v["type"] == "error" {
                     field(&v, "message").to_owned()
-                } else if v["stopReason"] == "cancelled" {
+                } else if field(&v, "stopReason").eq_ignore_ascii_case("cancelled") {
                     "已停止".into()
                 } else {
                     String::new()
@@ -852,8 +864,8 @@ impl CodialApp {
     }
 
     fn board_prompt(&self, task: &str) -> String {
-        let ids:Vec<_> = self.boards.view.iter().flat_map(|v|v.projects.iter().map(|p| &p.id)).collect();
-        format!("{task}\n本次仅处理工作台 {}，工程范围为 {}。调用 codial_sync_state 和所有 codial_business_domain 开头的工具时都必须传入 workbenchId={}。",self.active_board_name(),json!(ids),self.boards.active.as_deref().unwrap_or_default())
+        let ids: Vec<_> = self.tree.iter().map(|p| &p.project_id).collect();
+        format!("{task}\n当前工作区为 {}，项目工作台涵盖全部工程 {}。", self.current_workspace_name(), json!(ids))
     }
 
     fn workspace_binding_prefix(&self) -> String {
@@ -1227,26 +1239,46 @@ impl CodialApp {
                 }
             }
             Update::Session(tid, s) => {
+                let sid_to_cancel = field(&s, "sessionId").to_owned();
+                let mut should_cancel = false;
                 if tid == a.active_tab_id {
                     let opts = rows(&s["capabilities"]["session"], "configOptions").to_vec();
                     a.session = s;
                     a.record_session_options(&opts);
+                    if a.pending_cancel {
+                        a.pending_cancel = false;
+                        should_cancel = true;
+                    }
                 } else if let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tid) {
                     tab.session = s;
+                    if tab.pending_cancel {
+                        tab.pending_cancel = false;
+                        should_cancel = true;
+                    }
+                }
+                if should_cancel && !sid_to_cancel.is_empty() {
+                    let path = endpoint("sessions", &sid_to_cancel, "/cancel");
+                    self.agent_request(Request::Cancel, "POST", path, Value::Null);
                 }
             }
             Update::Stream(tid, v) => {
-                let terminal = matches!(field(&v, "type"), "done" | "error");
+                let event_type = field(&v, "type").to_owned();
+                let terminal = matches!(event_type.as_str(), "done" | "error");
                 if tid == a.active_tab_id {
                     a.event(v);
                     if terminal {
                         a.interrupting = false;
-                        if let Some(next) = a.queued_message.take() {
-                            self.dispatch_turn(next);
+                        a.pending_cancel = false;
+                        let was_user_stopped = std::mem::take(&mut a.user_stopped);
+                        if event_type == "done" && !was_user_stopped {
+                            if let Some(next) = a.queued_messages.pop_front() {
+                                self.dispatch_turn_for_tab(tid, next);
+                            }
                         }
                     }
                 } else if let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tid) {
-                    match field(&v, "type") {
+                    let mut next_for_bg: Option<String> = None;
+                    match event_type.as_str() {
                         "accepted" => {
                             tab.accepted = true;
                             if let Some(id) = v["chatId"].as_str() {
@@ -1296,16 +1328,24 @@ impl CodialApp {
                         "done" | "error" => {
                             tab.busy = false;
                             tab.interrupting = false;
+                            tab.pending_cancel = false;
+                            let was_user_stopped = std::mem::take(&mut tab.user_stopped);
                             tab.pending.clear();
-                            tab.notice = if v["type"] == "error" {
+                            tab.notice = if event_type == "error" {
                                 field(&v, "message").to_owned()
-                            } else if v["stopReason"] == "cancelled" {
+                            } else if field(&v, "stopReason").eq_ignore_ascii_case("cancelled") {
                                 "已停止".into()
                             } else {
                                 String::new()
                             };
+                            if event_type == "done" && !was_user_stopped {
+                                next_for_bg = tab.queued_messages.pop_front();
+                            }
                         }
                         _ => {}
+                    }
+                    if let Some(next) = next_for_bg {
+                        self.dispatch_turn_for_tab(tid, next);
                     }
                 }
             }
@@ -1313,6 +1353,8 @@ impl CodialApp {
                 if tid == a.active_tab_id {
                     a.busy = false;
                     a.interrupting = false;
+                    a.pending_cancel = false;
+                    a.user_stopped = false;
                     a.pending.clear();
                     a.notice = e;
                     a.session = Value::Null;
@@ -1324,6 +1366,8 @@ impl CodialApp {
                 } else if let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tid) {
                     tab.busy = false;
                     tab.interrupting = false;
+                    tab.pending_cancel = false;
+                    tab.user_stopped = false;
                     tab.pending.clear();
                     tab.notice = e;
                     tab.session = Value::Null;
@@ -1338,14 +1382,17 @@ impl CodialApp {
     }
 
     fn interrupt_and_send_queued(&mut self) {
-        if !self.agent.busy || self.agent.queued_message.is_none() || self.agent.interrupting {
+        if !self.agent.busy || self.agent.queued_messages.is_empty() || self.agent.interrupting {
             return;
         }
+        self.agent.user_stopped = false;
+        self.agent.interrupting = true;
+        self.agent.notice = "正在中断当前回复并发送…".into();
         if let Some(id) = self.agent.sid().map(str::to_owned) {
-            self.agent.interrupting = true;
-            self.agent.notice = "正在中断当前回复并发送…".into();
             let path = endpoint("sessions", &id, "/cancel");
             self.agent_request(Request::Cancel, "POST", path, Value::Null);
+        } else {
+            self.agent.pending_cancel = true;
         }
     }
 
@@ -1353,9 +1400,14 @@ impl CodialApp {
         if !self.agent.busy {
             return;
         }
+        self.agent.user_stopped = true;
+        self.agent.interrupting = false;
+        self.agent.notice = "正在停止…".into();
         if let Some(id) = self.agent.sid().map(str::to_owned) {
             let path = endpoint("sessions", &id, "/cancel");
             self.agent_request(Request::Cancel, "POST", path, Value::Null);
+        } else {
+            self.agent.pending_cancel = true;
         }
     }
 
@@ -1369,76 +1421,166 @@ impl CodialApp {
     }
 
     fn dispatch_turn(&mut self, text: String) {
+        let tid = self.agent.active_tab_id;
+        self.dispatch_turn_for_tab(tid, text);
+    }
+
+    fn dispatch_turn_for_tab(&mut self, tab_id: u64, text: String) {
         let a = &mut self.agent;
         if text.trim().is_empty() {
             return;
         }
-        if a.agent.is_empty() {
-            a.notice = "请先在设置中选择 Agent".into();
-            return;
-        }
         a.ensure_prefs_loaded();
-        let tab_id = a.active_tab_id;
-        let replay_configs: Vec<(String, String)> = a
-            .effective_selected_configs()
-            .into_iter()
-            .collect();
-        let replay_perm = a.permission_mode.clone();
+        let is_active = tab_id == a.active_tab_id;
+        let (agent_id, scope, chat_id, sid, skill, replay_configs, replay_perm) = if is_active {
+            if a.agent.is_empty() {
+                a.notice = "请先在设置中选择 Agent".into();
+                return;
+            }
+            let replay_configs: Vec<(String, String)> =
+                a.effective_selected_configs().into_iter().collect();
+            let replay_perm = a.permission_mode.clone();
+            let sid = a.sid().map(str::to_owned);
+            let skill = if !a.skill.is_empty()
+                && a.settings.skills(&a.agent).any(|m| m["name"] == a.skill)
+            {
+                Some(a.skill.clone())
+            } else {
+                None
+            };
+            a.messages.push(("user".into(), text.clone()));
+            a.busy = true;
+            a.accepted = false;
+            a.user_stopped = false;
+            a.pending_cancel = false;
+            a.notice = "正在建立会话…".into();
+            a.scroll.scroll_to_bottom();
+            (
+                a.agent.clone(),
+                a.scope.clone(),
+                a.chat_id.clone(),
+                sid,
+                skill,
+                replay_configs,
+                replay_perm,
+            )
+        } else {
+            let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tab_id) else {
+                return;
+            };
+            if tab.agent.is_empty() {
+                tab.notice = "请先在设置中选择 Agent".into();
+                return;
+            }
+            let mut merged = a
+                .prefs
+                .get(&tab.agent)
+                .map(|p| p.selected.clone())
+                .unwrap_or_default();
+            for (k, v) in &tab.session_configs {
+                merged.insert(k.clone(), v.clone());
+            }
+            let replay_configs: Vec<(String, String)> = merged.into_iter().collect();
+            let replay_perm = tab.permission_mode.clone();
+            let sid = tab.session["sessionId"].as_str().map(str::to_owned);
+            let skill = if !tab.skill.is_empty()
+                && a.settings.skills(&tab.agent).any(|m| m["name"] == tab.skill)
+            {
+                Some(tab.skill.clone())
+            } else {
+                None
+            };
+            tab.messages.push(("user".into(), text.clone()));
+            tab.busy = true;
+            tab.accepted = false;
+            tab.user_stopped = false;
+            tab.pending_cancel = false;
+            tab.notice = "正在建立会话…".into();
+            (
+                tab.agent.clone(),
+                tab.scope.clone(),
+                tab.chat_id.clone(),
+                sid,
+                skill,
+                replay_configs,
+                replay_perm,
+            )
+        };
+
         let (client, tx, epoch) = (self.client.clone(), self.tx.clone(), self.agent_epoch);
-        let mut start = a.scope.clone();
-        start["agentId"] = json!(a.agent);
-        start["chatId"] = json!(a.chat_id);
-        let mut prompt = a.scope.clone();
+        let mut start = scope.clone();
+        start["agentId"] = json!(agent_id);
+        start["chatId"] = json!(chat_id);
+        let mut prompt = scope;
         prompt["content"] = json!(text);
-        if !a.skill.is_empty() && a.settings.skills(&a.agent).any(|m| m["name"] == a.skill) {
-            prompt["skill"] = json!(a.skill);
+        if let Some(sk) = skill {
+            prompt["skill"] = json!(sk);
         }
-        let sid = a.sid().map(str::to_owned);
-        a.messages.push(("user".into(), text));
-        a.busy = true;
-        a.accepted = false;
-        a.notice = "正在建立会话…".into();
-        a.scroll.scroll_to_bottom();
+
         std::thread::spawn(move || {
             let push = |event| tx.send(AsyncMsg::Agent(epoch, event)).is_ok();
-            let run = || -> anyhow::Result<()> {
-                let sid = match sid {
-                    Some(id) => id,
-                    None => {
-                        let mut session = client.acp("POST", "sessions", start)?;
-                        let id = field(&session, "sessionId").to_owned();
-                        anyhow::ensure!(!id.is_empty(), "服务端没有返回会话编号");
-                        if let Some(pm) = &replay_perm {
-                            if let Ok(mode_res) = client.acp(
-                                "POST",
-                                &endpoint("sessions", &id, "/permission-mode"),
-                                json!({"mode": pm}),
-                            ) {
-                                if mode_res["permissionMode"].is_string() {
-                                    session["permissionMode"] = mode_res["permissionMode"].clone();
-                                }
-                            }
+            let create_session = || -> anyhow::Result<String> {
+                let mut session = client.acp("POST", "sessions", start.clone())?;
+                let id = field(&session, "sessionId").to_owned();
+                anyhow::ensure!(!id.is_empty(), "服务端没有返回会话编号");
+                if let Some(pm) = &replay_perm {
+                    if let Ok(mode_res) = client.acp(
+                        "POST",
+                        &endpoint("sessions", &id, "/permission-mode"),
+                        json!({"mode": pm}),
+                    ) {
+                        if mode_res["permissionMode"].is_string() {
+                            session["permissionMode"] = mode_res["permissionMode"].clone();
                         }
-                        // Replay this session's saved model / effort / speed preferences.
-                        for (k, v) in &replay_configs {
-                            if let Ok(cfg_res) = client.acp(
-                                "POST",
-                                &endpoint("sessions", &id, "/config"),
-                                json!({"key": k, "value": v}),
-                            ) {
-                                if cfg_res["configOptions"].is_array() {
-                                    session["capabilities"]["session"]["configOptions"] =
-                                        cfg_res["configOptions"].clone();
-                                }
-                            }
-                        }
-                        if !push(Update::Session(tab_id, session)) {
-                            return Ok(());
-                        }
-                        id
                     }
-                };
-                client.turn(&sid, prompt, |v| push(Update::Stream(tab_id, v)))
+                }
+                for (k, v) in &replay_configs {
+                    if let Ok(cfg_res) = client.acp(
+                        "POST",
+                        &endpoint("sessions", &id, "/config"),
+                        json!({"key": k, "value": v}),
+                    ) {
+                        if cfg_res["configOptions"].is_array() {
+                            session["capabilities"]["session"]["configOptions"] =
+                                cfg_res["configOptions"].clone();
+                        }
+                    }
+                }
+                if !push(Update::Session(tab_id, session)) {
+                    return Ok(String::new());
+                }
+                Ok(id)
+            };
+
+            let run = || -> anyhow::Result<()> {
+                if let Some(existing_sid) = sid {
+                    let mut accepted_emitted = false;
+                    match client.turn(&existing_sid, prompt.clone(), |v| {
+                        if v["type"] == "accepted" {
+                            accepted_emitted = true;
+                        }
+                        push(Update::Stream(tab_id, v))
+                    }) {
+                        Ok(()) => return Ok(()),
+                        Err(_) if !accepted_emitted => {
+                            // The previous ACP session was closed (e.g. force-killed after cancel
+                            // timeout). Automatically respawn a fresh session with the same chatId.
+                            let fresh_sid = create_session()?;
+                            if fresh_sid.is_empty() {
+                                return Ok(());
+                            }
+                            return client.turn(&fresh_sid, prompt, |v| {
+                                push(Update::Stream(tab_id, v))
+                            });
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                let fresh_sid = create_session()?;
+                if fresh_sid.is_empty() {
+                    return Ok(());
+                }
+                client.turn(&fresh_sid, prompt, |v| push(Update::Stream(tab_id, v)))
             };
             if let Err(e) = run() {
                 push(Update::Failure(tab_id, format!("{e:#}")));
@@ -1487,11 +1629,11 @@ impl CodialApp {
         let text = raw_draft.trim().to_string();
         if self.agent.busy {
             if !text.is_empty() {
-                // First Enter while generating: queue message in waiting state.
-                self.agent.queued_message = Some(text);
+                // Append to FIFO queue while generating instead of overwriting.
+                self.agent.queued_messages.push_back(text);
                 self.composer.update(cx, |c, cx| c.set(String::new(), cx));
-            } else if self.agent.queued_message.is_some() {
-                // Second Enter while waiting: interrupt current turn and send immediately.
+            } else if !self.agent.queued_messages.is_empty() {
+                // Empty Enter while queued: interrupt current turn and send head immediately.
                 self.interrupt_and_send_queued();
             }
             return;
@@ -2795,110 +2937,201 @@ impl CodialApp {
                 );
             }
 
-            // Queued message waiting bar (supports Edit back to composer, Immediate Interrupt+Send, or Discard)
-            if let Some(queued) = &a.queued_message {
-                let queued_edit = queued.clone();
+            // FIFO queued messages waiting bar (supports Edit back to composer, Immediate Interrupt+Send, Delete, or Clear)
+            if !a.queued_messages.is_empty() {
+                let q_len = a.queued_messages.len();
+                let header_text = if a.interrupting {
+                    format!("正在中断并发送队头（共 {q_len} 条）…")
+                } else if a.busy {
+                    format!("待发送队列（{q_len}）· 再按 Enter 立即中断发送队头")
+                } else {
+                    format!("待发送队列（{q_len}）")
+                };
+                let mut rows_box = div()
+                    .id("queued-messages-scroll")
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .max_h(px(120.0))
+                    .overflow_y_scroll();
+                for (idx, item) in a.queued_messages.iter().enumerate() {
+                    let preview = item.lines().next().unwrap_or("").trim().to_owned();
+                    let edit_idx = idx;
+                    let del_idx = idx;
+                    rows_box = rows_box.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .px(px(6.0))
+                            .py(px(3.0))
+                            .rounded(px(4.0))
+                            .bg(Theme::bg_panel_header())
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(px(10.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(Theme::text_muted())
+                                            .child(format!("#{}", idx + 1)),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(11.0))
+                                            .text_color(Theme::text_primary())
+                                            .child(SharedString::from(preview)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(3.0))
+                                    .flex_none()
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("queued-edit-btn-{idx}")))
+                                            .px(px(5.0))
+                                            .py(px(1.5))
+                                            .rounded(px(3.0))
+                                            .border_1()
+                                            .border_color(Theme::border())
+                                            .cursor_pointer()
+                                            .text_size(px(10.0))
+                                            .text_color(Theme::text_secondary())
+                                            .hover(|s| s.bg(Theme::bg_hover()))
+                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                                if let Some(removed) =
+                                                    s.agent.queued_messages.remove(edit_idx)
+                                                {
+                                                    s.composer.update(cx, |c, cx| {
+                                                        c.replace_with_undo(removed, cx)
+                                                    });
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child("编辑"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("queued-del-btn-{idx}")))
+                                            .px(px(4.0))
+                                            .py(px(1.0))
+                                            .rounded(px(3.0))
+                                            .cursor_pointer()
+                                            .text_size(px(10.5))
+                                            .text_color(Theme::text_muted())
+                                            .hover(|s| s.text_color(Theme::accent_red()))
+                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                                s.agent.queued_messages.remove(del_idx);
+                                                cx.notify();
+                                            }))
+                                            .child("×"),
+                                    ),
+                            ),
+                    );
+                }
+
+                let action_btn = if a.busy {
+                    div()
+                        .id("queued-send-now-btn")
+                        .px(px(6.0))
+                        .py(px(2.5))
+                        .rounded(px(4.0))
+                        .bg(Theme::accent_blue())
+                        .cursor_pointer()
+                        .text_size(px(10.0))
+                        .text_color(Theme::primary_fg())
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.interrupt_and_send_queued();
+                            cx.notify();
+                        }))
+                        .child("立即发送")
+                } else {
+                    div()
+                        .id("queued-send-next-btn")
+                        .px(px(6.0))
+                        .py(px(2.5))
+                        .rounded(px(4.0))
+                        .bg(Theme::accent_blue())
+                        .cursor_pointer()
+                        .text_size(px(10.0))
+                        .text_color(Theme::primary_fg())
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            if let Some(next) = s.agent.queued_messages.pop_front() {
+                                s.dispatch_turn(next);
+                            }
+                            cx.notify();
+                        }))
+                        .child("发送下一条")
+                };
+
                 root = root.child(
                     div()
                         .mx(px(10.0))
                         .mb(px(6.0))
-                        .px(px(9.0))
+                        .px(px(8.0))
                         .py(px(6.0))
                         .rounded(px(7.0))
                         .bg(Theme::bg_card())
                         .border_1()
                         .border_color(Theme::border_active())
                         .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(Theme::accent_blue())
-                                        .child(if a.interrupting {
-                                            "正在中断并发送…"
-                                        } else {
-                                            "等待发送（再按 Enter 立即中断发送）"
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(11.5))
-                                        .text_color(Theme::text_primary())
-                                        .child(SharedString::from(queued.clone())),
-                                ),
-                        )
+                        .flex_col()
+                        .gap(px(5.0))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(4.0))
-                                .flex_none()
+                                .justify_between()
+                                .gap(px(6.0))
                                 .child(
                                     div()
-                                        .id("queued-edit-btn")
-                                        .px(px(6.0))
-                                        .py(px(3.0))
-                                        .rounded(px(4.0))
-                                        .bg(Theme::bg_panel_header())
-                                        .border_1()
-                                        .border_color(Theme::border())
-                                        .cursor_pointer()
-                                        .text_size(px(10.5))
-                                        .text_color(Theme::text_secondary())
-                                        .hover(|s| s.bg(Theme::bg_hover()))
-                                        .on_click(cx.listener(move |s, _, _, cx| {
-                                            s.agent.queued_message = None;
-                                            s.composer.update(cx, |c, cx| {
-                                                c.replace_with_undo(queued_edit.clone(), cx)
-                                            });
-                                            cx.notify();
-                                        }))
-                                        .child("编辑"),
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(10.0))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(Theme::accent_blue())
+                                        .child(header_text),
                                 )
                                 .child(
                                     div()
-                                        .id("queued-send-now-btn")
-                                        .px(px(6.0))
-                                        .py(px(3.0))
-                                        .rounded(px(4.0))
-                                        .bg(Theme::accent_blue())
-                                        .cursor_pointer()
-                                        .text_size(px(10.5))
-                                        .text_color(Theme::primary_fg())
-                                        .on_click(cx.listener(|s, _, _, cx| {
-                                            s.interrupt_and_send_queued();
-                                            cx.notify();
-                                        }))
-                                        .child("立即发送"),
-                                )
-                                .child(
-                                    div()
-                                        .id("queued-discard-btn")
-                                        .px(px(4.0))
-                                        .py(px(2.0))
-                                        .rounded(px(3.0))
-                                        .cursor_pointer()
-                                        .text_size(px(11.0))
-                                        .text_color(Theme::text_muted())
-                                        .hover(|s| s.text_color(Theme::accent_red()))
-                                        .on_click(cx.listener(|s, _, _, cx| {
-                                            s.agent.queued_message = None;
-                                            cx.notify();
-                                        }))
-                                        .child("×"),
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .flex_none()
+                                        .child(action_btn)
+                                        .child(
+                                            div()
+                                                .id("queued-clear-btn")
+                                                .px(px(5.0))
+                                                .py(px(2.5))
+                                                .rounded(px(4.0))
+                                                .cursor_pointer()
+                                                .text_size(px(10.0))
+                                                .text_color(Theme::text_muted())
+                                                .hover(|s| s.text_color(Theme::accent_red()))
+                                                .on_click(cx.listener(|s, _, _, cx| {
+                                                    s.agent.queued_messages.clear();
+                                                    cx.notify();
+                                                }))
+                                                .child("清空"),
+                                        ),
                                 ),
-                        ),
+                        )
+                        .child(rows_box),
                 );
             }
 

@@ -14,15 +14,6 @@ pub(super) fn home() -> Result<PathBuf> {
             .join(".codial")),
     }
 }
-pub fn base() -> Result<PathBuf> {
-    if std::env::var_os("CODIAL_HOME").is_some() {
-        Ok(home()?.join("workspaces"))
-    } else {
-        Ok(std::env::home_dir()
-            .context("未找到用户主目录")?
-            .join("Codial-Workspaces"))
-    }
-}
 fn read(path: &Path) -> Result<Index> {
     if !path.try_exists()? {
         return Ok(Index::default());

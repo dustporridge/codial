@@ -20,7 +20,7 @@ pub enum TabKind {
 impl TabKind {
     pub fn label(&self) -> &str {
         match self {
-            TabKind::Workbench => "工作台",
+            TabKind::Workbench => "项目工作台",
             TabKind::Canvas { title, .. } => title.as_str(),
             TabKind::Agent => "Agent 对话",
             TabKind::AgentSettings => "Agent 设置",
@@ -74,7 +74,7 @@ pub struct PaneLayout {
 impl PaneLayout {
     /// Default Codial workbench layout (center + right tool panes;
     /// the ProjectTree directory lives in the dedicated fixed left sidebar):
-    /// Center (72%): Canvas pane | Right (28%): Inspector + Agent + AgentSettings tabs.
+    /// Center (72%): Workspace overview | Right (28%): Inspector + Agent + AgentSettings tabs.
     pub fn default_workbench() -> Self {
         let mut next_id = 1u64;
         let mut alloc = || {
@@ -95,10 +95,7 @@ impl PaneLayout {
                 id: canvas_pane_id,
                 tabs: vec![PaneTab {
                     id: canvas_tab_id,
-                    kind: TabKind::Canvas {
-                        center_id: None,
-                        title: "画布 1".into(),
-                    },
+                    kind: TabKind::Workbench,
                 }],
                 active_tab: 0,
             })),
@@ -258,14 +255,13 @@ impl PaneLayout {
         {
             return Some(id);
         }
-        self.split_pane(
-            self.active_pane_id,
-            SplitAxis::Horizontal,
-            TabKind::Canvas {
-                center_id: Some(center_id),
-                title,
-            },
-        );
+        let kind = TabKind::Canvas { center_id: Some(center_id), title };
+        // Reuse the overview pane for the first detail tab. Keep split panes intact.
+        if let Some((pane, _)) = locate_canvas_tab(&self.root, true) {
+            self.add_tab(pane, kind);
+        } else {
+            self.split_pane(self.active_pane_id, SplitAxis::Horizontal, kind);
+        }
         find_pane_mut(&mut self.root, self.active_pane_id)?
             .active()
             .map(|t| t.id)
@@ -278,27 +274,9 @@ impl PaneLayout {
     }
 
     pub fn show_workbench(&mut self) {
-        fn locate(node: &PaneNode, board: bool) -> Option<(u64, usize)> {
-            match node {
-                PaneNode::Split { first, second, .. } => {
-                    locate(first, board).or_else(|| locate(second, board))
-                }
-                PaneNode::Leaf(g) => g
-                    .tabs
-                    .iter()
-                    .position(|t| {
-                        if board {
-                            t.kind == TabKind::Workbench
-                        } else {
-                            matches!(t.kind, TabKind::Canvas { .. })
-                        }
-                    })
-                    .map(|i| (g.id, i)),
-            }
-        }
-        if let Some((p, i)) = locate(&self.root, true) {
+        if let Some((p, i)) = locate_canvas_tab(&self.root, true) {
             self.select_tab(p, i)
-        } else if let Some((p, _)) = locate(&self.root, false) {
+        } else if let Some((p, _)) = locate_canvas_tab(&self.root, false) {
             self.add_tab(p, TabKind::Workbench)
         } else {
             self.split_pane(
@@ -393,6 +371,9 @@ impl PaneLayout {
 
     pub fn active_canvas(&mut self) -> Option<(u64, Option<&str>)> {
         let t = find_pane_mut(&mut self.root, self.active_pane_id)?.active()?;
+        if t.kind == TabKind::Workbench {
+            return Some((t.id, None));
+        }
         if let TabKind::Canvas { center_id, .. } = &t.kind {
             Some((t.id, center_id.as_deref()))
         } else {
@@ -400,6 +381,9 @@ impl PaneLayout {
         }
     }
     pub fn active_canvas_center(&self) -> Option<&str> {
+        if self.workbench_active() {
+            return None;
+        }
         if let Some(group) = find_pane(&self.root, self.active_pane_id) {
             if let Some(PaneTab {
                 kind: TabKind::Canvas { center_id, .. },
@@ -410,6 +394,25 @@ impl PaneLayout {
             }
         }
         find_first_canvas_center(&self.root)
+    }
+}
+
+fn locate_canvas_tab(node: &PaneNode, board: bool) -> Option<(u64, usize)> {
+    match node {
+        PaneNode::Split { first, second, .. } => {
+            locate_canvas_tab(first, board).or_else(|| locate_canvas_tab(second, board))
+        }
+        PaneNode::Leaf(g) => g
+            .tabs
+            .iter()
+            .position(|t| {
+                if board {
+                    t.kind == TabKind::Workbench
+                } else {
+                    matches!(t.kind, TabKind::Canvas { .. })
+                }
+            })
+            .map(|i| (g.id, i)),
     }
 }
 
@@ -605,6 +608,7 @@ fn tree_opens_target_in_visible_canvas_and_recovers_closed_tabs() {
     assert_eq!(layout.active_canvas_center(), Some("two"));
     layout.focus_canvas_center("three".into(), "three".into());
     assert_eq!(layout.canvas_centers(), ["one", "three"]);
+    layout.close_tab(left, 2);
     layout.close_tab(left, 1);
     layout.close_tab(left, 0);
     assert!(
@@ -618,14 +622,20 @@ fn tree_opens_target_in_visible_canvas_and_recovers_closed_tabs() {
 #[test]
 fn workbench_is_reused_and_can_return_from_module() {
     let mut layout = PaneLayout::default_workbench();
-    layout.show_workbench();
-    let count = count_tabs(&layout.root);
     assert!(layout.workbench_active());
+    let initial = count_tabs(&layout.root);
+    layout.show_workbench();
+    assert_eq!(count_tabs(&layout.root), initial);
     layout.focus_canvas_center("module:a".into(), "认证".into());
+    let count = count_tabs(&layout.root);
+    assert_eq!(count, initial + 1);
     assert_eq!(layout.active_canvas_center(), Some("module:a"));
     assert!(!layout.workbench_active());
     layout.show_workbench();
     assert!(layout.workbench_active());
+    assert_eq!(layout.active_canvas_center(), None);
+    layout.focus_canvas_center("project:a".into(), "工程".into());
+    layout.show_workbench();
     assert_eq!(count_tabs(&layout.root), count);
 }
 

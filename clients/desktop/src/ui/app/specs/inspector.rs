@@ -35,12 +35,12 @@ pub(in crate::ui::app) enum Selection {
     Module(String),
     Domain(String),
     Project(String),
-    Workbench(String),
+    Workspace,
     Empty,
 }
 
 impl Selection {
-    /// Returns the direct 4-tier node scope (`workbench / project / domain / module`),
+    /// Returns the direct 4-tier node scope (`workspace / project / domain / module`),
     /// or `None` for class-level (`Unit`) focus which has no standalone status document.
     pub(in crate::ui::app) fn direct_scope(
         &self,
@@ -87,7 +87,7 @@ impl Selection {
             }
             Self::Domain(id) => Some(json!({"kind":"domain","domainId":id})),
             Self::Project(id) => Some(project_scope(id)),
-            Self::Workbench(id) => Some(json!({"kind":"workbench","workbenchId":id})),
+            Self::Workspace => Some(json!({"kind":"workspace"})),
             Self::Empty => None,
         }
     }
@@ -134,7 +134,7 @@ impl CodialApp {
         if let Some(did) = &self.domains.active {
             return Selection::Domain(did.clone());
         }
-        self.boards.active.clone().map(Selection::Workbench).unwrap_or(Selection::Empty)
+        if self.has_workspace() { Selection::Workspace } else { Selection::Empty }
     }
 
     pub(super) fn read_preferred_spec(&mut self) {
@@ -155,7 +155,7 @@ impl CodialApp {
     }
 
     pub(in crate::ui::app) fn follow_inspector(&mut self) {
-        if !self.connected {
+        if !self.connected || !self.has_workspace() {
             return;
         }
         let identity = self.inspector_selection();
@@ -245,6 +245,10 @@ impl CodialApp {
             .overflow_hidden();
         if !self.connected {
             return root.child(hint("连接服务后可查看 Spec").p(px(12.)));
+        }
+
+        if !self.has_workspace() {
+            return root.child(hint("打开工作区后可查看 Spec").p(px(12.)));
         }
 
         // Left sidebar inside bottom panel: unified Spec catalog (current node / all workspace Specs)

@@ -26,7 +26,9 @@ pub(super) fn router() -> Router<App> {
 
 async fn current(State(app): State<App>) -> Json<Value> {
     let current = app.current.read().await;
-    Json(json!({ "root": current.0.root, "workspace": current.0.config }))
+    let ws = &current.0;
+    let config = (!ws.root.as_os_str().is_empty()).then_some(&ws.config);
+    Json(json!({ "root": ws.root, "workspace": config }))
 }
 
 async fn list(State(app): State<App>) -> Response {

@@ -18,6 +18,7 @@ pub struct RemoveProject {
 }
 pub enum Change {
     Add(AddProject),
+    Create(String),
     Remove(RemoveProject),
 }
 
@@ -107,10 +108,50 @@ impl Workspace {
             }
         }
     }
+    fn create_empty_project(&self, name: &str) -> Result<Self> {
+        let name = name.trim();
+        ensure!(
+            std::path::Path::new(name).file_name().and_then(|s| s.to_str()) == Some(name)
+                && !name.contains(['/', '\\', ':'])
+                && !name.ends_with('.')
+                && !name.chars().any(char::is_control)
+                && !matches!(name.to_ascii_lowercase().as_str(), "codial" | ".codial" | ".git"),
+            "请填写一个有效的工程目录名，不能包含路径或使用工作区保留目录"
+        );
+        let path = self.root.join(name);
+        ensure!(
+            !self.projects.iter().any(|p| p.absolute_path == path),
+            "该工程已经登记"
+        );
+        let mut cfg = self.config.clone();
+        cfg.projects.push(ProjectConfig {
+            id: ProjectId(cfg.derive_id(name)),
+            name: Some(name.to_owned()),
+            path: name.into(),
+            // An empty stack list lets the scanner detect the language when source files arrive.
+            scan: None,
+            extra: Default::default(),
+        });
+        std::fs::create_dir(&path).with_context(|| {
+            format!("无法新建目录 {}，已有目录请使用「导入工程」", path.display())
+        })?;
+        let result = (|| {
+            let next = Self::from_config(self.root.clone(), cfg, self.repo.clone())?;
+            self.repo.save(&self.root, &self.config, &next.config)?;
+            Ok(next)
+        })();
+        if result.is_err() {
+            // Roll back only the directory we created, and only while it is still empty.
+            let _ = std::fs::remove_dir(path);
+        }
+        result
+    }
+
     pub fn update_projects(&self, change: Change) -> Result<Self> {
         ensure!(!self.root.as_os_str().is_empty(), "请先打开工作区");
         let mut cfg = self.config.clone();
         let removed_id = match change {
+            Change::Create(name) => return self.create_empty_project(&name),
             Change::Add(input) => {
                 cfg.projects.push(self.build_project(input)?);
                 None

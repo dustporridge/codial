@@ -125,25 +125,23 @@ async fn main() -> Result<()> {
             if let Some(recent) = codial_application::registry::recent(&LocalStore)? {
                 recent
             } else {
-                let path = codial_infra::default_workspace()?;
-                if matches!(
-                    command,
-                    Command::Serve {
-                        read_only: false,
-                        ..
-                    }
-                ) && !path.join("codial/workspace.json").try_exists()?
-                {
-                    workspace::init(&LocalStore, &path, &[])?;
+                if matches!(command, Command::Serve { read_only: false, .. }) {
+                    // First launch: the user chooses a root in the desktop explorer.
+                    PathBuf::new()
+                } else {
+                    codial_infra::default_workspace()?
                 }
-                path
             }
         }
     };
     if let Command::Init { projects } = &command {
         return workspace::init(&LocalStore, &root, projects);
     }
-    let ws = Workspace::open(root, Arc::new(LocalStore))?;
+    let ws = if root.as_os_str().is_empty() {
+        codial_application::registry::closed_workspace(Arc::new(LocalStore))?
+    } else {
+        Workspace::open(root, Arc::new(LocalStore))?
+    };
     match command {
         Command::Openapi | Command::Init { .. } => unreachable!(),
         Command::Project { command } => {
