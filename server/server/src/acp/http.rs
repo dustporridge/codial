@@ -43,6 +43,10 @@ struct PromptBody {
     spec_id: Option<String>,
     revision: Option<u64>,
     content: String,
+    #[serde(default)]
+    display_content: Option<String>,
+    #[serde(default)]
+    action: Option<String>,
     skill: Option<String>,
     #[serde(default)]
     scope: Option<AcpScope>,
@@ -52,6 +56,55 @@ struct PromptBody {
     module_id: Option<String>,
     #[serde(default)]
     profile: Option<String>,
+}
+
+fn expand_action_prompt(
+    action: &str,
+    ws: &codial_application::workspace::Workspace,
+    project_id: Option<&str>,
+    user_content: &str,
+) -> String {
+    let ids: Vec<&str> = ws
+        .config
+        .projects
+        .iter()
+        .map(|p| p.id.0.as_str())
+        .collect();
+    match action {
+        "sync_workspace" => format!(
+            "请对当前项目工作台执行【按需增量】分层同步并直接应用生效（跳过人工锁定项与已同步项，禁止用本地文件/搜索工具扫描源码，仅在摘要不足时按需调用 codial_source_excerpt）：\n\
+1. 先调用 codial_sync_state 查看当前工作台的增量状态；若 `needsAgent` 为 false（L1/L3/L5 均无待处理项），直接汇报已同步完成，无需重复规划；\n\
+2. 仅对 `l1.pending > 0` 的工程，分页读取 codial_classify_queue 并批量提交 codial_classify_units；\n\
+3. 仅对 `l3.pending > 0` 的工程，调用 codial_module_plan_context(projectId, filter: \"auto\") 读取未归属/自动链路，调用 codial_module_plan_propose（带 `apply: true` 与可校验 evidence ID）增量归属，保留已确认模块不变；\n\
+4. 若 `l5.unassignedConfirmedModules` 或 `l5.dirtyDomains` 非空，调用 codial_business_domain_plan_context(filter: \"unassigned\" 或 \"dirty\")，优先使用 codial_business_domain_plan_patch 做局部增量补丁（或 codial_business_domain_plan_propose 带 `apply: true` 新建域），不动未受影响的业务域。\n\
+全程一步到位无需中途停下等待确认；完成后简洁汇报本次增量变更涉及的分类、模块与业务域。\n\
+当前工作区为 {}，项目工作台涵盖全部工程 {}。",
+            ws.config.name,
+            json!(ids)
+        ),
+        "sync_project" => {
+            let pid = project_id.unwrap_or_default();
+            let pname = ws
+                .config
+                .projects
+                .iter()
+                .find(|p| p.id.0 == pid)
+                .and_then(|p| p.name.as_deref())
+                .unwrap_or(pid);
+            format!(
+                "请对工程「{pname}」（projectId: `{pid}`）执行【按需增量】基础分类优化与业务模块规划并直接应用生效（跳过人工锁定项与已同步项，禁止用本地文件/搜索工具扫描源码，仅在摘要不足时按需调用 codial_source_excerpt）：\n\
+1. 先调用 codial_sync_state(projectId: \"{pid}\")；若 `l1.pending == 0` 且 `l3.pending == 0`，直接汇报该工程已同步无需更新；\n\
+2. 仅当 `l1.pending > 0` 时，分页读取 codial_classify_queue 并批量提交 codial_classify_units；\n\
+3. 仅当 `l3.pending > 0` 时，调用 codial_module_plan_context(projectId: \"{pid}\", filter: \"auto\") 读取未归属/自动链路，调用 codial_module_plan_propose（带 `apply: true` 与可校验 evidence ID）增量归属并直接生效，保留已确认模块不变。\n\
+完成后简洁汇报本次增量修正的分类与新增归属的业务模块。"
+            )
+        }
+        "spec_plan" => format!(
+            "请先根据以下需求和工程事实规划一份独立 Spec，关联相关节点。信息不足时先向我确认，明确后按标准 5 节结构创建需求与开发草稿，等待人工审核，不执行开发。\n\n需求描述：\n{}",
+            user_content.trim()
+        ),
+        _ => user_content.to_owned(),
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -649,11 +702,22 @@ async fn send_prompt(
             .as_ref()
             .map(|t| super::context::build_context_prefix(&ws, &snapshot, t))
     };
+    let display_text = body
+        .display_content
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&body.content);
     let _ = app
         .acp
-        .record_user_message(&ws.root, &session, &body.content, target.as_ref());
+        .record_user_message(&ws.root, &session, display_text, target.as_ref());
+    let base_content = if let Some(act) = body.action.as_deref() {
+        expand_action_prompt(act, &ws, body.project_id.as_deref(), &body.content)
+    } else {
+        body.content
+    };
     let content = if is_slash {
-        body.content.trim().to_owned()
+        base_content.trim().to_owned()
     } else if let Some(name) = body.skill {
         let catalog = codial_infra::capabilities::load()
             .map_err(bad_request)?
@@ -665,10 +729,10 @@ async fn send_prompt(
             .ok_or_else(|| error(StatusCode::NOT_FOUND, "技能不存在或未启用"))?;
         format!(
             "[User selected skill: {}]\n{}\n\n[User request]\n{}",
-            skill.name, skill.content, body.content
+            skill.name, skill.content, base_content
         )
     } else {
-        body.content
+        base_content
     };
     session
         .send_prompt(content, context_prefix)

@@ -92,6 +92,32 @@ fn save_session_store(store: &SessionStore) {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ActiveTool {
+    kind: &'static str,
+    label: String,
+    hint: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct QueuedTurn {
+    display: String,
+    content: String,
+    action: Option<String>,
+    action_project_id: Option<String>,
+}
+
+impl QueuedTurn {
+    fn plain(text: String) -> Self {
+        Self {
+            display: text.clone(),
+            content: text,
+            action: None,
+            action_project_id: None,
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct ChatTabSnapshot {
     id: u64,
@@ -106,7 +132,8 @@ struct ChatTabSnapshot {
     notice: String,
     busy: bool,
     accepted: bool,
-    queued_messages: VecDeque<String>,
+    queued_messages: VecDeque<QueuedTurn>,
+    active_tool: Option<ActiveTool>,
     interrupting: bool,
     pending_cancel: bool,
     user_stopped: bool,
@@ -187,7 +214,8 @@ pub(super) struct Agent {
     slash_dismissed_text: Option<String>,
     pub(super) slash_index: usize,
     active_model_hover: Option<String>,
-    queued_messages: VecDeque<String>,
+    queued_messages: VecDeque<QueuedTurn>,
+    active_tool: Option<ActiveTool>,
     interrupting: bool,
     pending_cancel: bool,
     user_stopped: bool,
@@ -288,6 +316,7 @@ impl Agent {
                 busy: self.busy,
                 accepted: self.accepted,
                 queued_messages: self.queued_messages.clone(),
+                active_tool: self.active_tool.clone(),
                 interrupting: self.interrupting,
                 pending_cancel: self.pending_cancel,
                 user_stopped: self.user_stopped,
@@ -402,6 +431,7 @@ impl Agent {
             slot.busy = self.busy;
             slot.accepted = self.accepted;
             slot.queued_messages = self.queued_messages.clone();
+            slot.active_tool = self.active_tool.clone();
             slot.interrupting = self.interrupting;
             slot.pending_cancel = self.pending_cancel;
             slot.user_stopped = self.user_stopped;
@@ -430,6 +460,7 @@ impl Agent {
         self.busy = snap.busy;
         self.accepted = snap.accepted;
         self.queued_messages = snap.queued_messages.clone();
+        self.active_tool = snap.active_tool.clone();
         self.interrupting = snap.interrupting;
         self.pending_cancel = snap.pending_cancel;
         self.user_stopped = snap.user_stopped;
@@ -570,6 +601,7 @@ impl Agent {
         self.messages.clear();
         self.pending.clear();
         self.queued_messages.clear();
+        self.active_tool = None;
         self.interrupting = false;
         self.pending_cancel = false;
         self.user_stopped = false;
@@ -849,8 +881,6 @@ impl Agent {
     }
 }
 
-const FULL_PLAN_PROMPT: &str = "请对当前项目工作台执行【按需增量】分层规划并直接应用生效（跳过人工锁定项与已同步项，禁止用本地文件/搜索工具扫描源码，仅在摘要不足时按需调用 codial_source_excerpt）：\n1. 先调用 codial_sync_state 查看当前工作台的增量状态；若 `needsAgent` 为 false（L1/L3/L5 均无待处理项），直接汇报已同步完成，无需重复规划；\n2. 仅对 `l1.pending > 0` 的工程，分页读取 codial_classify_queue 并批量提交 codial_classify_units；\n3. 仅对 `l3.pending > 0` 的工程，调用 codial_module_plan_context(projectId, filter: \"auto\") 读取未归属/自动链路，调用 codial_module_plan_propose（带 `apply: true` 与可校验 evidence ID）增量归属，保留已确认模块不变；\n4. 若 `l5.unassignedConfirmedModules` 或 `l5.dirtyDomains` 非空，调用 codial_business_domain_plan_context(filter: \"unassigned\" 或 \"dirty\")，优先使用 codial_business_domain_plan_patch 做局部增量补丁（或 codial_business_domain_plan_propose 带 `apply: true` 新建域），不动未受影响的业务域。\n全程一步到位无需中途停下等待确认；完成后简洁汇报本次增量变更涉及的分类、模块与业务域。";
-
 impl CodialApp {
     #[allow(dead_code)]
     pub(super) fn spec_agent(&mut self,action:&str,cx:&mut Context<Self>)->Result<(),String>{
@@ -876,11 +906,6 @@ impl CodialApp {
             self.agent.notice = "已填入新任务提示词，可按 Ctrl+Z 恢复原草稿".into();
         }
         Ok(())
-    }
-
-    fn board_prompt(&self, task: &str) -> String {
-        let ids: Vec<_> = self.tree.iter().map(|p| &p.project_id).collect();
-        format!("{task}\n当前工作区为 {}，项目工作台涵盖全部工程 {}。", self.current_workspace_name(), json!(ids))
     }
 
     fn workspace_binding_prefix(&self) -> String {
@@ -991,8 +1016,6 @@ impl CodialApp {
         binding_key: String,
         tab_title: String,
         next_scope: Value,
-        prompt: String,
-        draft_notice: &str,
         cx: &mut Context<Self>,
     ) {
         self.agent.ensure_prefs_loaded();
@@ -1028,10 +1051,13 @@ impl CodialApp {
             self.open_new_chat_tab(tab_title, next_scope.clone(), Some(binding_key), cx);
         }
         self.agent.scope = next_scope;
-        let had_draft = !self.composer.read(cx).text.trim().is_empty();
-        self.composer.update(cx, |c, cx| c.replace_with_undo(prompt, cx));
-        if had_draft {
-            self.agent.notice = draft_notice.into();
+    }
+
+    fn enqueue_or_dispatch_turn(&mut self, turn: QueuedTurn) {
+        if self.agent.busy {
+            self.agent.queued_messages.push_back(turn);
+        } else {
+            self.dispatch_turn(turn);
         }
     }
 
@@ -1049,11 +1075,12 @@ impl CodialApp {
             None,
             cx,
         );
-        self.composer.update(cx, |c, cx| c.set(
-            "请先根据以下需求和工程事实规划一份独立 Spec，关联相关节点。信息不足时先向我确认，明确后创建需求与开发草稿，等待人工审核，不执行开发。
-
-需求描述：".into(), cx,
-        ));
+        self.agent.active_tool = Some(ActiveTool {
+            kind: "spec_plan",
+            label: "Spec 规划".into(),
+            hint: "输入你的需求描述，Enter 发送…".into(),
+        });
+        self.composer.update(cx, |c, cx| c.set(String::new(), cx));
         cx.notify();
     }
 
@@ -1062,15 +1089,19 @@ impl CodialApp {
         let binding_key = format!("plan:{ws}");
         let tab_title = "架构规划".to_owned();
         let next_scope = json!({"scope":"workspace","profile":"plan"});
-        let prompt = self.board_prompt(FULL_PLAN_PROMPT);
-        self.open_bound_plan_tab(
-            binding_key,
-            tab_title,
-            next_scope,
-            prompt,
-            "已填入工作台规划提示词，可按 Ctrl+Z 恢复原草稿",
-            cx,
-        );
+        let (pending, _) = self.workspace_sync_badge();
+        let display = if pending > 0 {
+            format!("✦ 一键同步 · 工作台（{pending} 项待同步）")
+        } else {
+            "✦ 一键同步 · 工作台".to_owned()
+        };
+        self.open_bound_plan_tab(binding_key, tab_title, next_scope, cx);
+        self.enqueue_or_dispatch_turn(QueuedTurn {
+            display: display.clone(),
+            content: display,
+            action: Some("sync_workspace".into()),
+            action_project_id: None,
+        });
     }
 
     pub(super) fn start_project_plan(
@@ -1083,17 +1114,19 @@ impl CodialApp {
         let binding_key = format!("plan:{ws}");
         let tab_title = "架构规划".to_owned();
         let next_scope = json!({"scope":"workspace","profile":"plan"});
-        let prompt = format!(
-            "请对工程「{project_name}」（projectId: `{project_id}`）执行【按需增量】基础分类优化与业务模块规划并直接应用生效（跳过人工锁定项与已同步项，禁止用本地文件/搜索工具扫描源码，仅在摘要不足时按需调用 codial_source_excerpt）：\n1. 先调用 codial_sync_state(projectId: \"{project_id}\")；若 `l1.pending == 0` 且 `l3.pending == 0`，直接汇报该工程已同步无需更新；\n2. 仅当 `l1.pending > 0` 时，分页读取 codial_classify_queue 并批量提交 codial_classify_units；\n3. 仅当 `l3.pending > 0` 时，调用 codial_module_plan_context(projectId: \"{project_id}\", filter: \"auto\") 读取未归属/自动链路，调用 codial_module_plan_propose（带 `apply: true` 与可校验 evidence ID）增量归属并直接生效，保留已确认模块不变。\n完成后简洁汇报本次增量修正的分类与新增归属的业务模块。"
-        );
-        self.open_bound_plan_tab(
-            binding_key,
-            tab_title,
-            next_scope,
-            prompt,
-            "已填入工程分类提示词，可按 Ctrl+Z 恢复原草稿",
-            cx,
-        );
+        let (pending, _) = self.project_sync_badge(&project_id);
+        let display = if pending > 0 {
+            format!("✦ 同步工程 · {project_name}（{pending} 项待同步）")
+        } else {
+            format!("✦ 同步工程 · {project_name}")
+        };
+        self.open_bound_plan_tab(binding_key, tab_title, next_scope, cx);
+        self.enqueue_or_dispatch_turn(QueuedTurn {
+            display: display.clone(),
+            content: display,
+            action: Some("sync_project".into()),
+            action_project_id: Some(project_id),
+        });
     }
 
     pub(super) fn init_agent(&mut self) {
@@ -1319,7 +1352,7 @@ impl CodialApp {
                         }
                     }
                 } else if let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tid) {
-                    let mut next_for_bg: Option<String> = None;
+                    let mut next_for_bg: Option<QueuedTurn> = None;
                     match event_type.as_str() {
                         "accepted" => {
                             tab.accepted = true;
@@ -1465,14 +1498,14 @@ impl CodialApp {
         }
     }
 
-    fn dispatch_turn(&mut self, text: String) {
+    fn dispatch_turn(&mut self, turn: QueuedTurn) {
         let tid = self.agent.active_tab_id;
-        self.dispatch_turn_for_tab(tid, text);
+        self.dispatch_turn_for_tab(tid, turn);
     }
 
-    fn dispatch_turn_for_tab(&mut self, tab_id: u64, text: String) {
+    fn dispatch_turn_for_tab(&mut self, tab_id: u64, turn: QueuedTurn) {
         let a = &mut self.agent;
-        if text.trim().is_empty() {
+        if turn.content.trim().is_empty() && turn.action.is_none() {
             return;
         }
         a.ensure_prefs_loaded();
@@ -1493,7 +1526,7 @@ impl CodialApp {
             } else {
                 None
             };
-            a.messages.push(("user".into(), text.clone()));
+            a.messages.push(("user".into(), turn.display.clone()));
             a.busy = true;
             a.accepted = false;
             a.user_stopped = false;
@@ -1535,7 +1568,7 @@ impl CodialApp {
             } else {
                 None
             };
-            tab.messages.push(("user".into(), text.clone()));
+            tab.messages.push(("user".into(), turn.display.clone()));
             tab.busy = true;
             tab.accepted = false;
             tab.user_stopped = false;
@@ -1557,7 +1590,16 @@ impl CodialApp {
         start["agentId"] = json!(agent_id);
         start["chatId"] = json!(chat_id);
         let mut prompt = scope;
-        prompt["content"] = json!(text);
+        prompt["content"] = json!(turn.content);
+        if turn.display != turn.content {
+            prompt["displayContent"] = json!(turn.display);
+        }
+        if let Some(act) = turn.action {
+            prompt["action"] = json!(act);
+        }
+        if let Some(pid) = turn.action_project_id {
+            prompt["projectId"] = json!(pid);
+        }
         if let Some(sk) = skill {
             prompt["skill"] = json!(sk);
         }
@@ -1672,10 +1714,23 @@ impl CodialApp {
             }
         }
         let text = raw_draft.trim().to_string();
+        let make_turn = |text: String, tool: Option<&ActiveTool>| -> QueuedTurn {
+            if let Some(t) = tool {
+                QueuedTurn {
+                    display: format!("✦ {}\n{text}", t.label),
+                    content: text,
+                    action: Some(t.kind.to_owned()),
+                    action_project_id: None,
+                }
+            } else {
+                QueuedTurn::plain(text)
+            }
+        };
         if self.agent.busy {
             if !text.is_empty() {
                 // Append to FIFO queue while generating instead of overwriting.
-                self.agent.queued_messages.push_back(text);
+                let turn = make_turn(text, self.agent.active_tool.as_ref());
+                self.agent.queued_messages.push_back(turn);
                 self.composer.update(cx, |c, cx| c.set(String::new(), cx));
             } else if !self.agent.queued_messages.is_empty() {
                 // Empty Enter while queued: interrupt current turn and send head immediately.
@@ -1689,7 +1744,8 @@ impl CodialApp {
         self.agent.close_popovers();
         self.agent.slash_dismissed_text = None;
         self.composer.update(cx, |c, cx| c.set(String::new(), cx));
-        self.dispatch_turn(text);
+        let turn = make_turn(text, self.agent.active_tool.as_ref());
+        self.dispatch_turn(turn);
     }
 }
 
@@ -3059,9 +3115,10 @@ impl CodialApp {
                     .max_h(px(120.0))
                     .overflow_y_scroll();
                 for (idx, item) in a.queued_messages.iter().enumerate() {
-                    let preview = item.lines().next().unwrap_or("").trim().to_owned();
+                    let preview = item.display.lines().next().unwrap_or("").trim().to_owned();
                     let edit_idx = idx;
                     let del_idx = idx;
+                    let can_edit = item.action.is_none() || item.action.as_deref() == Some("spec_plan");
                     rows_box = rows_box.child(
                         div()
                             .flex()
@@ -3103,30 +3160,32 @@ impl CodialApp {
                                     .items_center()
                                     .gap(px(3.0))
                                     .flex_none()
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("queued-edit-btn-{idx}")))
-                                            .px(px(5.0))
-                                            .py(px(1.5))
-                                            .rounded(px(3.0))
-                                            .border_1()
-                                            .border_color(Theme::border())
-                                            .cursor_pointer()
-                                            .text_size(px(10.0))
-                                            .text_color(Theme::text_secondary())
-                                            .hover(|s| s.bg(Theme::bg_hover()))
-                                            .on_click(cx.listener(move |s, _, _, cx| {
-                                                if let Some(removed) =
-                                                    s.agent.queued_messages.remove(edit_idx)
-                                                {
-                                                    s.composer.update(cx, |c, cx| {
-                                                        c.replace_with_undo(removed, cx)
-                                                    });
-                                                }
-                                                cx.notify();
-                                            }))
-                                            .child("编辑"),
-                                    )
+                                    .when(can_edit, |d| {
+                                        d.child(
+                                            div()
+                                                .id(SharedString::from(format!("queued-edit-btn-{idx}")))
+                                                .px(px(5.0))
+                                                .py(px(1.5))
+                                                .rounded(px(3.0))
+                                                .border_1()
+                                                .border_color(Theme::border())
+                                                .cursor_pointer()
+                                                .text_size(px(10.0))
+                                                .text_color(Theme::text_secondary())
+                                                .hover(|s| s.bg(Theme::bg_hover()))
+                                                .on_click(cx.listener(move |s, _, _, cx| {
+                                                    if let Some(removed) =
+                                                        s.agent.queued_messages.remove(edit_idx)
+                                                    {
+                                                        s.composer.update(cx, |c, cx| {
+                                                            c.replace_with_undo(removed.content, cx)
+                                                        });
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child("编辑"),
+                                        )
+                                    })
                                     .child(
                                         div()
                                             .id(SharedString::from(format!("queued-del-btn-{idx}")))
@@ -3677,6 +3736,63 @@ impl CodialApp {
                         .max_h(px(64.))
                         .overflow_y_scroll()
                         .child(options),
+                );
+            }
+
+            // Active tool chip (e.g. [✦ Spec 规划 ×]) inside unified input box
+            if let Some(tool) = &a.active_tool {
+                dock = dock.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .px(px(2.0))
+                        .pb(px(1.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(5.0))
+                                .px(px(8.0))
+                                .py(px(2.5))
+                                .rounded(px(99.0))
+                                .bg(Theme::bg_selected())
+                                .border_1()
+                                .border_color(Theme::accent_blue())
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(Theme::accent_blue())
+                                .child(format!("✦ {}", tool.label))
+                                .child(
+                                    div()
+                                        .id("active-tool-clear")
+                                        .px(px(2.0))
+                                        .rounded(px(99.0))
+                                        .cursor_pointer()
+                                        .text_color(Theme::text_muted())
+                                        .hover(|s| s.text_color(Theme::text_primary()))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation()
+                                        })
+                                        .on_click(cx.listener(|s, _, _, cx| {
+                                            s.agent.active_tool = None;
+                                            if s.agent.scope["profile"] == "spec-plan" {
+                                                s.agent.scope = json!({"scope":"workspace"});
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child("×"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(10.5))
+                                .text_color(Theme::text_muted())
+                                .child(SharedString::from(tool.hint.clone())),
+                        ),
                 );
             }
 
