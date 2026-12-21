@@ -78,6 +78,12 @@ impl CodialApp {
                 .unwrap_or(pid);
             let plan_pid = pid.to_owned();
             let plan_name = name.to_owned();
+            let (pending, tip) = self.project_sync_badge(pid);
+            let btn_label = if pending > 0 {
+                format!("✦ 同步工程 ({pending})")
+            } else {
+                "✓ 已同步".to_owned()
+            };
             div()
                 .flex_none()
                 .flex()
@@ -99,15 +105,18 @@ impl CodialApp {
                         .child(format!("工程 · {name}")),
                 )
                 .when(writable, |el| {
-                    el.child(button(
-                        format!("proj-classify-{pid}"),
-                        "✦ 分类",
-                        false,
-                        cx,
-                        move |s, cx| {
-                            s.start_project_plan(plan_pid.clone(), plan_name.clone(), cx);
-                        },
-                    ))
+                    el.child(
+                        button(
+                            format!("proj-classify-{pid}"),
+                            btn_label,
+                            pending > 0,
+                            cx,
+                            move |s, cx| {
+                                s.start_project_plan(plan_pid.clone(), plan_name.clone(), cx);
+                            },
+                        )
+                        .tooltip(tree::tooltip(tip)),
+                    )
                 })
         } else {
             let has_projects = self
@@ -115,6 +124,12 @@ impl CodialApp {
                 .workbench
                 .as_ref()
                 .is_some_and(|wb| !wb.projects.is_empty());
+            let (pending, tip) = self.workspace_sync_badge();
+            let btn_label = if pending > 0 {
+                format!("✦ 一键同步 ({pending})")
+            } else {
+                "✓ 已同步".to_owned()
+            };
             div()
                 .flex_none()
                 .flex()
@@ -136,15 +151,18 @@ impl CodialApp {
                         .child(format!("项目总览 · {}", self.current_workspace_name())),
                 )
                 .when(writable && has_projects, |el| {
-                    el.child(button(
-                        "board-plan-btn",
-                        "✦ 规划",
-                        false,
-                        cx,
-                        |s, cx| {
-                            s.start_full_plan(cx);
-                        },
-                    ))
+                    el.child(
+                        button(
+                            "board-plan-btn",
+                            btn_label,
+                            pending > 0,
+                            cx,
+                            |s, cx| {
+                                s.start_full_plan(cx);
+                            },
+                        )
+                        .tooltip(tree::tooltip(tip)),
+                    )
                 })
         };
 

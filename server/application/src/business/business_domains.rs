@@ -658,7 +658,29 @@ pub fn context(g: &Value, op: &str, args: &Value) -> Result<Value> {
         "nextOffset": (end < modules.len()).then_some(end)
     });
     if start == 0 {
-        out["businessDomains"] = g["businessDomains"].clone();
+        out["businessDomains"] = if filter_mode == "all" {
+            g["businessDomains"].clone()
+        } else {
+            // In incremental mode (`unassigned` / `dirty`), keep full details only for
+            // dirty domains and send a compact index for untouched domains to save tokens.
+            let compact: Vec<Value> = items(g, "businessDomains")
+                .iter()
+                .map(|d| {
+                    if d["dirty"] == true {
+                        d.clone()
+                    } else {
+                        json!({
+                            "id": d["id"],
+                            "name": d["name"],
+                            "summary": d["summary"],
+                            "memberCount": items(d, "members").len(),
+                            "dirty": false
+                        })
+                    }
+                })
+                .collect();
+            json!(compact)
+        };
         if let Some(p) = g.get("pending") {
             out["pending"] = p.clone();
         }

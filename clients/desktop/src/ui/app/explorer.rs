@@ -63,6 +63,7 @@ impl CodialApp {
             .flex_col()
             .overflow_hidden();
 
+        let (wb_pending, wb_tip) = self.workspace_sync_badge();
         card = card.child(
             div()
                 .flex()
@@ -109,6 +110,28 @@ impl CodialApp {
                             cx.notify();
                         })),
                 )
+                .when(wb_pending > 0, |r| {
+                    r.child(
+                        div()
+                            .id("workbench-pending-badge")
+                            .flex_none()
+                            .px(px(5.))
+                            .py(px(1.))
+                            .rounded(px(99.))
+                            .bg(Theme::accent_amber())
+                            .text_size(px(9.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::primary_fg())
+                            .tooltip(tree::tooltip(wb_tip.clone()))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.start_full_plan(cx);
+                                cx.notify();
+                            }))
+                            .child(format!("{wb_pending}")),
+                    )
+                })
                 .child(
                     div()
                         .id("workbench-detail")

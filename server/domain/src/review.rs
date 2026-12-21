@@ -75,8 +75,37 @@ pub fn note_key(target: &Value) -> String {
     json!([target["kind"], target["id"]]).to_string()
 }
 
+fn strip_volatile_fields(v: &Value) -> Value {
+    match v {
+        Value::Object(map) => {
+            let mut clean = serde_json::Map::new();
+            for (k, val) in map {
+                if matches!(
+                    k.as_str(),
+                    "line"
+                        | "endLine"
+                        | "startLine"
+                        | "column"
+                        | "lines"
+                        | "doc"
+                        | "docSummary"
+                        | "comment"
+                        | "snippet"
+                        | "span"
+                ) {
+                    continue;
+                }
+                clean.insert(k.clone(), strip_volatile_fields(val));
+            }
+            Value::Object(clean)
+        }
+        Value::Array(arr) => Value::Array(arr.iter().map(strip_volatile_fields).collect()),
+        other => other.clone(),
+    }
+}
+
 /// A change in declarations, resolved resources or call structure requires review.
-/// Source formatting and review overlays must not invalidate the decision.
+/// Source formatting, line numbers, comments, and review overlays must not invalidate the decision.
 pub fn fingerprint(unit: &Value) -> String {
     let mut hash = blake3::Hasher::new();
     for key in [
@@ -93,7 +122,7 @@ pub fn fingerprint(unit: &Value) -> String {
         "requests",
         "tables",
     ] {
-        let value = &unit[key];
+        let value = strip_volatile_fields(&unit[key]);
         if let Some(entries) = value.as_array() {
             let mut records: Vec<_> = entries.iter().map(Value::to_string).collect();
             records.sort_unstable();
@@ -121,5 +150,44 @@ mod tests {
         assert!(!item.replaces(&manual));
         item.role["layer"] = json!("function");
         assert!(!item.valid());
+    }
+
+    #[test]
+    fn fingerprint_ignores_line_numbers_and_comments_but_detects_structural_changes() {
+        let base = json!({
+            "id": "backend:OrderService",
+            "file": "src/OrderService.java",
+            "kind": "class",
+            "methods": [
+                {"name": "createOrder", "line": 12, "endLine": 30, "lines": 18, "doc": "旧注释"}
+            ],
+            "routes": [
+                {"path": "/orders", "method": "POST", "line": 11}
+            ]
+        });
+        let moved_and_commented = json!({
+            "id": "backend:OrderService",
+            "file": "src/OrderService.java",
+            "kind": "class",
+            "methods": [
+                {"name": "createOrder", "line": 25, "endLine": 60, "lines": 35, "doc": "更新后的注释"}
+            ],
+            "routes": [
+                {"path": "/orders", "method": "POST", "line": 24}
+            ]
+        });
+        let new_route = json!({
+            "id": "backend:OrderService",
+            "file": "src/OrderService.java",
+            "kind": "class",
+            "methods": [
+                {"name": "createOrder", "line": 25, "endLine": 60, "lines": 35, "doc": "更新后的注释"}
+            ],
+            "routes": [
+                {"path": "/orders/v2", "method": "POST", "line": 24}
+            ]
+        });
+        assert_eq!(fingerprint(&base), fingerprint(&moved_and_commented));
+        assert_ne!(fingerprint(&base), fingerprint(&new_route));
     }
 }

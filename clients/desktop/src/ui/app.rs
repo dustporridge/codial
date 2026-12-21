@@ -78,6 +78,7 @@ struct BootstrapData {
     workspace: WorkspaceInfo,
     workspaces: Vec<WorkspaceRecord>,
     facts: FactsSnapshot,
+    sync_state: serde_json::Value,
 }
 
 struct SplitResize {
@@ -162,6 +163,7 @@ pub struct CodialApp {
 
     // Facts & project tree
     facts: FactsSnapshot,
+    sync_state: serde_json::Value,
     tree: Vec<TreeProjectBranch>,
     expanded_nodes: HashSet<String>,
     selected_node_id: Option<String>,
@@ -449,6 +451,7 @@ impl CodialApp {
             directory_path,
             directory_name,
             facts: FactsSnapshot::default(),
+            sync_state: serde_json::Value::Null,
             tree: Vec::new(),
             expanded_nodes: HashSet::new(),
             selected_node_id: None,
@@ -513,11 +516,13 @@ impl CodialApp {
                 let workspace = client.workspace()?;
                 let workspaces = client.workspaces().unwrap_or_default();
                 let facts = client.facts()?;
+                let sync_state = client.sync_state().unwrap_or(serde_json::Value::Null);
                 Ok(BootstrapData {
                     health,
                     workspace,
                     workspaces,
                     facts,
+                    sync_state,
                 })
             })()
             .map_err(|e| format!("{e:#}"));
@@ -769,6 +774,7 @@ impl CodialApp {
                 self.relations_cache.retain(|id,_|keep.contains(id));
                 self.unit_detail_cache.retain(|id,_|keep.contains(id));
                 self.facts = data.facts;
+                self.sync_state = data.sync_state;
                 self.domains.sync(self.facts.workbench.as_ref());
                 self.board.sync(self.facts.workbench.as_ref());
                 self.refresh_docs();
@@ -893,6 +899,63 @@ impl CodialApp {
         if !self.expanded_nodes.remove(&key) {
             self.expanded_nodes.insert(key);
         }
+    }
+
+    pub(super) fn workspace_sync_badge(&self) -> (usize, String) {
+        let s = &self.sync_state["summary"];
+        if s.is_null() {
+            return (0, "点击按需增量同步全部工程分类、模块与业务域".into());
+        }
+        let l1 = s["l1Pending"].as_u64().unwrap_or(0) as usize;
+        let l3 = s["l3Pending"].as_u64().unwrap_or(0) as usize;
+        let l5 = s["l5Pending"].as_u64().unwrap_or(0) as usize;
+        let total = l1 + l3 + l5;
+        if total == 0 {
+            return (
+                0,
+                "所有工程分类、业务模块与业务域均已同步（点击可手动复核）".into(),
+            );
+        }
+        let mut parts = Vec::new();
+        if l1 > 0 {
+            parts.push(format!("{l1} 个类待分类"));
+        }
+        if l3 > 0 {
+            parts.push(format!("{l3} 条链路待归属"));
+        }
+        if l5 > 0 {
+            parts.push(format!("{l5} 项业务域待同步"));
+        }
+        (
+            total,
+            format!("待按需增量同步：{}（跳过未改动工程与已锁定项）", parts.join(" · ")),
+        )
+    }
+
+    pub(super) fn project_sync_badge(&self, project_id: &str) -> (usize, String) {
+        let Some(entry) = self.sync_state["projects"]
+            .as_array()
+            .and_then(|arr| arr.iter().find(|p| p["projectId"].as_str() == Some(project_id)))
+        else {
+            return (0, "点击按需增量同步该工程的基础分类与业务模块".into());
+        };
+        let l1 = entry["l1"]["pending"].as_u64().unwrap_or(0) as usize;
+        let l3 = entry["l3"]["pending"].as_u64().unwrap_or(0) as usize;
+        let total = l1 + l3;
+        if total == 0 {
+            return (0, "该工程基础分类与业务模块均已同步（点击可手动复核）".into());
+        }
+        let mut parts = Vec::new();
+        if l1 > 0 {
+            parts.push(format!("{l1} 个类待分类"));
+        }
+        if l3 > 0 {
+            parts.push(format!("{l3} 条链路待归属"));
+        }
+        (
+            total,
+            format!("待按需增量同步：{}（跳过未改动代码与已锁定项）", parts.join(" · ")),
+        )
     }
 
     fn current_workspace_name(&self) -> String {

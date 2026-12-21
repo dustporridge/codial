@@ -192,6 +192,10 @@ impl CodialClient {
         self.get_json("/api/health")
     }
 
+    pub fn sync_state(&self) -> Result<serde_json::Value> {
+        self.get_json("/api/sync-state")
+    }
+
     pub fn workspace(&self) -> Result<WorkspaceInfo> {
         self.get_json("/api/workspace")
     }
