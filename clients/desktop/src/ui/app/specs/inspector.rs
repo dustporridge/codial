@@ -39,6 +39,18 @@ pub(in crate::ui::app) enum Selection {
 }
 
 impl Selection {
+    /// Returns the direct 4-tier node scope (`workspace / project / domain / module`),
+    /// or `None` for class-level (`Unit`) focus which has no standalone status document.
+    pub(in crate::ui::app) fn direct_scope(
+        &self,
+        facts: &crate::api::types::FactsSnapshot,
+    ) -> Option<Value> {
+        match self {
+            Self::Unit(_) => None,
+            _ => self.resolve(facts),
+        }
+    }
+
     fn resolve(&self, facts: &crate::api::types::FactsSnapshot) -> Option<Value> {
         match self {
             Self::Unit(unit) => {

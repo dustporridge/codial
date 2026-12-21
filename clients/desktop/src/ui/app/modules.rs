@@ -68,53 +68,231 @@ impl CodialApp {
             Selection::Project(id) => Some(id),
             _ => None,
         };
-        let mut list = div()
-            .id(SharedString::from(format!(
-                "overview-{}",
-                project.as_deref().unwrap_or_default()
-            )))
-            .p(px(12.))
-            .size_full()
-            .overflow_y_scroll()
-            .text_size(px(12.));
-        if let Some(pid) = project.as_deref() {
+
+        let top_section = if let Some(pid) = project.as_deref() {
             let name = self
                 .tree
                 .iter()
                 .find(|p| p.project_id == pid)
                 .map(|p| p.project_name.as_str())
                 .unwrap_or(pid);
-            list = list.child(specs::hint(format!("工程 · {name}")));
-            for m in self
+            let mods: Vec<_> = self
                 .facts
                 .domains
                 .domains
                 .iter()
                 .filter(|m| m.project_id == pid)
-            {
-                let (id, name) = (m.id.clone(), m.name.clone());
-                list = list.child(specs::row().mt(px(5.)).child(button(
-                    format!("overview-{id}"),
-                    name.clone(),
-                    false,
-                    cx,
-                    move |s, _| s.open_module(&id, &name, None),
-                )));
+                .collect();
+            let mut list_scroll = div()
+                .id(SharedString::from(format!("insp-proj-mods-{pid}")))
+                .max_h(px(200.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(3.));
+            if mods.is_empty() {
+                list_scroll = list_scroll.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(Theme::text_muted())
+                        .child("暂无业务模块"),
+                );
+            } else {
+                for m in &mods {
+                    let (id, mname) = (m.id.clone(), m.name.clone());
+                    let chain_count = m.chain_ids.len();
+                    list_scroll = list_scroll.child(
+                        div()
+                            .id(SharedString::from(format!("overview-mod-{id}")))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.))
+                            .px(px(6.))
+                            .py(px(4.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.open_module(&id, &mname, None);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(div().text_color(Theme::accent_blue()).child("◆"))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(11.))
+                                            .text_color(Theme::text_primary())
+                                            .child(m.name.clone()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(Theme::text_muted())
+                                    .child(format!("{chain_count} 链路")),
+                            ),
+                    );
+                }
             }
+            div()
+                .flex_none()
+                .p(px(12.))
+                .border_b_1()
+                .border_color(Theme::border())
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(Theme::text_primary())
+                        .child(format!("工程 · {name}")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .p(px(8.))
+                        .rounded(px(6.))
+                        .bg(Theme::bg_card())
+                        .border_1()
+                        .border_color(Theme::border())
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(Theme::text_secondary())
+                                .child(format!("模块清单 ({})", mods.len())),
+                        )
+                        .child(list_scroll),
+                )
         } else {
-            list = list.child(specs::hint(self.current_workspace_name()));
-            for p in &self.tree {
-                let pid = p.project_id.clone();
-                list = list.child(specs::row().mt(px(5.)).child(button(
-                    format!("overview-{pid}"),
-                    p.project_name.clone(),
-                    false,
-                    cx,
-                    move |s, _| s.inspect_overview(Some(pid.clone())),
-                )));
+            let domains = self
+                .facts
+                .workbench
+                .as_ref()
+                .map(|wb| wb.business_domains.as_slice())
+                .unwrap_or(&[]);
+            let mut list_scroll = div()
+                .id("insp-ws-domains")
+                .max_h(px(200.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(3.));
+            if domains.is_empty() {
+                list_scroll = list_scroll.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(Theme::text_muted())
+                        .child("暂无业务域"),
+                );
+            } else {
+                for dom in domains {
+                    let did = dom.id.clone();
+                    let dname = dom.name.clone();
+                    let mem_count = dom.members.len();
+                    list_scroll = list_scroll.child(
+                        div()
+                            .id(SharedString::from(format!("overview-dom-{did}")))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.))
+                            .px(px(6.))
+                            .py(px(4.))
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.enter_workbench_domain(Some(did.clone()));
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(div().text_color(Theme::accent_purple()).child("◇"))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(11.))
+                                            .text_color(Theme::text_primary())
+                                            .child(dname),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(Theme::text_muted())
+                                    .child(format!("{mem_count} 模块")),
+                            ),
+                    );
+                }
             }
-        }
-        list.into_any_element()
+            div()
+                .flex_none()
+                .p(px(12.))
+                .border_b_1()
+                .border_color(Theme::border())
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(Theme::text_primary())
+                        .child(format!("项目总览 · {}", self.current_workspace_name())),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .p(px(8.))
+                        .rounded(px(6.))
+                        .bg(Theme::bg_card())
+                        .border_1()
+                        .border_color(Theme::border())
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(Theme::text_secondary())
+                                .child(format!("业务域清单 ({})", domains.len())),
+                        )
+                        .child(list_scroll),
+                )
+        };
+
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(Theme::bg_panel())
+            .child(top_section)
+            .child(self.inspector_note_section(cx))
+            .into_any_element()
     }
 
     fn unit_breadcrumb(
@@ -611,18 +789,14 @@ impl CodialApp {
     }
 
     pub(super) fn module_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut d = div()
-            .id(SharedString::from(format!(
-                "inspector-{}",
-                self.selected_node_id.as_deref().unwrap_or_default()
-            )))
-            .overflow_y_scroll()
-            .size_full()
+        let mut top = div()
+            .flex_none()
             .p(px(12.))
+            .border_b_1()
+            .border_color(Theme::border())
             .flex()
             .flex_col()
-            .gap(px(10.))
-            .bg(Theme::bg_panel())
+            .gap(px(8.))
             .text_size(px(12.))
             .text_color(Theme::text_secondary());
 
@@ -656,7 +830,7 @@ impl CodialApp {
             });
 
             // Top breadcrumb: 业务域 (+N) / 业务模块
-            d = d.child(self.render_hierarchy_breadcrumb(&doms, &[m], None, "module", cx));
+            top = top.child(self.render_hierarchy_breadcrumb(&doms, &[m], None, "module", cx));
 
             // Feature chains list inside right-pane Inspector (click to focus canvas)
             let mut feature_index = HashMap::new();
@@ -716,7 +890,9 @@ impl CodialApp {
                         }),
                 );
             let mut fc_scroll = div()
-                .flex_none()
+                .id(SharedString::from(format!("insp-mod-fc-scroll-{}", m.id)))
+                .max_h(px(200.))
+                .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .gap(px(3.));
@@ -786,9 +962,18 @@ impl CodialApp {
                     );
                 }
             }
-            d = d.child(fc_box.flex_none().child(fc_scroll));
+            top = top.child(fc_box.flex_none().child(fc_scroll));
         }
-        d
+
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(Theme::bg_panel())
+            .child(top)
+            .child(self.inspector_note_section(cx))
     }
 
     fn domain_inspector(
@@ -796,24 +981,6 @@ impl CodialApp {
         dom: &crate::api::types::BusinessDomain,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let d = div()
-            .id(SharedString::from(format!("inspector-domain-{}", dom.id)))
-            .overflow_y_scroll()
-            .size_full()
-            .p(px(12.))
-            .flex()
-            .flex_col()
-            .gap(px(10.))
-            .bg(Theme::bg_panel())
-            .text_size(px(12.))
-            .text_color(Theme::text_secondary())
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .text_color(Theme::text_primary())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("业务域 · {}", dom.name)),
-            );
         let mem_box = div()
             .flex()
             .flex_col()
@@ -830,7 +997,13 @@ impl CodialApp {
                     .text_color(Theme::text_secondary())
                     .child(format!("模块清单 ({})", dom.members.len())),
             );
-        let mut mem_scroll = div().flex_none().flex().flex_col().gap(px(3.));
+        let mut mem_scroll = div()
+            .id(SharedString::from(format!("insp-dom-mem-scroll-{}", dom.id)))
+            .max_h(px(200.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(3.));
         for mem in &dom.members {
             let mid = mem.module_id.clone();
             let project = mem.project_id.clone();
@@ -896,7 +1069,34 @@ impl CodialApp {
                     ),
             );
         }
-        d.child(mem_box.flex_none().child(mem_scroll))
+        let top = div()
+            .flex_none()
+            .p(px(12.))
+            .border_b_1()
+            .border_color(Theme::border())
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .text_size(px(12.))
+            .text_color(Theme::text_secondary())
+            .child(
+                div()
+                    .text_size(px(13.5))
+                    .text_color(Theme::text_primary())
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(format!("业务域 · {}", dom.name)),
+            )
+            .child(mem_box.flex_none().child(mem_scroll));
+
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(Theme::bg_panel())
+            .child(top)
+            .child(self.inspector_note_section(cx))
     }
 
     pub(super) fn inspect_card(

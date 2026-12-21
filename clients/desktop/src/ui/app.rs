@@ -45,7 +45,7 @@ use std::{
 };
 
 enum AsyncMsg {
-    Note(u64, u64, Result<serde_json::Value, String>),
+    Note(u64, knowledge::NoteSlot, u64, Result<serde_json::Value, String>),
     Link(u64, collaboration::Update),
     Specs((u64, u64), &'static str, Result<serde_json::Value,String>),
     Document((u64,u64), &'static str, Result<serde_json::Value,String>),
@@ -111,6 +111,7 @@ pub struct CodialApp {
     linked: collaboration::Linked,
     specs: specs::Manager,
     notes: knowledge::Notes,
+    inspector_note: knowledge::Notes,
     spec: spec::SpecPanel,
     domains: business_domains::Browser,
     board: workbench::State,
@@ -420,6 +421,7 @@ impl CodialApp {
             linked: Default::default(),
             specs: Default::default(),
             notes: Default::default(),
+            inspector_note: Default::default(),
             spec: Default::default(),
             domains: Default::default(),
             board: Default::default(),
@@ -717,7 +719,9 @@ impl CodialApp {
                     self.on_link(event, cx)
                 }
             }
-            AsyncMsg::Note(epoch, serial, result) => self.receive_note(epoch, serial, result),
+            AsyncMsg::Note(epoch, slot, serial, result) => {
+                self.receive_note(epoch, slot, serial, result)
+            }
             AsyncMsg::Specs(epoch, op, result) => self.specs_response(epoch, op, result, cx),
             AsyncMsg::Document(tag, op, result) => self.doc_response(tag, op, result),
             AsyncMsg::DomainWrite(root, result) => self.domain_written(root, result),
@@ -755,6 +759,7 @@ impl CodialApp {
                     self.spec = Default::default();
                     self.specs = Default::default();
                     self.notes = Default::default();
+                    self.inspector_note = Default::default();
                     self.linked = Default::default();
                     self.relations_cache.clear();
                     self.unit_detail_cache.clear();
@@ -2085,10 +2090,10 @@ impl CodialApp {
                 let proj_key = format!("proj:{}", proj.project_id);
                 let proj_open = self.expanded_nodes.contains(&proj_key);
                 let proj_key_click = proj_key.clone();
+                let proj_id_click = proj.project_id.clone();
                 let plan_proj_id = proj.project_id.clone();
                 let plan_proj_name = proj.project_name.clone();
                 let plan_btn_id = format!("plan-proj:{}", proj.project_id);
-                let detail_project = proj.project_id.clone();
                 let ctx_proj_id = proj.project_id.clone();
                 let ctx_proj_name = proj.project_name.clone();
 
@@ -2098,6 +2103,7 @@ impl CodialApp {
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_expand(proj_key_click.clone());
+                            this.inspect_overview(Some(proj_id_click.clone()));
                             cx.notify();
                         }))
                         .on_mouse_down(
@@ -2123,25 +2129,6 @@ impl CodialApp {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(Theme::text_primary())
                                 .child(SharedString::from(proj.project_name.clone())),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!(
-                                    "detail-project-{detail_project}"
-                                )))
-                                .px(px(5.))
-                                .rounded(px(3.))
-                                .text_size(px(11.))
-                                .text_color(Theme::accent_blue())
-                                .cursor_pointer()
-                                .hover(|s| s.bg(Theme::bg_selected()))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |a, _, _, cx| {
-                                    cx.stop_propagation();
-                                    a.inspect_overview(Some(detail_project.clone()));
-                                    cx.notify();
-                                }))
-                                .child("详情"),
                         )
                         .child(
                             div()
@@ -4508,6 +4495,7 @@ impl Render for CodialApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow_inspector();
         self.follow_note();
+        self.follow_inspector_note();
         let total_width: f32 = window.bounds().size.width.into();
         let left_occupied = if self.left_sidebar_collapsed {
             28.0
