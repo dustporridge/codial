@@ -295,7 +295,6 @@ impl CodialApp {
     fn manage_records(&self, cx: &mut Context<Self>) -> gpui::Div {
         let m = &self.specs;
         let r = &m.record;
-        let ro = self.health.as_ref().is_none_or(|h| h.read_only);
         let mut root = div()
             .size_full()
             .min_h_0()
@@ -307,7 +306,11 @@ impl CodialApp {
         let mut head = row()
             .p(px(12.))
             .bg(Theme::bg_panel_header())
-            .child(div().font_weight(FontWeight::SEMIBOLD).child("记录管理"));
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(if m.form.is_some() {
+                "新建 Spec"
+            } else {
+                "关联节点"
+            }));
         if m.busy {
             return root.child(head).child(hint("正在同步开发记录…"));
         }
@@ -331,25 +334,6 @@ impl CodialApp {
             .min_h_0()
             .overflow_y_scroll()
             .p(px(14.));
-        if m.form.is_none() && m.evidence.is_none() && m.picker.is_empty() {
-            head = head
-                .child(button("back-to-doc", "返回文档", false, cx, |a, _| {
-                    a.specs.managing = false;
-                    a.specs.message.clear();
-                    if a.specs.tab == "history" {
-                        a.specs.tab = "spec";
-                    }
-                    if a.specs.record.is_null() {
-                        a.specs.directory = false;
-                        a.read_preferred_spec()
-                    }
-                }))
-                .child(button("s-list", "切换 / 新建", false, cx, |a, _| {
-                    a.specs.record = Value::Null;
-                    a.specs.legacy = Value::Null;
-                    a.spec_request("list", String::new(), Value::Null)
-                }));
-        }
         if m.index.is_null() {
             return root.child(head).child(hint("刷新以载入工作区"));
         }
@@ -406,264 +390,11 @@ impl CodialApp {
                 .child(f.spec.clone())
                 .child(hint("开发文档 · 可稍后生成").my(px(7.)))
                 .child(f.execution.clone());
-        } else if r.is_null() {
-            head = head.child(hint(if m.directory {
-                "全部 Spec".to_owned()
-            } else {
-                m.name(&m.scope)
-            }));
-            if !ro {
-                head = head.child(button("create", "＋ 新建 Spec", true, cx, |a, cx| {
-                    a.edit_change(Value::Null, cx)
-                }));
-                if !m.directory && !m.scope.is_null() {
-                    head = head.child(button("attach", "关联已有", false, cx, |a, _| {
-                        a.specs.picker = "attach"
-                    }))
-                }
-                if !m.directory && matches!(text(&m.scope["kind"]), "module" | "domain") {
-                    head = head.child(button("import", "旧记录", false, cx, |a, _| {
-                        let q =
-                            format!("legacy={}", encode_path_segment(&a.specs.scope.to_string()));
-                        a.spec_request("legacy", q, Value::Null)
-                    }));
-                }
-            }
-            if !m.legacy.is_null() {
-                body = body.child(hint(
-                    "旧版预览 · 选择后整理为草稿，原文件保留。已导入版本自动隐藏。",
-                ));
-                for (i, v) in list(&m.legacy).iter().enumerate() {
-                    if list(&m.index["list"])
-                        .iter()
-                        .any(|r| r["source"] == v["source"])
-                    {
-                        continue;
-                    }
-                    let old = v.clone();
-                    body = body.child(row().child(button(
-                        format!("legacy-{i}"),
-                        text(&v["label"]).to_owned(),
-                        false,
-                        cx,
-                        move |a, cx| a.edit_change(old.clone(), cx),
-                    )));
-                }
-            }
-            for item in list(&m.index["list"])
-                .iter()
-                .filter(|v| m.directory || associated(v, &m.scope))
-            {
-                let id = text(&item["id"]).to_owned();
-                body = body.child(
-                    row()
-                        .mt(px(6.))
-                        .child(button(
-                            format!("item-{id}"),
-                            text(&item["title"]).to_owned(),
-                            false,
-                            cx,
-                            move |a, _| a.select_spec(&id, a.specs.directory),
-                        ))
-                        .child(hint(stage(item))),
-                );
-            }
         } else {
-            let d = &r["definition"];
-            head = head.child(hint(format!("{}   v{}", stage(r), r["revision"])));
-            if m.evidence.is_none() {
-                for key in documents::enabled(d).chain(["history"]) {
-                    let name = if key == "history" {
-                        "历史版本".into()
-                    } else {
-                        m.title(key)
-                    };
-                    head = head.child(button(key, name, m.tab == key, cx, move |a, _| {
-                        a.specs.tab = key;
-                        a.specs.confirm.clear()
-                    }));
-                }
-            }
-            body = body.child(
-                div()
-                    .text_size(px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(text(&d["title"]).to_owned()),
-            );
-            for node in nodes(d) {
-                body = body.child(hint(format!(
-                    "{} · {}",
-                    role_label(text(&node["role"])),
-                    m.name(&node["scope"])
-                )));
-            }
-            if let Some((k, e)) = &m.evidence {
-                body = body
-                    .child(hint(format!(
-                        "{k} 人工验证证据 · 填写检查方法、实际结果和证据位置"
-                    )))
-                    .child(e.clone())
-                    .child(
-                        row()
-                            .child(button("ev-close", "取消", false, cx, |a, _| {
-                                a.specs.evidence = None
-                            }))
-                            .child(button("ev-save", "保存证据", true, cx, |a, cx| {
-                                a.apply_change("progress", cx)
-                            })),
-                    );
-            } else if m.tab == "history" {
-                for v in list(&m.history) {
-                    let rev = v["revision"].as_u64().unwrap_or_default();
-                    body = body.child(row().mt(px(6.)).child(button(
-                        format!("v{rev}"),
-                        format!("v{rev}  {}  {}", stage(v), text(&v["title"])),
-                        false,
-                        cx,
-                        move |a, _| {
-                            let q = format!("id={}&rev={rev}", text(&a.specs.record["id"]));
-                            a.spec_request("preview", q, Value::Null);
-                        },
-                    )));
-                }
-                if !m.preview.is_null() {
-                    body = body
-                        .child(hint(format!("历史快照 · v{}", m.preview["revision"])))
-                        .child(hint(format!(
-                            "{} 个关联节点",
-                            nodes(&m.preview["definition"]).len()
-                        )));
-                    let past = &m.preview["definition"];
-                    for (i, k) in documents::KEYS.into_iter().enumerate() {
-                        let old = documents::body(past, k);
-                        let now = documents::body(d, k);
-                        if !old.is_empty() || !now.is_empty() {
-                            body = body.child(hint(m.title(k))).child(
-                                crate::ui::markdown::render_markdown(usize::MAX / (4 + i), old, cx),
-                            );
-                            if old != now {
-                                body = body
-                                    .child(hint("与当前版本比较"))
-                                    .child(documents::difference(old, now))
-                            }
-                        }
-                    }
-                    body = body.child(documents::trace(&m.preview));
-                    for (id, title) in lines(&m.preview, "T") {
-                        let status = if list(&m.preview["done"]).iter().any(|v| v == id) {
-                            "✓"
-                        } else {
-                            "□"
-                        };
-                        body = body.child(hint(format!("{status} {id}  {title}")));
-                    }
-                    for (id, title) in lines(&m.preview, "AC") {
-                        body = body.child(hint(format!(
-                            "{id} {title}  {}",
-                            text(&m.preview["evidence"][id])
-                        )));
-                    }
-                }
-            } else {
-                let mut actions = row().mt(px(12.)).mb(px(12.));
-                if !ro {
-                    let current = text(&r["stage"]);
-                    if matches!(current, "draft" | "confirmed" | "running" | "review") {
-                        actions =
-                            actions.child(button("edit", "编辑定义", false, cx, |a, cx| {
-                                a.edit_change(Value::Null, cx)
-                            }));
-                    }
-                    let allowed: &[(&str, &str)] = match current {
-                        "draft" => &[("confirm", "确认需求设计"), ("cancel", "取消开发")],
-                        "confirmed" => &[("start", "开始手工执行"), ("cancel", "取消开发")],
-                        "running" => &[("review", "提交验收"), ("cancel", "取消开发")],
-                        "review" => &[
-                            ("accept", "人工验收通过"),
-                            ("return", "退回并清除证据"),
-                            ("cancel", "取消开发"),
-                        ],
-                        "accepted" => &[("archive", "归档")],
-                        _ => &[],
-                    };
-                    for &(key, name) in allowed {
-                        actions = actions.child(button(
-                            key,
-                            if m.confirm == key {
-                                format!("确认{}", name)
-                            } else {
-                                name.to_owned()
-                            },
-                            m.confirm == key,
-                            cx,
-                            move |a, cx| a.apply_change(key, cx),
-                        ));
-                    }
-                }
-                body = body.child(actions);
-                if m.tab == "execution" {
-                    body = body.child(hint("任务进度与人工验收"));
-                    let active = !ro && matches!(text(&r["stage"]), "running" | "review");
-                    if active && r["stage"] == "running" {
-                        body=body.child(hint("完成全部任务后再提交验收。调整任务完成情况会清空本版证据，旧证据保留在历史版本。"));
-                    }
-                    for (id, title) in lines(r, "T") {
-                        let checked = list(&r["done"]).iter().any(|k| k == id);
-                        let name = format!("{}  {id}  {title}", if checked { "✓" } else { "□" });
-                        if active && r["stage"] == "running" {
-                            let key = id.to_owned();
-                            body = body.child(row().mt(px(5.)).child(button(
-                                key.clone(),
-                                name,
-                                checked,
-                                cx,
-                                move |a, cx| {
-                                    let mut done = list(&a.specs.record["done"]).to_vec();
-                                    if checked {
-                                        done.retain(|v| v != &key)
-                                    } else {
-                                        done.push(json!(key))
-                                    }
-                                    let old = a.specs.record["done"].take();
-                                    a.specs.record["done"] = json!(done);
-                                    a.apply_change("progress", cx);
-                                    a.specs.record["done"] = old;
-                                },
-                            )));
-                        } else {
-                            body = body.child(hint(name))
-                        }
-                    }
-                    for (id, title) in lines(r, "AC") {
-                        let proof = text(&r["evidence"][id]).to_owned();
-                        body = body
-                            .child(div().mt(px(8.)).child(format!("{id}  {title}")))
-                            .child(hint(proof.clone()));
-                        if active {
-                            let key = id.to_owned();
-                            body = body.child(button(
-                                key.clone(),
-                                "填写验证证据",
-                                false,
-                                cx,
-                                move |a, cx| {
-                                    a.specs.evidence = Some((
-                                        key.clone(),
-                                        cx.new(|cx| {
-                                            Composer::document(proof.clone(), "验证结果", 150., cx)
-                                        }),
-                                    ));
-                                },
-                            ))
-                        }
-                    }
-                }
-                body = body.child(crate::ui::markdown::render_markdown(
-                    usize::MAX / 3,
-                    documents::body(d, m.tab),
-                    cx,
-                ));
-            }
+            head = head.child(button("back-to-doc", "返回文档", false, cx, |a, _| {
+                a.specs.managing = false;
+                a.specs.message.clear();
+            }));
         }
         root.child(head).child(body)
     }

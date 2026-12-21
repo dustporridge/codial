@@ -221,6 +221,7 @@ impl CodialApp {
                             .items_center()
                             .gap(px(4.))
                             .cursor_pointer()
+                            .tooltip(tree::tooltip(b.name.clone()))
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 s.toggle_expand(key.clone());
                                 cx.notify();
@@ -295,6 +296,7 @@ impl CodialApp {
                     tree::row(2)
                         .id(SharedString::from(format!("wb-dom:{did}")))
                         .cursor_pointer()
+                        .tooltip(tree::tooltip(d.name.clone()))
                         .when(selected, |r| r.bg(Theme::bg_selected()))
                         .on_click(cx.listener(move |s, _, _, cx| {
                             s.enter_workbench_domain(Some(did.clone()));

@@ -31,86 +31,8 @@ impl CodialApp {
             .text_color(Theme::text_primary())
             .bg(Theme::bg_panel());
         let readonly = self.health.as_ref().is_none_or(|h| h.read_only);
-        let mut top = strip().bg(Theme::bg_panel_header()).child(button(
-            "agent-general",
-            "普通对话",
-            l.mode == Mode::Ordinary,
-            cx,
-            |a, _| a.ordinary_agent(),
-        ));
-        if !readonly {
-            top = top.child(button(
-                "choose-spec",
-                "选择 Spec",
-                l.mode == Mode::Select,
-                cx,
-                |a, _| a.linked.mode = Mode::Select,
-            ));
-            if !r.is_null() && matches!(l.mode, Mode::Ordinary | Mode::Select) {
-                top = top.child(button("last-spec", "继续 Spec", false, cx, |a, _| {
-                    a.linked.mode = Mode::Discussion
-                }))
-            }
-        }
-        root = root.child(top);
         if l.mode == Mode::Ordinary || readonly {
             return root.child(div().flex_1().min_h_0().child(self.render_agent(cx)));
-        }
-        if l.mode == Mode::Select {
-            let mut picker = div()
-                .id("spec-session-picker")
-                .flex_1()
-                .min_h_0()
-                .p(px(12.))
-                .overflow_y_scroll();
-            if l.waiting() {
-                return root.child(picker.child(hint("请等待当前 Spec 回复完成后再切换")));
-            }
-            if self.specs.workspace().is_empty() {
-                return root.child(picker.child(hint("正在读取工作区…")));
-            }
-            picker = picker.child(row().child(button(
-                "agent-spec-new",
-                "＋ 新建 Spec",
-                false,
-                cx,
-                |a, cx| a.new_spec(true, None, cx),
-            )));
-            if let Some(cid) = self.agent.available_chat() {
-                picker = picker.child(row().mt(px(8.)).child(button(
-                    "spec-from-chat",
-                    "从当前对话新建并绑定",
-                    false,
-                    cx,
-                    move |a, cx| a.new_spec(true, Some(cid.clone()), cx),
-                )));
-            }
-            picker = picker.child(hint("选择已有 Spec 继续讨论").mt(px(16.)));
-            let mut options = self
-                .specs
-                .entries()
-                .iter()
-                .filter(|v| !matches!(text(&v["stage"]), "archived" | "cancelled"))
-                .collect::<Vec<_>>();
-            options.sort_by_key(|v| v["id"] != self.specs.record["id"]);
-            for item in options {
-                let record = item.clone();
-                let id = text(&record["id"]);
-                let current = record["id"] == self.specs.record["id"];
-                picker = picker.child(
-                    row()
-                        .mt(px(8.))
-                        .child(button(
-                            format!("select-spec-{id}"),
-                            text(&record["title"]).to_owned(),
-                            current,
-                            cx,
-                            move |a, cx| a.open_link(a.specs.workspace(), record.clone(), None, cx),
-                        ))
-                        .child(hint(stage(item))),
-                )
-            }
-            return root.child(picker);
         }
         let title = text(&r["definition"]["title"]);
         let title = if title.is_empty() {

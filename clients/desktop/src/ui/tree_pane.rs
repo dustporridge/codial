@@ -1,7 +1,35 @@
 use crate::{domain::project_tree::TreeInterfaceRef, theme::Theme};
 use gpui::{
-    Div, InteractiveElement, ParentElement, PathBuilder, Rgba, Styled, canvas, div, point, px,
+    AnyView, App, AppContext, Context, Div, InteractiveElement, IntoElement, ParentElement,
+    PathBuilder, Render, Rgba, SharedString, Styled, Window, canvas, div, point, px,
 };
+
+struct LabelTooltip(SharedString);
+
+impl Render for LabelTooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.0))
+            .py(px(4.0))
+            .max_w(px(360.0))
+            .rounded(px(5.0))
+            .bg(Theme::bg_popover())
+            .border_1()
+            .border_color(Theme::border_strong())
+            .shadow_md()
+            .text_size(px(11.5))
+            .text_color(Theme::text_primary())
+            .child(self.0.clone())
+    }
+}
+
+/// Reusable hover tooltip showing the full text for truncated tree/catalog rows.
+pub(super) fn tooltip(
+    label: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text: SharedString = label.into();
+    move |_window, cx| cx.new(|_| LabelTooltip(text.clone())).into()
+}
 
 const LEFT: f32 = 8.;
 const STEP: f32 = 16.;

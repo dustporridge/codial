@@ -1345,6 +1345,7 @@ impl CodialApp {
         d
     }
     pub(super) fn change_mode(&mut self, id: &str) {
+        self.agent.set_tab_permission_mode(id);
         let data = json!({"mode":id});
         if let Some(sid) = self.agent.sid() {
             self.agent_request(
@@ -1353,8 +1354,6 @@ impl CodialApp {
                 endpoint("sessions", sid, "/permission-mode"),
                 data,
             );
-        } else {
-            self.agent_request(Request::Save, "PUT", "permission-mode".into(), data);
         }
     }
     fn save_entry(&mut self, key: &str, old: &str, item: Option<Value>) {

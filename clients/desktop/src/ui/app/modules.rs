@@ -1419,6 +1419,7 @@ impl CodialApp {
                     .items_center()
                     .gap(px(4.))
                     .cursor_pointer()
+                    .tooltip(tree::tooltip(name.clone()))
                     .text_color(if active {
                         Theme::accent_blue()
                     } else {
@@ -1472,6 +1473,7 @@ impl CodialApp {
                 m.map_or("", |m| m.id.as_str())
             )))
             .cursor_pointer()
+            .tooltip(tree::tooltip(name.clone()))
             .when(selected, |d| d.bg(Theme::bg_selected()))
             .child(tree::icon("ƒ", Theme::accent_green()))
             .child(

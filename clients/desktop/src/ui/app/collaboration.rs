@@ -12,7 +12,6 @@ use serde_json::{Value, json};
 enum Mode {
     #[default]
     Ordinary,
-    Select,
     Discussion,
     Review,
 }

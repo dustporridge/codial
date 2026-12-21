@@ -14,9 +14,38 @@ struct AgentPrefEntry {
     selected: BTreeMap<String, String>,
 }
 
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct SessionPref {
+    #[serde(default)]
+    agent: String,
+    #[serde(default)]
+    selected: BTreeMap<String, String>,
+    #[serde(default)]
+    permission_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionStore {
+    #[serde(default)]
+    sessions: HashMap<String, SessionPref>,
+    #[serde(default)]
+    bindings: HashMap<String, String>,
+}
+
 fn prefs_file_path() -> Option<std::path::PathBuf> {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
     Some(std::path::PathBuf::from(home).join(".codial").join("desktop-agent-prefs.json"))
+}
+
+fn session_store_path() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    Some(
+        std::path::PathBuf::from(home)
+            .join(".codial")
+            .join("desktop-agent-sessions.json"),
+    )
 }
 
 fn load_agent_prefs() -> HashMap<String, AgentPrefEntry> {
@@ -39,6 +68,52 @@ fn save_agent_prefs(prefs: &HashMap<String, AgentPrefEntry>) {
     if let Ok(json) = serde_json::to_string_pretty(prefs) {
         let _ = std::fs::write(path, json);
     }
+}
+
+fn load_session_store() -> SessionStore {
+    let Some(path) = session_store_path() else {
+        return SessionStore::default();
+    };
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_session_store(store: &SessionStore) {
+    let Some(path) = session_store_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(store) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+#[derive(Clone, Default)]
+struct ChatTabSnapshot {
+    id: u64,
+    title: String,
+    agent: String,
+    scope: Value,
+    chat_id: Option<String>,
+    binding_key: Option<String>,
+    session: Value,
+    messages: Vec<(String, String)>,
+    pending: VecDeque<Value>,
+    notice: String,
+    busy: bool,
+    accepted: bool,
+    queued_message: Option<String>,
+    interrupting: bool,
+    expanded_tool_groups: HashSet<usize>,
+    external_busy: bool,
+    skill: String,
+    draft: String,
+    session_configs: BTreeMap<String, String>,
+    permission_mode: Option<String>,
 }
 
 fn field<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -71,7 +146,15 @@ pub(super) struct Agent {
     expanded_tool_groups: HashSet<usize>,
     prefs: HashMap<String, AgentPrefEntry>,
     prefs_loaded: bool,
+    session_store: SessionStore,
     auto_prepared_agents: HashSet<String>,
+    active_tab_id: u64,
+    next_tab_id: u64,
+    tabs: Vec<ChatTabSnapshot>,
+    tab_title: String,
+    binding_key: Option<String>,
+    session_configs: BTreeMap<String, String>,
+    permission_mode: Option<String>,
     chat_id: Option<String>,
     session: Value,
     messages: Vec<(String, String)>,
@@ -92,6 +175,7 @@ pub(super) enum Request {
     Agents,
     History,
     Chat,
+    DeleteChat,
     CapSave,
     Probe,
     Discover,
@@ -105,10 +189,10 @@ pub(super) enum Request {
 }
 pub(super) enum Update {
     Response(Request, Result<Value, String>),
-    Session(Value),
+    Session(u64, Value),
     Task(Value),
-    Stream(Value),
-    Failure(String),
+    Stream(u64, Value),
+    Failure(u64, String),
 }
 
 impl Agent {
@@ -127,8 +211,234 @@ impl Agent {
     fn ensure_prefs_loaded(&mut self) {
         if !self.prefs_loaded {
             self.prefs = load_agent_prefs();
+            self.session_store = load_session_store();
             self.prefs_loaded = true;
         }
+        self.ensure_tabs_initialized();
+    }
+    fn ensure_tabs_initialized(&mut self) {
+        if self.tabs.is_empty() {
+            let id = if self.next_tab_id == 0 {
+                1
+            } else {
+                self.next_tab_id
+            };
+            self.next_tab_id = id + 1;
+            self.active_tab_id = id;
+            self.tabs.push(ChatTabSnapshot {
+                id,
+                title: self.tab_title.clone(),
+                agent: self.agent.clone(),
+                scope: self.scope.clone(),
+                chat_id: self.chat_id.clone(),
+                binding_key: self.binding_key.clone(),
+                session: self.session.clone(),
+                messages: self.messages.clone(),
+                pending: self.pending.clone(),
+                notice: self.notice.clone(),
+                busy: self.busy,
+                accepted: self.accepted,
+                queued_message: self.queued_message.clone(),
+                interrupting: self.interrupting,
+                expanded_tool_groups: self.expanded_tool_groups.clone(),
+                external_busy: self.external_busy,
+                skill: self.skill.clone(),
+                draft: String::new(),
+                session_configs: self.session_configs.clone(),
+                permission_mode: self.permission_mode.clone(),
+            });
+        }
+    }
+    fn effective_permission_mode(&self) -> &str {
+        self.permission_mode
+            .as_deref()
+            .or(self.session["permissionMode"].as_str())
+            .or(self.catalog["permissionMode"].as_str())
+            .unwrap_or("auto")
+    }
+    fn effective_selected_configs(&self) -> BTreeMap<String, String> {
+        let mut merged = self
+            .prefs
+            .get(&self.agent)
+            .map(|p| p.selected.clone())
+            .unwrap_or_default();
+        for (k, v) in &self.session_configs {
+            merged.insert(k.clone(), v.clone());
+        }
+        merged
+    }
+    fn set_tab_permission_mode(&mut self, mode: &str) {
+        self.ensure_prefs_loaded();
+        self.permission_mode = Some(mode.to_owned());
+        self.session["permissionMode"] = json!(mode);
+        self.persist_active_session_pref();
+    }
+    fn persist_active_session_pref(&mut self) {
+        if !self.prefs_loaded {
+            return;
+        }
+        let mut dirty = false;
+        if let Some(cid) = self.chat_id.as_deref().filter(|s| !s.is_empty()) {
+            let pref = SessionPref {
+                agent: self.agent.clone(),
+                selected: self.effective_selected_configs(),
+                permission_mode: Some(self.effective_permission_mode().to_owned()),
+            };
+            self.session_store.sessions.insert(cid.to_owned(), pref);
+            dirty = true;
+            if let Some(bkey) = self.binding_key.as_deref().filter(|s| !s.is_empty()) {
+                self.session_store
+                    .bindings
+                    .insert(bkey.to_owned(), cid.to_owned());
+            }
+        }
+        if dirty {
+            save_session_store(&self.session_store);
+        }
+    }
+    fn restore_session_pref(&mut self, chat_id: &str) {
+        self.ensure_prefs_loaded();
+        if let Some(pref) = self.session_store.sessions.get(chat_id).cloned() {
+            if !pref.agent.is_empty() {
+                self.agent = pref.agent;
+            }
+            self.session_configs = pref.selected;
+            self.permission_mode = pref.permission_mode;
+        } else {
+            self.session_configs.clear();
+            self.permission_mode = None;
+        }
+    }
+    fn active_tab_display_title(&self) -> String {
+        if !self.tab_title.trim().is_empty() {
+            return self.tab_title.clone();
+        }
+        if let Some(cid) = self.chat_id.as_deref()
+            && let Some(t) = self
+                .history
+                .iter()
+                .find(|c| field(c, "id") == cid)
+                .map(|c| field(c, "title"))
+                .filter(|t| !t.trim().is_empty())
+        {
+            return t.to_owned();
+        }
+        if let Some((_, first_user)) = self.messages.iter().find(|(r, _)| r == "user") {
+            let line = first_user.lines().next().unwrap_or("").trim();
+            if !line.is_empty() {
+                return line.chars().take(24).collect();
+            }
+        }
+        "新会话".to_owned()
+    }
+    fn save_active_into_tabs(&mut self, current_draft: String) {
+        self.ensure_tabs_initialized();
+        let display_title = self.active_tab_display_title();
+        if let Some(slot) = self.tabs.iter_mut().find(|t| t.id == self.active_tab_id) {
+            slot.title = display_title;
+            slot.agent = self.agent.clone();
+            slot.scope = self.scope.clone();
+            slot.chat_id = self.chat_id.clone();
+            slot.binding_key = self.binding_key.clone();
+            slot.session = self.session.clone();
+            slot.messages = self.messages.clone();
+            slot.pending = self.pending.clone();
+            slot.notice = self.notice.clone();
+            slot.busy = self.busy;
+            slot.accepted = self.accepted;
+            slot.queued_message = self.queued_message.clone();
+            slot.interrupting = self.interrupting;
+            slot.expanded_tool_groups = self.expanded_tool_groups.clone();
+            slot.external_busy = self.external_busy;
+            slot.skill = self.skill.clone();
+            slot.draft = current_draft;
+            slot.session_configs = self.session_configs.clone();
+            slot.permission_mode = self.permission_mode.clone();
+        }
+    }
+    fn load_tab_from_snapshot(&mut self, snap: &ChatTabSnapshot) {
+        self.active_tab_id = snap.id;
+        self.tab_title = snap.title.clone();
+        if !snap.agent.is_empty() {
+            self.agent = snap.agent.clone();
+        }
+        self.scope = snap.scope.clone();
+        self.chat_id = snap.chat_id.clone();
+        self.binding_key = snap.binding_key.clone();
+        self.session = snap.session.clone();
+        self.messages = snap.messages.clone();
+        self.pending = snap.pending.clone();
+        self.notice = snap.notice.clone();
+        self.busy = snap.busy;
+        self.accepted = snap.accepted;
+        self.queued_message = snap.queued_message.clone();
+        self.interrupting = snap.interrupting;
+        self.expanded_tool_groups = snap.expanded_tool_groups.clone();
+        self.external_busy = snap.external_busy;
+        self.skill = snap.skill.clone();
+        self.session_configs = snap.session_configs.clone();
+        self.permission_mode = snap.permission_mode.clone();
+        self.close_popovers();
+        self.scroll.scroll_to_bottom();
+    }
+    fn switch_tab_inner(&mut self, target_id: u64, current_draft: String) -> Option<String> {
+        self.ensure_tabs_initialized();
+        if target_id == self.active_tab_id {
+            return None;
+        }
+        let target = self.tabs.iter().find(|t| t.id == target_id)?.clone();
+        self.save_active_into_tabs(current_draft);
+        self.load_tab_from_snapshot(&target);
+        Some(target.draft)
+    }
+    fn open_new_tab_inner(
+        &mut self,
+        current_draft: String,
+        title: String,
+        scope: Value,
+        binding_key: Option<String>,
+    ) -> u64 {
+        self.ensure_tabs_initialized();
+        self.save_active_into_tabs(current_draft);
+        let id = self.next_tab_id.max(1);
+        self.next_tab_id = id + 1;
+        let default_agent = self.agent.clone();
+        let snap = ChatTabSnapshot {
+            id,
+            title,
+            agent: default_agent,
+            scope,
+            binding_key,
+            ..Default::default()
+        };
+        self.tabs.push(snap.clone());
+        self.load_tab_from_snapshot(&snap);
+        id
+    }
+    fn close_tab_inner(&mut self, target_id: u64, current_draft: String) -> Option<String> {
+        self.ensure_tabs_initialized();
+        if self.tabs.len() <= 1 {
+            self.reset_chat();
+            self.tab_title.clear();
+            self.binding_key = None;
+            self.session_configs.clear();
+            self.permission_mode = None;
+            self.save_active_into_tabs(String::new());
+            return Some(String::new());
+        }
+        let Some(pos) = self.tabs.iter().position(|t| t.id == target_id) else {
+            return None;
+        };
+        if target_id != self.active_tab_id {
+            self.tabs.remove(pos);
+            return None;
+        }
+        self.save_active_into_tabs(current_draft);
+        self.tabs.remove(pos);
+        let next_idx = pos.min(self.tabs.len() - 1);
+        let next_snap = self.tabs[next_idx].clone();
+        self.load_tab_from_snapshot(&next_snap);
+        Some(next_snap.draft)
     }
     fn effective_config_options(&self) -> Vec<Value> {
         let live = rows(&self.session["capabilities"]["session"], "configOptions");
@@ -140,18 +450,19 @@ impl Agent {
                 .map(|p| p.config_options.clone())
                 .unwrap_or_default()
         };
-        if let Some(pref) = self.prefs.get(&self.agent) {
+        let selected = self.effective_selected_configs();
+        if selected.is_empty() {
+            base
+        } else {
             base.into_iter()
                 .map(|mut opt| {
                     let id = field(&opt, "id").to_owned();
-                    if let Some(sel) = pref.selected.get(&id) {
+                    if let Some(sel) = selected.get(&id) {
                         opt["currentValue"] = json!(sel);
                     }
                     opt
                 })
                 .collect()
-        } else {
-            base
         }
     }
     fn record_session_options(&mut self, opts: &[Value]) {
@@ -166,15 +477,20 @@ impl Agent {
             let cur = field(opt, "currentValue");
             if !id.is_empty() && !cur.is_empty() {
                 entry.selected.insert(id.to_owned(), cur.to_owned());
+                self.session_configs
+                    .entry(id.to_owned())
+                    .or_insert_with(|| cur.to_owned());
             }
         }
         save_agent_prefs(&self.prefs);
+        self.persist_active_session_pref();
     }
     fn set_local_pref(&mut self, key: &str, val: &str) {
         if self.agent.is_empty() {
             return;
         }
         self.ensure_prefs_loaded();
+        self.session_configs.insert(key.to_owned(), val.to_owned());
         let entry = self.prefs.entry(self.agent.clone()).or_default();
         entry.selected.insert(key.to_owned(), val.to_owned());
         for opt in &mut entry.config_options {
@@ -183,6 +499,7 @@ impl Agent {
             }
         }
         save_agent_prefs(&self.prefs);
+        self.persist_active_session_pref();
     }
     fn reset_chat(&mut self) {
         self.skill.clear();
@@ -213,7 +530,8 @@ impl Agent {
             "accepted" => {
                 self.accepted = true;
                 if let Some(id) = v["chatId"].as_str() {
-                    self.chat_id = Some(id.into())
+                    self.chat_id = Some(id.into());
+                    self.persist_active_session_pref();
                 }
                 self.notice = "等待回复…".into();
             }
@@ -320,18 +638,33 @@ impl Agent {
             Request::Mode => {
                 if v["permissionMode"].is_string() {
                     self.session["permissionMode"] = v["permissionMode"].clone();
-                    self.catalog["permissionMode"] = v["permissionMode"].clone();
+                    self.permission_mode = v["permissionMode"].as_str().map(str::to_owned);
+                    self.persist_active_session_pref();
                 }
                 self.notice = "已更新会话权限".into();
+            }
+            Request::DeleteChat => {
+                self.notice = "已删除历史会话".into();
             }
             Request::History => self.history = rows(&v, "chats").to_vec(),
             Request::Chat => {
                 let chat = &v["chat"];
                 let summary = &chat["summary"];
+                let keep_binding = self.binding_key.clone();
+                let keep_title = self.tab_title.clone();
                 self.reset_chat();
+                self.binding_key = keep_binding;
+                let server_title = field(summary, "title");
+                self.tab_title = if !keep_title.is_empty() {
+                    keep_title
+                } else {
+                    server_title.to_owned()
+                };
+                let cid = field(summary, "id").to_owned();
                 self.agent = field(summary, "agentId").into();
-                self.chat_id = Some(field(summary, "id").into());
+                self.chat_id = Some(cid.clone());
                 self.scope = json!({"scope":summary["scope"],"projectId":summary["projectId"],"moduleId":summary["moduleId"]});
+                self.restore_session_pref(&cid);
                 self.messages = rows(chat, "messages")
                     .iter()
                     .map(|m| (field(m, "role").to_owned(), field(m, "text").to_owned()))
@@ -410,29 +743,172 @@ impl CodialApp {
         format!("{task}\n本次仅处理工作台 {}，工程范围为 {}。调用 codial_sync_state 和所有 codial_business_domain 开头的工具时都必须传入 workbenchId={}。",self.active_board_name(),json!(ids),self.boards.active.as_deref().unwrap_or_default())
     }
 
-    pub(super) fn start_full_plan(&mut self, cx: &mut Context<Self>) {
-        if self.agent.busy || self.agent.loading || self.agent.external_busy {
-            self.agent.notice = "Agent 忙碌中，请稍后再试".into();
+    fn workspace_binding_prefix(&self) -> String {
+        self.workspace
+            .as_ref()
+            .map(|w| w.root.clone())
+            .unwrap_or_default()
+    }
+
+    fn switch_chat_tab(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let draft = self.composer.read(cx).text.clone();
+        if let Some(next_draft) = self.agent.switch_tab_inner(tab_id, draft) {
+            self.composer.update(cx, |c, cx| c.set(next_draft, cx));
+            self.maybe_prepare_uncached_agent();
+        }
+    }
+
+    fn open_new_chat_tab(
+        &mut self,
+        title: String,
+        scope: Value,
+        binding_key: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let draft = self.composer.read(cx).text.clone();
+        self.agent.open_new_tab_inner(draft, title, scope, binding_key);
+        self.composer.update(cx, |c, cx| c.set(String::new(), cx));
+        self.maybe_prepare_uncached_agent();
+    }
+
+    fn close_chat_tab(&mut self, tab_id: u64, cx: &mut Context<Self>) {
+        let draft = self.composer.read(cx).text.clone();
+        if let Some(next_draft) = self.agent.close_tab_inner(tab_id, draft) {
+            self.composer.update(cx, |c, cx| c.set(next_draft, cx));
+        }
+    }
+
+    fn delete_history_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
+        self.agent.ensure_prefs_loaded();
+        self.agent.history.retain(|c| field(c, "id") != chat_id);
+        let mut store_dirty = self.agent.session_store.sessions.remove(&chat_id).is_some();
+        let before_bindings = self.agent.session_store.bindings.len();
+        self.agent
+            .session_store
+            .bindings
+            .retain(|_, cid| cid != &chat_id);
+        if self.agent.session_store.bindings.len() != before_bindings {
+            store_dirty = true;
+        }
+        if store_dirty {
+            save_session_store(&self.agent.session_store);
+        }
+        let open_tab_ids: Vec<u64> = self
+            .agent
+            .tabs
+            .iter()
+            .filter(|t| t.chat_id.as_deref() == Some(chat_id.as_str()))
+            .map(|t| t.id)
+            .collect();
+        for tid in open_tab_ids {
+            self.close_chat_tab(tid, cx);
+        }
+        if self.agent.chat_id.as_deref() == Some(chat_id.as_str()) {
+            let active_tid = self.agent.active_tab_id;
+            self.close_chat_tab(active_tid, cx);
+        }
+        let path = endpoint("chats", &chat_id, "");
+        self.agent_request(Request::DeleteChat, "DELETE", path, Value::Null);
+    }
+
+    fn open_history_chat_in_tab(
+        &mut self,
+        chat_id: String,
+        title: String,
+        binding_key: Option<String>,
+        fallback_scope: Value,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent.ensure_prefs_loaded();
+        if self.agent.chat_id.as_deref() == Some(chat_id.as_str()) {
+            if let Some(bk) = binding_key {
+                self.agent.binding_key = Some(bk);
+            }
             return;
         }
-        let had_draft = !self.composer.read(cx).text.trim().is_empty();
-        let next_scope = json!({"scope":"workspace","profile":"plan"});
-        if self.agent.scope != next_scope {
-            self.agent.reset_chat();
+        if let Some(existing_id) = self
+            .agent
+            .tabs
+            .iter()
+            .find(|t| t.chat_id.as_deref() == Some(chat_id.as_str()))
+            .map(|t| t.id)
+        {
+            self.switch_chat_tab(existing_id, cx);
+            if let Some(bk) = binding_key {
+                self.agent.binding_key = Some(bk);
+            }
+            return;
         }
-        self.agent.scope = next_scope;
+        self.open_new_chat_tab(title, fallback_scope, binding_key, cx);
+        self.agent.chat_id = Some(chat_id.clone());
+        self.agent.restore_session_pref(&chat_id);
+        let path = endpoint("chats", &chat_id, "");
+        self.agent_request(Request::Chat, "GET", path, Value::Null);
+    }
+
+    fn open_bound_plan_tab(
+        &mut self,
+        binding_key: String,
+        tab_title: String,
+        next_scope: Value,
+        prompt: String,
+        draft_notice: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.agent.ensure_prefs_loaded();
         self.agent.page = Page::Chat;
         self.agent.close_popovers();
-
         self.sidebar_collapsed = false;
         self.ordinary_agent();
         self.layout.show_agent();
         self.init_agent();
-        let prompt = self.board_prompt(FULL_PLAN_PROMPT);
+
+        // 1) Reuse already-open tab bound to this project/workbench
+        if self.agent.binding_key.as_deref() == Some(binding_key.as_str()) {
+            // Already active on the bound tab
+        } else if let Some(tid) = self
+            .agent
+            .tabs
+            .iter()
+            .find(|t| t.binding_key.as_deref() == Some(binding_key.as_str()))
+            .map(|t| t.id)
+        {
+            self.switch_chat_tab(tid, cx);
+        } else if let Some(bound_chat_id) = self.agent.session_store.bindings.get(&binding_key).cloned() {
+            // 2) Reopen persisted bound session in a tab
+            self.open_history_chat_in_tab(
+                bound_chat_id,
+                tab_title,
+                Some(binding_key),
+                next_scope.clone(),
+                cx,
+            );
+        } else {
+            // 3) First time planning this project/workbench: open a dedicated tab
+            self.open_new_chat_tab(tab_title, next_scope.clone(), Some(binding_key), cx);
+        }
+        self.agent.scope = next_scope;
+        let had_draft = !self.composer.read(cx).text.trim().is_empty();
         self.composer.update(cx, |c, cx| c.replace_with_undo(prompt, cx));
         if had_draft {
-            self.agent.notice = "已填入智能规划提示词，可按 Ctrl+Z 恢复原草稿".into();
+            self.agent.notice = draft_notice.into();
         }
+    }
+
+    pub(super) fn start_full_plan(&mut self, cx: &mut Context<Self>) {
+        let ws = self.workspace_binding_prefix();
+        let binding_key = format!("plan:{ws}");
+        let tab_title = "架构规划".to_owned();
+        let next_scope = json!({"scope":"workspace","profile":"plan"});
+        let prompt = self.board_prompt(FULL_PLAN_PROMPT);
+        self.open_bound_plan_tab(
+            binding_key,
+            tab_title,
+            next_scope,
+            prompt,
+            "已填入工作台规划提示词，可按 Ctrl+Z 恢复原草稿",
+            cx,
+        );
     }
 
     pub(super) fn start_project_plan(
@@ -441,29 +917,21 @@ impl CodialApp {
         project_name: String,
         cx: &mut Context<Self>,
     ) {
-        if self.agent.busy || self.agent.loading || self.agent.external_busy {
-            self.agent.notice = "Agent 忙碌中，请稍后再试".into();
-            return;
-        }
-        let had_draft = !self.composer.read(cx).text.trim().is_empty();
-        let next_scope = json!({"scope":"project","projectId":project_id,"profile":"project"});
-        if self.agent.scope != next_scope {
-            self.agent.reset_chat();
-        }
-        self.agent.scope = next_scope;
-        self.agent.page = Page::Chat;
-        self.agent.close_popovers();
-        self.sidebar_collapsed = false;
-        self.ordinary_agent();
-        self.layout.show_agent();
-        self.init_agent();
+        let ws = self.workspace_binding_prefix();
+        let binding_key = format!("plan:{ws}");
+        let tab_title = "架构规划".to_owned();
+        let next_scope = json!({"scope":"workspace","profile":"plan"});
         let prompt = format!(
             "请对工程「{project_name}」（projectId: `{project_id}`）执行【按需增量】基础分类优化与业务模块规划并直接应用生效（跳过人工锁定项与已同步项，禁止用本地文件/搜索工具扫描源码，仅在摘要不足时按需调用 codial_source_excerpt）：\n1. 先调用 codial_sync_state(projectId: \"{project_id}\")；若 `l1.pending == 0` 且 `l3.pending == 0`，直接汇报该工程已同步无需更新；\n2. 仅当 `l1.pending > 0` 时，分页读取 codial_classify_queue 并批量提交 codial_classify_units；\n3. 仅当 `l3.pending > 0` 时，调用 codial_module_plan_context(projectId: \"{project_id}\", filter: \"auto\") 读取未归属/自动链路，调用 codial_module_plan_propose（带 `apply: true` 与可校验 evidence ID）增量归属并直接生效，保留已确认模块不变。\n完成后简洁汇报本次增量修正的分类与新增归属的业务模块。"
         );
-        self.composer.update(cx, |c, cx| c.replace_with_undo(prompt, cx));
-        if had_draft {
-            self.agent.notice = "已填入工程规划提示词，可按 Ctrl+Z 恢复原草稿".into();
-        }
+        self.open_bound_plan_tab(
+            binding_key,
+            tab_title,
+            next_scope,
+            prompt,
+            "已填入工程分类提示词，可按 Ctrl+Z 恢复原草稿",
+            cx,
+        );
     }
 
     pub(super) fn init_agent(&mut self) {
@@ -559,7 +1027,20 @@ impl CodialApp {
                             self.maybe_prepare_uncached_agent();
                         }
                     }
-                    Err(e) => a.notice = e,
+                    Err(e) => {
+                        if matches!(kind, Request::Chat) {
+                            // Bound or historical chat may have been deleted; clear stale binding and keep fresh tab.
+                            if let Some(bk) = a.binding_key.as_deref() {
+                                if a.session_store.bindings.remove(bk).is_some() {
+                                    save_session_store(&a.session_store);
+                                }
+                            }
+                            a.chat_id = None;
+                            a.notice = "原历史会话不存在，已准备新会话".into();
+                        } else {
+                            a.notice = e;
+                        }
+                    }
                 }
             }
             Update::Task(task) => {
@@ -588,31 +1069,103 @@ impl CodialApp {
                     self.agent_request(Request::Agents, "GET", "agents".into(), Value::Null);
                 }
             }
-            Update::Session(s) => {
-                let opts = rows(&s["capabilities"]["session"], "configOptions").to_vec();
-                a.session = s;
-                a.record_session_options(&opts);
+            Update::Session(tid, s) => {
+                if tid == a.active_tab_id {
+                    let opts = rows(&s["capabilities"]["session"], "configOptions").to_vec();
+                    a.session = s;
+                    a.record_session_options(&opts);
+                } else if let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tid) {
+                    tab.session = s;
+                }
             }
-            Update::Stream(v) => {
+            Update::Stream(tid, v) => {
                 let terminal = matches!(field(&v, "type"), "done" | "error");
-                a.event(v);
-                if terminal {
-                    a.interrupting = false;
-                    if let Some(next) = a.queued_message.take() {
-                        self.dispatch_turn(next);
+                if tid == a.active_tab_id {
+                    a.event(v);
+                    if terminal {
+                        a.interrupting = false;
+                        if let Some(next) = a.queued_message.take() {
+                            self.dispatch_turn(next);
+                        }
+                    }
+                } else if let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tid) {
+                    match field(&v, "type") {
+                        "accepted" => {
+                            tab.accepted = true;
+                            if let Some(id) = v["chatId"].as_str() {
+                                tab.chat_id = Some(id.into());
+                                let pref = SessionPref {
+                                    agent: tab.agent.clone(),
+                                    selected: tab.session_configs.clone(),
+                                    permission_mode: tab.permission_mode.clone(),
+                                };
+                                a.session_store.sessions.insert(id.to_owned(), pref);
+                                if let Some(bk) = tab.binding_key.as_deref() {
+                                    a.session_store.bindings.insert(bk.to_owned(), id.to_owned());
+                                }
+                                save_session_store(&a.session_store);
+                            }
+                            tab.notice = "等待回复…".into();
+                        }
+                        "message" => {
+                            if !tab.messages.last().is_some_and(|(r, _)| r == "assistant") {
+                                tab.messages.push(("assistant".into(), String::new()));
+                            }
+                            tab.messages.last_mut().unwrap().1.push_str(field(&v, "text"));
+                            tab.notice = "正在回复…".into();
+                        }
+                        "tool_call" => {
+                            let tag = format!("tool:{}", field(&v, "toolCallId"));
+                            let status = format!("{} · {}", field(&v, "title"), field(&v, "status"));
+                            if let Some((_, s)) = tab.messages.iter_mut().find(|(id, _)| id == &tag) {
+                                *s = status;
+                            } else {
+                                tab.messages.push((tag, status));
+                            }
+                        }
+                        "permission_request" => {
+                            tab.pending.push_back(v);
+                            tab.notice = "需要确认操作".into();
+                        }
+                        "done" | "error" => {
+                            tab.busy = false;
+                            tab.interrupting = false;
+                            tab.pending.clear();
+                            tab.notice = if v["type"] == "error" {
+                                field(&v, "message").to_owned()
+                            } else if v["stopReason"] == "cancelled" {
+                                "已停止".into()
+                            } else {
+                                String::new()
+                            };
+                        }
+                        _ => {}
                     }
                 }
             }
-            Update::Failure(e) => {
-                a.busy = false;
-                a.interrupting = false;
-                a.pending.clear();
-                a.notice = e;
-                a.session = Value::Null;
-                if !a.accepted
-                    && let Some((_, last)) = a.messages.pop()
-                {
-                    self.composer.update(cx, |c, cx| c.set(last, cx));
+            Update::Failure(tid, e) => {
+                if tid == a.active_tab_id {
+                    a.busy = false;
+                    a.interrupting = false;
+                    a.pending.clear();
+                    a.notice = e;
+                    a.session = Value::Null;
+                    if !a.accepted
+                        && let Some((_, last)) = a.messages.pop()
+                    {
+                        self.composer.update(cx, |c, cx| c.set(last, cx));
+                    }
+                } else if let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tid) {
+                    tab.busy = false;
+                    tab.interrupting = false;
+                    tab.pending.clear();
+                    tab.notice = e;
+                    tab.session = Value::Null;
+                    if !tab.accepted
+                        && let Some((_, last)) = tab.messages.pop()
+                    {
+                        tab.draft = last;
+                    }
                 }
             }
         }
@@ -659,16 +1212,12 @@ impl CodialApp {
             return;
         }
         a.ensure_prefs_loaded();
+        let tab_id = a.active_tab_id;
         let replay_configs: Vec<(String, String)> = a
-            .prefs
-            .get(&a.agent)
-            .map(|p| {
-                p.selected
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
+            .effective_selected_configs()
+            .into_iter()
+            .collect();
+        let replay_perm = a.permission_mode.clone();
         let (client, tx, epoch) = (self.client.clone(), self.tx.clone(), self.agent_epoch);
         let mut start = a.scope.clone();
         start["agentId"] = json!(a.agent);
@@ -693,7 +1242,18 @@ impl CodialApp {
                         let mut session = client.acp("POST", "sessions", start)?;
                         let id = field(&session, "sessionId").to_owned();
                         anyhow::ensure!(!id.is_empty(), "服务端没有返回会话编号");
-                        // Replay user's saved model / effort / speed preferences onto the new session.
+                        if let Some(pm) = &replay_perm {
+                            if let Ok(mode_res) = client.acp(
+                                "POST",
+                                &endpoint("sessions", &id, "/permission-mode"),
+                                json!({"mode": pm}),
+                            ) {
+                                if mode_res["permissionMode"].is_string() {
+                                    session["permissionMode"] = mode_res["permissionMode"].clone();
+                                }
+                            }
+                        }
+                        // Replay this session's saved model / effort / speed preferences.
                         for (k, v) in &replay_configs {
                             if let Ok(cfg_res) = client.acp(
                                 "POST",
@@ -706,16 +1266,16 @@ impl CodialApp {
                                 }
                             }
                         }
-                        if !push(Update::Session(session)) {
+                        if !push(Update::Session(tab_id, session)) {
                             return Ok(());
                         }
                         id
                     }
                 };
-                client.turn(&sid, prompt, |v| push(Update::Stream(v)))
+                client.turn(&sid, prompt, |v| push(Update::Stream(tab_id, v)))
             };
             if let Err(e) = run() {
-                push(Update::Failure(format!("{e:#}")));
+                push(Update::Failure(tab_id, format!("{e:#}")));
             }
         });
     }
@@ -1167,10 +1727,7 @@ impl CodialApp {
 
     fn render_permission_popover(&self, cx: &mut Context<Self>) -> gpui::Div {
         let a = &self.agent;
-        let current = a.session["permissionMode"]
-            .as_str()
-            .or(a.catalog["permissionMode"].as_str())
-            .unwrap_or("auto");
+        let current = a.effective_permission_mode();
 
         let mut pop = div()
             .w(px(276.0))
@@ -1544,89 +2101,226 @@ impl CodialApp {
             .filter(|s| !s.is_empty())
             .unwrap_or("选择 Agent");
 
-        // Top header row: same background & hierarchy as ProjectTree's workspace/project bar
+        // Top header row: compact 28px bar with left-aligned history toggle, session tabs, and new-tab button.
         let ic = Theme::text_secondary();
         let icon_history = div()
             .flex()
             .flex_col()
             .justify_between()
-            .w(px(12.0))
-            .h(px(9.0))
-            .child(div().h(px(1.5)).w_full().rounded(px(0.5)).bg(ic))
-            .child(div().h(px(1.5)).w(px(9.0)).rounded(px(0.5)).bg(ic))
-            .child(div().h(px(1.5)).w_full().rounded(px(0.5)).bg(ic));
+            .w(px(11.0))
+            .h(px(8.0))
+            .child(div().h(px(1.4)).w_full().rounded(px(0.5)).bg(ic))
+            .child(div().h(px(1.4)).w(px(8.0)).rounded(px(0.5)).bg(ic))
+            .child(div().h(px(1.4)).w_full().rounded(px(0.5)).bg(ic));
+
+        let mut tab_strip = div()
+            .id("agent-tab-strip")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(3.0))
+            .overflow_x_scroll();
+
+        let active_title = a.active_tab_display_title();
+        if a.tabs.is_empty() {
+            tab_strip = tab_strip.child(
+                div()
+                    .id("agent-tab-default")
+                    .h(px(21.0))
+                    .max_w(px(136.0))
+                    .px(px(6.0))
+                    .rounded(px(4.0))
+                    .bg(Theme::bg_selected())
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .tooltip(tree::tooltip(active_title.clone()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::accent_blue())
+                            .child(active_title),
+                    ),
+            );
+        } else {
+            for tab in &a.tabs {
+                let tid = tab.id;
+                let is_active = tid == a.active_tab_id;
+                let is_busy = if is_active { a.busy } else { tab.busy };
+                let tab_label = if is_active {
+                    active_title.clone()
+                } else if !tab.title.trim().is_empty() {
+                    tab.title.clone()
+                } else {
+                    "新会话".to_owned()
+                };
+                let tip_label = tab_label.clone();
+                tab_strip = tab_strip.child(
+                    div()
+                        .id(("agent-session-tab", tid))
+                        .flex_none()
+                        .h(px(21.0))
+                        .max_w(px(136.0))
+                        .pl(px(6.0))
+                        .pr(px(3.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
+                        .bg(if is_active {
+                            Theme::bg_selected()
+                        } else {
+                            Theme::bg_panel()
+                        })
+                        .border_1()
+                        .border_color(if is_active {
+                            Theme::border_active()
+                        } else {
+                            Theme::border()
+                        })
+                        .hover(|s| s.bg(Theme::bg_hover()))
+                        .tooltip(tree::tooltip(tip_label))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.switch_chat_tab(tid, cx);
+                            cx.notify();
+                        }))
+                        .when(is_busy, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .w(px(5.0))
+                                    .h(px(5.0))
+                                    .rounded(px(3.0))
+                                    .bg(Theme::accent_amber()),
+                            )
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.0))
+                                .font_weight(if is_active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(if is_active {
+                                    Theme::accent_blue()
+                                } else {
+                                    Theme::text_secondary()
+                                })
+                                .child(tab_label),
+                        )
+                        .child(
+                            div()
+                                .id(("agent-session-tab-close", tid))
+                                .flex_none()
+                                .w(px(14.0))
+                                .h(px(14.0))
+                                .rounded(px(3.0))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(10.0))
+                                .text_color(Theme::text_muted())
+                                .hover(|s| {
+                                    s.bg(Theme::bg_card())
+                                        .text_color(Theme::text_primary())
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    cx.stop_propagation();
+                                    s.close_chat_tab(tid, cx);
+                                    cx.notify();
+                                }))
+                                .child("×"),
+                        ),
+                );
+            }
+        }
 
         let header = div()
             .relative()
+            .h(px(28.0))
             .flex()
             .items_center()
-            .justify_between()
-            .gap(px(6.0))
-            .px(px(8.0))
-            .py(px(6.0))
+            .gap(px(4.0))
+            .px(px(4.0))
             .border_b_1()
             .border_color(Theme::border())
             .bg(Theme::bg_panel_header())
             .flex_none()
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .id("agent-history-btn")
+                    .w(px(20.0))
+                    .h(px(20.0))
+                    .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
-                    .child(
-                        div()
-                            .id("agent-history-btn")
-                            .w(px(24.0))
-                            .h(px(24.0))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.0))
-                            .bg(if a.history_open {
-                                Theme::bg_selected()
-                            } else {
-                                Theme::bg_card()
-                            })
-                            .border_1()
-                            .border_color(if a.history_open {
-                                Theme::border_active()
-                            } else {
-                                Theme::border()
-                            })
-                            .cursor_pointer()
-                            .hover(|s| s.bg(Theme::bg_hover()))
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.agent.history_open = !s.agent.history_open;
-                                s.agent.agent_menu_open = false;
-                                s.agent.model_menu_open = false;
-                                s.agent.perm_menu_open = false;
-                                if s.agent.history_open && !s.agent.loading {
-                                    s.agent_request(
-                                        Request::History,
-                                        "GET",
-                                        "chats".into(),
-                                        Value::Null,
-                                    );
-                                }
-                                cx.notify();
-                            }))
-                            .child(icon_history),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(Theme::text_primary())
-                            .child(SharedString::from(title.to_owned())),
-                    ),
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .bg(if a.history_open {
+                        Theme::bg_selected()
+                    } else {
+                        Theme::bg_panel_header()
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(Theme::bg_hover()))
+                    .tooltip(tree::tooltip("历史会话"))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.agent.history_open = !s.agent.history_open;
+                        s.agent.agent_menu_open = false;
+                        s.agent.model_menu_open = false;
+                        s.agent.perm_menu_open = false;
+                        if s.agent.history_open && !s.agent.loading {
+                            s.agent_request(
+                                Request::History,
+                                "GET",
+                                "chats".into(),
+                                Value::Null,
+                            );
+                        }
+                        cx.notify();
+                    }))
+                    .child(icon_history),
+            )
+            .child(tab_strip)
+            .child(
+                div()
+                    .id("agent-new-tab-btn")
+                    .w(px(20.0))
+                    .h(px(20.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .text_size(px(14.0))
+                    .text_color(Theme::text_secondary())
+                    .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::accent_blue()))
+                    .tooltip(tree::tooltip("新建会话"))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.open_new_chat_tab(
+                            String::new(),
+                            json!({"scope":"workspace"}),
+                            None,
+                            cx,
+                        );
+                        cx.notify();
+                    }))
+                    .child("＋"),
             );
 
+        let _ = title;
         root = root.child(header);
 
         let scroll_handle = (a.page == Page::Chat).then(|| a.scroll.clone());
@@ -1684,10 +2378,14 @@ impl CodialApp {
                                 .text_color(Theme::accent_blue())
                                 .hover(|s| s.bg(Theme::bg_hover()))
                                 .on_click(cx.listener(|s, _, _, cx| {
-                                    if !s.agent.loading && !s.agent.busy {
-                                        s.agent.reset_chat();
-                                        cx.notify();
-                                    }
+                                    s.agent.history_open = false;
+                                    s.open_new_chat_tab(
+                                        String::new(),
+                                        json!({"scope":"workspace"}),
+                                        None,
+                                        cx,
+                                    );
+                                    cx.notify();
                                 }))
                                 .child("+ 新增会话"),
                         ),
@@ -1717,24 +2415,34 @@ impl CodialApp {
                     if spec.is_some() && !chat_title.starts_with("Spec · "){
                         chat_title=format!("Spec · {chat_title}");
                     }
-                    let path = endpoint("chats", &id, "");
+                    let display_title = if chat_title.is_empty() {
+                        "未命名对话".to_string()
+                    } else {
+                        chat_title
+                    };
+                    let tip_title = display_title.clone();
+                    let click_title = display_title.clone();
+                    let delete_id = id.clone();
                     let selected = a.chat_id.as_ref() == Some(&id);
                     list = list.child(
                         div()
                             .id(("drawer-chat", hi))
-                            .px(px(8.0))
-                            .py(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(4.0))
+                            .pl(px(8.0))
+                            .pr(px(4.0))
+                            .py(px(5.0))
                             .rounded(px(5.0))
                             .cursor_pointer()
+                            .tooltip(tree::tooltip(tip_title))
                             .bg(if selected {
                                 Theme::bg_selected()
                             } else {
                                 Theme::bg_popover()
                             })
                             .hover(|s| s.bg(Theme::bg_hover()))
-                            .text_size(px(11.5))
-                            .text_color(Theme::text_primary())
-                            .truncate()
                             .on_click(cx.listener(move |s, _, _, cx| {
                                 s.agent.history_open = false;
                                 if let Some(sid)=&spec{
@@ -1747,50 +2455,85 @@ impl CodialApp {
                                     cx.notify();
                                     return
                                 }
-                                s.agent_request(
-                                    Request::Chat,
-                                    "GET",
-                                    path.clone(),
-                                    Value::Null,
+                                s.open_history_chat_in_tab(
+                                    id.clone(),
+                                    click_title.clone(),
+                                    None,
+                                    json!({"scope":"workspace"}),
+                                    cx,
                                 );
                                 cx.notify();
                             }))
-                            .child(SharedString::from(if chat_title.is_empty() {
-                                "未命名对话".to_string()
-                            } else {
-                                chat_title
-                            })),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(Theme::text_primary())
+                                    .child(SharedString::from(display_title)),
+                            )
+                            .child(
+                                div()
+                                    .id(("drawer-chat-del", hi))
+                                    .flex_none()
+                                    .w(px(18.0))
+                                    .h(px(18.0))
+                                    .rounded(px(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(11.0))
+                                    .text_color(Theme::text_muted())
+                                    .hover(|s| {
+                                        s.bg(Theme::bg_card())
+                                            .text_color(Theme::accent_red())
+                                    })
+                                    .tooltip(tree::tooltip("删除会话"))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        cx.stop_propagation();
+                                        s.delete_history_chat(delete_id.clone(), cx);
+                                        cx.notify();
+                                    }))
+                                    .child("×"),
+                            ),
                     );
                 }
             }
             drawer = drawer.child(list);
 
             root = root.child(
-                div()
-                    .absolute()
-                    .top(px(36.0))
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .flex()
-                    .flex_row()
-                    .child(drawer)
-                    .child(
-                        div()
-                            .id("drawer-backdrop")
-                            .flex_1()
-                            .h_full()
-                            .bg(gpui::rgba(0x00000022))
-                            .occlude()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|s, _, _, cx| {
-                                    cx.stop_propagation();
-                                    s.agent.history_open = false;
-                                    cx.notify();
-                                }),
-                            ),
-                    ),
+                gpui::deferred(
+                    div()
+                        .absolute()
+                        .top(px(28.0))
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .flex()
+                        .flex_row()
+                        .child(drawer)
+                        .child(
+                            div()
+                                .id("drawer-backdrop")
+                                .flex_1()
+                                .h_full()
+                                .bg(gpui::rgba(0x00000022))
+                                .occlude()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|s, _, _, cx| {
+                                        cx.stop_propagation();
+                                        s.agent.history_open = false;
+                                        cx.notify();
+                                    }),
+                                ),
+                        ),
+                )
+                .with_priority(8),
             );
         }
 
@@ -1990,10 +2733,7 @@ impl CodialApp {
                 None => model_label,
             };
 
-            let perm_mode = a.session["permissionMode"]
-                .as_str()
-                .or(a.catalog["permissionMode"].as_str())
-                .unwrap_or("auto");
+            let perm_mode = a.effective_permission_mode();
             let (perm_icon, perm_label) = match perm_mode {
                 "review" => ("🔒", "Request Review"),
                 "turbo" => ("⚡", "Turbo"),
@@ -2083,7 +2823,9 @@ impl CodialApp {
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     if !s.agent.busy && s.agent.agent != ag_id {
                                         s.agent.agent = ag_id.clone();
+                                        s.agent.session_configs.clear();
                                         s.agent.reset_chat();
+                                        s.agent.persist_active_session_pref();
                                         s.maybe_prepare_uncached_agent();
                                     } else {
                                         s.agent.agent_menu_open = false;
@@ -2500,6 +3242,54 @@ mod tests {
         );
         assert_eq!(a.agent, "new");
         assert!(a.sid().is_none());
+    }
+
+    #[test]
+    fn tabs_cache_agent_model_permission_and_bindings_independently() {
+        let mut a = Agent {
+            prefs_loaded: true,
+            agent: "codex".into(),
+            ..Default::default()
+        };
+        a.ensure_tabs_initialized();
+        let tab1 = a.active_tab_id;
+        a.session_configs.insert("model".into(), "gpt-5".into());
+        a.permission_mode = Some("review".into());
+        a.binding_key = Some("plan:ws".into());
+        a.event(json!({"type":"accepted","chatId":"chat-1"}));
+        assert_eq!(
+            a.session_store.bindings.get("plan:ws").map(String::as_str),
+            Some("chat-1")
+        );
+
+        let tab2 = a.open_new_tab_inner(
+            "draft-1".into(),
+            "日常讨论".into(),
+            json!({"scope":"workspace"}),
+            None,
+        );
+        a.agent = "claude".into();
+        a.session_configs.insert("model".into(), "sonnet".into());
+        a.permission_mode = Some("turbo".into());
+        a.event(json!({"type":"accepted","chatId":"chat-2"}));
+
+        // Switching back to tab1 restores its independent agent, model, permission, and draft.
+        let restored_draft = a.switch_tab_inner(tab1, "draft-2".into());
+        assert_eq!(restored_draft.as_deref(), Some("draft-1"));
+        assert_eq!(a.agent, "codex");
+        assert_eq!(a.session_configs.get("model").map(String::as_str), Some("gpt-5"));
+        assert_eq!(a.effective_permission_mode(), "review");
+
+        // Switching to tab2 restores its independent settings and draft.
+        let restored_draft_2 = a.switch_tab_inner(tab2, "draft-1b".into());
+        assert_eq!(restored_draft_2.as_deref(), Some("draft-2"));
+        assert_eq!(a.agent, "claude");
+        assert_eq!(a.session_configs.get("model").map(String::as_str), Some("sonnet"));
+        assert_eq!(a.effective_permission_mode(), "turbo");
+        assert_eq!(
+            a.session_store.bindings.get("plan:ws").map(String::as_str),
+            Some("chat-1")
+        );
     }
 }
 

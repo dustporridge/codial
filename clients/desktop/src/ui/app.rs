@@ -1878,6 +1878,7 @@ impl CodialApp {
                         .id(ElementId::Name(SharedString::from(proj_key.clone())))
                         .when(self.selected_node_id.as_deref() == Some(format!("project:{}", proj.project_id).as_str()), |row| row.bg(Theme::bg_selected()))
                         .cursor_pointer()
+                        .tooltip(tree::tooltip(proj.project_name.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.toggle_expand(proj_key_click.clone());
                             cx.notify();
@@ -1994,6 +1995,7 @@ impl CodialApp {
                             unit.unit_id
                         ))))
                         .cursor_pointer()
+                        .tooltip(tree::tooltip(unit.label.clone()))
                         .bg(if is_selected {
                             Theme::bg_selected()
                         } else {

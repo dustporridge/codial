@@ -283,13 +283,15 @@ impl CodialApp {
                         title: String,
                         active: bool,
                         dropdown_open: bool| {
+            let full_title = title.clone();
             div()
                 .id(id)
                 .flex()
                 .items_center()
-                .gap(px(4.))
-                .px(px(8.))
-                .py(px(4.))
+                .gap(px(3.))
+                .max_w(px(180.))
+                .px(px(6.))
+                .py(px(2.))
                 .rounded(px(4.))
                 .cursor_pointer()
                 .border_1()
@@ -305,7 +307,7 @@ impl CodialApp {
                 } else {
                     Theme::bg_panel()
                 })
-                .text_size(px(12.))
+                .text_size(px(11.))
                 .font_weight(if active {
                     FontWeight::SEMIBOLD
                 } else {
@@ -317,7 +319,8 @@ impl CodialApp {
                     Theme::text_secondary()
                 })
                 .hover(|s| s.bg(Theme::bg_hover()))
-                .child(title)
+                .tooltip(tree::tooltip(full_title))
+                .child(div().min_w_0().truncate().child(title))
                 .child(tree::chevron(true, Theme::text_muted()))
         };
 
@@ -326,9 +329,9 @@ impl CodialApp {
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(6.))
-            .px(px(10.))
-            .py(px(5.))
+            .gap(px(4.))
+            .px(px(8.))
+            .py(px(3.))
             .border_b_1()
             .border_color(Theme::border())
             .child(
@@ -425,24 +428,15 @@ impl CodialApp {
                     },
                 ));
             }
-            if !m.index.is_null() && !on_nodes_tab {
-                nav = nav.child(button("bottom-doc-more", "管理", false, cx, |a, _| {
-                    a.specs.dropdown = "";
-                    if a.specs.tab == "trace" {
-                        a.specs.tab = "spec"
-                    }
-                    a.specs.managing = true
-                }))
-            }
         }
 
         // Dropdown menus anchored to `nav`
         if docs_dropdown_open {
             let mut menu = div()
                 .absolute()
-                .top(px(34.))
-                .left(px(10.))
-                .w(px(196.))
+                .top(px(28.))
+                .left(px(8.))
+                .w(px(184.))
                 .p(px(4.))
                 .rounded(px(6.))
                 .bg(Theme::bg_popover())
@@ -530,8 +524,8 @@ impl CodialApp {
         } else if nodes_dropdown_open {
             let mut menu = div()
                 .absolute()
-                .top(px(34.))
-                .left(px(140.))
+                .top(px(28.))
+                .left(px(110.))
                 .w(px(240.))
                 .max_h(px(220.))
                 .id("bottom-nodes-dropdown-scroll")

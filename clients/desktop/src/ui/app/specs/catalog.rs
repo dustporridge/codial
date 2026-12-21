@@ -275,6 +275,7 @@ impl CodialApp {
                 if expanded {
                     for item in items {
                         let id = text(&item["id"]).to_owned();
+                        let title = text(&item["title"]).to_owned();
                         let selected = item["id"] == m.record["id"];
                         list_body = list_body.child(
                             div()
@@ -287,6 +288,7 @@ impl CodialApp {
                                 .py(px(4.))
                                 .rounded(px(4.))
                                 .cursor_pointer()
+                                .tooltip(tree::tooltip(title.clone()))
                                 .text_size(px(12.))
                                 .when(selected, |d| {
                                     d.bg(Theme::bg_selected()).text_color(Theme::accent_blue())
@@ -297,7 +299,7 @@ impl CodialApp {
                                         .flex_1()
                                         .min_w_0()
                                         .truncate()
-                                        .child(text(&item["title"]).to_owned()),
+                                        .child(title),
                                 )
                                 .child(hint(stage(item)).text_size(px(10.5)))
                                 .on_click(cx.listener(move |a, _, _, cx| {
