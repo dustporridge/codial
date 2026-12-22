@@ -155,11 +155,12 @@ pub struct ProfileSelection {
 impl ProfileSelection {
     pub fn enhanced(&self, stack: &str) -> bool {
         let key = match stack {
+            "typescript" => "web",
             "java" => "spring",
             "python" => "python-web",
             "react" => "react-router",
             "vue" => "vue3",
-            _ => return false,
+            other => other,
         };
         !self.generic_only && self.enabled.get(key).copied().unwrap_or(true)
     }

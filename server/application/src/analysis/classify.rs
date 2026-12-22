@@ -60,8 +60,7 @@ pub fn infer_language(unit: &Value) -> String {
     if file.ends_with(".cs") {
         return "csharp".into();
     }
-    match text(unit, "stack") {
-        "vue" | "react" => "typescript".into(),
+    match codial_engine::registry::family(text(unit, "stack")) {
         other if !other.is_empty() => other.to_owned(),
         _ => "unknown".into(),
     }
@@ -258,7 +257,10 @@ fn collect_type_tokens(ty: &str, out: &mut HashSet<String>) {
     }
 }
 
-fn compute_graph_contexts(units: &[Value], links: &[Value]) -> HashMap<String, ClassifyGraphContext> {
+fn compute_graph_contexts(
+    units: &[Value],
+    links: &[Value],
+) -> HashMap<String, ClassifyGraphContext> {
     let mut symbol_by_id: HashMap<&str, &str> = HashMap::new();
     let mut pkg_by_id: HashMap<&str, String> = HashMap::new();
     let mut project_symbol_to_ids: HashMap<(&str, &str), Vec<&str>> = HashMap::new();
@@ -363,8 +365,14 @@ fn compute_graph_contexts(units: &[Value], links: &[Value]) -> HashMap<String, C
                 out_degree: out_set.map_or(0, BTreeSet::len),
                 type_ref_count: type_refs.get(id).copied().unwrap_or(0),
                 caller_packages: caller_pkgs.len(),
-                caller_samples: caller_names.into_iter().take(MAX_NEIGHBOR_SAMPLES).collect(),
-                callee_samples: callee_names.into_iter().take(MAX_NEIGHBOR_SAMPLES).collect(),
+                caller_samples: caller_names
+                    .into_iter()
+                    .take(MAX_NEIGHBOR_SAMPLES)
+                    .collect(),
+                callee_samples: callee_names
+                    .into_iter()
+                    .take(MAX_NEIGHBOR_SAMPLES)
+                    .collect(),
             },
         );
     }
@@ -403,7 +411,13 @@ pub fn estimate_rule_confidence(unit: &Value) -> (String, f32) {
     let has_strong_ann = anns.iter().filter_map(Value::as_str).any(|a| {
         matches!(
             a,
-            "RestController" | "Controller" | "Mapper" | "Repository" | "FeignClient" | "Entity" | "TableName"
+            "RestController"
+                | "Controller"
+                | "Mapper"
+                | "Repository"
+                | "FeignClient"
+                | "Entity"
+                | "TableName"
         )
     });
 

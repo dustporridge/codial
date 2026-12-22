@@ -229,7 +229,10 @@ pub fn module(data: &Value, view: &str, id: &str) -> Result<Value> {
             let mut front = Vec::new();
             let mut back = Vec::new();
             for member in items(m, "members") {
-                if matches!(member["stack"].as_str(), Some("vue" | "react")) {
+                if member["stack"]
+                    .as_str()
+                    .is_some_and(codial_engine::registry::is_web)
+                {
                     front.push(member);
                 } else {
                     back.push(member);

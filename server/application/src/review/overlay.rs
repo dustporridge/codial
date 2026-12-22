@@ -258,6 +258,10 @@ pub(super) fn queue(
             (0u8, "upstream-feedback")
         } else if !stale.is_empty() {
             (1u8, "stale-override")
+        } else if u["signals"]["classification"]["conflict"] == true
+            && u["role"]["category"] == "unclassified"
+        {
+            (2u8, "rule-conflict")
         } else if u["role"]["category"] == "unclassified" {
             (2u8, "unclassified")
         } else if (u["signals"]["component"]["review"] == true
@@ -374,6 +378,32 @@ pub(super) fn queue(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rule_conflicts_are_distinct_from_missing_evidence() {
+        let matches = json!([
+            {"ruleId":"a","selected":false,"evidence":[{"kind":"unit","id":"u"}]},
+            {"ruleId":"b","selected":false,"evidence":[{"kind":"method","id":"u#work"}]}
+        ]);
+        let data = json!({"generatedAt":"scan","units":[
+            {"id":"u","role":{"category":"unclassified"},
+             "signals":{"classification":{"matches":matches,"conflict":true}}},
+            {"id":"v","role":{"category":"unclassified"},
+             "signals":{"classification":{"matches":[],"conflict":false}}},
+            {"id":"reviewed","role":{"category":"support","roleSource":"human"},
+             "signals":{"classification":{"matches":matches,"conflict":true}}}
+        ]});
+        let result = queue(
+            &data,
+            &Reviews::default(),
+            &HashSet::new(),
+            &Filters::from([("reasonTag".into(), "rule-conflict".into())]),
+        )
+        .unwrap();
+        assert_eq!(result["total"], 1);
+        assert_eq!(result["items"][0]["unitId"], "u");
+        assert_eq!(result["items"][0]["ruleTrace"], matches);
+    }
+
     #[test]
     fn totals_and_cursor_survive_review_but_not_rescan() {
         let mut data = json!({"generatedAt":"scan1","units":(0..120).map(|i|json!({

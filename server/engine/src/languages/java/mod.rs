@@ -1,5 +1,13 @@
+pub(crate) enum JavaImpl {
+    Single(usize),
+    Ambiguous(Vec<usize>),
+}
+
+mod driver;
+mod resolution;
 use crate::syntax::{annotations, children, field, method, nodes, parameters, text};
 use codial_domain::analysis::*;
+pub(crate) use driver::Driver;
 use std::collections::HashMap;
 use tree_sitter::Node;
 fn declaration(root: Node<'_>, decl: Node<'_>, source: &str, u: &mut CodeUnit) {
@@ -131,7 +139,7 @@ pub(crate) fn java(
     source: &str,
     u: &mut CodeUnit,
     siblings: &mut Vec<CodeUnit>,
-    enhance: fn(Node, &str, &mut CodeUnit),
+    enhance: impl Fn(Node, &str, &mut CodeUnit),
 ) {
     let declarations: Vec<_> = children(root)
         .into_iter()
@@ -161,3 +169,5 @@ pub(crate) fn java(
     declaration(root, decl, source, u);
     enhance(decl, source, u);
 }
+
+mod rules;

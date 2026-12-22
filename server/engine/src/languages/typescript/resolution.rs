@@ -1,4 +1,5 @@
-use super::*;
+use crate::resolve::*;
+use codial_domain::analysis::{Call, CodeUnit};
 impl Resolver<'_> {
     pub fn module(&self, u: &CodeUnit, source: &str) -> Option<usize> {
         let source = source.split(['?', '#']).next()?;
@@ -35,7 +36,7 @@ impl Resolver<'_> {
         self.find_file(u, &parts.join("/"))
     }
 
-    pub(super) fn lookup(&self, u: &CodeUnit, root: &str, name: &str) -> Option<usize> {
+    pub(crate) fn lookup(&self, u: &CodeUnit, root: &str, name: &str) -> Option<usize> {
         let mut parts: Vec<&str> = root.split('/').filter(|p| !p.is_empty()).collect();
         for part in name.split('/') {
             match part {
@@ -49,8 +50,10 @@ impl Resolver<'_> {
         self.find_file(u, &parts.join("/"))
     }
 
-    pub(super) fn find_file(&self, u: &CodeUnit, base: &str) -> Option<usize> {
+    pub(crate) fn find_file(&self, u: &CodeUnit, base: &str) -> Option<usize> {
         let find = |name: &str| unique(self.files.get(&(&u.stack, name)));
+        // Extensionless requests prefer the caller's host. Same-name Vue and JSX
+        // pages must not turn into an ambiguous lookup just because both exist.
         if let Some(exact) = find(base) {
             return Some(exact);
         }
@@ -62,12 +65,35 @@ impl Resolver<'_> {
                 return hits.next().is_none().then_some(first);
             }
         }
+        for prefix in ["", "/index"] {
+            let mut hits = ["", "ts", "js", "vue", "tsx", "jsx"]
+                .iter()
+                .flat_map(|ext| {
+                    let name = if ext.is_empty() {
+                        base.to_owned()
+                    } else {
+                        format!("{base}{prefix}.{ext}")
+                    };
+                    ["vue", "react", "typescript"]
+                        .into_iter()
+                        .filter(move |h| *h != u.stack)
+                        .flat_map(move |h| {
+                            self.files
+                                .get(&(h, name.as_str()))
+                                .cloned()
+                                .unwrap_or_default()
+                        })
+                });
+            if let Some(first) = hits.next() {
+                return hits.next().is_none().then_some(first);
+            }
+        }
         None
     }
 
     /// Follow `export * from` / `export { x } from` barrels to the module that
     /// actually defines `name`. Only a unique definition counts.
-    pub(super) fn reexported(&self, start: usize, name: &str) -> Option<(usize, usize)> {
+    pub(crate) fn reexported(&self, start: usize, name: &str) -> Option<(usize, usize)> {
         let mut todo = vec![(start, name)];
         let mut seen = std::collections::HashSet::new();
         let mut found = None;
@@ -154,5 +180,87 @@ impl Resolver<'_> {
     pub fn page(&self, u: &CodeUnit, route: &codial_domain::analysis::Route) -> Option<usize> {
         let path = route.component.as_deref()?;
         self.component(u, path, &route.handler)
+    }
+}
+
+/// Candidate directories that `@/` may stand for, nearest first.
+fn alias_roots(file: &str) -> Vec<&str> {
+    let mut roots = Vec::new();
+    let mut offset = 0;
+    let mut last = None;
+    for segment in file.split('/') {
+        if segment == "src" {
+            last = Some(offset + segment.len());
+        }
+        offset += segment.len() + 1;
+    }
+    if let Some(end) = last {
+        roots.push(&file[..end]);
+    }
+    for fallback in ["src", ""] {
+        if !roots.contains(&fallback) {
+            roots.push(fallback);
+        }
+    }
+    roots
+}
+
+impl Resolver<'_> {
+    pub(crate) fn module_call(&self, i: usize, call: &Call) -> CallResolution {
+        let u = &self.units[i];
+        let mut name = call.target.as_str();
+        let Some(import) = u
+            .signals
+            .imports
+            .iter()
+            .find(|v| call.owner.as_deref().unwrap_or(&call.target) == v.local)
+        else {
+            return CallResolution::Unresolved {
+                reason: "no_unique_static_target",
+            };
+        };
+        if call.local && !matches!(import.imported.as_str(), "default" | "*") {
+            name = &import.imported;
+        }
+        let Some(to) = self.module(u, &import.source) else {
+            return CallResolution::Unresolved {
+                reason: "external_or_unknown_receiver",
+            };
+        };
+        if call.local && import.imported == "default" {
+            name = self.units[to]
+                .signals
+                .frontend
+                .as_ref()
+                .and_then(|f| f.default_export.as_deref())
+                .unwrap_or("default");
+        }
+        if !self.units[to].methods.iter().any(|m| m.name == name) {
+            return match self.reexported(to, name) {
+                Some((j, m)) => CallResolution::Resolved {
+                    unit: j,
+                    method: Some(m),
+                },
+                None => CallResolution::Unresolved {
+                    reason: "no_unique_static_target",
+                },
+            };
+        }
+        let target = &self.units[to];
+        match method_detail(target, name, call) {
+            MethodMatch::Resolved(m) => CallResolution::Resolved {
+                unit: to,
+                method: Some(m),
+            },
+            MethodMatch::Ambiguous(ms) => CallResolution::Candidate {
+                declared_unit: Some(to),
+                candidates: ms.into_iter().map(|m| (to, m)).collect(),
+                reason: "ambiguous_overload",
+            },
+            MethodMatch::NotFound => CallResolution::Resolved {
+                unit: to,
+                method: None,
+            },
+        }
     }
 }

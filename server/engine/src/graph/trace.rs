@@ -82,7 +82,7 @@ impl Trace {
                     .as_deref()
                     .and_then(|key| unit.methods.iter().position(|m| m.key() == key));
                 let pos = (i, method);
-                if unit.stack == "java"
+                if crate::registry::language(&unit.stack).is_some_and(|d| d.strict_exit_scope())
                     && point.method.is_some()
                     && (method.is_none() || !self.reached.contains(&pos))
                 {

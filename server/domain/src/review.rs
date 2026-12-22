@@ -122,7 +122,12 @@ pub fn fingerprint(unit: &Value) -> String {
         "requests",
         "tables",
     ] {
-        let value = strip_volatile_fields(&unit[key]);
+        let mut value = strip_volatile_fields(&unit[key]);
+        if key == "signals" {
+            if let Some(map) = value.as_object_mut() {
+                map.remove("classification");
+            }
+        }
         if let Some(entries) = value.as_array() {
             let mut records: Vec<_> = entries.iter().map(Value::to_string).collect();
             records.sort_unstable();

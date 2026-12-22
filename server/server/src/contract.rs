@@ -112,6 +112,20 @@ pub fn describe() -> Value {
         "tables",
     ] {
         let schema = match key {
+            "classify/queue" => json!({
+                "type":"object",
+                "required":["items","total","offset","limit","nextOffset","nextCursor","reasonCounts","snapshot"],
+                "properties":{
+                    "items":{"type":"array","items":{"type":"object","additionalProperties":true}},
+                    "total":{"type":"integer"},
+                    "offset":{"type":"integer"},
+                    "limit":{"type":"integer"},
+                    "nextOffset":{"type":["integer","null"]},
+                    "nextCursor":{"type":["string","null"]},
+                    "reasonCounts":{"type":"object","additionalProperties":{"type":"integer"}},
+                    "snapshot":{"type":["string","null"]}
+                }
+            }),
             "drivers"
             | "tbls/status"
             | "connections/{id}/info"
@@ -150,7 +164,11 @@ pub fn describe() -> Value {
             spec["paths"]["/api/classify/queue"]["get"]["parameters"] = json!([
                 {"name":"projectId","in":"query","schema":{"type":"string"}},
                 {"name":"stack","in":"query","schema":{"type":"string"}},
-                {"name":"reasonTag","in":"query","schema":{"type":"string","enum":["unclassified","stale-override","low-confidence","conflicted-methods"]}}
+                {"name":"reasonTag","in":"query","schema":{"type":"string","enum":codial_application::review::QUEUE_REASONS}},
+                {"name":"mode","in":"query","schema":{"type":"string","enum":["review","all"]}},
+                {"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":50}},
+                {"name":"offset","in":"query","schema":{"type":"integer","minimum":0}},
+                {"name":"cursor","in":"query","schema":{"type":"string"}}
             ]);
         } else if key == "classify/explain" {
             spec["paths"]["/api/classify/explain"]["get"]["parameters"] = json!([

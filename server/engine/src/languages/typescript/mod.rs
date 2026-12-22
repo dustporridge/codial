@@ -1,5 +1,8 @@
+mod driver;
+mod resolution;
 use crate::syntax::{children, field, file_symbol, literal, method, nodes, text};
 use codial_domain::analysis::*;
+pub(crate) use driver::Driver;
 use tree_sitter::Node;
 pub(crate) fn constant<'a>(n: Node<'_>, name: &str, source: &'a str) -> Option<&'a str> {
     let mut root = n;
@@ -166,7 +169,8 @@ pub(crate) fn frontend(root: Node<'_>, source: &str, u: &mut CodeUnit) {
 }
 
 pub(crate) fn typescript_fields(root: Node<'_>, source: &str) -> Vec<FieldFact> {
-    let mut groups: Vec<(&str, Vec<(&str, &str, bool)>)> = Vec::new();
+    type Property<'a> = (&'a str, &'a str, bool);
+    let mut groups: Vec<(&str, Vec<Property<'_>>)> = Vec::new();
     for n in nodes(root) {
         let (owner, body) = match n.kind() {
             "interface_declaration" => (field(n, "name", source), n.child_by_field_name("body")),
@@ -201,21 +205,25 @@ pub(crate) fn typescript_fields(root: Node<'_>, source: &str) -> Vec<FieldFact> 
     groups
         .into_iter()
         .flat_map(|(owner, props)| {
-            props.into_iter().map(move |(name, ty, readonly)| FieldFact {
-                name: if qualify && !owner.is_empty() {
-                    format!("{owner}.{name}")
-                } else {
-                    name.into()
-                },
-                ty: ty.into(),
-                visibility: None,
-                modifiers: if readonly {
-                    vec!["readonly".into()]
-                } else {
-                    Vec::new()
-                },
-                attributes: Vec::new(),
-            })
+            props
+                .into_iter()
+                .map(move |(name, ty, readonly)| FieldFact {
+                    name: if qualify && !owner.is_empty() {
+                        format!("{owner}.{name}")
+                    } else {
+                        name.into()
+                    },
+                    ty: ty.into(),
+                    visibility: None,
+                    modifiers: if readonly {
+                        vec!["readonly".into()]
+                    } else {
+                        Vec::new()
+                    },
+                    attributes: Vec::new(),
+                })
         })
         .collect()
 }
+
+mod rules;

@@ -1,6 +1,6 @@
 use codial_domain::analysis::CodeUnit;
 /// Advance only for changes to derived graph semantics; no file syntax invalidation.
-pub const GRAPH_REVISION: &str = "codial-graph-7";
+pub const GRAPH_REVISION: &str = "codial-graph-8";
 pub fn signature(units: &[CodeUnit]) -> String {
     let mut digest = blake3::Hasher::new();
     digest.update(GRAPH_REVISION.as_bytes());

@@ -6,12 +6,7 @@ use blake3::Hasher;
 use codial_domain::analysis::{BindingIndex, Call, CodeUnit, ProjectIndex};
 use std::collections::HashMap;
 
-fn family(stack: &str) -> &str {
-    match stack {
-        "vue" | "react" => "web",
-        s => s,
-    }
-}
+use crate::registry::{family, overloaded};
 pub(crate) struct Memo<'a> {
     units: &'a [CodeUnit],
     previous: BindingIndex,
@@ -23,7 +18,7 @@ pub(crate) struct Memo<'a> {
 impl<'a> Memo<'a> {
     pub fn new(units: &'a [CodeUnit], current: &'a mut ProjectIndex) -> Self {
         let mut previous = std::mem::take(&mut current.bindings);
-        let revision = format!("binding-2:{}", crate::scan::GRAPH_REVISION);
+        let revision = format!("binding-3:{}", crate::scan::GRAPH_REVISION);
         if previous.revision != revision {
             previous.calls.clear()
         }
@@ -34,14 +29,6 @@ impl<'a> Memo<'a> {
         for (i, u) in units.iter().enumerate() {
             let h = scopes.entry(family(&u.stack)).or_default();
             let s = &u.signals;
-            let py = s
-                .python
-                .as_ref()
-                .map(|p| (&p.abstract_methods, &p.generators, &p.asynchronous));
-            let default_export = s
-                .frontend
-                .as_ref()
-                .and_then(|f| f.default_export.as_deref());
             let header = (
                 &u.stack,
                 &u.id,
@@ -54,10 +41,11 @@ impl<'a> Memo<'a> {
                 &s.annotations,
                 s.interface,
                 &s.bean_name,
-                py,
-                default_export,
             );
             h.update(&serde_json::to_vec(&header).expect("serializable symbol header"));
+            if let Some(d) = crate::registry::language(&u.stack) {
+                d.binding_header(u, h);
+            }
             for (j, m) in u.methods.iter().enumerate() {
                 symbols
                     .entry((u.id.as_str(), m.key()))
@@ -72,7 +60,7 @@ impl<'a> Memo<'a> {
                     &m.annotations,
                 ))
                 .expect("serializable method");
-                if u.stack == "java" {
+                if overloaded(&u.stack) {
                     names.entry(&m.name).or_default().update(&sig);
                 } else {
                     h.update(&sig);
@@ -119,7 +107,7 @@ impl<'a> Memo<'a> {
         // The file hash and profile fix the ordered local call sites. The symbol
         // environment covers every external declaration looked up by the resolver.
         let mut key = format!("{}:{m}:{site}", self.prefixes[i]);
-        if self.units[i].stack == "java" {
+        if overloaded(&self.units[i].stack) {
             if let Some(names) = self.overloads.get(call.target.as_str()) {
                 key.push(':');
                 key.push_str(names);

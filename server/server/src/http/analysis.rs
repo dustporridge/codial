@@ -26,12 +26,19 @@ pub(super) fn router() -> Router<App> {
         .route("/api/requirements", get(requirements))
         .route("/api/profiles", get(get_profiles).post(save_profiles))
         .route("/api/intent", get(get_intent).post(save_intent))
-        .route("/api/business-domains/{action}", post(change_business_domain))
+        .route(
+            "/api/business-domains/{action}",
+            post(change_business_domain),
+        )
         .route("/api/layer-status", get(layer_status))
         .route("/api/sync-state", get(sync_state))
         .route("/api/classify/dataset", get(classify_dataset))
-        .route("/api/classify/routing-preview", get(classify_routing_preview))
+        .route(
+            "/api/classify/routing-preview",
+            get(classify_routing_preview),
+        )
         .route("/api/hierarchy/lineage", get(hierarchy_lineage))
+        .route("/api/domains", get(domains))
         .route("/api/functional-chains", get(functional_chains))
         .route("/api/exit-points", get(exit_points))
         .route("/api/contract-matches", get(contract_matches))
@@ -205,6 +212,9 @@ async fn sync_state(State(app): State<App>, Query(q): Query<Filters>) -> Respons
         .map(Json)
         .map_err(|e| ApiError::from_anyhow(StatusCode::BAD_REQUEST, e))
 }
+async fn domains(State(app): State<App>, Query(q): Query<Filters>) -> Response {
+    inspect_key(app, "domains", q).await
+}
 async fn functional_chains(State(app): State<App>, Query(q): Query<Filters>) -> Response {
     inspect_key(app, "functional-chains", q).await
 }
@@ -273,17 +283,17 @@ async fn classify_dataset(
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     let (_, data) = app.current.read().await.clone();
-    let project = q.get("projectId").map(String::as_str).filter(|s| !s.is_empty());
+    let project = q
+        .get("projectId")
+        .map(String::as_str)
+        .filter(|s| !s.is_empty());
     let labeled_only = q
         .get("labeledOnly")
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     let format = q.get("format").map(String::as_str).unwrap_or("jsonl");
     if format.eq_ignore_ascii_case("json") {
-        let samples = codial_application::classify::extract_classify_samples(
-            &data,
-            project,
-            labeled_only,
-        );
+        let samples =
+            codial_application::classify::extract_classify_samples(&data, project, labeled_only);
         return Json(json!({
             "schemaVersion": codial_domain::analysis::CLASSIFY_SCHEMA_VERSION,
             "count": samples.len(),
@@ -304,12 +314,12 @@ async fn classify_dataset(
     }
 }
 
-async fn classify_routing_preview(
-    State(app): State<App>,
-    Query(q): Query<Filters>,
-) -> Response {
+async fn classify_routing_preview(State(app): State<App>, Query(q): Query<Filters>) -> Response {
     let (_, data) = app.current.read().await.clone();
-    let project = q.get("projectId").map(String::as_str).filter(|s| !s.is_empty());
+    let project = q
+        .get("projectId")
+        .map(String::as_str)
+        .filter(|s| !s.is_empty());
     let mut cfg = codial_application::classify::RouterConfig::default();
     if let Some(t) = q
         .get("skipThreshold")

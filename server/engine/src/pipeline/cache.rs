@@ -1,49 +1,74 @@
-//! File syntax and extraction revisions are independent of graph-only changes.
-use crate::registry;
-pub const PARSER_VERSION: &str = "v22";
-fn prefix(stack: &str, enhanced: bool) -> String {
-    let Some(p) = registry::lookup(stack) else {
-        return format!("{PARSER_VERSION}:{enhanced}:");
-    };
-    revision_prefix(enhanced, p.syntax_revision, p.framework_revision)
+//! Syntax and activated plugin revisions are independent of classification.
+use crate::{core::traits::Plugins, registry};
+pub const PARSER_VERSION: &str = "v23";
+fn prefix(stack: &str, enhanced: bool, active: &Plugins) -> String {
+    let syntax = registry::language(stack).map_or(0, |d| d.syntax_revision());
+    let mut plugins = active
+        .iter()
+        .map(|p| format!("{}@{}", p.id(), p.revision()))
+        .collect::<Vec<_>>();
+    plugins.sort_unstable();
+    format!(
+        "{PARSER_VERSION}:{enhanced}:{syntax}:{}:",
+        plugins.join(",")
+    )
 }
-fn revision_prefix(enhanced: bool, syntax: u16, framework: u16) -> String {
-    let framework = if enhanced { framework } else { 1 };
-    // Preserve prior fingerprints until this stack actually changes.
-    if syntax == 1 && framework == 1 {
-        return format!("{PARSER_VERSION}:{enhanced}:");
-    }
-    format!("{PARSER_VERSION}:{enhanced}:r{syntax}.{framework}:")
-}
-pub(crate) fn key(stack: &str, enhanced: bool, src: &str) -> String {
+pub(crate) fn key(stack: &str, enhanced: bool, active: &Plugins, src: &str) -> String {
     format!(
         "{}{}",
-        prefix(stack, enhanced),
+        prefix(stack, enhanced, active),
         blake3::hash(src.as_bytes()).to_hex()
     )
 }
 pub fn current(stack: &str, hash: &str) -> bool {
-    let Some((schema, rest)) = hash.split_once(':') else {
-        return false;
-    };
-    if schema != PARSER_VERSION {
+    let mut parts = hash.split(':');
+    if parts.next() != Some(PARSER_VERSION) {
         return false;
     }
-    let enhanced = rest.starts_with("true:");
-    let Some(suffix) = hash.strip_prefix(&prefix(stack, enhanced)) else {
+    let Some(mode) = parts.next().and_then(|s| s.parse::<bool>().ok()) else {
         return false;
     };
-    !suffix.contains(':')
+    let Some(language) = registry::language(stack) else {
+        return false;
+    };
+    if parts.next() != Some(language.syntax_revision().to_string().as_str()) {
+        return false;
+    }
+    let Some(ids) = parts.next() else {
+        return false;
+    };
+    let active = registry::FRAMEWORKS
+        .iter()
+        .copied()
+        .filter(|p| {
+            mode && p.language() == language.id()
+                && ids
+                    .split(',')
+                    .any(|v| v.split_once('@').is_some_and(|(id, _)| id == p.id()))
+        })
+        .collect();
+    hash.strip_prefix(&prefix(stack, mode, &active))
+        .is_some_and(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn independent_revisions() {
-        assert_eq!(revision_prefix(false, 1, 2), revision_prefix(false, 1, 1));
-        assert_ne!(revision_prefix(true, 1, 2), revision_prefix(true, 1, 1));
-        assert_ne!(revision_prefix(false, 2, 1), revision_prefix(false, 1, 1));
-        assert!(current("python", &key("python", true, "pass")));
-        assert!(!current("python", "v21:true:r1.2:old"));
+    fn revisions_are_scoped_and_order_is_irrelevant() {
+        let mut set: Plugins = registry::FRAMEWORKS
+            .iter()
+            .copied()
+            .filter(|p| p.language() == "python")
+            .collect();
+        let hash = key("python", true, &set, "src");
+        set.reverse();
+        assert_eq!(hash, key("python", true, &set, "src"));
+        assert!(current("python", &hash));
+        assert!(!current("java", &hash));
+        assert!(!current("python", &hash.replacen('@', "@999", 1)));
+        assert!(!current("python", &hash.replacen("true", "false", 1)));
+        assert!(!current("python", &hash[..hash.len() - 1]));
+        assert!(current("python", &key("python", false, &vec![], "src")));
     }
 }

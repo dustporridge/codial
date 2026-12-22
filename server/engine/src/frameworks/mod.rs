@@ -1,4 +1,3 @@
-pub(crate) mod fastapi;
-pub(crate) mod spring;
-pub(crate) mod vue;
+pub(crate) mod java;
+pub(crate) mod python;
 pub(crate) mod web;

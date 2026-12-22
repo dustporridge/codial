@@ -31,7 +31,7 @@ cargo run -- status --root ../.codial-home/demo
 cargo run -- serve --root ../.codial-home/demo
 ```
 
-首次创建工作区时执行 `init`，每个工程只需登记一次。另开终端进入 `clients/web` 运行 `npm run dev:ui`，访问 [Web 工作台](http://127.0.0.1:5199)。变更 Rust 源码后停止旧进程再重新运行。仅运行 Rust 时默认提供 HTTP 接口，`--static ../clients/web/dist/web` 可托管已构建界面。`serve --read-only` 禁止 HTTP 写入。
+首次创建工作区时执行 `init`，每个工程只需登记一次。Web 端首次使用时先在 `clients` 执行 `npm ci`。另开终端进入 `clients/web` 运行 `npm run dev:ui`，访问 [Web 工作台](http://127.0.0.1:5199)。变更 Rust 源码后停止旧进程再重新运行。仅运行 Rust 时默认提供 HTTP 接口，`--static ../clients/web/dist/web` 可托管已构建界面。`serve --read-only` 禁止 HTTP 写入。
 
 已有本机编译产物时，`npm run dev` 可以同时启动服务端和 Vite。此命令优先使用协议匹配的 Debug，否则尝试 Release。设置 `CODIAL_SERVER_PROFILE` 后只检查指定模式。已经用 Cargo 启动服务端时，配合 `npm run dev:ui` 可以避免端口冲突。
 
@@ -56,24 +56,31 @@ cargo run -- serve --root ../.codial-home/demo
 
 切换工作区后重新获取 `root` 和 `revision`。移除工程时清理引用，保留工程源码。
 
+## 分析结果与复核
 
-## 分析结果的职责术语
+工程内主链使用入口、核心、出口。协议保留 `entry`、`function`、`foundation`，另有 `support` 和 `data`。`unclassified` 表示证据不足或最高票冲突。依据见[引擎分层与扩展契约](../classification/引擎分层与扩展契约.md)。
 
-[整体重构方案](../ARCHITECTURE.md)将工程内主链定义为入口层、核心层和出口层。当前接口沿用 `entry`、`function`、`foundation`，支撑层与数据体使用 `support`、`data`。跨工程契约摘要与业务域过滤统一通过上述工作台接口返回。旧 `/api/domains*` 已下线。
+| 请求 | 返回内容与边界 |
+|---|---|
+| `GET /api/facts?workbench=1` | 工作区事实、工作台、最近变更影响与工程版本 |
+| `GET /api/functional-chains?projectId=…` | 单工程功能链路 |
+| `GET /api/domains` | 模块索引与跨工程契约。业务域详情另用工作台的 `businessDomainId` 参数 |
+| `GET /api/exit-points`、`GET /api/contract-matches` | 出口事实与契约匹配，分别检查目标匹配、功能追溯 |
+| `GET /api/classify/queue` | 分页对象。通过 `items` 读本页，默认 20 条、最多 50 条 |
+| `GET /api/classify/explain?unitId=…` | 当前指纹、静态依据、单元及方法决策 |
+| `GET /api/sync-state`、`GET /api/layer-status` | 分层待处理项与状态，和是否需要重新解析源码分别判断 |
 
 ## 接口与 Agent
 
-- `codial openapi` 导出当前协议，无需打开工作区。`GET /api/health` 返回 API 版本、运行时和只读状态。
-- `codial mcp --root <目录>` 启用 stdio 工具服务。`mcp --read-only` 在工具列表和执行入口都禁用写操作。
-- Agent 通过 `codial_classify_queue` 和 `codial_classify_explain` 获取证据，再用 `codial_classify_units` 提交。可以传入结构指纹，防止依据改变后写入过时结论。服务端将 MCP 提交记为 Agent。人工分类优先。
+- `cargo run -- openapi` 输出 HTTP 描述。`GET /api/health` 返回 API 版本、运行时和只读状态。SDK 的分页接口与数组接口见[复核队列](../classification/引擎分层与扩展契约.md#复核队列与客户端)。
+- `cargo run -- mcp --root <目录> --profile classify --read-only` 启动只读 stdio 工具服务。可写会话的分类提交必须携带当前 `fingerprint`、`reason` 和非空 `evidence` 数组。详见[分类修正](../agent/Agent分类修正.md)。
 - 扫描返回 `scanStats.parsed` 和 `scanStats.reused`。按工程或栈扫描可传 `projects` 或 `stacks` 字符串数组。`profiles.genericOnly` 关闭框架增强。
 - `POST /api/projects` 默认只登记。Web 和 `api.addProject({ path, scan: true })` 会登记并扫描新增工程。首次扫描失败时，若配置未经其他进程修改，服务端撤销本次登记。SDK 默认扫描超时为 180 秒，其他普通请求为 30 秒。
 - 手动切换、增删工程和扫描共用进程内写锁。复核表使用版本号校验并发写入。独立 CLI 和 MCP 进程写入后，HTTP 服务会检测配置文件和数据库变动。
-- 桌面端通过 `GET /api/facts?workbench=1` 同时获取源码事实和工作台投影。业务域规划详见[Agent 协作规范](../agent/静态分析与Agent协作规范.md)。
-- **工程删除级联清理与自愈 GC**：移除工程时确定性级联清理 L0 SQLite 缓存（`AnalysisStore::purge_project`）、L1 `reviews`、L3 `modules` / `moduleDrafts` 与 L5 `businessDomains` / `businessDomainDraft`（失去所有 `core` 成员的业务域自动删除，仍有其他工程 `core` 成员的域剔除失效引用并标记 `dirty: true`）；可写服务启动或切换工作区时自动执行 `Workspace::heal_orphans()` 清理历史遗留孤儿引用。
-- **解析器版本自动检测与 L3 自动继承**：`codial_engine::scan::PARSER_VERSION` 标识当前解析器版本；启动或切换工作区时若检测到缓存 `sourceHash` 落后于当前版本，后台自动触发升级重扫并推送 SSE 刷新。L3 模块投影中，同一锚点类若已确认链路全部归属唯一确认模块，该类新增方法产生的新链路自动继承归属（`inherited: true`），无需调用 Agent。
-- 工作区变更使用 `/api/specs`，会话与文档提案使用 `/api/specs/link`。四级常驻文档使用 `/api/knowledge`。旧版 `/api/spec` 与 `/api/spec/finish` 保留兼容。详见[文档类型、状态和存储](../spec/Spec驱动开发落地方案.md)。
-- **增量监听与变更影响摘要**：可写服务启动后，后台 `incremental::watch` 每 1.5 秒检查 `.codial/` 文档与各工程源码摘要，防抖后仅重扫变更工程，计算 `units / features / modules / edges / affectedModules / affectedDomains / affectedChains` 差异写入 `codial/last-impact.json` 并通过 SSE 推送变更；MCP 提供 `codial_change_summary` 读取最近一次影响摘要。
+
+- 可写服务在启动或切换工作区时检查缓存版本，需要时安排升级重扫。源码变更检测约每 1.5 秒轮询一次，防抖后按受影响工程重扫。文档变化通知与源码重扫分别处理。最近一次影响摘要可通过 `codial_change_summary` 查询。
+- 移除工程前核对工程 ID 和下游业务域。移除登记会清理相关分析记录和归属，工程源码保留。重扫可恢复源码事实，人工裁决请通过[工作区备份](../spec/工作区开发记录与跨设备迁移设计.md)保护。
+- 独立 Spec 使用 `/api/specs`，会话绑定及文档提案使用 `/api/specs/link`，常驻状态文档使用 `/api/knowledge`。`/api/spec` 与 `/api/spec/finish` 用于旧档案。见[文档接口](../spec/Spec驱动开发落地方案.md)。
 
 ## 数据库和本地文档
 
@@ -84,7 +91,7 @@ SQLite 文件通过只读连接提取元数据。外部数据库通过 `tbls` �
 ## 开发入口
 
 - [领域模型](../../server/domain/src/analysis.rs) 与[复核规则](../../server/domain/src/review.rs)
-- [扫描](../../server/engine/src/scan.rs)、[语言解析](../../server/engine/src/syntax/mod.rs) 和[调用图](../../server/engine/src/graph.rs)
+- [扫描](../../server/engine/src/pipeline/scan.rs)、[语言解析](../../server/engine/src/shared/syntax.rs) 和[调用图](../../server/engine/src/graph/mod.rs)
 - [工作区用例](../../server/application/src/workspace.rs)、[复核](../../server/application/src/review/mod.rs)、[增量同步状态](../../server/application/src/sync_state.rs)、[结构摘要与摘录](../../server/application/src/analysis/digest.rs)、[模块聚合](../../server/application/src/analysis/views.rs)、[工作台投影](../../server/application/src/portfolio/workbench.rs) 和[业务域](../../server/application/src/business/business_domains.rs)
 - [SQLite](../../server/infra/src/snapshot.rs)、[原生 HTTP](../../server/server/src/http/mod.rs)、[增量监听](../../server/server/src/http/incremental.rs)、[Spec 与知识接口](../../server/server/src/http/spec.rs)、[旧档案](../../server/infra/src/spec/legacy.rs) 和 [MCP](../../server/server/src/mcp.rs)
 - [Web SDK 联调](../../tests/native/server.test.mjs) 和 [npm 离线安装](../../tests/pack/smoke.mjs)

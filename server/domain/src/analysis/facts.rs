@@ -207,6 +207,9 @@ pub struct RouterMount {
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Signals {
+    /// Derived explanation only. Never enters source fingerprints or symbol resolution.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub classification: Option<ClassificationTrace>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub python: Option<PythonFacts>,
     /// Local development routing evidence, independent from classification.
@@ -355,4 +358,27 @@ impl CodeUnit {
         }
         "structure"
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClassificationTrace {
+    pub matches: Vec<RuleMatch>,
+    pub conflict: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuleMatch {
+    pub rule_id: String,
+    pub version: u16,
+    pub origin: String,
+    pub role: Role,
+    pub strength: u8,
+    pub selected: bool,
+    pub evidence: Vec<RuleEvidence>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RuleEvidence {
+    pub kind: String,
+    pub id: String,
 }

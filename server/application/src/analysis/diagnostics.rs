@@ -3,6 +3,11 @@ use crate::query::items;
 use serde_json::{json, Value};
 
 pub(crate) fn trace(u: &Value) -> Vec<Value> {
+    // Older snapshots predate the engine rule trace.
+    let matches = items(&u["signals"]["classification"], "matches");
+    if u["signals"]["classification"].is_object() {
+        return matches.to_vec();
+    }
     let mut rules = Vec::new();
     let stack = u["stack"].as_str().unwrap_or_default();
     let mut emit = |id: String| {
@@ -61,7 +66,7 @@ pub(crate) fn call_trace(
         ("python", None) => "python.resolve.module_symbol",
         ("java", _) if call["self"] == true => "java.resolve.local_method",
         ("java", _) => "java.resolve.receiver",
-        ("vue" | "react", _) => "web.resolve.symbol",
+        (s, _) if codial_engine::registry::is_web(s) => "web.resolve.symbol",
         _ => return json!([]),
     };
     if let Some(key) = method {

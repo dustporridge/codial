@@ -256,7 +256,7 @@ pub(super) fn schema(name: &str) -> Value {
                 "stack": string,
                 "mode": {"enum": ["review", "all"]},
                 "cursor":{"type":"string","description":"边读边写时首传空串，按 unitId 顺序续传 nextCursor，至 null 停止。与 offset 互斥，重扫后重新开始。"},
-                "reasonTag": {"enum": ["upstream-feedback", "stale-override", "unclassified", "low-confidence", "conflicted-methods", "confirmed"]},
+                "reasonTag": {"enum": codial_application::review::QUEUE_REASONS},
                 "offset": {"type": "integer", "minimum": 0},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50}
             });

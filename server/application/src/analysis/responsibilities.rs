@@ -64,30 +64,21 @@ pub(super) fn assign(
                 .filter_map(|c| c["resolvedMethodId"].as_str())
                 .filter(|s| *s != id)
                 .collect::<HashSet<_>>();
-            let (role, reason) = if anchor == id {
-                (MethodRole::Core, "feature_anchor")
-            } else if anchors.contains(id) {
-                (MethodRole::Related, "other_feature_anchor")
-            } else if exits.contains(id)
-                || !items(m, "tables").is_empty()
-                || !items(m, "requests").is_empty()
-            {
-                (MethodRole::Core, "resource_access")
-            } else if fanout.len() >= 2 && m["size"]["branches"].as_u64().unwrap_or_default() > 0 {
-                (MethodRole::Core, "orchestration")
-            } else if calls.iter().any(|c| c["resolution"] != "resolved") {
-                (MethodRole::Review, "uncertain_call")
-            } else if m["helper"] == true
-                && callers
+            let (role, reason) = codial_engine::responsibility::MethodContext {
+                anchor: anchor == id,
+                other_anchor: anchors.contains(id),
+                resource: exits.contains(id)
+                    || !items(m, "tables").is_empty()
+                    || !items(m, "requests").is_empty(),
+                distinct_callees: fanout.len(),
+                branches: m["size"]["branches"].as_u64().unwrap_or_default(),
+                unresolved: calls.iter().any(|c| c["resolution"] != "resolved"),
+                local_caller: callers
                     .get(id)
-                    .is_some_and(|set| set.iter().any(|caller| members.contains(caller.as_str())))
-                && m["size"]["branches"].as_u64().unwrap_or_default() == 0
-                && fanout.len() <= 1
-            {
-                (MethodRole::Helper, "local_leaf_or_delegate")
-            } else {
-                (MethodRole::Review, "insufficient_evidence")
-            };
+                    .is_some_and(|set| set.iter().any(|caller| members.contains(caller.as_str()))),
+                helper_candidate: m["helper"] == true,
+            }
+            .classify();
             let mut detail = json!({"role":role.as_str(),"reason":reason,"distinctCallees":fanout.len(),"distinctCallers":callers.get(id).map_or(0,HashSet::len)});
             let mut role = role;
             if let Some(review) = reviews.get(&(text(row, "id"), id)) {

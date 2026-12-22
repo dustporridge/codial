@@ -1,5 +1,8 @@
+mod driver;
+mod resolution;
 use crate::syntax::{children, field, literal, method, nodes, text};
 use codial_domain::analysis::*;
+pub(crate) use driver::Driver;
 use std::collections::HashMap;
 use tree_sitter::Node;
 
@@ -65,7 +68,7 @@ fn assigned_type<'a>(a: Node<'_>, src: &'a str, params: &'a [Parameter]) -> Opti
     }
 }
 
-fn class(decl: Node<'_>, src: &str, unit: &mut CodeUnit) {
+fn class(ext: &Extensions, decl: Node<'_>, src: &str, unit: &mut CodeUnit) {
     unit.symbol = field(decl, "name", src).into();
     unit.fqn = format!("{}.{}", unit.fqn, unit.symbol);
     unit.id = format!("{}:python:{}", unit.project_id.0, unit.fqn);
@@ -130,7 +133,10 @@ fn class(decl: Node<'_>, src: &str, unit: &mut CodeUnit) {
         }
         if !name.contains('.') {
             let mut attrs = Vec::new();
-            if let Some(rhs) = a.child_by_field_name("right").filter(|v| v.kind() == "call") {
+            if let Some(rhs) = a
+                .child_by_field_name("right")
+                .filter(|v| v.kind() == "call")
+            {
                 let func = field(rhs, "function", src);
                 let short = func.rsplit('.').next().unwrap_or(func);
                 if matches!(short, "Column" | "mapped_column" | "Field" | "relationship") {
@@ -182,24 +188,28 @@ fn class(decl: Node<'_>, src: &str, unit: &mut CodeUnit) {
             }
         }
     }
-    if unit
-        .signals
-        .super_types
-        .iter()
-        .any(|base| matches!(base.rsplit('.').next(), Some("BaseModel" | "TypedDict")))
-        || unit.signals.annotations.iter().any(|a| {
-            matches!(
-                a.split('(').next(),
-                Some("@dataclass" | "@dataclasses.dataclass")
-            )
-        })
-    {
-        unit.role = Role::Data;
+    if unit.signals.super_types.iter().any(|base| {
+        base.rsplit('.')
+            .next()
+            .is_some_and(|s| s == "TypedDict" || (ext.model_base)(s))
+    }) || unit.signals.annotations.iter().any(|a| {
+        matches!(
+            a.split('(').next(),
+            Some("@dataclass" | "@dataclasses.dataclass")
+        )
+    }) {
+        unit.signals.python.as_mut().unwrap().data_declaration = true;
     }
 }
 
+type DependencyObserver =
+    fn(Node, &str, &CodeUnit, &Method, &HashMap<&str, usize>, &mut Vec<PythonBinding>);
+type ConnectionObserver =
+    fn(&str, &mut CodeUnit, &Method, &HashMap<&str, usize>, &[flow::BindingSource<'_, '_>]);
+
 /// Extension points share a single lexical walk and receive only file-local state.
 pub(crate) struct Extensions {
+    pub model_base: fn(&str) -> bool,
     pub test_case: fn(&CodeUnit) -> bool,
     pub marker: fn(&CodeUnit, &str) -> bool,
     pub assertion: fn(&CodeUnit, &str) -> bool,
@@ -207,10 +217,8 @@ pub(crate) struct Extensions {
     pub prefixes: for<'a> fn(Node, &'a str, &mut CodeUnit) -> HashMap<&'a str, String>,
     pub route: fn(Node, &str, &str, &mut CodeUnit, &HashMap<&str, String>),
     pub finalize: fn(&mut CodeUnit, &HashMap<&str, String>),
-    pub dependency:
-        fn(Node, &str, &CodeUnit, &Method, &HashMap<&str, usize>, &mut Vec<PythonBinding>),
-    pub connections:
-        fn(&str, &mut CodeUnit, &Method, &HashMap<&str, usize>, &[flow::BindingSource<'_, '_>]),
+    pub dependency: DependencyObserver,
+    pub connections: ConnectionObserver,
     pub resources: fn(Node, &str, &mut CodeUnit, &Method),
 }
 
@@ -294,15 +302,16 @@ pub(crate) fn python(
         .filter(|n| n.kind() == "class_definition")
     {
         let mut ty = u.clone();
-        class(decl, source, &mut ty);
+        class(ext, decl, source, &mut ty);
         if let Some(body) = decl.child_by_field_name("body") {
             functions(ext, body, source, &mut ty, &HashMap::new());
             flow::fields(body, source, &mut ty);
         }
-        ty.signals.python.as_mut().unwrap().data_declaration = ty.role == Role::Data;
         siblings.push(ty);
     }
     let prefixes = (ext.prefixes)(root, source, u);
     functions(ext, root, source, u, &prefixes);
     scope::observe(root, source, u);
 }
+
+mod rules;

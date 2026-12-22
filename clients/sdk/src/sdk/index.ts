@@ -4,6 +4,7 @@ import type {
   Chain,
   ClassificationDecision,
   ClassificationQueueItem,
+  ClassificationQueuePage,
   ClassificationTarget,
   ClassificationTrace,
   CodeUnit,
@@ -667,12 +668,44 @@ export class CodialClient {
   // 分类增强与人工 / Agent 覆写
   // ══════════════════════════════════════════════════════════
 
+  async classifyQueuePage(filter: {
+    projectId?: string;
+    stack?: string;
+    reasonTag?: ClassificationQueueItem['reasonTag'];
+    mode?: 'review' | 'all';
+    offset?: number;
+    limit?: number;
+  } = {}): Promise<ClassificationQueuePage> {
+    const {offset, limit, ...scope} = filter;
+    const query = qs({...scope, offset: offset?.toString(), limit: limit?.toString()});
+    const page = await this.get<ClassificationQueuePage | ClassificationQueueItem[]>(`/api/classify/queue${query}`);
+    if (!Array.isArray(page)) return page;
+    // Older servers returned the entire queue in a single response.
+    return {items: page, total: page.length, limit: page.length, offset: 0,
+      nextOffset: null, nextCursor: null, snapshot: null, reasonCounts: {}};
+  }
+
+  /** 保留列表接口，按优先级读取同一次扫描的所有页。 */
   async classifyQueue(filter: {
     projectId?: string;
     stack?: string;
     reasonTag?: ClassificationQueueItem['reasonTag'];
   } = {}): Promise<ClassificationQueueItem[]> {
-    return this.get(`/api/classify/queue${qs(filter)}`);
+    let page = await this.classifyQueuePage({...filter, limit: 50});
+    const {snapshot, total} = page;
+    const items = [...page.items];
+    while (page.nextOffset != null) {
+      const offset = page.nextOffset;
+      if (offset !== items.length || offset <= page.offset || offset >= total) {
+        throw new Error('分类复核队列分页位置无效');
+      }
+      page = await this.classifyQueuePage({...filter, offset, limit: 50});
+      if (page.snapshot !== snapshot || page.total !== total || page.offset !== offset) {
+        throw new Error('分类复核队列已更新，请重新加载');
+      }
+      items.push(...page.items);
+    }
+    return items;
   }
 
   async explainClassification(unitId: string): Promise<ClassificationTrace> {

@@ -1,6 +1,6 @@
 //! Python names resolve in the declaring module, including factory return annotations.
-use super::{unique, Call, CallResolution, Resolver};
-use codial_domain::analysis::PythonBinding;
+use crate::resolve::{unique, CallResolution, Resolver};
+use codial_domain::analysis::{Call, PythonBinding};
 use std::collections::HashSet;
 
 fn one<T>(mut values: impl Iterator<Item = T>) -> Option<T> {
@@ -51,7 +51,7 @@ impl Resolver<'_> {
         }
         Some(path)
     }
-    pub(super) fn py_type(&self, i: usize, key: &str) -> Option<usize> {
+    pub(crate) fn py_type(&self, i: usize, key: &str) -> Option<usize> {
         self.py_find(&self.py_path(i, key.trim_matches(['\'', '"']))?)
     }
     pub(crate) fn py_provider(&self, i: usize, b: &PythonBinding) -> Option<(usize, usize)> {
@@ -195,7 +195,7 @@ impl Resolver<'_> {
         };
         self.py_method(j, target)
     }
-    pub(super) fn python_call(
+    pub(crate) fn python_call(
         &self,
         i: usize,
         call: &Call,

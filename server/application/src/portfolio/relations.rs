@@ -161,7 +161,9 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
             }
         }
     }
-    let frontend = matches!(center["stack"].as_str(), Some("vue" | "react"));
+    let frontend = center["stack"]
+        .as_str()
+        .is_some_and(codial_engine::registry::is_web);
     let overview = center["kind"] == "router" && method.is_none() && entry.is_none();
     let mut selected = HashSet::from([uid]);
     let mut related = Vec::new();
@@ -367,10 +369,9 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
         if let Some((owner, name)) = mid.rsplit_once('#') {
             if let Some(u) = units.get(owner) {
                 for b in bindings(u) {
-                    if let Some(c) = b["unitId"]
-                        .as_str()
-                        .filter(|id| selected.contains(id) && units.get(id).is_some_and(|cu| is_contract(cu)))
-                    {
+                    if let Some(c) = b["unitId"].as_str().filter(|id| {
+                        selected.contains(id) && units.get(id).is_some_and(|cu| is_contract(cu))
+                    }) {
                         if let Some(ck) = b["methods"][name].as_str() {
                             used_methods.insert(format!("{c}#{ck}"));
                         }
@@ -394,10 +395,7 @@ pub fn project(data: &Value, id: &str) -> Option<Value> {
     edges.extend(implementations.into_iter().map(|(a,b)| json!({
         "from":a,"to":b,"kind":"implements","via":"implements","direction":if b==uid {"in"}else{"out"}
     })));
-    let visible_nodes: HashSet<&str> = nodes
-        .iter()
-        .filter_map(|n| n["id"].as_str())
-        .collect();
+    let visible_nodes: HashSet<&str> = nodes.iter().filter_map(|n| n["id"].as_str()).collect();
     let method_focus = build_method_focus(data, &units, uid, &visible_nodes);
     Some(
         json!({"center":node(center),"nodes":nodes,"edges":edges,"groups":[],"entries":entries,"tables":[],"relatedChains":related,"featureFocus":method_focus}),
@@ -446,10 +444,9 @@ fn build_method_focus(
         // Seed contract/impl method equivalents for the selected method
         let mut extra_seeds: Vec<String> = Vec::new();
         for b in bindings(center) {
-            if let Some(c) = b["unitId"]
-                .as_str()
-                .filter(|id| visible_nodes.contains(id) && units.get(id).is_some_and(|u| is_contract(u)))
-            {
+            if let Some(c) = b["unitId"].as_str().filter(|id| {
+                visible_nodes.contains(id) && units.get(id).is_some_and(|u| is_contract(u))
+            }) {
                 if let Some(ck) = b["methods"][mkey].as_str() {
                     let cmid = format!("{c}#{ck}");
                     f_nodes.insert(c.to_owned());
@@ -571,10 +568,10 @@ fn build_method_focus(
             if let Some((owner, name)) = mid.rsplit_once('#') {
                 if let Some(u) = units.get(owner) {
                     for b in bindings(u) {
-                        if let Some(c) = b["unitId"]
-                            .as_str()
-                            .filter(|id| visible_nodes.contains(id) && units.get(id).is_some_and(|cu| is_contract(cu)))
-                        {
+                        if let Some(c) = b["unitId"].as_str().filter(|id| {
+                            visible_nodes.contains(id)
+                                && units.get(id).is_some_and(|cu| is_contract(cu))
+                        }) {
                             if let Some(ck) = b["methods"][name].as_str() {
                                 f_nodes.insert(c.to_owned());
                                 f_methods.insert(format!("{c}#{ck}"));
@@ -825,10 +822,7 @@ fn method_projection(
     if module {
         view["featureFocus"] = focus;
     } else {
-        let visible_nodes: HashSet<&str> = boxes
-            .iter()
-            .filter_map(|n| n["id"].as_str())
-            .collect();
+        let visible_nodes: HashSet<&str> = boxes.iter().filter_map(|n| n["id"].as_str()).collect();
         view["featureFocus"] = build_method_focus(data, units, uid, &visible_nodes);
     }
     Some(view)

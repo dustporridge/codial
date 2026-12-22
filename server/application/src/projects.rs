@@ -63,8 +63,8 @@ impl Workspace {
         ensure!(
             stacks
                 .iter()
-                .all(|s| matches!(s.as_str(), "java" | "vue" | "react" | "python")),
-            "原生扫描当前支持 Java、Vue、React 和 Python"
+                .all(|s| codial_engine::registry::supported(s)),
+            "扫描配置包含未注册的技术栈"
         );
         let mut stored = path.strip_prefix(&self.root).unwrap_or(&path).to_path_buf();
         if stored.as_os_str().is_empty() {

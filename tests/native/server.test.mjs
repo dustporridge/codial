@@ -253,6 +253,26 @@ test('ACP connection verifies auth, masks secrets and cancels an active prompt',
   }
 });
 
+test('classification queue preserves filters across pages and rejects mixed snapshots', async () => {
+  let changed = false;
+  const api = new CodialClient({url:'http://localhost', fetch: async url => {
+    const q = new URL(url).searchParams;
+    assert.equal(q.get('projectId'), 'p');
+    assert.equal(q.get('reasonTag'), 'rule-conflict');
+    const offset = Number(q.get('offset') || 0);
+    return Response.json({snapshot: changed && offset ? 'b' : 'a', offset, total: 2,
+      limit: 1, nextOffset: offset ? null : 1, nextCursor: null, reasonCounts: {'rule-conflict':2},
+      items: [{unitId: 'unit-' + offset}]});
+  }});
+  const filter = {projectId:'p', reasonTag:'rule-conflict'};
+  assert.equal((await api.classifyQueuePage(filter)).nextOffset, 1);
+  assert.deepEqual((await api.classifyQueue(filter)).map(i=>i.unitId), ['unit-0','unit-1']);
+  changed = true;
+  await assert.rejects(api.classifyQueue(filter), /分类复核队列已更新/);
+  const legacy = new CodialClient({fetch:async () => Response.json([{unitId:'old'}])});
+  assert.deepEqual(await legacy.classifyQueue(), [{unitId:'old'}]);
+});
+
 test('method-level Spring, Vue and review decisions survive scoped rescans', { timeout: 40000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'codial-method-'));
   const cli = (args, input) => execFileSync(binary, [...args, '--root', dir], {encoding: 'utf8', input, timeout: 10000});

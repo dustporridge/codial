@@ -2,6 +2,17 @@ mod overlay;
 
 pub use overlay::overlay;
 
+/// Query vocabulary shared by the HTTP and MCP adapters.
+pub const QUEUE_REASONS: &[&str] = &[
+    "upstream-feedback",
+    "stale-override",
+    "rule-conflict",
+    "unclassified",
+    "low-confidence",
+    "conflicted-methods",
+    "confirmed",
+];
+
 use crate::{
     query::{items, Filters},
     Workspace,

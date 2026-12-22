@@ -1,22 +1,14 @@
-# 服务端模块（server）
+# Rust 服务端
 
-[文档总览](../README.md) · [整体架构](../ARCHITECTURE.md)
+[文档导航](../README.md) · [工程架构](../ARCHITECTURE.md)
 
-## 模块职责
+从仓库根目录进入 `server`，运行 `cargo run -- serve`。默认连接地址是 `http://127.0.0.1:3780`。首次使用可在桌面端选择工作区，命令行操作建议显式指定 `--root`。
 
-本模块负责 Codial 的本地后台运行时与核心业务服务（位于 `server/` 独立 Cargo workspace），统一对外提供 CLI、HTTP REST API、SSE 变更推送、stdio MCP 工具服务与 ACP Agent 宿主运行时，管理工作区生命周期、源码扫描缓存与文档存储。
-
-## 核心实现功能
-
-1. **五层 Crate 架构**：由 `codial-domain`（领域模型与复核规则）、`codial-engine`（Tree-sitter 解析、调用图与扫描引擎）、`codial-application`（工作区、工作台、业务域、复核与增量同步用例）、`codial-infra`（SQLite 快照、文件系统、凭据保护、ACP 宿主与安装器）和 `codial-server`（CLI / HTTP / SSE / MCP 入口）组成。
-2. **工作区与工程生命周期**：支持多工作区注册、新建、切换（`POST /api/workspace` 接收 `root`）、重命名与移除；工程移除时确定性级联清理 L0/L1/L3/L5 数据，启动或切换工作区时自动执行孤儿引用自愈（`heal_orphans`）与解析器版本升级重扫。
-3. **增量监听与变更影响摘要**：可写服务启动后每 1.5 秒巡检工程源码与 `.codial/` 文档，防抖定向重扫并生成结构化影响摘要（`codial/last-impact.json`），通过 SSE 实时通知客户端刷新。
-4. **工作台与业务域接口**：提供 `/api/facts`、`/api/workbench`、`/api/business-domains/*`、`/api/sync-state` 等版本化并发安全接口，并支持 `codial openapi` 导出协议。
-5. **Spec / 知识存储与数据库元数据**：提供 `/api/specs`、`/api/specs/link`、`/api/knowledge` 接口；支持通过只读 SQLite 连接与 `tbls` 提取外部数据库元数据（Windows 下敏感连接串使用 DPAPI 保护）。
-6. **ACP 宿主与 MCP 服务**：管理 ACP Agent 托管安装、会话预热、能力与原生 `/` 命令缓存（`acp-capabilities.json`）、斜杠命令原样透传，以及按 Profile 裁剪的 stdio MCP 服务。
-
-## 模块文档索引
-
-| 文档 | 说明 |
+| 任务 | 阅读入口 |
 |---|---|
-| [Rust 服务端](./Rust服务端.md) | 源码编译运行、CLI 工作区练习、项目工作台与分析接口、增量监听、数据库元数据与开发入口 |
+| 编译、调试、管理工程、调用 HTTP | [Rust 服务端](./Rust服务端.md) |
+| 规划服务端重构，查模块归属和验收标准 | [服务端模块化重构方案（待实施）](./服务端模块化重构方案.md) |
+| 文件扫描、缓存和增量复扫 | [模块边界与回归验收](../classification/模块边界与回归验收.md) |
+| 对接 MCP 或 ACP | [Agent 协作](../agent/静态分析与Agent协作规范.md) · [协议与接口](../agent/协议与接口设计.md) |
+| 查看 Spec 与知识存储 | [文档接口与版本](../spec/Spec驱动开发落地方案.md) |
+| 更新 SDK 或分发二进制 | [构建与发布](../publishing.md) |
