@@ -79,7 +79,7 @@ pub trait CollaborationStore: super::commands::SpecStore {
 pub fn collaborate(
     store: &impl CollaborationStore,
     body: &serde_json::Value,
-    targets: &[codial_foundation::Target],
+    targets: &[codial_shared::Target],
 ) -> Result<serde_json::Value> {
     let id = body["id"].as_str().context("缺少 Spec ID")?;
     let mut r = store.current(id)?;

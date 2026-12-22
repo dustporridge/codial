@@ -1,8 +1,8 @@
 use super::commands::SpecStore;
 use super::model::*;
-use super::{digest, read, safe, store_checked as store};
+use crate::markdown::{digest, read, safe, store_checked as store};
 use anyhow::{ensure, Context, Result};
-use codial_foundation::sqlite::rusqlite::{self, params, Connection};
+use codial_shared::sqlite::rusqlite::{self, params, Connection};
 use serde_json::{json, Value};
 use std::{
     fs,
@@ -61,19 +61,15 @@ impl LocalSpecs {
     /// A read-only workspace must never create files or replay interrupted writes.
     pub fn read_only(root: &Path) -> Result<Option<Self>> {
         ensure!(!root.as_os_str().is_empty(), "请先打开工作区");
-        safe(&root.join(".codial"))?;
-        let storage = root.join("codial");
-        safe(&storage)?;
-        for ext in ["", "-wal", "-shm", "-journal"] {
-            safe(&storage.join(format!("spec.sqlite3{ext}")))?
-        }
-        let file = storage.join("spec.sqlite3");
+        let file = codial_shared::sqlite::state_path(root);
         if !file.try_exists()? {
             return Ok(None);
         }
+        let db = codial_shared::sqlite::open_ro(&file)?;
+        if !db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='spec_revisions')", [], |row| row.get::<_,bool>(0))? {return Ok(None)}
         Ok(Some(Self {
             root: root.into(),
-            db: Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?,
+            db,
             _lock: None,
         }))
     }
@@ -90,21 +86,15 @@ impl LocalSpecs {
             .truncate(false)
             .open(lock)?;
         lock.try_lock().context("文档正在保存，请重试")?;
-        let storage = root.join("codial");
-        safe(&storage)?;
-        fs::create_dir_all(&storage)?;
-        for ext in ["", "-wal", "-shm", "-journal"] {
-            safe(&storage.join(format!("spec.sqlite3{ext}")))?
-        }
-        let db = Connection::open(storage.join("spec.sqlite3"))?;
-        db.execute_batch("CREATE TABLE IF NOT EXISTS revisions(id TEXT, rev INTEGER, body TEXT NOT NULL,summary TEXT NOT NULL, updated INTEGER,source TEXT, PRIMARY KEY(id,rev));
- CREATE UNIQUE INDEX IF NOT EXISTS imported ON revisions(source) WHERE rev=1;
+        let db = codial_shared::sqlite::open_rw(&codial_shared::sqlite::state_path(root))?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS spec_revisions(id TEXT, rev INTEGER, body TEXT NOT NULL,summary TEXT NOT NULL, updated INTEGER,source TEXT, PRIMARY KEY(id,rev));
+ CREATE UNIQUE INDEX IF NOT EXISTS spec_imported ON spec_revisions(source) WHERE rev=1;
  CREATE TABLE IF NOT EXISTS spec_links(chat TEXT PRIMARY KEY, spec TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 0);
- CREATE UNIQUE INDEX IF NOT EXISTS active_chat ON spec_links(spec) WHERE active=1;
- CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY, spec TEXT NOT NULL, rev INTEGER NOT NULL, chat TEXT NOT NULL, payload TEXT NOT NULL);
- CREATE INDEX IF NOT EXISTS proposal_spec ON proposals(spec,rev);
- CREATE TABLE IF NOT EXISTS knowledge(scope TEXT PRIMARY KEY,stamp TEXT,proposal TEXT);
- CREATE TABLE IF NOT EXISTS pending(id TEXT PRIMARY KEY,body TEXT NOT NULL);")?;
+ CREATE UNIQUE INDEX IF NOT EXISTS spec_active_chat ON spec_links(spec) WHERE active=1;
+ CREATE TABLE IF NOT EXISTS spec_proposals(id TEXT PRIMARY KEY, spec TEXT NOT NULL, rev INTEGER NOT NULL, chat TEXT NOT NULL, payload TEXT NOT NULL);
+ CREATE INDEX IF NOT EXISTS proposal_spec ON spec_proposals(spec,rev);
+
+ CREATE TABLE IF NOT EXISTS spec_pending(id TEXT PRIMARY KEY,body TEXT NOT NULL);")?;
         Ok(Self {
             root: root.into(),
             db,
@@ -113,7 +103,7 @@ impl LocalSpecs {
     }
     pub fn version(&self, id: &str, rev: u64) -> Result<Record> {
         let raw: String = self.db.query_row(
-            "SELECT body FROM revisions WHERE id=? AND rev=?",
+            "SELECT body FROM spec_revisions WHERE id=? AND rev=?",
             params![id, rev],
             |r| r.get(0),
         )?;
@@ -139,7 +129,7 @@ impl LocalSpecs {
         let raw: String = self
             .db
             .query_row(
-                "SELECT body FROM revisions WHERE id=? ORDER BY rev DESC LIMIT 1",
+                "SELECT body FROM spec_revisions WHERE id=? ORDER BY rev DESC LIMIT 1",
                 [id],
                 |r| r.get(0),
             )
@@ -172,11 +162,13 @@ impl LocalSpecs {
             }
         }
         self.db
-            .execute("DELETE FROM pending WHERE id=?", [&next.id])?;
+            .execute("DELETE FROM spec_pending WHERE id=?", [&next.id])?;
         Ok(())
     }
     fn recover(&self, id: &str) -> Result<()> {
-        let mut q = self.db.prepare("SELECT body FROM pending WHERE id=?")?;
+        let mut q = self
+            .db
+            .prepare("SELECT body FROM spec_pending WHERE id=?")?;
         let rows = q
             .query_map([id], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -203,7 +195,7 @@ impl SpecStore for LocalSpecs {
         Ok(r)
     }
     fn list(&self) -> Result<Vec<Value>> {
-        let mut stmt=self.db.prepare("SELECT summary FROM revisions a WHERE rev=(SELECT max(rev) FROM revisions WHERE id=a.id) ORDER BY updated DESC,id")?;
+        let mut stmt=self.db.prepare("SELECT summary FROM spec_revisions a WHERE rev=(SELECT max(rev) FROM spec_revisions WHERE id=a.id) ORDER BY updated DESC,id")?;
         let mut out = vec![];
         for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
             let mut summary: Value = serde_json::from_str(&row?)?;
@@ -218,7 +210,7 @@ impl SpecStore for LocalSpecs {
     fn history(&self, id: &str) -> Result<Vec<Value>> {
         let mut stmt = self
             .db
-            .prepare("SELECT summary FROM revisions WHERE id=? ORDER BY rev DESC")?;
+            .prepare("SELECT summary FROM spec_revisions WHERE id=? ORDER BY rev DESC")?;
         let mut out = vec![];
         for row in stmt.query_map([id], |r| r.get::<_, String>(0))? {
             let mut summary: Value = serde_json::from_str(&row?)?;
@@ -244,7 +236,7 @@ impl SpecStore for LocalSpecs {
         let summary = json!({"id":r.id,"title":d.title,"associations":d.nodes.associations(),"stage":r.stage,"updated":r.updated,"revision":r.revision,"action":r.action,"source":r.source,"done":r.done.len()});
         let tx = self.db.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO revisions VALUES (?,?,?,?,?,?)",
+            "INSERT INTO spec_revisions VALUES (?,?,?,?,?,?)",
             params![
                 r.id,
                 r.revision,
@@ -256,7 +248,7 @@ impl SpecStore for LocalSpecs {
         )
         .context("版本冲突或该记录已导入")?;
         tx.execute(
-            "INSERT INTO pending VALUES (?,?)",
+            "INSERT INTO spec_pending VALUES (?,?)",
             params![r.id, serde_json::to_string(&old)?],
         )?;
         if let Some(id) = r
@@ -266,7 +258,7 @@ impl SpecStore for LocalSpecs {
         {
             ensure!(
                 tx.execute(
-                    "DELETE FROM proposals WHERE id=? AND spec=? AND rev=?",
+                    "DELETE FROM spec_proposals WHERE id=? AND spec=? AND rev=?",
                     params![id, r.id, r.revision - 1]
                 )? == 1,
                 "提案已变化"

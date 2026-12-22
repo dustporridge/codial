@@ -1,4 +1,4 @@
-use codial_foundation::{CodialError, Result, WorkspaceId};
+use codial_shared::{CodialError, Result, WorkspaceId};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -241,7 +241,13 @@ pub enum RuntimeEvent {
 
 pub fn validate_chat_id(chat_id: &str) -> Result<&str> {
     let trimmed = chat_id.trim();
-    if trimmed.is_empty() || trimmed.contains(['/', '\\', ':', '\0']) || trimmed.contains("..") {
+    if trimmed != chat_id
+        || trimmed.is_empty()
+        || trimmed.len() > 128
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
         return Err(CodialError::invalid_input("非法的会话 ID"));
     }
     Ok(trimmed)
@@ -278,5 +284,60 @@ pub fn build_history_summary(record: &ChatRecord) -> Option<String> {
         None
     } else {
         Some(lines.join("\n"))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetupBody {
+    #[serde(default)]
+    pub action: Option<String>,
+    #[serde(default)]
+    pub install: bool,
+    #[serde(default)]
+    pub methods_only: bool,
+    pub method_id: Option<String>,
+    pub target_version: Option<String>,
+    pub uninstall_version: Option<String>,
+}
+
+impl SetupBody {
+    pub fn into_task(self) -> anyhow::Result<TaskAction> {
+        let Some(action) = self.action else {
+            return TaskAction::from_legacy(
+                self.install,
+                self.method_id,
+                self.target_version,
+                self.methods_only,
+                self.uninstall_version,
+            );
+        };
+        let mut input = serde_json::json!({"action":action});
+        for (key, value) in [
+            ("methodId", self.method_id),
+            ("targetVersion", self.target_version),
+            ("uninstallVersion", self.uninstall_version),
+        ] {
+            if let Some(value) = value {
+                anyhow::ensure!(!value.trim().is_empty(), "{key} 不能为空");
+                input[key] = value.into();
+            }
+        }
+        Ok(serde_json::from_value(input)?)
+    }
+}
+
+#[cfg(test)]
+mod setup_tests {
+    use super::*;
+    #[test]
+    fn desktop_login_action_uses_method_id() {
+        let request: SetupBody =
+            serde_json::from_str(r#"{"action":"authenticate","methodId":"browser"}"#).unwrap();
+        assert!(
+            matches!(request.into_task().unwrap(),TaskAction::Authenticate{method_id,..} if method_id=="browser")
+        );
+        let missing: SetupBody = serde_json::from_str(r#"{"action":"authenticate"}"#).unwrap();
+        assert!(missing.into_task().is_err());
     }
 }

@@ -1,8 +1,9 @@
+import { DatabaseSync } from 'node:sqlite';
 import { execFileSync, fork } from 'node:child_process';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { mkdirSync, mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { strict as assert } from 'node:assert';
 import { sha256, host, binaryName, inputs, verify } from '../../tooling/client-kit/artifacts.mjs';
@@ -38,7 +39,7 @@ async function withServer(bin, cwd, check) {
 
 try {
   const packed = process.argv[2] ? resolve(process.argv[2]) :
-    join(tmp, npm(resolve('clients/web'), ['pack', '--silent', '--pack-destination', tmp]).trim().split(/\r?\n/).at(-1));
+    join(tmp, npm(fileURLToPath(new URL('../../clients/web/',import.meta.url)), ['pack', '--silent', '--pack-destination', tmp]).trim().split(/\r?\n/).at(-1));
   writeFileSync(join(tmp, 'package.json'), '{"private":true}');
   npm(tmp, ['install', '--no-audit', '--no-fund', '--offline', '--ignore-scripts', packed]);
   const base = join(tmp, 'node_modules', '@dustporridge', 'codial');
@@ -67,13 +68,13 @@ try {
   writeFileSync(join(app, 'OrderController.java'),
     '@RestController class OrderController { OrderService s; @GetMapping("/orders") public String list() {return s.list();} }');
   writeFileSync(join(app, 'OrderService.java'), '@Service class OrderService {public String list(){return "ok";}}');
-  writeFileSync(join(broken, 'Broken.java'), Buffer.from([0xff, 0xfe]));
+  writeFileSync(join(broken, 'Broken.java'), 'public class Broken {}');
   let workspace;
   await withServer(bin, launch, async url => {
     const api = new CodialClient({ url });
     assert.match(await fetch(url).then(r => r.text()), /<script/);
-    assert.equal((await api.workspace()).root, join(env.CODIAL_HOME, 'default'));
-    workspace = await api.createDefaultWorkspace({ name: '订单工作区' });
+    assert.equal((await api.workspace()).root, '');
+    workspace = await api.createDefaultWorkspace({ baseDir:tmp, name: '订单工作区' });
     await api.switchWorkspace(workspace.root);
     const [project] = await api.addProject({ path: app, scan: true });
     assert.equal((await api.entries())[0].path, '/orders');
@@ -81,7 +82,13 @@ try {
     assert.equal(chain.anchorMethod, 'list');
     assert.equal((await api.relations(chain.id)).nodes.length, 2);
     assert.equal((await api.domains()).domains[0].chainIds[0].chainId, chain.id);
-    await assert.rejects(api.addProject({ path: broken, scan: true }), /首次扫描失败/);
+    // Force a write failure inside the registration + snapshot transaction.
+    const db = new DatabaseSync(join(workspace.root,'.codial','state.sqlite3'));
+    try {
+      db.exec("CREATE TRIGGER refuse_insert BEFORE INSERT ON analysis_rows BEGIN SELECT RAISE(ABORT,'snapshot rejected'); END");
+      await assert.rejects(api.addProject({ path: broken, scan: true }), /snapshot rejected/);
+      assert.equal(db.prepare("SELECT json_array_length(body,'$.projects') AS n FROM workspace_config").get().n,1);
+    } finally { db.close(); }
     assert.deepEqual(await api.projects(), [project]);
     assert.equal(JSON.parse(cli(launch, ['status'])).totals.units, 2);
     assert.throws(() => cli(launch, ['project', 'remove', project.id]), /--root/);

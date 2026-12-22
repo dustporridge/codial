@@ -143,10 +143,40 @@ pub(super) enum Request {
 }
 pub(super) enum Update {
     Response(Request, Result<Value, String>),
+    Prepared(u64, Value, BTreeMap<String, String>, Result<Value, String>),
+    Choice(Request, String, Value, Result<Value, String>),
     Session(u64, Value),
     Task(Value),
     Stream(u64, Value),
     Failure(u64, String),
+}
+
+fn start_session(client: &CodialClient, start: &Value, configs: &BTreeMap<String, String>) -> anyhow::Result<Value> {
+    let mut session = client.acp("POST", "sessions", start.clone())?;
+    let id = field(&session, "sessionId").to_owned();
+    anyhow::ensure!(!id.is_empty(), "服务端没有返回会话编号");
+    for (key, value) in configs {
+        let opts = rows(&session["capabilities"]["session"], "configOptions");
+        let Some(opt) = opts.iter().find(|opt| opt["id"] == *key) else { continue };
+        if opt["currentValue"] == *value { continue; }
+        let reply = match client.acp(
+            "POST",
+            &endpoint("sessions", &id, "/config"),
+            json!({"key":key,"value":value}),
+        ) {
+            Ok(reply) => reply,
+            Err(error) => {
+                if start["chatId"].is_null() {
+                    let _ = client.acp("DELETE", &endpoint("sessions", &id, ""), Value::Null);
+                }
+                anyhow::bail!("应用已保存的 {key} 失败，请重新选择：{error}");
+            }
+        };
+        if reply["configOptions"].is_array() {
+            session["capabilities"]["session"]["configOptions"] = reply["configOptions"].clone();
+        }
+    }
+    Ok(session)
 }
 
 impl Agent {
@@ -228,8 +258,33 @@ impl Agent {
         }
         merged
     }
+    fn remember_agent(&mut self) {
+        if !self.agent.is_empty() && self.session_store.last_agent != self.agent {
+            self.session_store.last_agent.clone_from(&self.agent);
+            save_session_store(&self.session_store);
+        }
+    }
+    fn preferred_agent(&self) -> String {
+        let last = &self.session_store.last_agent;
+        if rows(&self.catalog, "agents").iter().any(|v| v["id"] == *last && v["enabled"] != false) {
+            last.clone()
+        } else {
+            self.agent.clone()
+        }
+    }
+    fn restore_defaults(&mut self) {
+        let pref = self.prefs.get(&self.agent);
+        self.permission_mode = pref.and_then(|p| p.permission_mode.clone());
+        self.session_configs = pref.map(|p| p.selected.clone()).unwrap_or_default();
+    }
     fn set_tab_permission_mode(&mut self, mode: &str) {
         self.ensure_prefs_loaded();
+        if self.scope["profile"] == "spec-plan" || self.agent.is_empty() {
+            return;
+        }
+        self.remember_agent();
+        self.prefs.entry(self.agent.clone()).or_default().permission_mode = Some(mode.to_owned());
+        save_agent_prefs(&self.prefs);
         self.permission_mode = Some(mode.to_owned());
         self.session["permissionMode"] = json!(mode);
         self.persist_active_session_pref();
@@ -371,7 +426,8 @@ impl Agent {
         self.save_active_into_tabs(current_draft);
         let id = self.next_tab_id.max(1);
         self.next_tab_id = id + 1;
-        let default_agent = self.agent.clone();
+        self.ensure_prefs_loaded();
+        let default_agent = self.preferred_agent();
         let snap = ChatTabSnapshot {
             id,
             title,
@@ -382,6 +438,7 @@ impl Agent {
         };
         self.tabs.push(snap.clone());
         self.load_tab_from_snapshot(&snap);
+        self.restore_defaults();
         id
     }
     fn close_tab_inner(&mut self, target_id: u64, current_draft: String) -> Option<String> {
@@ -390,8 +447,9 @@ impl Agent {
             self.reset_chat();
             self.tab_title.clear();
             self.binding_key = None;
-            self.session_configs.clear();
-            self.permission_mode = None;
+            self.agent = self.preferred_agent();
+            self.scope = json!({"scope":"workspace"});
+            self.restore_defaults();
             self.save_active_into_tabs(String::new());
             return Some(String::new());
         }
@@ -445,7 +503,6 @@ impl Agent {
             let id = field(opt, "id");
             let cur = field(opt, "currentValue");
             if !id.is_empty() && !cur.is_empty() {
-                entry.selected.insert(id.to_owned(), cur.to_owned());
                 self.session_configs
                     .entry(id.to_owned())
                     .or_insert_with(|| cur.to_owned());
@@ -459,6 +516,7 @@ impl Agent {
             return;
         }
         self.ensure_prefs_loaded();
+        self.remember_agent();
         self.session_configs.insert(key.to_owned(), val.to_owned());
         let entry = self.prefs.entry(self.agent.clone()).or_default();
         entry.selected.insert(key.to_owned(), val.to_owned());
@@ -613,6 +671,7 @@ impl Agent {
         self.notice.clear();
         match r {
             Request::Agents | Request::Save => {
+                self.ensure_prefs_loaded();
                 let enabled = |id: &str| {
                     rows(&v, "agents")
                         .iter()
@@ -625,7 +684,9 @@ impl Agent {
                         self.page = page;
                     }
                     let default = field(&v, "defaultAgentId");
-                    self.agent = if enabled(default) {
+                    self.agent = if enabled(&self.session_store.last_agent) {
+                        self.session_store.last_agent.clone()
+                    } else if enabled(default) {
                         default.into()
                     } else {
                         rows(&v, "agents")
@@ -634,6 +695,7 @@ impl Agent {
                             .map(|a| field(a, "id").to_owned())
                             .unwrap_or_default()
                     };
+                    self.restore_defaults();
                 }
                 self.settings.load(&v);
                 self.catalog = v;
@@ -659,12 +721,12 @@ impl Agent {
                 self.notice = "已更新 Agent 列表".into();
             }
             Request::Mode => {
-                if v["permissionMode"].is_string() {
-                    self.session["permissionMode"] = v["permissionMode"].clone();
-                    self.permission_mode = v["permissionMode"].as_str().map(str::to_owned);
-                    self.persist_active_session_pref();
+                if let Some(mode @ ("auto" | "review" | "turbo")) = v["permissionMode"].as_str() {
+                    self.set_tab_permission_mode(mode);
+                    self.notice = "已更新会话权限".into();
+                } else {
+                    self.notice = "服务端未确认权限，保留原设置".into();
                 }
-                self.notice = "已更新会话权限".into();
             }
             Request::DeleteChat => {
                 self.notice = "已删除历史会话".into();
@@ -970,7 +1032,10 @@ impl CodialApp {
                 self.agent.session = Value::Null;
             }
         }
+        let tid = self.agent.active_tab_id;
+        let configs = self.agent.effective_selected_configs();
         let mut start = self.agent.scope.clone();
+        start["permissionMode"] = json!(self.agent.effective_permission_mode());
         start["agentId"] = json!(self.agent.agent);
         if !force_fresh {
             start["chatId"] = json!(self.agent.chat_id);
@@ -980,19 +1045,19 @@ impl CodialApp {
             if let Some(sid) = old_sid {
                 let _ = client.acp("DELETE", &endpoint("sessions", &sid, ""), Value::Null);
             }
-            let result = client
-                .acp("POST", "sessions", start)
-                .map_err(|e| e.to_string());
-            let _ = tx.send(AsyncMsg::Agent(
-                epoch,
-                Update::Response(Request::Prepare, result),
-            ));
+            let result = start_session(&client, &start, &configs).map_err(|e| e.to_string());
+            let _ = tx.send(AsyncMsg::Agent(epoch, Update::Prepared(tid, start, configs, result)));
         });
     }
     fn agent_request(&mut self, kind: Request, method: &'static str, path: String, body: Value) {
         if self.agent.loading {
+            if matches!(kind, Request::Mode | Request::Config) {
+                self.agent.notice = "正在处理上一次请求，请稍后再切换".into();
+            }
             return;
         }
+        let choice = matches!(kind, Request::Mode | Request::Config)
+            .then(|| (self.agent.sid().unwrap_or_default().to_owned(), body.clone()));
         self.agent.loading = true;
         self.agent.notice = "正在连接…".into();
         let (client, tx, epoch) = (self.client.clone(), self.tx.clone(), self.agent_epoch);
@@ -1010,16 +1075,74 @@ impl CodialApp {
                     v
                 })
                 .map_err(|e| e.to_string());
-            let _ = tx.send(AsyncMsg::Agent(epoch, Update::Response(kind, result)));
+            let update = match choice {
+                Some((sid, body)) => Update::Choice(kind, sid, body, result),
+                None => Update::Response(kind, result),
+            };
+            let _ = tx.send(AsyncMsg::Agent(epoch, update));
         });
     }
     pub(super) fn handle_agent(&mut self, update: Update, cx: &mut Context<Self>) {
         let a = &mut self.agent;
         match update {
-            Update::Response(kind, res) => {
-                if !matches!(kind, Request::Prepare) {
-                    a.loading = false;
+            Update::Choice(kind, sid, body, result) => {
+                a.loading = false;
+                let active = a.active_tab_id;
+                let draft = self.composer.read(cx).text.clone();
+                if a.sid() != Some(&sid) {
+                    let Some(tab) = a.tabs.iter().find(|t| t.id != active && t.session["sessionId"] == sid) else { return };
+                    a.switch_tab_inner(tab.id, draft);
                 }
+                match result {
+                    Ok(v) if matches!(kind, Request::Mode) && v["permissionMode"] != body["mode"] => {
+                        a.notice = "服务端未确认所选权限".into();
+                    }
+                    Ok(v) => {
+                        if matches!(kind, Request::Config) {
+                            a.set_local_pref(field(&body, "key"), field(&body, "value"));
+                        }
+                        a.response(kind, v);
+                    }
+                    Err(e) => a.notice = e,
+                }
+                if a.active_tab_id != active {
+                    let draft = a.tabs.iter().find(|t| t.id == a.active_tab_id).map(|t| t.draft.clone()).unwrap_or_default();
+                    a.switch_tab_inner(active, draft);
+                }
+            }
+            Update::Prepared(tid, start, configs, result) => {
+                if a.active_tab_id == tid {
+                    a.slash_refreshing = false;
+                }
+                if a.active_tab_id != tid
+                    || start["agentId"] != a.agent
+                    || (start.get("chatId").is_some() && start["chatId"] != json!(a.chat_id))
+                    || start["profile"] != a.scope["profile"]
+                    || a.busy
+                    || a.sid().is_some()
+                    || start["permissionMode"] != a.effective_permission_mode()
+                    || configs != a.effective_selected_configs()
+                {
+                    // Only dispose of newly allocated sessions, never a resumed chat.
+                    if start["chatId"].is_null()
+                        && let Ok(session) = result
+                        && let Some(id) = session["sessionId"].as_str()
+                    {
+                        let path = endpoint("sessions", id, "");
+                        let client = self.client.clone();
+                        std::thread::spawn(move || {
+                            let _ = client.acp("DELETE", &path, Value::Null);
+                        });
+                    }
+                    return;
+                }
+                match result {
+                    Ok(v) => a.response(Request::Prepare, v),
+                    Err(e) => a.notice = e,
+                }
+            }
+            Update::Response(kind, res) => {
+                a.loading = false;
                 match res {
                     Ok(v) => {
                         a.response(kind, v);
@@ -1028,9 +1151,7 @@ impl CodialApp {
                         }
                     }
                     Err(e) => {
-                        if matches!(kind, Request::Prepare) {
-                            a.slash_refreshing = false;
-                        } else if matches!(kind, Request::Chat) {
+                        if matches!(kind, Request::Chat) {
                             // Bound or historical chat may have been deleted; clear stale binding and keep fresh tab.
                             if let Some(bk) = a.binding_key.as_deref() {
                                 if a.session_store.bindings.remove(bk).is_some() {
@@ -1256,11 +1377,16 @@ impl CodialApp {
     }
 
     fn apply_config_choice(&mut self, key: String, val: String) {
-        self.agent.set_local_pref(&key, &val);
+        if self.agent.busy && self.agent.sid().is_none() {
+            self.agent.notice = "正在建立会话，请稍后再切换模型".into();
+            return;
+        }
         if let Some(sid) = self.agent.sid().map(str::to_owned) {
             let path = endpoint("sessions", &sid, "/config");
             let req = json!({"key": key, "value": val});
             self.agent_request(Request::Config, "POST", path, req);
+        } else {
+            self.agent.set_local_pref(&key, &val);
         }
     }
 
@@ -1281,9 +1407,8 @@ impl CodialApp {
                 a.notice = "请先在设置中选择 Agent".into();
                 return;
             }
-            let replay_configs: Vec<(String, String)> =
-                a.effective_selected_configs().into_iter().collect();
-            let replay_perm = a.permission_mode.clone();
+            let replay_configs = a.effective_selected_configs();
+            let replay_perm = Some(a.effective_permission_mode().to_owned());
             let sid = a.sid().map(str::to_owned);
             let skill = if !a.skill.is_empty()
                 && a.settings.skills(&a.agent).any(|m| m["name"] == a.skill)
@@ -1324,7 +1449,7 @@ impl CodialApp {
             for (k, v) in &tab.session_configs {
                 merged.insert(k.clone(), v.clone());
             }
-            let replay_configs: Vec<(String, String)> = merged.into_iter().collect();
+            let replay_configs = merged;
             let replay_perm = tab.permission_mode.clone();
             let sid = tab.session["sessionId"].as_str().map(str::to_owned);
             let skill = if !tab.skill.is_empty()
@@ -1355,6 +1480,11 @@ impl CodialApp {
         let mut start = scope.clone();
         start["agentId"] = json!(agent_id);
         start["chatId"] = json!(chat_id);
+        if start["profile"] == "spec-plan" {
+            start["permissionMode"] = json!("review");
+        } else if let Some(mode) = replay_perm {
+            start["permissionMode"] = json!(mode);
+        }
         let mut prompt = scope;
         prompt["content"] = json!(turn.content);
         if turn.display != turn.content {
@@ -1376,32 +1506,8 @@ impl CodialApp {
         std::thread::spawn(move || {
             let push = |event| tx.send(AsyncMsg::Agent(epoch, event)).is_ok();
             let create_session = || -> anyhow::Result<String> {
-                let mut session = client.acp("POST", "sessions", start.clone())?;
+                let session = start_session(&client, &start, &replay_configs)?;
                 let id = field(&session, "sessionId").to_owned();
-                anyhow::ensure!(!id.is_empty(), "服务端没有返回会话编号");
-                if let Some(pm) = &replay_perm {
-                    if let Ok(mode_res) = client.acp(
-                        "POST",
-                        &endpoint("sessions", &id, "/permission-mode"),
-                        json!({"mode": pm}),
-                    ) {
-                        if mode_res["permissionMode"].is_string() {
-                            session["permissionMode"] = mode_res["permissionMode"].clone();
-                        }
-                    }
-                }
-                for (k, v) in &replay_configs {
-                    if let Ok(cfg_res) = client.acp(
-                        "POST",
-                        &endpoint("sessions", &id, "/config"),
-                        json!({"key": k, "value": v}),
-                    ) {
-                        if cfg_res["configOptions"].is_array() {
-                            session["capabilities"]["session"]["configOptions"] =
-                                cfg_res["configOptions"].clone();
-                        }
-                    }
-                }
                 if !push(Update::Session(tab_id, session)) {
                     return Ok(String::new());
                 }
@@ -1445,7 +1551,7 @@ impl CodialApp {
     }
 
     pub(super) fn submit_agent(&mut self, cx: &mut Context<Self>) {
-        if self.agent.external_busy || self.agent.page != Page::Chat {
+        if self.agent.external_busy || self.agent.page != Page::Chat || self.agent.loading {
             return;
         }
         let (raw_draft, cursor) = {
@@ -2635,9 +2741,10 @@ impl CodialApp {
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     if !s.agent.busy && s.agent.agent != ag_id {
                                         s.agent.agent = ag_id.clone();
-                                        s.agent.session_configs.clear();
                                         s.agent.reset_chat();
-                                        s.agent.persist_active_session_pref();
+                                        s.agent.ensure_prefs_loaded();
+                                        s.agent.remember_agent();
+                                        s.agent.restore_defaults();
                                         s.maybe_prepare_uncached_agent();
                                     } else {
                                         s.agent.agent_menu_open = false;
@@ -2819,7 +2926,11 @@ impl CodialApp {
                                             if matches!(removed, ToolChip::SpecCreate)
                                                 && s.agent.scope["profile"] == "spec-plan"
                                             {
-                                                s.agent.scope = json!({"scope":"workspace"});
+                                                if s.agent.sid().is_some() || s.agent.busy || s.agent.chat_id.is_some() {
+                                                    s.open_new_chat_tab(String::new(), json!({"scope":"workspace"}), None, cx);
+                                                } else {
+                                                    s.agent.scope = json!({"scope":"workspace"});
+                                                }
                                             }
                                         }
                                         cx.notify();
@@ -2862,6 +2973,11 @@ impl CodialApp {
                     })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|s, _, _, cx| {
+                        if s.agent.scope["profile"] == "spec-plan" {
+                            s.agent.notice = "Spec 规划固定为审核模式".into();
+                            cx.notify();
+                            return;
+                        }
                         s.agent.perm_menu_open = !s.agent.perm_menu_open;
                         s.agent.model_menu_open = false;
                         s.agent.agent_menu_open = false;
@@ -2870,7 +2986,7 @@ impl CodialApp {
                         cx.notify();
                     }))
                     .child(perm_icon)
-                    .child(perm_label)
+                    .child(if a.scope["profile"] == "spec-plan" { "审核 · Spec 固定" } else { perm_label })
                     .child(
                         div()
                             .text_size(px(9.5))
@@ -3156,6 +3272,36 @@ mod tests {
         assert_eq!(a.pending[0]["requestId"], "2");
         a.event(json!({"type":"done","stopReason":"cancelled"}));
         assert!(!a.busy && a.pending.is_empty());
+    }
+
+    #[test]
+    fn agent_defaults_survive_restart_and_stay_separate_from_history() {
+        let catalog = json!({"agents":[{"id":"one"},{"id":"two"}],"defaultAgentId":"one"});
+        let mut a = Agent { agent: "two".into(), prefs_loaded: true, ..Default::default() };
+        a.set_local_pref("model", "chosen");
+        a.response(Request::Mode, json!({"permissionMode":"review"}));
+        a.record_session_options(&[json!({"id":"model","currentValue":"default"})]);
+        let mut next = Agent {
+            prefs_loaded: true,
+            session_store: serde_json::from_value(json!(a.session_store)).unwrap(),
+            prefs: serde_json::from_value(json!(a.prefs)).unwrap(),
+            ..Default::default()
+        };
+        next.response(Request::Agents, catalog);
+        assert_eq!(next.agent, "two");
+        assert_eq!(next.effective_permission_mode(), "review");
+        assert_eq!(next.effective_config_options()[0]["currentValue"], "chosen");
+        next.agent = "one".into();
+        next.restore_defaults();
+        assert_eq!(next.effective_permission_mode(), "auto");
+        assert!(next.effective_selected_configs().is_empty());
+        next.open_new_tab_inner(String::new(), String::new(), json!({"scope":"workspace"}), None);
+        assert_eq!(next.agent, "two");
+        assert_eq!(next.permission_mode.as_deref(), Some("review"));
+        assert_eq!(next.session_configs["model"], "chosen");
+        next.response(Request::Mode, json!({"ok":true}));
+        assert_eq!(next.effective_permission_mode(), "review");
+        assert!(next.notice.contains("未确认"));
     }
 
     #[test]

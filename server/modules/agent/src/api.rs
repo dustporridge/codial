@@ -9,7 +9,7 @@ use crate::{
         save_chat_tx,
     },
 };
-use codial_foundation::{
+use codial_shared::{
     sqlite::{in_tx, open_ro, open_rw},
     CodialError, Result, WorkspaceId,
 };

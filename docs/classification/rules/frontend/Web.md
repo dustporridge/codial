@@ -1,6 +1,6 @@
 # Web 组件、路由与请求
 
-[Web 通用能力](../../../../server/engine/src/frameworks/web/common.rs)与 [Vue](../../../../server/engine/src/frameworks/web/vue)、[React](../../../../server/engine/src/frameworks/web/react)、[Vite](../../../../server/engine/src/frameworks/web/vite.rs) 分别注册。Angular、Next.js 的源文件可命中语言或 JSX 解析，但尚无独立的路由和依赖注入增强。
+[Web 通用能力](../../../../server/modules/classifier/engine/src/frameworks/web/common.rs)与 [Vue](../../../../server/modules/classifier/engine/src/frameworks/web/vue)、[React](../../../../server/modules/classifier/engine/src/frameworks/web/react)、[Vite](../../../../server/modules/classifier/engine/src/frameworks/web/vite.rs) 分别注册。Angular、Next.js 的源文件可命中语言或 JSX 解析，但尚无独立的路由和依赖注入增强。
 
 ## 已实现的 Vue 3 与 React 组件分类
 
@@ -25,9 +25,9 @@ Vue 模板提取实际标签、属性和事件，指令表达式用 TypeScript �
 
 ## 从页面核对接口
 
-1. 用 [Vue SFC 拆分](../../../../server/engine/src/frameworks/web/vue/sfc.rs)或 JSX 语法核对源位置。关闭框架增强时，Vue 仍需拆分脚本。
-2. 用[导入解析](../../../../server/engine/src/languages/typescript/resolution.rs)核对别名和重导出，确认事件处理函数与请求所在方法。仅有路径字符串无法确定 HTTP 调用。
-3. 用[工程绑定](../../../../server/engine/src/frameworks/web/bindings.rs)核对组件归属和请求来源。URL 的动态片段、接收者失效和多目标情况单独检查。
+1. 用 [Vue SFC 拆分](../../../../server/modules/classifier/engine/src/frameworks/web/vue/sfc.rs)或 JSX 语法核对源位置。关闭框架增强时，Vue 仍需拆分脚本。
+2. 用[导入解析](../../../../server/modules/classifier/engine/src/languages/typescript/resolution.rs)核对别名和重导出，确认事件处理函数与请求所在方法。仅有路径字符串无法确定 HTTP 调用。
+3. 用[工程绑定](../../../../server/modules/classifier/engine/src/frameworks/web/bindings.rs)核对组件归属和请求来源。URL 的动态片段、接收者失效和多目标情况单独检查。
 4. 用[工作台诊断](../../功能链路与业务模块.md)核对方法、路径、代理与目标服务，分别统计已匹配请求和可从入口追溯的功能。
 
-组件种类由绑定事实推导，主职责还要经过[组件规则](../../../../server/engine/src/frameworks/web/rules.rs)和统一仲裁。调试时同时看 `kind`、`signals.component` 和 `signals.classification`。
+组件种类由绑定事实推导，主职责还要经过[组件规则](../../../../server/modules/classifier/engine/src/frameworks/web/rules.rs)和统一仲裁。调试时同时看 `kind`、`signals.component` 和 `signals.classification`。

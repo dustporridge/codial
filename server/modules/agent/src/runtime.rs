@@ -1,5 +1,5 @@
 use crate::domain::{AuthMethodInfo, PromptRequest, RuntimeEvent, ToolApprovalDecision};
-use codial_foundation::Result;
+use codial_shared::Result;
 use std::{future::Future, pin::Pin};
 use tokio::sync::mpsc;
 
@@ -10,7 +10,7 @@ pub struct RuntimeSessionHandle {
     pub runtime_session_id: String,
 }
 
-/// Narrow runtime interface implemented by `codial-acp` (or mock runtimes in tests).
+/// Narrow runtime interface implemented by `codial-agent::acp` (or mock runtimes in tests).
 /// `codial-agent` never imports any ACP SDK types.
 pub trait AgentRuntime: Send + Sync {
     fn list_auth_methods(&self, agent_id: &str) -> BoxFuture<'_, Result<Vec<AuthMethodInfo>>>;

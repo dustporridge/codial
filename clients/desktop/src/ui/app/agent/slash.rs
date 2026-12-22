@@ -322,7 +322,7 @@ impl CodialApp {
                 match chip {
                     ToolChip::SpecCreate => {
                         if self.agent.scope["profile"] != "spec-plan" {
-                            if !self.agent.messages.is_empty() {
+                            if !self.agent.messages.is_empty() || self.agent.sid().is_some() || self.agent.busy {
                                 self.open_new_chat_tab(
                                     "Spec 规划".into(),
                                     json!({"scope":"workspace","profile":"spec-plan"}),

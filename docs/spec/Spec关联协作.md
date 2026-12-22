@@ -16,7 +16,7 @@
 | `/spec-run` | 选择 Spec 并请求 Agent 按已确认的开发文档实施。可能修改源码和运行命令，发送前核对范围、分支和工具权限 |
 | `/spec-check` | 请求 Agent 对照需求、任务和证据列出已实现、缺失和待验证项。它是核对请求，不会直接完成人工验收 |
 
-平台动作由[桌面指令面板](../../clients/desktop/src/ui/app/agent/slash.rs)选择，[服务端](../../server/server/src/acp/actions.rs)展开为任务说明。指令提示与 MCP Profile 不能替代操作系统隔离，也不会自动建立 Git 基线或回退代码。第三方 Agent 可能接收讨论内容、所选文档和相关工程摘要。
+平台动作由[桌面指令面板](../../clients/desktop/src/ui/app/agent/slash.rs)选择，[服务端](../../server/app/src/workflows/actions.rs)展开为任务说明。指令提示与 MCP Profile 不能替代操作系统隔离，也不会自动建立 Git 基线或回退代码。第三方 Agent 可能接收讨论内容、所选文档和相关工程摘要。
 
 ## 关联和版本
 
@@ -31,16 +31,16 @@
 | [记录管理](../../clients/desktop/src/ui/app/specs.rs) | 版本、编辑、历史与验收 |
 | [独立 Agent](../../clients/desktop/src/ui/app/collaboration/view.rs) | 普通对话、Spec 选择、讨论、提案复核 |
 | [推荐解析](../../clients/desktop/src/ui/app/collaboration/recommend.rs) | 限制候选范围，验证推荐结果 |
-| [服务编排](../../server/application/src/spec.rs) | 按稳定标识解析范围、校验版本与节点 |
-| [会话与提案](../../server/application/src/spec_agent.rs) | 生成上下文、管理绑定、审核和采纳 |
-| [存储](../../server/infra/src/spec/mod.rs) | 版本、历史、多文档校验与恢复 |
+| [服务编排](../../server/modules/spec/src/explorer/commands.rs) | 按稳定标识解析范围、校验版本与节点 |
+| [会话与提案](../../server/modules/spec/src/explorer/agent.rs) | 生成上下文、管理绑定、审核和采纳 |
+| [存储](../../server/modules/spec/src/explorer/mod.rs) | 版本、历史、多文档校验与恢复 |
 | [通用文档组件](../../clients/desktop/src/ui/app/documents.rs) | 正文选择、文档编辑、追踪和差异展示 |
 | [常驻文档](../../clients/desktop/src/ui/app/knowledge.rs) | 四级选择、手工编辑和知识提案复核 |
 
 在 server 目录使用已安装的 Node.js 运行下列测试。该测试用隔离的 CODIAL_HOME 和本地模拟 ACP 进程，不需要供应商账号。
 
 ~~~powershell
-cargo test --offline -p codial-server paired_documents -- --nocapture
+cargo test --offline -p codial-app paired_documents -- --nocapture
 ~~~
 
 在 `clients/desktop` 目录运行 `cargo test --offline`，检查面板复用、外层分屏、默认记录选择和 Markdown 段落差异。

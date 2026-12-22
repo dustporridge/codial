@@ -1,6 +1,6 @@
 # Spec 文档格式与追踪
 
-[协作流程](./Spec关联协作.md) · [字段和文件名](../../server/domain/src/spec/document.rs) · [条目解析](../../server/domain/src/spec.rs) · [引用检查](../../server/domain/src/spec/trace.rs)
+[协作流程](./Spec关联协作.md) · [字段和文件名](../../server/modules/spec/src/explorer/model/document.rs) · [条目解析](../../server/modules/spec/src/explorer/model/mod.rs) · [引用检查](../../server/modules/spec/src/explorer/model/trace.rs)
 
 ## 先确定两份文档
 

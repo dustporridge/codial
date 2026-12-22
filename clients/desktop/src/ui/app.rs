@@ -530,6 +530,8 @@ impl CodialApp {
     }
 
     fn trigger_switch_workspace(&mut self, path: String) {
+        if self.directory_busy { return; }
+        self.directory_busy = true;
         self.workspace_menu_open = false;
         self.project_context_menu = None;
         self.loading = true;
@@ -724,7 +726,6 @@ impl CodialApp {
                     self.layout = PaneLayout::default_workbench();
                     self.expanded_nodes.clear();
                     self.directory_mode = None;
-                    self.directory_busy = false;
                     self.canvas_viewports.clear();
                     self.board = Default::default();
                     self.board.mode = self.canvas_prefs.canvas_mode;
@@ -822,6 +823,7 @@ impl CodialApp {
                 }
             }
             AsyncMsg::WorkspaceSwitched(Ok(())) => {
+                self.directory_busy = false;
                 self.expanded_nodes.clear();
                 self.selected_node_id = None;
                 self.project_context_menu = None;
@@ -829,6 +831,9 @@ impl CodialApp {
                 self.trigger_refresh();
             }
             AsyncMsg::WorkspaceSwitched(Err(err)) => {
+                self.directory_busy = false;
+                self.open_directory_form(DirectoryMode::Workspace, cx);
+                self.directory_error = Some(err.clone());
                 self.loading = false;
                 self.status_message = format!("切换工作区失败: {err}");
             }
@@ -878,7 +883,10 @@ impl CodialApp {
                 self.status_message = format!("启动服务端失败: {err}");
             }
             AsyncMsg::Sse(ServerEvent::WorkspaceChanged) => {
-                self.trigger_refresh();
+                // The directory request refreshes after its own acknowledgement.
+                if !self.directory_busy {
+                    self.trigger_refresh();
+                }
             }
             AsyncMsg::Sse(ServerEvent::Disconnected) => {
                 if self.connected && !self.loading {

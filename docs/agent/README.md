@@ -8,7 +8,7 @@
 2. 已有可复用的本机 CLI 认证时尝试一键登录。否则选择直接登录，使用该 Agent 公布的认证方式。安装完成、探测到应用或 GUI 已登录都不能证明 CLI 认证可用。
 3. 验证通过后在对话区选择 Agent 和模型。可先发一条普通消息确认账号有模型权限，再在当前工作区核对可用工具。真实对话可能消耗账号额度并将上下文发送给供应商。
 
-[托管目录](../../server/infra/src/agent/agent_install.rs)登记了 Antigravity、Codex、Claude Code、Gemini CLI、OpenCode、GitHub Copilot、Qwen Code、CodeBuddy Code、Kimi Code、MiniMax Code 和 Qoder。Codex、Claude Code 通过适配器接入。可安装版本、启动参数和平台可用性以本机探测与安装结果为准。
+[托管目录](../../server/modules/agent/src/managed/agent_install.rs)登记了 Antigravity、Codex、Claude Code、Gemini CLI、OpenCode、GitHub Copilot、Qwen Code、CodeBuddy Code、Kimi Code、MiniMax Code 和 Qoder。Codex、Claude Code 通过适配器接入。可安装版本、启动参数和平台可用性以本机探测与安装结果为准。
 
 | 看到的状态 | 可以确认的事实 |
 | --- | --- |
@@ -27,6 +27,18 @@
 - Codial 本地历史以工作区和 chatId 关联。Agent 原生会话列表与恢复取决于适配器支持。切换 Agent 后不能假设原生工具状态和上下文仍然存在。
 - 普通会话的本地权限分为 Review、Auto 和 Turbo。审批只覆盖通过 ACP 上报的请求。配置和例外见[权限边界](./协议与接口设计.md#配置与权限)。
 
+## 桌面会话偏好
+
+| 场景 | 生效规则 |
+|---|---|
+| 新建普通对话 | 优先选择最近手动使用且仍启用的 Agent。不可用时按当前可用项、服务端默认项或其他启用项选择。 |
+| 切换 Agent | 分别恢复该 Agent 的模型、思考强度等配置和权限。可用选项由适配器提供。 |
+| 打开历史对话 | 按 `chatId` 恢复已有会话偏好。标签页内的未发送草稿只保留在内存中。 |
+| 修改权限 | 有活动会话时等待服务端确认。未建立会话时先保存选择，创建时传入 `permissionMode`。 |
+| Spec 规划与文档协作 | `spec-plan` 固定为审核模式，绑定文档的 `spec` 会话只读且固定为 Auto。普通对话的 Turbo 选择不能解除这些约束。 |
+
+[桌面偏好存储](../../clients/desktop/src/ui/app/agent/storage.rs)使用用户主目录下的 `.codial/`。`desktop-agent-prefs.json` 按 Agent 保存选项和权限，`desktop-agent-sessions.json` 保存最近选择、会话偏好及规划绑定。这些偏好跨工作区使用，切换工程后请核对当前权限，尤其是 Turbo。聊天正文随工作区保存。
+
 ## 程序如何选择
 
 Codial **只提供托管安装**。安装目录按 Agent 和版本分开，不提供全局安装选项，不修改系统 PATH。托管目录用于隔离程序版本，进程仍以服务端用户的权限运行。
@@ -34,11 +46,11 @@ Codial **只提供托管安装**。安装目录按 Agent 和版本分开，不�
 - 已接入的 Agent 沿用保存的命令和参数。手动配置适合自定义启动器。
 - 未接入时，优先查找内置固定版本，再查找其他已安装的托管版本。原生 ACP 程序没有托管版本时，才查找本机 CLI。若本机版本无法启动，检查启动命令和运行时，再通过 ACP 设置下载托管版本。
 - Codex 和 Claude Code 使用托管 ACP 适配器。适配器负责协议转换，实际运行的 CLI 可以来自本机。用户显式指定的运行时优先于自动探测。自动选择时，CLI 版本无法识别或 Claude Code 低于 `2.1.327`，会退回适配器内置运行时。
-- 首次安装使用内置固定版本。npm 包需要服务端可执行 Node.js 和 npm。Antigravity 按平台下载二进制并校验 SHA-256。内置清单和启动参数以 [agent_install.rs](../../server/infra/src/agent/agent_install.rs) 为准。
+- 首次安装使用内置固定版本。npm 包需要服务端可执行 Node.js 和 npm。Antigravity 按平台下载二进制并校验 SHA-256。内置清单和启动参数以 [agent_install.rs](../../server/modules/agent/src/managed/agent_install.rs) 为准。
 
 ## 账号复用与故障排查
 
-**桌面端直接登录的已知问题**　选择登录方式后，如果请求在授权前失败，检查[认证字段](协议与接口设计.md#异步接入与公共能力)。桌面端部分请求发送 `authMethodId`，服务端要求 `methodId`。账号复用验证走独立动作。
+**桌面端直接登录**　选择 Agent 返回的认证方式后，桌面端通过 [认证请求](协议与接口设计.md#异步接入与公共能力)提交 `methodId`。账号复用验证走独立动作。
 
 检测到桌面应用，只说明在已知位置找到了程序。能否复用 GUI 账号由对应 Agent 的官方认证机制决定。Codial 不复制浏览器 Cookie、OAuth 令牌或系统凭据。安装目录彼此独立的 CLI 仍可能共享同一用户的认证与配置。
 

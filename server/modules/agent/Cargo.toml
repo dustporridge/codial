@@ -5,12 +5,18 @@ edition = "2021"
 publish = false
 
 [dependencies]
-codial-foundation = { path = "../../foundation", features = ["sqlite"] }
+codial-shared = { path = "../../shared", features = ["sqlite"] }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
-tokio = { version = "1", features = ["io-util", "process", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "process", "rt-multi-thread", "macros", "sync", "time"] }
+
+agent-client-protocol = { version = "5.9", features = ["process"] }
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Security_Cryptography", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

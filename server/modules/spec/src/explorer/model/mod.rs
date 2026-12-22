@@ -1,7 +1,7 @@
 //! Human-managed changes. Definitions are versioned independently of scan results.
 pub mod document;
 pub mod trace;
-pub use codial_foundation::{Scope, Target};
+pub use codial_shared::{Scope, Target};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

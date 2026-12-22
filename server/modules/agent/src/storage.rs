@@ -1,5 +1,5 @@
 use crate::domain::{validate_chat_id, ChatRecord, ChatSummary, SessionBinding};
-use codial_foundation::{
+use codial_shared::{
     sqlite::{
         bump_workspace_revision, init_meta_table,
         rusqlite::{params, Connection, OptionalExtension, Transaction},
@@ -11,17 +11,19 @@ pub fn init_tables(conn: &Connection) -> Result<()> {
     init_meta_table(conn)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS agent_chats (
-            chat_id TEXT PRIMARY KEY,
+            chat_id TEXT NOT NULL,
             workspace_id TEXT NOT NULL,
             title TEXT NOT NULL,
             agent_id TEXT NOT NULL,
             updated_at INTEGER NOT NULL,
-            payload_json TEXT NOT NULL
+            payload_json TEXT NOT NULL,
+            PRIMARY KEY(workspace_id,chat_id)
         );
         CREATE TABLE IF NOT EXISTS agent_session_bindings (
-            chat_id TEXT PRIMARY KEY,
+            chat_id TEXT NOT NULL,
             workspace_id TEXT NOT NULL,
-            payload_json TEXT NOT NULL
+            payload_json TEXT NOT NULL,
+            PRIMARY KEY(workspace_id,chat_id)
         );",
     )
     .map_err(|e| CodialError::internal(format!("failed to init agent tables: {e}")))
@@ -38,7 +40,7 @@ pub fn save_chat_tx(
     tx.execute(
         "INSERT INTO agent_chats (chat_id, workspace_id, title, agent_id, updated_at, payload_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT(chat_id) DO UPDATE SET
+         ON CONFLICT(workspace_id,chat_id) DO UPDATE SET
            title = excluded.title,
            agent_id = excluded.agent_id,
            updated_at = excluded.updated_at,
@@ -81,7 +83,7 @@ pub fn load_chat(
 pub fn list_chats(conn: &Connection, workspace_id: &WorkspaceId) -> Result<Vec<ChatSummary>> {
     let mut stmt = conn
         .prepare(
-            "SELECT payload_json FROM agent_chats WHERE workspace_id = ?1 ORDER BY updated_at DESC",
+            "SELECT json_extract(payload_json,'$.summary') FROM agent_chats WHERE workspace_id = ?1 ORDER BY updated_at DESC,chat_id",
         )
         .map_err(|e| CodialError::internal(format!("list agent chats: {e}")))?;
     let rows = stmt
@@ -90,9 +92,9 @@ pub fn list_chats(conn: &Connection, workspace_id: &WorkspaceId) -> Result<Vec<C
     let mut out = Vec::new();
     for row in rows {
         let raw = row.map_err(|e| CodialError::internal(format!("decode chat row: {e}")))?;
-        let rec: ChatRecord = serde_json::from_str(&raw)
+        let rec: ChatSummary = serde_json::from_str(&raw)
             .map_err(|e| CodialError::internal(format!("corrupted chat json: {e}")))?;
-        out.push(rec.summary);
+        out.push(rec);
     }
     Ok(out)
 }
@@ -124,7 +126,7 @@ pub fn save_binding_tx(tx: &Transaction<'_>, binding: &SessionBinding) -> Result
     tx.execute(
         "INSERT INTO agent_session_bindings (chat_id, workspace_id, payload_json)
          VALUES (?1, ?2, ?3)
-         ON CONFLICT(chat_id) DO UPDATE SET payload_json = excluded.payload_json",
+         ON CONFLICT(workspace_id,chat_id) DO UPDATE SET payload_json = excluded.payload_json",
         params![binding.chat_id, binding.workspace_id.as_str(), payload],
     )
     .map_err(|e| CodialError::internal(format!("upsert session binding: {e}")))?;

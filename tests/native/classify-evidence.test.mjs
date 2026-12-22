@@ -10,6 +10,14 @@ const exe = process.platform === 'win32' ? 'codial.exe' : 'codial';
 const binary = process.env.CODIAL_TEST_BINARY ??
   fileURLToPath(new URL(`../../clients/web/dist/server/${process.platform}-${process.arch}/${exe}`, import.meta.url));
 
+function initialize(dir, projects) {
+  const { run } = createClient(dir);
+  run(['init']);
+  for (const { id, scan } of projects) {
+    run(['project', 'add', join(dir, id), '--id', id, '--stacks', scan.stacks.join(',')]);
+  }
+}
+
 function createClient(dir, profile = 'classify') {
   const run = (args, input) => execFileSync(binary, [...args, '--root', dir], {
     encoding: 'utf8', input, timeout: 25000, env: { ...process.env, CODIAL_HOME: join(dir, 'home') },
@@ -56,7 +64,7 @@ test('P0/P1.5: classification evidence round-trips across MCP processes, enforce
     await writeFile(join(dir, id, file), source);
   }
   const projects = ['vue', 'java', 'python'].map(id => ({ id, path: id, scan: { stacks: [id] } }));
-  await writeFile(join(dir, 'codial/workspace.json'), JSON.stringify({ version: 1, name: 'test', projects }));
+  initialize(dir, projects);
 
   const { run, call, callErr } = createClient(dir);
   run(['scan']);
@@ -140,10 +148,7 @@ test('P1.1: continuous cursor pagination over 120 mixed items survives partial c
       : `class Unit${pad}Service { void run() {} }`;
     await writeFile(join(dir, 'java', `Unit${pad}.java`), src);
   }
-  await writeFile(
-    join(dir, 'codial/workspace.json'),
-    JSON.stringify({ version: 1, name: 'cursor-test', projects: [{ id: 'java', path: 'java', scan: { stacks: ['java'] } }] }),
-  );
+  initialize(dir, [{id:'java',scan:{stacks:['java']}}]);
 
   const { run, call, callErr } = createClient(dir);
   run(['scan']);
@@ -227,10 +232,7 @@ test('P1.2: unit_digest method/call pagination, overload keys, empty page, and >
     void over(int a, int b) {}
   }`;
   await writeFile(join(dir, 'java', 'BigClass.java'), bigSrc);
-  await writeFile(
-    join(dir, 'codial/workspace.json'),
-    JSON.stringify({ version: 1, name: 'digest-test', projects: [{ id: 'java', path: 'java', scan: { stacks: ['java'] } }] }),
-  );
+  initialize(dir, [{id:'java',scan:{stacks:['java']}}]);
 
   const { run, call } = createClient(dir);
   run(['scan']);
@@ -288,10 +290,7 @@ test('P1.3/P1.4/P3: validateOnly, stale fingerprint, human lock, structured erro
     'class OrderService { Repo r; void create() { r.save(); unknownCall(); } void create(int x) { r.save(); } }',
   );
   await writeFile(join(dir, 'java', 'Repo.java'), 'class Repo { void save() {} }');
-  await writeFile(
-    join(dir, 'codial/workspace.json'),
-    JSON.stringify({ version: 1, name: 'val-test', projects: [{ id: 'java', path: 'java', scan: { stacks: ['java'] } }] }),
-  );
+  initialize(dir, [{id:'java',scan:{stacks:['java']}}]);
 
   const { run, rpc, call, callErr } = createClient(dir);
   run(['scan']);

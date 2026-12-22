@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { CodialClient } from '../../clients/web/dist/http/client.js';
 
 const out = fileURLToPath(new URL('../../clients/web/dist/',import.meta.url));
-const binary = join(out,'server',process.platform+'-'+process.arch,process.platform === 'win32' ? 'codial.exe' : 'codial');
+const binary = process.env.CODIAL_TEST_BINARY ?? join(out,'server',process.platform+'-'+process.arch,process.platform === 'win32' ? 'codial.exe' : 'codial');
 
 function start(dir,...args) {
     return startWithEnv(dir,{...process.env,CODIAL_HOME:join(dir,'home')}, ...args);
@@ -458,10 +458,11 @@ test('native CLI, isolated scan, HTTP, Web SDK, SQLite and MCP', { timeout: 4000
       '@RestController class OrderController { OrderService s; @GetMapping("/orders") public String list() {return s.list();} }');
     await writeFile(join(app,'OrderService.java'),'@Service class OrderService {public String list(){return "ok";}}');
     cli(['init']);
-    const registered = JSON.parse(cli(['project','add',app,'--id','project-1','--stacks','java']));
-    assert.equal(registered[0].id,'project-1');
+    const registered = JSON.parse(cli(['project','add',app,'--id','retired-project','--stacks','java']));
+    assert.equal(registered[0].id,'retired-project');
     assert.deepEqual(JSON.parse(cli(['project','list'])),registered);
-    assert.deepEqual(JSON.parse(cli(['project','remove','project-1'])),[]);
+    assert.deepEqual(JSON.parse(cli(['project','remove','retired-project'])),[]);
+    assert.throws(()=>cli(['project','add',app,'--id','retired-project']),/已移除/);
     cli(['project','add',app,'--id','project-1']);
     const dbFile = join(dir,'codial','codial.db');
     await writeFile(dbFile,'old data');
@@ -587,7 +588,9 @@ test('native CLI, isolated scan, HTTP, Web SDK, SQLite and MCP', { timeout: 4000
     await api.removeWorkspace(other.id);
     assert.equal((await api.workspace()).root,home.path);
     assert.equal((await api.units()).length,2);
-    assert.equal(JSON.parse(await readFile(join(other.root,'codial/workspace.json'),'utf8')).name,'重命名');
+    const state = new Database(join(other.root,'.codial','state.sqlite3'),{readOnly:true});
+    try { assert.equal(JSON.parse(state.prepare('SELECT body FROM workspace_config WHERE id=1').get().body).name,'重命名'); }
+    finally { state.close(); }
     await api.removeWorkspace(home.id);
     assert.equal((await api.workspace()).root,'');
     await assert.rejects(api.scan(),/打开工作区|选择工作区目录/);
@@ -639,7 +642,7 @@ test('Spring + MyBatis XML and Vue contract, partial scans and project isolation
     assert.equal(contract.fromChainId,ui.id);
     assert.equal(contract.toChainId,backend.id);
     assert.equal(contract.ambiguous,false);
-    const db=new Database(join(dir,'codial','analysis.sqlite3'));
+    const db=new Database(join(dir,'.codial','state.sqlite3'));
     try{
       db.exec("CREATE TRIGGER protect_web BEFORE DELETE ON analysis_rows WHEN old.project_id='web' BEGIN SELECT RAISE(ABORT,'unchanged project was rewritten'); END");
       await writeFile(join(java,'OrderMapper.xml'),'<mapper namespace="app.OrderMapper"><select id="select">SELECT * FROM products</select></mapper>');

@@ -58,9 +58,6 @@ impl CodialApp {
             );
 
         if opts.is_empty() && a.sid().is_none() {
-            let mut start = a.scope.clone();
-            start["agentId"] = json!(a.agent);
-            start["chatId"] = json!(a.chat_id);
             main_panel = main_panel.child(
                 div()
                     .p(px(6.0))
@@ -81,12 +78,7 @@ impl CodialApp {
                             true,
                             cx,
                             move |s, _| {
-                                s.agent_request(
-                                    Request::Prepare,
-                                    "POST",
-                                    "sessions".into(),
-                                    start.clone(),
-                                )
+                                s.prepare_agent_silently(false);
                             },
                         ))
                     }),

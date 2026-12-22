@@ -2,7 +2,7 @@
 
 [文档导航](./README.md) · [引擎契约](./classification/引擎分层与扩展契约.md) · [服务端开发](./server/Rust服务端.md)
 
-本文描述当前实现（11 crate 模块化单体架构）。详细边界与验收清单见[服务端模块化重构方案（已实施）](./server/服务端模块化重构方案.md)。
+Codial 的桌面端和 Web 端共用本机 Rust 服务。服务端由七个 crate 组成，构建为一个 `codial` 可执行文件。查找实现和测试时从[服务端模块表](server/README.md#开发定位)进入。
 
 ## 工作区与项目工作台
 
@@ -22,37 +22,35 @@
 ## 运行与依赖
 
 ```text
-桌面 GPUI / Web SDK ── HTTP + SSE ── codial-server (唯一二进制 codial)
-                                       ├── workflows ── 6 个业务模块 (workspace / analysis / workbench / agent / spec / knowledge)
-                                       ├── analysis ── engine ── foundation
-                                       ├── workbench ── analysis ── foundation
-                                       └── adapters/acp ── agent ── foundation
-本地 Agent ── MCP stdio ── codial mcp ── workflows / 业务模块
+Desktop (GPUI) ── HTTP / SSE ──┐
+Web (SDK) ─────── HTTP / SSE ──┤
+CLI ───────────────────────────┴─ app / workflows
+                                   ├─ found       工作区与工程登记
+                                   ├─ classifier  快照、复核、工作台 → engine
+                                   ├─ spec        Spec 与节点状态文档
+                                   └─ agent       安装、会话、ACP → Agent 子进程
+Agent 子进程 ── MCP stdio ── codial mcp → app / workflows
 ```
 
-[Cargo 工作区](../server/Cargo.toml)包含 11 个 crate，依赖关系由 [check-server-boundaries.mjs](../tooling/scripts/check-server-boundaries.mjs) 在 `--strict` 模式下强制校验。分析引擎在 Rust 服务端进程内运行。桌面与 Web 可以连接同一个本地 HTTP 服务。MCP 是独立的 stdio 进程，读取启动时绑定的工作区。
+[Cargo 工作区](../server/Cargo.toml)通过 `shared` 提供公共类型、文件和 SQLite 工具。四个业务模块之间的协作由 `app` 编排。引擎只消费非数据库公共能力。新增依赖或协议入口时运行[边界检查](../tooling/scripts/check-server-boundaries.mjs)。
 
-| 模块 | 责任 |
-|---|---|
-| [foundation](../server/foundation/src) | 强类型标识、四级 `NodeRef`/`Scope`、`Revision`、统一错误、原子写文件与可选 SQLite 事务 |
-| [engine](../server/engine/src) | 技术栈探测、语法提取、绑定、关系图、静态职责与功能链路（不依赖 SQLite 或上层模块） |
-| [modules/workspace](../server/modules/workspace/src) | 工作区生命周期、工程登记、目录边界、用户级注册表 |
-| [modules/analysis](../server/modules/analysis/src) | L0–L2 扫描持久化、增量索引、复核叠加、方法职责与有效视图 |
-| [modules/workbench](../server/modules/workbench/src) | L3 业务模块、L4 跨工程契约、L5 业务域、画布投影与导航 |
-| [modules/agent](../server/modules/agent/src) | 托管 Agent 安装与发现、登录诊断、会话历史、能力目录与 `AgentRuntime` 抽象 |
-| [modules/spec](../server/modules/spec/src) | 工作区独立 Spec 文档、节点关联、阶段机、任务校验、证据与 Markdown 镜像 |
-| [modules/knowledge](../server/modules/knowledge/src) | 四级节点常驻状态文档、版本历史、提案复核与 Markdown 镜像 |
-| [adapters/acp](../server/adapters/acp/src) | ACP 协议实现、本地子进程管理、流式事件转换与工具审批 |
-| [workflows](../server/workflows/src) | 跨模块编排（导入、移除、增量同步、规划、Spec 与知识联动） |
-| [server](../server/server/src) | 唯一二进制 `codial`：CLI、HTTP/SSE、MCP stdio 与装配 |
-| [desktop](../clients/desktop/src) · [web](../clients/web/src) · [sdk](../clients/sdk/src) | 本地交互、渲染与协议访问。客户端不直接修改分析库 |
+桌面端和 Web 可以连接同一个服务进程。该进程维护当前工作区和对应事实快照，切换后通知客户端刷新。独立 MCP 进程仍使用启动时指定的根目录。客户端切换工作区前应保存草稿。详见[工作区选择](server/Rust服务端.md#工作区选择)。
+
+## 数据归属
+
+| 范围 | 保存内容 | 维护入口 |
+|---|---|---|
+| 工作区 `.codial/state.sqlite3` | 工程配置、分析快照、复核、会话、Spec 历史和文档元数据 | [存储与事务](server/README.md#工作区数据) |
+| 工作区 `.codial/` 中的 Markdown | 四级节点正文和独立 Spec 的文件镜像 | [正文与版本](spec/Spec驱动开发落地方案.md#3-存储与恢复) |
+| 工作区 `codial/docs/`、`codial/skills/` | 标注生成的文档和 Skill | [备份范围](spec/工作区开发记录与跨设备迁移设计.md#备份范围) |
+| 用户级目录 | 工作区注册表、Agent 设置和安装、桌面偏好 | [Agent 会话偏好](agent/README.md#桌面会话偏好) |
 
 ## 扫描到工作台
 
-1. [扫描用例](../server/application/src/analysis/scan.rs)按工程组织输入。引擎按语言驱动与激活插件解析文件。局部声明、解析问题和跨文件绑定索引分开维护。
-2. [分析管道](../server/engine/src/pipeline/mod.rs)构建调用图并标注调用点。分类规则只读已提取的事实，统一仲裁主职责。资源访问可与主职责并存。
-3. [复核](../server/application/src/review)将人工和 Agent 决策叠加到静态结果。指纹不再匹配时需要重新确认。方法职责变化会影响功能投影，不能成为新增调用边的依据。
-4. [业务用例](../server/application/src/business)在工程内维护模块。工作区按 HTTP 方法、路径、服务等证据匹配跨工程端点。[工作台](../server/application/src/portfolio/workbench.rs)将契约投影到模块，并在业务域范围内筛选。
+1. [扫描用例](../server/app/src/workflows/scan.rs)按工程组织输入。引擎按语言驱动与激活插件解析文件。局部声明、解析问题和跨文件绑定索引分开维护。
+2. [分析管道](../server/modules/classifier/engine/src/pipeline/mod.rs)构建调用图并标注调用点。分类规则只读已提取的事实，统一仲裁主职责。资源访问可与主职责并存。
+3. [复核](../server/modules/classifier/src/review)将人工和 Agent 决策叠加到静态结果。指纹不再匹配时需要重新确认。方法职责变化会影响功能投影，不能成为新增调用边的依据。
+4. [业务用例](../server/modules/classifier/src/workbench)在工程内维护模块。工作区按 HTTP 方法、路径、服务等证据匹配跨工程端点。[工作台](../server/modules/classifier/src/workbench/projection.rs)将契约投影到模块，并在业务域范围内筛选。
 5. 桌面可通过 `GET /api/facts?workbench=1` 同时获取事实和工作台。`GET /api/domains` 返回模块索引和契约。业务域管理使用 `/api/business-domains/{action}`。
 
 ## 写入边界

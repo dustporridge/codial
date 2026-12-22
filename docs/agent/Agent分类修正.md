@@ -26,4 +26,4 @@
 - 两个重载仅修改一个，另一个的角色及链路不变。
 - 签名变化后保留 `staleMethods` 提示，旧结论不能按短名套到新方法上。
 - 缺失证据、跨工程证据或错误目标不会造成部分写入。规则解释字段单独变化不应使人工指纹过期。
-- 复核后保留 FastAPI 依赖、注册关系和原始调用事实。参见[引擎扩展测试](../../server/engine/tests/extensions.rs)与[跨进程测试](../../tests/native/server.test.mjs)。
+- 复核后保留 FastAPI 依赖、注册关系和原始调用事实。参见[引擎扩展测试](../../server/modules/classifier/engine/tests/extensions.rs)与[跨进程测试](../../tests/native/server.test.mjs)。

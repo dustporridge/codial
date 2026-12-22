@@ -4,7 +4,8 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {copyFileSync,mkdtempSync,mkdirSync,rmSync,writeFileSync,readFileSync,readdirSync} from 'node:fs';
 import {verify,host,binaryName,sha256,developmentArtifact,writeArtifact} from '../../tooling/client-kit/artifacts.mjs';
-import {spawn} from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
 import {once} from 'node:events';
 import {installBinary} from '../../tooling/server/install.mjs';
 
@@ -92,15 +93,16 @@ test('本地缺少 Release 时提示 Cargo 命令，不能打包 Debug 或旧缓
   }
 });
 
-test('五个 crate 仅允许约定方向的依赖，Web 不引入旧版服务端',()=>{
-  const allowed={domain:[],engine:['domain'],application:['domain','engine'],infra:['domain','application'],server:['application','domain','infra','engine']};
-  for (const [name,targets] of Object.entries(allowed)){
-    const manifest=readFileSync('server/'+name+'/Cargo.toml','utf8');
-    for (const [,dep] of manifest.matchAll(/^codial-([\w-]+)(?:\.|\s*=)/gm)) assert.ok(targets.includes(dep),name+' -> '+dep);
-    assert.ok(!readdirSync('server/'+name+'/src',{recursive:true}).some(f=>f.endsWith('.ts')));
+test('七个 crate 遵守模块依赖，Web 不引入旧版服务端',()=>{
+  const root=fileURLToPath(new URL('../../',import.meta.url));
+  const check=execFileSync(process.execPath,['tooling/scripts/check-server-boundaries.mjs','--strict'],{cwd:root,encoding:'utf8'});
+  assert.match(check,/7 crates, bin=codial-app:codial/);
+  for(const dir of ['app','shared','modules/found','modules/classifier','modules/classifier/engine','modules/agent','modules/spec']){
+    const files=readdirSync(join(root,'server',dir,'src'),{recursive:true});
+    assert.ok(!files.some(f=>f.endsWith('.ts')),dir);
   }
   for(const f of ['tooling/client-kit/native.mjs','tooling/client-kit/artifacts.mjs','clients/web/package.json']){
     // Error messages may teach the user how to invoke the compiler.
-    assert.doesNotMatch(readFileSync(f,'utf8'),/(?:spawn|exec)(?:File)?(?:Sync)?\s*\(\s*['"`]cargo\b|["']:\s*["']cargo\b|codial-core|legacy\//i);
+    assert.doesNotMatch(readFileSync(join(root,f),'utf8'),/(?:spawn|exec)(?:File)?(?:Sync)?\s*\(\s*['"`]cargo\b|["']:\s*["']cargo\b|codial-core|legacy\//i);
   }
 });

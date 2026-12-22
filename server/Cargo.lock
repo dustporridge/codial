@@ -420,13 +420,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
-name = "codial-acp"
+name = "codial-agent"
 version = "0.1.0"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
- "codial-agent",
- "codial-foundation",
+ "codial-shared",
  "serde",
  "serde_json",
  "tempfile",
@@ -436,74 +435,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "codial-agent"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "codial-foundation",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
-name = "codial-analysis"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "chrono",
- "codial-engine",
- "codial-foundation",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "codial-engine"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "codial-foundation",
- "regex",
- "serde",
- "serde_json",
- "tempfile",
- "tree-sitter",
- "tree-sitter-java",
- "tree-sitter-python",
- "tree-sitter-typescript",
- "walkdir",
-]
-
-[[package]]
-name = "codial-foundation"
-version = "0.1.0"
-dependencies = [
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "codial-knowledge"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "chrono",
- "codial-foundation",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "codial-server"
+name = "codial-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -511,15 +443,11 @@ dependencies = [
  "blake3",
  "chrono",
  "clap",
- "codial-acp",
  "codial-agent",
- "codial-analysis",
- "codial-foundation",
- "codial-knowledge",
+ "codial-classifier",
+ "codial-found",
+ "codial-shared",
  "codial-spec",
- "codial-workbench",
- "codial-workflows",
- "codial-workspace",
  "serde",
  "serde_json",
  "tempfile",
@@ -532,64 +460,70 @@ dependencies = [
 ]
 
 [[package]]
+name = "codial-classifier"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "chrono",
+ "codial-engine",
+ "codial-shared",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "codial-engine"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "codial-shared",
+ "regex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tree-sitter",
+ "tree-sitter-java",
+ "tree-sitter-python",
+ "tree-sitter-typescript",
+ "walkdir",
+]
+
+[[package]]
+name = "codial-found"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "codial-shared",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "codial-shared"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "codial-spec"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
  "chrono",
- "codial-foundation",
+ "codial-shared",
  "serde",
  "serde_json",
  "tempfile",
-]
-
-[[package]]
-name = "codial-workbench"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "codial-analysis",
- "codial-engine",
- "codial-foundation",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "codial-workflows"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "chrono",
- "codial-agent",
- "codial-analysis",
- "codial-foundation",
- "codial-knowledge",
- "codial-spec",
- "codial-workbench",
- "codial-workspace",
- "serde",
- "serde_json",
- "tempfile",
- "tracing",
-]
-
-[[package]]
-name = "codial-workspace"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
- "chrono",
- "codial-foundation",
- "serde",
- "serde_json",
- "tempfile",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

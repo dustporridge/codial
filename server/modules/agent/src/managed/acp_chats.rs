@@ -1,51 +1,47 @@
 pub use crate::domain::{
     ChatDiffRecord, ChatMessageRecord, ChatRecord, ChatSummary, ChatToolCallRecord,
 };
-use anyhow::{Context, Result};
-use serde::Serialize;
+use crate::{domain::validate_chat_id, storage};
+use anyhow::Result;
+use codial_shared::{
+    sqlite::{in_tx, open_ro, open_rw, rusqlite::Connection},
+    CodialError, WorkspaceId,
+};
 use std::{
-    fs,
-    path::{Path, PathBuf},
+    path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
-use tempfile::NamedTempFile;
+
+// Each workspace owns a separate database. Keep its local namespace portable
+// when the workspace directory moves to another machine.
+fn local() -> WorkspaceId {
+    WorkspaceId::new("local")
+}
+fn reader(root: &Path) -> Result<Option<Connection>> {
+    let path = codial_shared::sqlite::state_path(root);
+    if root.as_os_str().is_empty() || !path.try_exists()? {
+        return Ok(None);
+    }
+    let db = open_ro(&path)?;
+    let exists: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_chats')",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok(exists.then_some(db))
+}
+fn writer(root: &Path) -> Result<Connection> {
+    anyhow::ensure!(!root.as_os_str().is_empty(), "请先打开工作区");
+    let db = open_rw(&codial_shared::sqlite::state_path(root))?;
+    storage::init_tables(&db)?;
+    Ok(db)
+}
 
 pub fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
-}
-
-fn chats_dir(root: &Path) -> PathBuf {
-    root.join("codial").join("chats")
-}
-
-fn index_path(root: &Path) -> PathBuf {
-    chats_dir(root).join("index.json")
-}
-
-fn chat_file_path(root: &Path, id: &str) -> Result<PathBuf> {
-    let trimmed = id.trim();
-    anyhow::ensure!(
-        !trimmed.is_empty()
-            && trimmed.len() <= 128
-            && trimmed
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
-        "非法的会话 ID"
-    );
-    Ok(chats_dir(root).join(format!("{trimmed}.json")))
-}
-
-fn write_atomic_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
-    let dir = path.parent().context("无效的会话存储路径")?;
-    fs::create_dir_all(dir)?;
-    let mut tmp = NamedTempFile::new_in(dir)?;
-    serde_json::to_writer_pretty(&mut tmp, value)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|e| e.error)?;
-    Ok(())
 }
 
 pub fn derive_title(text: &str) -> String {
@@ -78,69 +74,58 @@ pub fn derive_preview(text: &str) -> String {
 }
 
 pub fn list(root: &Path) -> Result<Vec<ChatSummary>> {
-    let path = index_path(root);
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let bytes = fs::read(&path).with_context(|| path.display().to_string())?;
-    let mut items: Vec<ChatSummary> = serde_json::from_slice(&bytes).unwrap_or_default();
-    items.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
-    Ok(items)
+    let Some(db) = reader(root)? else {
+        return Ok(vec![]);
+    };
+    Ok(storage::list_chats(&db, &local())?)
 }
-
 pub fn get(root: &Path, id: &str) -> Result<Option<ChatRecord>> {
-    let path = chat_file_path(root, id)?;
-    if !path.exists() {
+    validate_chat_id(id)?;
+    let Some(db) = reader(root)? else {
         return Ok(None);
+    };
+    match storage::load_chat(&db, &local(), id) {
+        Ok(record) => Ok(Some(record)),
+        Err(CodialError::NotFound(_)) => Ok(None),
+        Err(e) => Err(e.into()),
     }
-    let bytes = fs::read(&path).with_context(|| path.display().to_string())?;
-    let record: ChatRecord =
-        serde_json::from_slice(&bytes).with_context(|| path.display().to_string())?;
-    Ok(Some(record))
 }
-
 pub fn save(root: &Path, record: &ChatRecord) -> Result<ChatSummary> {
-    let path = chat_file_path(root, &record.summary.id)?;
-    write_atomic_json(&path, record)?;
-
-    let mut items = list(root).unwrap_or_default();
-    if let Some(slot) = items.iter_mut().find(|item| item.id == record.summary.id) {
-        *slot = record.summary.clone();
-    } else {
-        items.push(record.summary.clone());
-    }
-    items.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
-    write_atomic_json(&index_path(root), &items)?;
+    validate_chat_id(&record.summary.id)?;
+    let mut db = writer(root)?;
+    in_tx(&mut db, |tx| storage::save_chat_tx(tx, &local(), record))?;
     Ok(record.summary.clone())
 }
-
 pub fn rename(root: &Path, id: &str, title: &str) -> Result<ChatSummary> {
     let title = title.trim();
     anyhow::ensure!(!title.is_empty(), "会话标题不能为空");
-    let mut record = get(root, id)?.context("会话不存在")?;
-    record.summary.title = title.chars().take(80).collect();
-    record.summary.updated_at = now_millis();
-    save(root, &record)
+    validate_chat_id(id)?;
+    let mut db = writer(root)?;
+    Ok(in_tx(&mut db, |tx| {
+        let mut record = storage::load_chat(tx, &local(), id)?;
+        record.summary.title = title.chars().take(80).collect();
+        record.summary.updated_at = now_millis();
+        storage::save_chat_tx(tx, &local(), &record)?;
+        Ok(record.summary)
+    })?)
 }
-
 pub fn delete(root: &Path, id: &str) -> Result<bool> {
-    let path = chat_file_path(root, id)?;
-    let existed = if path.exists() {
-        fs::remove_file(&path)?;
-        true
-    } else {
-        false
-    };
-    let mut items = list(root).unwrap_or_default();
-    let before = items.len();
-    items.retain(|item| item.id != id);
-    if items.len() != before {
-        write_atomic_json(&index_path(root), &items)?;
-        return Ok(true);
+    validate_chat_id(id)?;
+    if reader(root)?.is_none() {
+        return Ok(false);
     }
-    Ok(existed)
+    let mut db = writer(root)?;
+    Ok(in_tx(&mut db, |tx| {
+        match storage::load_chat(tx, &local(), id) {
+            Ok(_) => {
+                storage::delete_chat_tx(tx, &local(), id)?;
+                Ok(true)
+            }
+            Err(CodialError::NotFound(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    })?)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

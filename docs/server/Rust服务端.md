@@ -18,12 +18,11 @@ Rust 服务端使用独立的 Cargo workspace。以下命令均在 `server` 目�
 | `cargo run -- serve` | 编译并启动本地 HTTP 接口，默认端口 3780 |
 | `cargo build --release --locked` | 依据 `Cargo.lock` 生成 `target/release/codial.exe` |
 
-表中以 Windows 为例。Cargo 默认运行 `codial-server` 包的 `codial` 程序。`--` 左边是 Cargo 参数，右边交给 Codial。例如 `cargo run --release -- serve --port 3781` 启动优化构建并监听 3781。
+表中以 Windows 为例。Cargo 默认运行 `codial-app` 包的 `codial` 程序。`--` 左边是 Cargo 参数，右边交给 Codial。例如 `cargo run --release -- serve --port 3781` 启动优化构建并监听 3781。
 
 ### 用单独工作区练习 CLI
 
 ```powershell
-cd server
 cargo run -- init --root ../.codial-home/demo
 cargo run -- project add ../clients/web --root ../.codial-home/demo
 cargo run -- scan --root ../.codial-home/demo
@@ -37,13 +36,24 @@ cargo run -- serve --root ../.codial-home/demo
 
 ## 工作区选择
 
-服务端依次检查 `--root`、`CODIAL_WORKSPACE`、当前目录的 `codial/workspace.json` 和最近打开的工作区。可写服务在首次启动且无上述配置时等待用户选择根目录。已运行的 MCP 进程继续使用启动时的工作区。
+服务端依次检查 `--root`、`CODIAL_WORKSPACE`、当前目录的 `.codial/state.sqlite3` 和最近打开的工作区。可写服务在首次启动且无上述配置时等待用户选择根目录。已运行的 MCP 进程继续使用启动时的工作区。
 
 `init` 使用 `--root` 或当前目录。执行 `project add`、`project remove` 或 `scan` 时，需要明确指定工作区、设置 `CODIAL_WORKSPACE` 或在工作区根目录执行，以免修改其他工程。开发脚本默认传入仓库内的开发工作区。
 
+### 打开已有目录
+
+工作区列表来自用户注册表 `workspaces.json`，默认位于用户主目录的 `.codial/`，服务端可用 `CODIAL_HOME` 指定其他目录。注册表只记录位置、名称与最近选择。当前工作区以 `GET /api/workspace` 的返回值为准。
+
+- 列表切换只打开已有配置。若目录已移动或配置缺失，桌面端提示重新选择，服务端不会在原路径补建空工作区。
+- 手动打开时，`initialize: true` 允许新建。已存在 `.codial/state.sqlite3` 时读取其中的名称与工程清单，忽略表单里的新名称。
+- 没有状态库但有 `codial/workspace.json` 时，HTTP 打开流程可以导入通过校验的 v1 配置，保留原文件和原工程路径。旧分析库、Spec 历史和对话不会随配置自动迁入。先核对工程路径再重扫。CLI 的 `init` 仅用于新建。
+- 切换失败时当前工作区保持不变。先检查接口返回的错误、目录权限、配置版本和管理目录中的冲突文件，保留原始数据。
+
+实现见[注册与切换](../../server/app/src/workflows/registry.rs)、[配置校验](../../server/modules/found/src/registration.rs)和[工作区回归](../../server/app/src/http/spec_tests.rs)。
+
 ## 项目工作台接口
 
-桌面端从 [工作区接口](../../server/server/src/http/workspace.rs) 选择根目录。项目工作台根据[工作区工程配置](../../server/application/src/portfolio/workbench.rs)直接生成。
+桌面端从 [工作区接口](../../server/app/src/http/workspace.rs) 选择根目录。项目工作台根据[工作区工程配置](../../server/modules/classifier/src/workbench/projection.rs)直接生成。
 
 | 请求 | 用法 |
 | --- | --- |
@@ -80,7 +90,7 @@ cargo run -- serve --root ../.codial-home/demo
 
 - 可写服务在启动或切换工作区时检查缓存版本，需要时安排升级重扫。源码变更检测约每 1.5 秒轮询一次，防抖后按受影响工程重扫。文档变化通知与源码重扫分别处理。最近一次影响摘要可通过 `codial_change_summary` 查询。
 - 移除工程前核对工程 ID 和下游业务域。移除登记会清理相关分析记录和归属，工程源码保留。重扫可恢复源码事实，人工裁决请通过[工作区备份](../spec/工作区开发记录与跨设备迁移设计.md)保护。
-- 独立 Spec 使用 `/api/specs`，会话绑定及文档提案使用 `/api/specs/link`，常驻状态文档使用 `/api/knowledge`。`/api/spec` 与 `/api/spec/finish` 用于旧档案。见[文档接口](../spec/Spec驱动开发落地方案.md)。
+- 独立 Spec 使用 `/api/specs`，会话绑定及文档提案使用 `/api/specs/link`，常驻状态文档使用 `/api/knowledge`。见[文档接口](../spec/Spec驱动开发落地方案.md)。
 
 ## 数据库和本地文档
 
@@ -90,8 +100,8 @@ SQLite 文件通过只读连接提取元数据。外部数据库通过 `tbls` �
 
 ## 开发入口
 
-- [领域模型](../../server/domain/src/analysis.rs) 与[复核规则](../../server/domain/src/review.rs)
-- [扫描](../../server/engine/src/pipeline/scan.rs)、[语言解析](../../server/engine/src/shared/syntax.rs) 和[调用图](../../server/engine/src/graph/mod.rs)
-- [工作区用例](../../server/application/src/workspace.rs)、[复核](../../server/application/src/review/mod.rs)、[增量同步状态](../../server/application/src/sync_state.rs)、[结构摘要与摘录](../../server/application/src/analysis/digest.rs)、[模块聚合](../../server/application/src/analysis/views.rs)、[工作台投影](../../server/application/src/portfolio/workbench.rs) 和[业务域](../../server/application/src/business/business_domains.rs)
-- [SQLite](../../server/infra/src/snapshot.rs)、[原生 HTTP](../../server/server/src/http/mod.rs)、[增量监听](../../server/server/src/http/incremental.rs)、[Spec 与知识接口](../../server/server/src/http/spec.rs)、[旧档案](../../server/infra/src/spec/legacy.rs) 和 [MCP](../../server/server/src/mcp.rs)
+- [领域模型](../../server/modules/classifier/engine/src/model) 与[复核规则](../../server/modules/classifier/src/review/model.rs)
+- [扫描](../../server/modules/classifier/engine/src/pipeline/scan.rs)、[语言解析](../../server/modules/classifier/engine/src/shared/syntax.rs) 和[调用图](../../server/modules/classifier/engine/src/graph/mod.rs)
+- [工作区用例](../../server/app/src/workflows/workspace.rs)、[复核](../../server/modules/classifier/src/review/mod.rs)、[增量同步状态](../../server/app/src/workflows/sync_state.rs)、[结构摘要与摘录](../../server/modules/classifier/src/digest.rs)、[模块聚合](../../server/modules/classifier/src/views.rs)、[工作台投影](../../server/modules/classifier/src/workbench/projection.rs) 和[业务域](../../server/modules/classifier/src/workbench/domains.rs)
+- [SQLite](../../server/modules/classifier/src/snapshot_store.rs)、[原生 HTTP](../../server/app/src/http/mod.rs)、[增量监听](../../server/app/src/http/incremental.rs)、[Spec 与知识接口](../../server/app/src/http/spec.rs)、[Spec 数据模型](../../server/modules/spec/src/explorer/model/mod.rs) 和 [MCP](../../server/app/src/mcp.rs)
 - [Web SDK 联调](../../tests/native/server.test.mjs) 和 [npm 离线安装](../../tests/pack/smoke.mjs)

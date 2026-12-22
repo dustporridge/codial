@@ -1,6 +1,6 @@
 # 前端源码事实与职责
 
-[TypeScript 驱动](../../../../server/engine/src/languages/typescript/driver.rs)处理 `.ts`、`.js`、`.tsx`、`.jsx` 和 `.vue`。页面、路由、渲染和请求由 [Web 插件](Web.md)增强。平台范围见[移动与桌面](移动与桌面.md)。
+[TypeScript 驱动](../../../../server/modules/classifier/engine/src/languages/typescript/driver.rs)处理 `.ts`、`.js`、`.tsx`、`.jsx` 和 `.vue`。页面、路由、渲染和请求由 [Web 插件](Web.md)增强。平台范围见[移动与桌面](#移动端与桌面工程的分析边界)。
 
 ## 分开看三类关系
 
@@ -22,4 +22,18 @@
 
 ## 回归
 
-先用[前端测试](../../../../server/engine/tests/frontend.rs)核对展示、编排、跨页复用和请求，再用 [Vue 3 参考工程](../../acceptance/Vue3静态分析验收规范.md)对照真实交互。若后端入口已识别但工作台缺边，继续查[契约与功能归属](../../功能链路与业务模块.md)。
+先用[前端测试](../../../../server/modules/classifier/engine/tests/frontend.rs)核对展示、编排、跨页复用和请求，再用 [Vue 3 参考工程](../../acceptance/Vue3静态分析验收规范.md)对照真实交互。若后端入口已识别但工作台缺边，继续查[契约与功能归属](../../功能链路与业务模块.md)。
+
+## 移动端与桌面工程的分析边界
+
+本页说明导入目标工程后能提取什么。使用 Codial 桌面端本身请看[桌面客户端规范](../../../client/桌面客户端规范.md)。
+
+| 导入的工程 | 现有覆盖 | 不应据此推断 |
+|---|---|---|
+| Electron | 符合[驱动后缀](../../../../server/modules/classifier/engine/src/languages/typescript/driver.rs)的主进程、预加载和渲染进程源码可按 JS/TS 提取。Vue 或 React 界面按启用的插件增强 | `ipcRenderer` 与 `ipcMain` 的通道自动配对、进程间执行先后 |
+| Android / Jetpack Compose | 混合工程里的 Java 文件可走 Java 语言驱动 | Kotlin 声明、Compose 组合树、Navigation 路由、生命周期 |
+| iOS / SwiftUI | 混合工程里符合条件的 Web 资源按 Web 技术栈处理 | Swift 类型、SwiftUI 视图、导航和状态绑定 |
+
+[注册表](../../../../server/modules/classifier/engine/src/core/registry.rs)没有 Kotlin、Swift 驱动或上述平台专用插件。遇到这些缺口，应先核对文件是否有对应语言驱动。Agent 可以补充业务说明，不能据此生成已解析调用边。
+
+扩展平台时，先为语言建立声明与调用的正反例，再用框架插件处理路由、生命周期或跨进程契约。参见[扩展契约](../../引擎分层与扩展契约.md)。

@@ -49,9 +49,12 @@ impl CodialApp {
         } else {
             for (idx, ws) in self.workspaces.iter().enumerate() {
                 let path = ws.path.clone();
+                let ws_available = ws.has_workspace;
                 let rm_id = ws.id.clone();
                 let rm_path = ws.path.clone();
-                let title = if ws.name.is_empty() {
+                let title = if !ws.has_workspace {
+                    format!("{} · 目录或工作区配置缺失", ws.name)
+                } else if ws.name.is_empty() {
                     ws.path.clone()
                 } else {
                     ws.name.clone()
@@ -80,7 +83,13 @@ impl CodialApp {
                         })
                         .hover(|s| s.bg(Theme::bg_hover()))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.trigger_switch_workspace(path.clone());
+                            cx.stop_propagation();
+                            if ws_available {
+                                this.trigger_switch_workspace(path.clone());
+                            } else {
+                                this.open_directory_form(DirectoryMode::Workspace, cx);
+                                this.directory_error = Some(format!("原工作区不可用，请重新选择目录：{path}"));
+                            }
                             cx.notify();
                         }))
                         .child(

@@ -1,0 +1,20 @@
+[package]
+name = "codial-shared"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+default = []
+sqlite = ["dep:rusqlite"]
+
+[dependencies]
+serde.workspace = true
+rusqlite = { version = "0.32", features = ["bundled"], optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

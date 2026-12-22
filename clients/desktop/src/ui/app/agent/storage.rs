@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, HashMap};
 #[serde(rename_all = "camelCase")]
 pub(super) struct AgentPrefEntry {
     #[serde(default)]
+    pub(super) permission_mode: Option<String>,
+    #[serde(default)]
     pub(super) config_options: Vec<Value>,
     #[serde(default)]
     pub(super) selected: BTreeMap<String, String>,
@@ -26,17 +28,25 @@ pub(super) struct SessionPref {
 #[serde(rename_all = "camelCase")]
 pub(super) struct SessionStore {
     #[serde(default)]
+    pub(super) last_agent: String,
+    #[serde(default)]
     pub(super) sessions: HashMap<String, SessionPref>,
     #[serde(default)]
     pub(super) bindings: HashMap<String, String>,
 }
 
 fn prefs_file_path() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
     Some(std::path::PathBuf::from(home).join(".codial").join("desktop-agent-prefs.json"))
 }
 
 fn session_store_path() -> Option<std::path::PathBuf> {
+    if cfg!(test) {
+        return None;
+    }
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
     Some(
         std::path::PathBuf::from(home)

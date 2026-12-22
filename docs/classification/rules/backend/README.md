@@ -1,6 +1,6 @@
 # 后端基础规则
 
-[Java](../../../../server/engine/src/languages/java) 与 [Python](../../../../server/engine/src/languages/python) 都可脱离具体框架提取语言事实。Spring、FastAPI 和数据访问增强见[框架规则](框架增强规则.md)。TypeScript 驱动能处理部分服务端源码，注册表中尚无 Express、NestJS、Go 或 C# 的专用分析插件。
+[Java](../../../../server/modules/classifier/engine/src/languages/java) 与 [Python](../../../../server/modules/classifier/engine/src/languages/python) 都可脱离具体框架提取语言事实。Spring、FastAPI 和数据访问增强见[框架规则](框架增强规则.md)。TypeScript 驱动能处理部分服务端源码，注册表中尚无 Express、NestJS、Go 或 C# 的专用分析插件。
 
 ## 先验证源码事实
 

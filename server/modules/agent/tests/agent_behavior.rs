@@ -3,7 +3,7 @@ use codial_agent::{
     DirectLoginRequest, PromptRequest, RuntimeEvent, RuntimeSessionHandle, SessionBinding,
     ToolApprovalDecision,
 };
-use codial_foundation::{CodialError, Result, WorkspaceId};
+use codial_shared::{CodialError, Result, WorkspaceId};
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},

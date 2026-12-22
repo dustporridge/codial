@@ -4,7 +4,7 @@
 
 ## 1. 选择任务范围
 
-从 `server` 目录运行 `cargo run -- mcp --root <工作区目录> --profile classify --read-only` 可以提供只读分类工具。工具由 [Profile 注册表](../../server/server/src/mcp.rs)与[参数定义](../../server/server/src/mcp/schema.rs)决定。连接后以 `tools/list` 为准。未识别的 Profile 名会解析为 `all`，请核对参数，不能依靠拼写错误限制权限。
+从 `server` 目录运行 `cargo run -- mcp --root <工作区目录> --profile classify --read-only` 可以提供只读分类工具。工具由 [Profile 注册表](../../server/app/src/mcp.rs)与[参数定义](../../server/app/src/mcp/schema.rs)决定。连接后以 `tools/list` 为准。未识别的 Profile 名会解析为 `all`，请核对参数，不能依靠拼写错误限制权限。
 
 | Profile | 工作对象 | 主要能力 |
 |---|---|---|
@@ -15,14 +15,14 @@
 | `domain` | 跨工程模块 | 业务域上下文、契约、提案、补丁、应用和反馈 |
 | `spec-plan` | 新需求 | 获取可关联目标和事实，唯一写工具为 `codial_spec_create` |
 | `spec` | 已有关联记录 | 只读查询独立 Spec、上下文、功能与契约 |
-| `dev` | 开发和排查 | 工程、调用和变更摘要，含旧档案工具，写权限按实际清单核对 |
+| `dev` | 开发和排查 | 工程、调用和变更摘要，写权限按实际清单核对 |
 | `all` | 综合调试 | 全部已注册工具，包括 `codial_classify_explain`。只读模式下不提供写工具 |
 
 ## 2. 先查同步状态
 
 - `codial_sync_state` 返回待处理范围。工作台同步可依次处理 L1、L3、L5。工程同步只处理目标工程的 L1 与 L3。范围中没有待处理项时无需重复提交。
 - L0 声明、符号和调用来自分析引擎。L2 功能由实际调用与有效职责派生。L4 由来源出口、服务边界与入口匹配。Agent 可以指出缺口，不能通过角色或归属裁决伪造这些事实。
-- `/codial` 展开的[同步动作](../../server/server/src/acp/actions.rs)要求按需直接应用规划。希望先审阅时使用独立提案流程，提交前核对 `apply` 和人工锁。
+- `/codial` 展开的[同步动作](../../server/app/src/workflows/actions.rs)要求按需直接应用规划。希望先审阅时使用独立提案流程，提交前核对 `apply` 和人工锁。
 
 ## 3. 控制读取范围
 

@@ -104,7 +104,7 @@ cancel_task 的主职责可以是核心，同时包含 Redis 出口点。模块�
 | materialize 与 quant 的 API dependencies 模块 | 路由 Depends 绑定到唯一的提供者，模块中方法只返回现有对象 | 支撑 |
 | apply_config | 若 execute 的接收者来自未标注参数，且无工厂或实参来源证据 | 保留未分类 |
 
-对照 [Python 框架证据测试](../../../server/engine/tests/framework_evidence.rs)，覆盖工厂替换、跨块同名变量、重赋值、非上下文生成器和多实现歧义。外部库、内建函数与动态分派单独统计。
+对照 [Python 框架证据测试](../../../server/modules/classifier/engine/tests/framework_evidence.rs)，覆盖工厂替换、跨块同名变量、重赋值、非上下文生成器和多实现歧义。外部库、内建函数与动态分派单独统计。
 
 ## 复现与判读
 

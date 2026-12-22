@@ -19,6 +19,19 @@ use types::{
 
 pub const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:3780";
 
+fn api_error_message(path: &str, text: &str) -> Option<String> {
+    let resource = path.strip_prefix("/api/")?.split(['/', '?']).next()?;
+    if !matches!(
+        resource,
+        "workspace" | "workspaces" | "business-domains" | "spec" | "specs"
+    ) {
+        return None;
+    }
+    let json: serde_json::Value = serde_json::from_str(text).ok()?;
+    let message = json["error"].as_str()?.trim();
+    (!message.is_empty()).then(|| message.chars().take(1024).collect())
+}
+
 #[derive(Debug, Clone)]
 pub enum ServerEvent {
     WorkspaceChanged,
@@ -70,12 +83,8 @@ impl CodialClient {
                     None,
                     &text,
                 );
-                if path.starts_with("/api/specs") {
-                    if let Ok(error) = serde_json::from_str::<serde_json::Value>(&text) {
-                        if let Some(message) = error["error"].as_str() {
-                            return Err(anyhow!("{message}"));
-                        }
-                    }
+                if let Some(message) = api_error_message(path, &text) {
+                    return Err(anyhow!("{message}"));
                 }
                 return Err(anyhow!("GET {url} failed: HTTP {code}"));
             }
@@ -148,12 +157,8 @@ impl CodialClient {
                     Some(&body_str),
                     &text,
                 );
-                if path.starts_with("/api/business-domains/") || path.starts_with("/api/spec") {
-                    if let Ok(error) = serde_json::from_str::<serde_json::Value>(&text) {
-                        if let Some(message) = error["error"].as_str() {
-                            return Err(anyhow!("{message}"));
-                        }
-                    }
+                if let Some(message) = api_error_message(path, &text) {
+                    return Err(anyhow!("{message}"));
                 }
                 return Err(anyhow!("POST {url} failed: HTTP {code}"));
             }
@@ -175,7 +180,8 @@ impl CodialClient {
         let text = resp
             .into_string()
             .with_context(|| format!("read response body from {url}"))?;
-        let decoded = serde_json::from_str(&text).with_context(|| format!("decode JSON from {url}"));
+        let decoded =
+            serde_json::from_str(&text).with_context(|| format!("decode JSON from {url}"));
         netlog::record(
             "POST",
             path,
@@ -209,9 +215,12 @@ impl CodialClient {
     }
 
     pub fn open_workspace(&self, root: &str, name: &str) -> Result<serde_json::Value> {
-        self.post_json("/api/workspace", &serde_json::json!({
-            "root": root, "name": name, "initialize": true
-        }))
+        self.post_json(
+            "/api/workspace",
+            &serde_json::json!({
+                "root": root, "name": name, "initialize": true
+            }),
+        )
     }
 
     pub fn remove_workspace(&self, id: &str, path: &str) -> Result<serde_json::Value> {
@@ -221,8 +230,15 @@ impl CodialClient {
         )
     }
 
-    pub fn add_project(&self, root: &str, path: &str, name: Option<&str>, create: bool) -> Result<serde_json::Value> {
-        let mut body = serde_json::json!({ "root": root, "path": path, "scan": !create, "create": create });
+    pub fn add_project(
+        &self,
+        root: &str,
+        path: &str,
+        name: Option<&str>,
+        create: bool,
+    ) -> Result<serde_json::Value> {
+        let mut body =
+            serde_json::json!({ "root": root, "path": path, "scan": !create, "create": create });
         if let Some(n) = name.filter(|s| !s.trim().is_empty()) {
             body["name"] = serde_json::json!(n.trim());
         }
@@ -386,9 +402,17 @@ fn live_workbench() -> anyhow::Result<()> {
     let facts = client.facts()?;
     let board = facts.workbench.as_ref().expect("missing workbench");
     assert_eq!(board.modules.len(), facts.domains.domains.len());
-    let ids: std::collections::HashSet<_> = board.modules.iter()
-        .flat_map(|m| m.features.iter().map(|f| &f.id)).collect();
-    assert!(board.edges.iter().all(|e| ids.contains(&e.from) && ids.contains(&e.to)));
+    let ids: std::collections::HashSet<_> = board
+        .modules
+        .iter()
+        .flat_map(|m| m.features.iter().map(|f| &f.id))
+        .collect();
+    assert!(
+        board
+            .edges
+            .iter()
+            .all(|e| ids.contains(&e.from) && ids.contains(&e.to))
+    );
     println!("{} workbench edges", board.edges.len());
     let projects =
         crate::domain::project_tree::build_project_tree(&ws.workspace.unwrap().projects, &facts);
@@ -419,3 +443,12 @@ fn live_workbench() -> anyhow::Result<()> {
     Ok(())
 }
 pub mod acp;
+
+#[test]
+fn workspace_reports_server_error_only_for_structured_responses() {
+    assert_eq!(
+        api_error_message("/api/workspace", r#"{"error":"工作区配置无效"}"#).as_deref(),
+        Some("工作区配置无效")
+    );
+    assert_eq!(api_error_message("/api/workspaces", "Bad Request"), None);
+}
