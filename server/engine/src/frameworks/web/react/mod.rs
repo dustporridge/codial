@@ -14,7 +14,7 @@ impl crate::core::traits::FrameworkPlugin for React {
         n: tree_sitter::Node,
         s: &str,
         _: &str,
-        u: &mut codial_domain::analysis::CodeUnit,
+        u: &mut crate::model::CodeUnit,
         _: &mut tree_sitter::Parser,
     ) {
         if u.stack == "react" {

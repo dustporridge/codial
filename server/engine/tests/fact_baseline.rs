@@ -1,5 +1,5 @@
 use anyhow::Result;
-use codial_domain::analysis::Analysis;
+use codial_engine::model::Analysis;
 use codial_engine::scan;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -212,7 +212,7 @@ async def run():
     Ok(())
 }
 
-fn cache_from(analysis: Analysis) -> HashMap<String, codial_domain::analysis::CodeUnit> {
+fn cache_from(analysis: Analysis) -> HashMap<String, codial_engine::model::CodeUnit> {
     analysis
         .units
         .into_iter()

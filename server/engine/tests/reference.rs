@@ -1,6 +1,6 @@
 //! Optional acceptance test. No workspace database or agent state is loaded.
 use anyhow::{Context, Result};
-use codial_domain::analysis::Analysis;
+use codial_engine::model::Analysis;
 use codial_engine::{http_key, scan};
 use std::path::PathBuf;
 

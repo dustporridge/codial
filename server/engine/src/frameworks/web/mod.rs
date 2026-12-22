@@ -22,7 +22,7 @@ impl crate::core::traits::FrameworkPlugin for Web {
         false
     }
     // Legacy UnitCache carries the last projection, unlike raw ProjectIndex.
-    fn restore(&self, u: &mut codial_domain::analysis::CodeUnit) {
+    fn restore(&self, u: &mut crate::model::CodeUnit) {
         if u.kind == "store"
             && u.signals
                 .classification
@@ -32,7 +32,7 @@ impl crate::core::traits::FrameworkPlugin for Web {
             u.kind = "state-store".into();
         }
     }
-    fn project(&self, u: &mut codial_domain::analysis::CodeUnit, _: Option<&str>) {
+    fn project(&self, u: &mut crate::model::CodeUnit, _: Option<&str>) {
         if u.kind == "state-store" {
             u.kind = "store".into()
         }
@@ -42,7 +42,7 @@ impl crate::core::traits::FrameworkPlugin for Web {
         n: tree_sitter::Node,
         s: &str,
         raw: &str,
-        u: &mut codial_domain::analysis::CodeUnit,
+        u: &mut crate::model::CodeUnit,
         p: &mut tree_sitter::Parser,
     ) {
         common::enrich(n, s, raw, u, p)
@@ -50,7 +50,7 @@ impl crate::core::traits::FrameworkPlugin for Web {
     fn derive(
         &self,
         g: &crate::graph::Graph,
-        a: &mut codial_domain::analysis::Analysis,
+        a: &mut crate::model::Analysis,
         _: &mut [crate::facts::Observations],
     ) {
         bindings::classify(g, &mut a.units)

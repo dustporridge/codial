@@ -1,6 +1,6 @@
 //! Extract decorator paths separately from declaration ownership and call binding.
+use crate::model::{CodeUnit, Link, Route, RouterMount};
 use crate::syntax::{children, field, literal, nodes, text};
-use codial_domain::analysis::{CodeUnit, Link, Route, RouterMount};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 fn keyword<'a>(call: Node<'_>, name: &str, src: &'a str) -> Option<&'a str> {

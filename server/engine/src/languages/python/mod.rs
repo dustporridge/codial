@@ -1,7 +1,7 @@
 mod driver;
 mod resolution;
+use crate::model::*;
 use crate::syntax::{children, field, literal, method, nodes, text};
-use codial_domain::analysis::*;
 pub(crate) use driver::Driver;
 use std::collections::HashMap;
 use tree_sitter::Node;

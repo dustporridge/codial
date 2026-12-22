@@ -2,7 +2,7 @@
 
 [文档导航](./README.md) · [引擎契约](./classification/引擎分层与扩展契约.md) · [服务端开发](./server/Rust服务端.md)
 
-本文描述当前实现。下一版模块边界、存储格式和验收计划见[服务端模块化重构方案（待实施）](./server/服务端模块化重构方案.md)。
+本文描述当前实现（11 crate 模块化单体架构）。详细边界与验收清单见[服务端模块化重构方案（已实施）](./server/服务端模块化重构方案.md)。
 
 ## 工作区与项目工作台
 
@@ -22,22 +22,29 @@
 ## 运行与依赖
 
 ```text
-桌面 GPUI / Web SDK ── HTTP + SSE ── 服务端
-                                       ├── application ── engine ── domain
-                                       ├── infra ── application / domain
-                                       └── ACP 客户端 ── 本地 Agent
-本地 Agent ── MCP stdio ── codial mcp ── application
+桌面 GPUI / Web SDK ── HTTP + SSE ── codial-server (唯一二进制 codial)
+                                       ├── workflows ── 6 个业务模块 (workspace / analysis / workbench / agent / spec / knowledge)
+                                       ├── analysis ── engine ── foundation
+                                       ├── workbench ── analysis ── foundation
+                                       └── adapters/acp ── agent ── foundation
+本地 Agent ── MCP stdio ── codial mcp ── workflows / 业务模块
 ```
 
-[Cargo 工作区](../server/Cargo.toml)包含五个 crate。分析引擎在 Rust 服务端进程内运行。桌面与 Web 可以连接同一个本地 HTTP 服务。MCP 是独立的 stdio 进程，读取启动时绑定的工作区。
+[Cargo 工作区](../server/Cargo.toml)包含 11 个 crate，依赖关系由 [check-server-boundaries.mjs](../tooling/scripts/check-server-boundaries.mjs) 在 `--strict` 模式下强制校验。分析引擎在 Rust 服务端进程内运行。桌面与 Web 可以连接同一个本地 HTTP 服务。MCP 是独立的 stdio 进程，读取启动时绑定的工作区。
 
 | 模块 | 责任 |
 |---|---|
-| [domain](../server/domain/src) | 稳定标识、源码和关系类型、复核证据、Spec 阶段和引用校验 |
-| [engine](../server/engine/src) | 技术栈探测、语法提取、绑定、关系图、静态职责和功能链路 |
-| [application](../server/application/src) | 工作区和扫描编排、有效视图、人工与 Agent 复核、模块和业务域规划、Spec 与知识用例 |
-| [infra](../server/infra/src) | SQLite、源码目录、文档镜像、Agent 进程与配置等技术实现 |
-| [server](../server/server/src) | CLI、HTTP、SSE、MCP 和 ACP 会话装配 |
+| [foundation](../server/foundation/src) | 强类型标识、四级 `NodeRef`/`Scope`、`Revision`、统一错误、原子写文件与可选 SQLite 事务 |
+| [engine](../server/engine/src) | 技术栈探测、语法提取、绑定、关系图、静态职责与功能链路（不依赖 SQLite 或上层模块） |
+| [modules/workspace](../server/modules/workspace/src) | 工作区生命周期、工程登记、目录边界、用户级注册表 |
+| [modules/analysis](../server/modules/analysis/src) | L0–L2 扫描持久化、增量索引、复核叠加、方法职责与有效视图 |
+| [modules/workbench](../server/modules/workbench/src) | L3 业务模块、L4 跨工程契约、L5 业务域、画布投影与导航 |
+| [modules/agent](../server/modules/agent/src) | 托管 Agent 安装与发现、登录诊断、会话历史、能力目录与 `AgentRuntime` 抽象 |
+| [modules/spec](../server/modules/spec/src) | 工作区独立 Spec 文档、节点关联、阶段机、任务校验、证据与 Markdown 镜像 |
+| [modules/knowledge](../server/modules/knowledge/src) | 四级节点常驻状态文档、版本历史、提案复核与 Markdown 镜像 |
+| [adapters/acp](../server/adapters/acp/src) | ACP 协议实现、本地子进程管理、流式事件转换与工具审批 |
+| [workflows](../server/workflows/src) | 跨模块编排（导入、移除、增量同步、规划、Spec 与知识联动） |
+| [server](../server/server/src) | 唯一二进制 `codial`：CLI、HTTP/SSE、MCP stdio 与装配 |
 | [desktop](../clients/desktop/src) · [web](../clients/web/src) · [sdk](../clients/sdk/src) | 本地交互、渲染与协议访问。客户端不直接修改分析库 |
 
 ## 扫描到工作台

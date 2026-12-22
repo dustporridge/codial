@@ -1,7 +1,7 @@
+use crate::model::ProfileSelection;
+use crate::model::*;
 use crate::syntax::Parsers;
 use anyhow::{ensure, Result};
-use codial_domain::workspace::ProfileSelection;
-use codial_domain::{analysis::*, workspace::ProjectId};
 use std::{
     collections::{HashMap, HashSet},
     fs,

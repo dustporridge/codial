@@ -25,17 +25,13 @@ impl crate::core::traits::FrameworkPlugin for Resources {
             .expect("python hooks");
         h.resources = python_db::observe;
     }
-    fn restore_links(
-        &self,
-        units: &[codial_domain::analysis::CodeUnit],
-        links: &mut Vec<codial_domain::analysis::Link>,
-    ) {
+    fn restore_links(&self, units: &[crate::model::CodeUnit], links: &mut Vec<crate::model::Link>) {
         bindings::restore_links(units, links)
     }
     fn derive(
         &self,
         _: &crate::graph::Graph,
-        a: &mut codial_domain::analysis::Analysis,
+        a: &mut crate::model::Analysis,
         obs: &mut [crate::facts::Observations],
     ) {
         bindings::bind(&mut a.units, &mut a.links, obs)

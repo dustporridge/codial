@@ -1,8 +1,8 @@
+use crate::model::*;
 use crate::{
     languages::python::flow::imported,
     syntax::{children, field, text},
 };
-use codial_domain::analysis::*;
 use std::collections::HashMap;
 use tree_sitter::Node;
 pub(crate) fn observe(

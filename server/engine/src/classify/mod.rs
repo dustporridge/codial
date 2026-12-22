@@ -2,13 +2,13 @@
 mod arbiter;
 pub(crate) mod common;
 pub(crate) mod rule;
+use crate::model::*;
 use crate::{
     core::traits::Plugins,
     facts::{FactSnapshot, Observations},
     graph::Graph,
     registry,
 };
-use codial_domain::{analysis::*, workspace::ProfileSelection};
 pub(crate) use rule::ClassifyRule;
 pub(crate) fn apply(
     a: &mut Analysis,

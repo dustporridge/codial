@@ -1,5 +1,5 @@
 use super::rule::*;
-use codial_domain::analysis::*;
+use crate::model::*;
 pub(crate) fn decide<'a>(
     c: &Context,
     rules: impl Iterator<Item = &'a dyn ClassifyRule>,

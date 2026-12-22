@@ -1,6 +1,6 @@
 //! Spring-specific inference and contract binding.
 use crate::graph::Graph;
-use codial_domain::analysis::*;
+use crate::model::*;
 
 impl Graph {
     // Require both resolved calls to meet at the very same method. An unrelated

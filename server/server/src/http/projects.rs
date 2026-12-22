@@ -31,7 +31,10 @@ pub(crate) async fn projects(State(app): State<App>) -> Json<Value> {
 pub(crate) async fn add_project(State(app): State<App>, Json(input): Json<AddProject>) -> Response {
     let change = if input.create {
         if input.root.is_none() {
-            return Err(super::error(StatusCode::BAD_REQUEST, "新建工程需要指定工作区"));
+            return Err(super::error(
+                StatusCode::BAD_REQUEST,
+                "新建工程需要指定工作区",
+            ));
         }
         Change::Create(input.path)
     } else {
@@ -64,7 +67,10 @@ async fn update(app: App, change: Change, scan: bool, root: Option<String>) -> R
     run_blocking("Project update failed", move || {
         let _guard = guard;
         let (ws, facts) = app.current.blocking_read().clone();
-        if root.as_deref().is_some_and(|r| r != ws.root.to_string_lossy()) {
+        if root
+            .as_deref()
+            .is_some_and(|r| r != ws.root.to_string_lossy())
+        {
             return Err(super::error(StatusCode::CONFLICT, "工作区已切换，请刷新"));
         }
         let (next, data) = match change {
@@ -77,7 +83,7 @@ async fn update(app: App, change: Change, scan: bool, root: Option<String>) -> R
                     .map_err(|e| ApiError::from_anyhow(StatusCode::BAD_REQUEST, e))?;
                 let mut data = (*facts).clone();
                 next.reconcile(&mut data);
-                codial_application::views::derive(&mut data, &next.config);
+                codial_workflows::runtime::derive_views(&mut data, &next.config);
                 (next, data)
             }
         };

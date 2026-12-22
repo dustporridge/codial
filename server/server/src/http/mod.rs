@@ -1,9 +1,8 @@
 mod analysis;
-mod spec;
 pub(crate) mod incremental;
-mod database;
 mod projects;
 mod review;
+mod spec;
 mod workspace;
 
 use crate::{
@@ -21,7 +20,7 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use codial_domain::error::CodialError;
+use codial_foundation::CodialError;
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::{Mutex, OwnedMutexGuard, RwLock};
@@ -139,10 +138,19 @@ async fn guard_readonly_writes(
     }
     // Never resolve a workspace-relative file against the server's current directory.
     let path = req.uri().path();
-    if !matches!(path, "/api/health" | "/api/events" | "/api/workspace" | "/api/workspaces"
-        | "/api/workspaces/remove" | "/api/workspaces/create" | "/api/pick/directory"
-        | "/api/facts" | "/api/projects" | "/api/workbench")
-        && !path.starts_with("/api/acp/agents")
+    if !matches!(
+        path,
+        "/api/health"
+            | "/api/events"
+            | "/api/workspace"
+            | "/api/workspaces"
+            | "/api/workspaces/remove"
+            | "/api/workspaces/create"
+            | "/api/pick/directory"
+            | "/api/facts"
+            | "/api/projects"
+            | "/api/workbench"
+    ) && !path.starts_with("/api/acp/agents")
         && app.current.read().await.0.root.as_os_str().is_empty()
     {
         return Err(error(StatusCode::CONFLICT, "请先选择工作区目录"));
@@ -179,7 +187,10 @@ async fn watch_workspace(state: App) {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         let (ws, current) = state.current.read().await.clone();
         if !ws.root.as_os_str().is_empty() {
-            let signature = (ws.root.clone(), codial_infra::revision(&ws.root));
+            let signature = (
+                ws.root.clone(),
+                codial_workflows::runtime::revision(&ws.root),
+            );
             if previous.as_ref() != Some(&signature) {
                 let original = ws.clone();
                 let result = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
@@ -213,7 +224,6 @@ pub(crate) fn build_router(state: App, web: Option<PathBuf>) -> anyhow::Result<R
         .route("/api/events", get(events))
         .merge(workspace::router())
         .merge(projects::router())
-        .merge(database::router())
         .merge(review::router())
         .merge(analysis::router())
         .merge(spec::router())
@@ -247,7 +257,7 @@ pub(super) fn spawn_parser_upgrade_scan(app: App, projects: Vec<String>) {
         let res = tokio::task::spawn_blocking(move || {
             let _guard = guard;
             let (ws, prev) = app_bg.current.blocking_read().clone();
-            let options = codial_domain::workspace::ScanOptions {
+            let options = codial_analysis::engine_facade::ScanOptions {
                 projects,
                 ..Default::default()
             };
@@ -292,7 +302,7 @@ pub async fn serve(
     let router = build_router(state.clone(), web)?;
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", port)).await?;
     #[cfg(windows)]
-    if let Err(error) = codial_infra::process_tree::bind_server_children() {
+    if let Err(error) = codial_acp::process_tree::bind_server_children() {
         tracing::warn!(%error, "Windows job unavailable, relying on graceful ACP shutdown");
     }
     let addr = listener.local_addr()?;
@@ -326,8 +336,8 @@ mod tests {
     use super::*;
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
-    use codial_application::workspace::init;
-    use codial_infra::LocalStore;
+    use codial_workflows::runtime::workspace::init;
+    use codial_workflows::runtime::LocalStore;
     use tower::ServiceExt;
 
     fn test_router(read_only: bool) -> (tempfile::TempDir, Router) {
@@ -351,19 +361,48 @@ mod tests {
     async fn independent_spec_http_flow() {
         let (_tmp, router) = test_router(false);
         let get = |path: String| Request::builder().uri(path).body(Body::empty()).unwrap();
-        let index = json_body(router.clone().oneshot(get("/api/specs".into())).await.unwrap()).await;
-        assert_eq!(index["targets"][0]["scope"], json!({"kind":"workspace"}), "{index}");
+        let index = json_body(
+            router
+                .clone()
+                .oneshot(get("/api/specs".into()))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            index["targets"][0]["scope"],
+            json!({"kind":"workspace"}),
+            "{index}"
+        );
         let body = json!({"action":"create","workspace":index["workspace"],"owner":index["targets"][0]["scope"],"impacts":[],"title":"test","spec":"- AC1 ok","execution":"- T1 do"});
-        let post = |v: Value| Request::post("/api/specs").header("content-type","application/json").body(Body::from(v.to_string())).unwrap();
-        let created=json_body(router.clone().oneshot(post(body.clone())).await.unwrap()).await;
-        let id=created["id"].as_str().unwrap();
-        let detail=json_body(router.clone().oneshot(get(format!("/api/specs?id={id}"))).await.unwrap()).await;
-        assert_eq!(created,detail["record"]);
-        let mut bad=body.clone();
-        bad["workspace"]=json!("stale");
-        assert_eq!(router.oneshot(post(bad)).await.unwrap().status(),StatusCode::CONFLICT);
-        let (_other,ro)=test_router(true);
-        assert_eq!(ro.oneshot(post(body)).await.unwrap().status(),StatusCode::FORBIDDEN);
+        let post = |v: Value| {
+            Request::post("/api/specs")
+                .header("content-type", "application/json")
+                .body(Body::from(v.to_string()))
+                .unwrap()
+        };
+        let created = json_body(router.clone().oneshot(post(body.clone())).await.unwrap()).await;
+        let id = created["id"].as_str().unwrap();
+        let detail = json_body(
+            router
+                .clone()
+                .oneshot(get(format!("/api/specs?id={id}")))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(created, detail["record"]);
+        let mut bad = body.clone();
+        bad["workspace"] = json!("stale");
+        assert_eq!(
+            router.oneshot(post(bad)).await.unwrap().status(),
+            StatusCode::CONFLICT
+        );
+        let (_other, ro) = test_router(true);
+        assert_eq!(
+            ro.oneshot(post(body)).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
     }
 
     #[tokio::test]
@@ -401,7 +440,12 @@ mod tests {
             .unwrap();
         assert_eq!(read_res.status(), StatusCode::OK);
 
-        for uri in ["/api/workspace", "/api/scan", "/api/projects", "/api/classify/units"] {
+        for uri in [
+            "/api/workspace",
+            "/api/scan",
+            "/api/projects",
+            "/api/classify/units",
+        ] {
             let write_res = router
                 .clone()
                 .oneshot(
@@ -455,9 +499,11 @@ mod tests {
 
         let mut responses = Vec::new();
         for uri in ["/api/workbench", "/api/facts?workbench=1", "/api/facts"] {
-            let response = router.clone().oneshot(
-                Request::builder().uri(uri).body(Body::empty()).unwrap()
-            ).await.unwrap();
+            let response = router
+                .clone()
+                .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
             assert_eq!(response.status(), StatusCode::OK);
             responses.push(json_body(response).await);
         }

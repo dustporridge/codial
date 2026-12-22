@@ -1,6 +1,6 @@
 //! Framework-specific testing evidence, separate from language control flow.
 use crate::languages::python::flow::imported;
-use codial_domain::analysis::CodeUnit;
+use crate::model::CodeUnit;
 pub(crate) fn test_case(u: &CodeUnit) -> bool {
     u.signals
         .super_types

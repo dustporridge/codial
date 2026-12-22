@@ -1,5 +1,5 @@
 use super::{name, Edges, Graph, Position, TriggerPath};
-use codial_domain::analysis::CodeUnit;
+use crate::model::CodeUnit;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 /// Only traverse the branch actually selected for this entry. In particular,

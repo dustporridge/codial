@@ -68,10 +68,6 @@ pub fn describe() -> Value {
     spec["x-codial-api-version"] = json!(API_VERSION);
     // 同一查询处理器分派的集合路由，返回数据与历史工作区兼容。
     for key in [
-        "drivers",
-        "tbls/status",
-        "connections/{id}/info",
-        "databases/{id}/snapshot",
         "directories",
         "plan",
         "requirements",
@@ -89,7 +85,6 @@ pub fn describe() -> Value {
         "contract-matches",
         "projects/{id}/profile",
         "search",
-        "databases",
         "taxonomy",
         "graph",
         "drift",
@@ -102,7 +97,6 @@ pub fn describe() -> Value {
         "workspaces",
         "status",
         "units",
-        "spec",
         "workbench",
         "facts",
         "entries",
@@ -126,11 +120,7 @@ pub fn describe() -> Value {
                     "snapshot":{"type":["string","null"]}
                 }
             }),
-            "drivers"
-            | "tbls/status"
-            | "connections/{id}/info"
-            | "databases/{id}/snapshot"
-            | "directories"
+            "directories"
             | "plan"
             | "view/tree"
             | "modules/{id}/fchains"
@@ -144,7 +134,6 @@ pub fn describe() -> Value {
             | "graph"
             | "workspace"
             | "status"
-            | "spec"
             | "workbench"
             | "facts"
             | "exit-points"
@@ -164,7 +153,7 @@ pub fn describe() -> Value {
             spec["paths"]["/api/classify/queue"]["get"]["parameters"] = json!([
                 {"name":"projectId","in":"query","schema":{"type":"string"}},
                 {"name":"stack","in":"query","schema":{"type":"string"}},
-                {"name":"reasonTag","in":"query","schema":{"type":"string","enum":codial_application::review::QUEUE_REASONS}},
+                {"name":"reasonTag","in":"query","schema":{"type":"string","enum":codial_analysis::review::QUEUE_REASONS}},
                 {"name":"mode","in":"query","schema":{"type":"string","enum":["review","all"]}},
                 {"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":50}},
                 {"name":"offset","in":"query","schema":{"type":"integer","minimum":0}},
@@ -175,7 +164,7 @@ pub fn describe() -> Value {
                 {"name":"unitId","in":"query","required":true,"schema":{"type":"string"}}
             ]);
         } else if matches!(key, "exit-points" | "contract-matches") {
-            spec["paths"][format!("/api/{key}")]["get"]["parameters"]=Value::Array(codial_application::query::BOUNDARY_FILTERS.iter().map(|k|
+            spec["paths"][format!("/api/{key}")]["get"]["parameters"]=Value::Array(codial_analysis::query::BOUNDARY_FILTERS.iter().map(|k|
                 json!({"name":k,"in":"query","schema":{"type":if matches!(*k,"offset"|"limit"){"integer"}else{"string"}}})
             ).collect());
         } else if key.contains("{id}") {
@@ -184,11 +173,6 @@ pub fn describe() -> Value {
         }
     }
     for (op, path) in [
-        ("saveDatabase", "databases"),
-        ("removeDatabase", "databases/remove"),
-        ("snapshotDatabase", "databases/snapshot"),
-        ("saveConnection", "connections/save"),
-        ("testConnection", "connections/test"),
         ("initializeWorkspace", "workspace/init"),
         ("pickDirectory", "pick/directory"),
         ("pickFile", "pick/file"),
@@ -196,8 +180,6 @@ pub fn describe() -> Value {
         ("createAnnotationSkill", "annotations/skill"),
         ("saveProfiles", "profiles"),
         ("saveIntent", "intent"),
-        ("writeSpec", "spec"),
-        ("finishSpec", "spec/finish"),
         ("saveBusinessDomain", "business-domains/save"),
         ("deleteBusinessDomain", "business-domains/delete"),
         ("approveBusinessDomains", "business-domains/approve"),
@@ -215,7 +197,7 @@ pub fn describe() -> Value {
         ("reorderWorkspaces", "workspaces/reorder"),
         ("renameCurrent", "workspace/rename"),
     ] {
-        let output = if matches!(op, "saveDatabase" | "removeDatabase" | "reorderWorkspaces") {
+        let output = if op == "reorderWorkspaces" {
             json!({"type":"array","items":{"type":"object"}})
         } else {
             json!({"type":"object"})

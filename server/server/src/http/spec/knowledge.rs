@@ -1,10 +1,9 @@
 use super::*;
 use anyhow::{ensure, Context};
-use codial_application::{
-    agent::context::{AcpScope, ScopeTarget},
-    knowledge,
-};
-use codial_domain::spec::Scope;
+use codial_agent::managed::context::{AcpScope, ScopeTarget};
+use codial_foundation::Scope;
+use codial_knowledge::notes::LocalKnowledge;
+use codial_workflows::runtime::knowledge;
 
 fn conflict(e: anyhow::Error) -> ApiError {
     ApiError::from_anyhow(StatusCode::CONFLICT, e)
@@ -55,28 +54,26 @@ async fn process(app: App, body: Value, generated: Option<String>) -> Response {
                 .into_iter()
                 .find(|t| t.scope == scope)
                 .context("关联节点已失效")?;
-            let store = if writing {
-                Some(LocalSpecs::open(&ws.root)?)
+            let kstore = if writing {
+                Some(LocalKnowledge::open(&ws.root)?)
             } else {
-                LocalSpecs::read_only(&ws.root)?
+                LocalKnowledge::read_only(&ws.root)?
             };
             let snapshot = knowledge::snapshot(ws, facts, &target);
-            let state = LocalSpecs::note_state(&ws.root, store.as_ref(), &target, snapshot)?;
+            let state = LocalKnowledge::note_state(&ws.root, kstore.as_ref(), &target, snapshot)?;
             if body["action"] == "read" {
                 return Ok(state);
             }
             if body["action"] == "generate" {
                 ensure!(
                     state["proposal"].is_null()
-                        && body["base"] == state["base"]
-                        && body["stamp"] == state["stamp"],
+                        && body["base"] == state["revision"]
+                        && body["stamp"] == state["factStamp"],
                     "已有提案或节点已变化，请刷新复核"
                 );
                 let source = if !body["specId"].is_null() {
-                    let r = store
-                        .as_ref()
-                        .context("未找到 Spec")?
-                        .current(body["specId"].as_str().context("无效 Spec")?)?;
+                    let sstore = LocalSpecs::read_only(&ws.root)?.context("未找到 Spec")?;
+                    let r = sstore.current(body["specId"].as_str().context("无效 Spec")?)?;
                     knowledge::accepted(&r, &scope, &body["revision"])?
                 } else {
                     Value::Null
@@ -85,10 +82,15 @@ async fn process(app: App, body: Value, generated: Option<String>) -> Response {
                     return Ok(json!({"prompt":knowledge::prompt(&state,&source)?}));
                 }
             }
-            let store = store.as_ref().context("无法保存文档")?;
-            store.update_note(&scope, &state, &body, generated.as_deref())?;
+            let kstore = kstore.as_ref().context("无法保存文档")?;
+            let mut write_body = body.clone();
+            if let Some(gen_text) = generated {
+                write_body["action"] = json!("propose");
+                write_body["content"] = json!(gen_text);
+            }
+            let updated = kstore.note_write(&target, state["facts"].clone(), &write_body)?;
             app.changes.send_replace(());
-            LocalSpecs::note_state(&ws.root, Some(store), &target, state["facts"].clone())
+            Ok(updated)
         })()
         .map_err(conflict)?;
         Ok(Json(result))
@@ -105,9 +107,10 @@ async fn generate(app: &App, agent: &str, body: &Value, prompt: &str) -> anyhow:
         project_id: None,
         module_id: None,
     };
+    let ws_target = ws.target_info();
     let info = app
         .acp
-        .create_session(Some(agent), target, &ws, &facts, true, None, None)
+        .create_session(Some(agent), target, &ws_target, &facts, true, None, None)
         .await?;
     let id = &info.session_id;
     let result = tokio::time::timeout(std::time::Duration::from_secs(120), async {

@@ -1,6 +1,6 @@
 use crate::languages::typescript::constant;
+use crate::model::HttpRequest;
 use crate::syntax::{children, field, literal, text};
-use codial_domain::analysis::HttpRequest;
 use tree_sitter::Node;
 pub(crate) fn http_request(n: Node<'_>, callee: &str, source: &str) -> Option<HttpRequest> {
     let mut verb = match callee.split_once('.') {

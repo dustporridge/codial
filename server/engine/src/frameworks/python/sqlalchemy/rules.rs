@@ -1,5 +1,5 @@
 use crate::classify::rule::*;
-use codial_domain::analysis::Role;
+use crate::model::Role;
 pub(super) static RULES: &[&dyn ClassifyRule] = &[
     &Rule(
         "sqlalchemy.classification.mapped_table",

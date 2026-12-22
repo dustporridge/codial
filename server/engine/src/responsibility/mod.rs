@@ -1,5 +1,5 @@
 //! Method-level responsibility is independent of the enclosing unit role.
-use codial_domain::analysis::CodeUnit;
+use crate::model::CodeUnit;
 pub(crate) fn helper(visibility: &str, calls: usize, branches: usize) -> bool {
     visibility != "public" && calls <= 1 && branches == 0
 }
@@ -7,7 +7,7 @@ pub(crate) fn order(u: &mut CodeUnit) {
     u.methods.sort_by_key(|m| m.helper)
 }
 
-use codial_domain::hierarchy::MethodRole;
+use crate::model::MethodRole;
 
 /// Inputs are computed for one feature. Human and agent decisions stay in the application.
 pub struct MethodContext {
@@ -46,8 +46,8 @@ impl MethodContext {
 pub(crate) fn layer(
     unit: &CodeUnit,
     method: Option<usize>,
-    overrides: &std::collections::HashMap<String, codial_domain::analysis::Layer>,
-) -> Option<codial_domain::analysis::Layer> {
+    overrides: &std::collections::HashMap<String, crate::model::Layer>,
+) -> Option<crate::model::Layer> {
     method
         .and_then(|m| {
             overrides

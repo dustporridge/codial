@@ -1,9 +1,9 @@
 //! Cache only unique method targets. Never persist vector offsets or unresolved decisions.
 //! Broad namespace changes invalidate the family. Java overloads additionally depend
 //! on the set of declarations for the requested name, not on unrelated methods.
+use crate::model::{BindingIndex, Call, CodeUnit, ProjectIndex};
 use crate::resolve::CallResolution;
 use blake3::Hasher;
-use codial_domain::analysis::{BindingIndex, Call, CodeUnit, ProjectIndex};
 use std::collections::HashMap;
 
 use crate::registry::{family, overloaded};

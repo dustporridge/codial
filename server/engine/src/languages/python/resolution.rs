@@ -1,6 +1,6 @@
 //! Python names resolve in the declaring module, including factory return annotations.
+use crate::model::{Call, PythonBinding};
 use crate::resolve::{unique, CallResolution, Resolver};
-use codial_domain::analysis::{Call, PythonBinding};
 use std::collections::HashSet;
 
 fn one<T>(mut values: impl Iterator<Item = T>) -> Option<T> {

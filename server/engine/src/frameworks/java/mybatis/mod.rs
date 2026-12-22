@@ -1,5 +1,5 @@
 use crate::core::traits::ProjectInputs;
-use codial_domain::analysis::*;
+use crate::model::*;
 use std::collections::HashMap;
 use std::{fs, path::Path};
 #[derive(Default)]
@@ -171,7 +171,7 @@ pub(crate) fn bind_generic_crud(units: &mut [CodeUnit]) {
                     belong: "primary".into(),
                 })
                 .collect();
-            u.methods.push(codial_domain::analysis::Method {
+            u.methods.push(crate::model::Method {
                 name: method_name.clone(),
                 key: None,
                 params: Vec::new(),

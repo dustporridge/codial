@@ -1,5 +1,5 @@
 //! Compare stable analysis records without exporting project source.
-use codial_domain::analysis::Analysis;
+use codial_engine::model::Analysis;
 use codial_engine::scan;
 use std::{path::PathBuf, time::Instant};
 fn report(id: &str, mode: &str, a: &Analysis, start: Instant) {
@@ -44,8 +44,8 @@ fn main() -> anyhow::Result<()> {
     for path in paths {
         let id = path.file_name().unwrap_or_default().to_string_lossy();
         let t = Instant::now();
-        let mut index = codial_domain::analysis::ProjectIndex::default();
-        let run = |cache: &mut codial_domain::analysis::ProjectIndex| {
+        let mut index = codial_engine::model::ProjectIndex::default();
+        let run = |cache: &mut codial_engine::model::ProjectIndex| {
             scan::indexed_project(
                 &id,
                 &path,

@@ -1,8 +1,8 @@
 mod beans;
 pub(crate) mod bindings;
 use crate::exits::point;
+use crate::model::*;
 use crate::syntax::{children, field, literal, nodes, text};
-use codial_domain::analysis::*;
 use regex::Regex;
 use std::sync::LazyLock;
 use tree_sitter::Node;
@@ -251,7 +251,7 @@ impl crate::core::traits::FrameworkPlugin for Spring {
         if u.kind == "conversion-mapper" {
             u.kind = "support".into()
         }
-        if u.kind == "support" && u.role == codial_domain::analysis::Role::Data {
+        if u.kind == "support" && u.role == crate::model::Role::Data {
             u.kind = "dto".into()
         }
         if winner == Some("spring.classification.orchestration") && u.kind == "support" {

@@ -1,6 +1,6 @@
 use crate::languages::java::JavaImpl;
+use crate::model::CodeUnit;
 use crate::resolve::*;
-use codial_domain::analysis::CodeUnit;
 fn decapitalize(s: &str) -> String {
     let mut chars = s.chars();
     match chars.next() {

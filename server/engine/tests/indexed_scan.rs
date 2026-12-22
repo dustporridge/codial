@@ -1,5 +1,5 @@
 use anyhow::Result;
-use codial_domain::analysis::{Analysis, ProjectIndex};
+use codial_engine::model::{Analysis, ProjectIndex};
 use codial_engine::scan;
 use std::{fs, path::Path};
 fn indexed(path: &Path, cache: &mut ProjectIndex) -> Result<Analysis> {

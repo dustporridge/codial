@@ -1,5 +1,5 @@
 use super::rule::*;
-use codial_domain::analysis::Role;
+use crate::model::Role;
 use std::collections::{HashMap, HashSet, VecDeque};
 pub(crate) static RULES: &[&dyn ClassifyRule] = &[
     &Rule(

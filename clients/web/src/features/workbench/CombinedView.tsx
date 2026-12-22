@@ -486,18 +486,6 @@ function stripArity(name: string): string {
     [actions],
   );
 
-  const removeDatabase = useCallback(
-    async (id: string, name: string): Promise<void> => {
-      if (!window.confirm(`移除数据库「${name}」？`)) return;
-      try {
-        await actions.removeDatabase(id);
-      } catch (e) {
-        actions.reportError((e as Error).message);
-      }
-    },
-    [actions],
-  );
-
   const hasDetail = Boolean(
     detailUnitId ||
       (detailModuleKey && catalog.byKey.get(detailModuleKey)) ||
@@ -887,42 +875,6 @@ function stripArity(name: string): string {
                       onRemove={(id, name) => void removeProject(id, name)}
                     />
                   ))
-                )}
-                {state.databases.length > 0 && (
-                  <section className="cb-db-section">
-                    <div className="cb-db-head">
-                      <span>数据库</span>
-                      <span className="cb-branch-count">{state.databases.length}</span>
-                    </div>
-                    <ul className="cb-db-list">
-                      {state.databases.map((db) => (
-                        <li
-                          key={db.id}
-                          className="cb-db-item"
-                          title={`${db.driver ?? ''}${db.endpoint ? ` · ${db.endpoint}` : ''}`}
-                        >
-                          <span className="cb-db-icon" aria-hidden="true">⛁</span>
-                          <span className="cb-db-name">{db.name ?? db.id}</span>
-                          <button
-                            type="button"
-                            className="btn-icon sm cb-db-act"
-                            title="生成 tbls 快照"
-                            onClick={() => void actions.snapshotDatabase(db.id)}
-                          >
-                            ⟳
-                          </button>
-                          <button
-                            type="button"
-                            className="btn-icon sm cb-db-act"
-                            title={`移除数据库「${db.name ?? db.id}」`}
-                            onClick={() => void removeDatabase(db.id, db.name ?? db.id)}
-                          >
-                            ×
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
                 )}
               </div>
                 )}

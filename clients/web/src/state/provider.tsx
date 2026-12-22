@@ -47,7 +47,7 @@ export function AppProvider({ children }: { children: ReactNode }): React.ReactE
         api.listWorkspaces(),
         api.currentWorkspace().catch(() => null),
         api.listProjects().catch(() => []),
-        api.listDatabases().catch(() => []),
+        Promise.resolve([]),
         api.status().catch(() => null),
         api.units().catch(() => []),
         api.modules().catch(() => []),
@@ -109,14 +109,6 @@ export function AppProvider({ children }: { children: ReactNode }): React.ReactE
     };
   }, [dispatchSafe, refresh]);
 
-  // 驱动列表（连接表单要用）
-  useEffect(() => {
-    api
-      .drivers()
-      .then((items) => dispatchSafe({ type: 'drivers', items }))
-      .catch(() => undefined);
-  }, [dispatchSafe]);
-
   const actions = useMemo<AppActions>(() => {
     const withError = async (fn: () => Promise<unknown>) => {
       try {
@@ -176,23 +168,6 @@ export function AppProvider({ children }: { children: ReactNode }): React.ReactE
       removeProject: (id) =>
         withError(async () => {
           await api.removeProject(id);
-          await refresh();
-        }),
-
-      saveDatabase: (body) =>
-        withError(async () => {
-          await api.saveDatabase(body);
-          await refresh();
-        }),
-      removeDatabase: (id) =>
-        withError(async () => {
-          await api.removeDatabase(id);
-          await refresh();
-        }),
-      snapshotDatabase: (id) =>
-        withError(async () => {
-          const snap = await api.snapshotDatabase(id);
-          dispatchSafe({ type: 'snapshot', id, value: snap });
           await refresh();
         }),
 

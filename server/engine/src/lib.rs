@@ -4,6 +4,7 @@ mod facts;
 mod frameworks;
 mod graph;
 mod languages;
+pub mod model;
 mod pipeline;
 pub mod responsibility;
 mod shared;

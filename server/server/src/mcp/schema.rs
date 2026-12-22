@@ -79,11 +79,6 @@ pub(super) fn schema(name: &str) -> Value {
             fields["evidence"] = evidence_arr.clone();
         }
         "change_summary" => {}
-        "spec_read" | "spec_check" => required.extend(["projectId", "moduleId"]),
-        "spec_write" => {
-            required.extend(["projectId", "moduleId", "revision", "kind", "content"]);
-            fields["kind"] = json!({"enum":["project","engineering","module","spec","dev"]});
-        }
         "business_domains" => {}
         "business_domain_context" => required.push("id"),
         "business_domain_plan_apply" => required.push("proposalId"),
@@ -193,7 +188,7 @@ pub(super) fn schema(name: &str) -> Value {
         "skill_list" => {}
         "project_profile" => required.push("projectId"),
         "exit_points" | "contract_matches" => {
-            for &k in codial_application::query::BOUNDARY_FILTERS {
+            for &k in codial_analysis::query::BOUNDARY_FILTERS {
                 fields[k] = if matches!(k, "offset" | "limit") {
                     json!({"type":"integer","minimum":0})
                 } else {
@@ -211,7 +206,7 @@ pub(super) fn schema(name: &str) -> Value {
             let mut evidence_arr = evidence_arr;
             evidence_arr["description"]=json!("每项裁决独立提供非空数组。可将队列或摘要的 evidenceRef 放入数组，reason 说明该证据如何支持判断。");
             evidence_arr["items"]["properties"]["kind"] =
-                json!({"type":"string","enum":codial_application::review::CLASSIFY_EVIDENCE_KINDS});
+                json!({"type":"string","enum":codial_analysis::review::CLASSIFY_EVIDENCE_KINDS});
             evidence_arr["items"]["properties"]["id"] = json!({"type":"string","minLength":1,"description":"unit 用目标自身或直接相邻的同工程 unitId，method 用 unitId#完整方法键（methods[].key），table 用目标单元的表键。"});
             fields["decisions"] = json!({
                 "type":"array","minItems":1,
@@ -256,7 +251,7 @@ pub(super) fn schema(name: &str) -> Value {
                 "stack": string,
                 "mode": {"enum": ["review", "all"]},
                 "cursor":{"type":"string","description":"边读边写时首传空串，按 unitId 顺序续传 nextCursor，至 null 停止。与 offset 互斥，重扫后重新开始。"},
-                "reasonTag": {"enum": codial_application::review::QUEUE_REASONS},
+                "reasonTag": {"enum": codial_analysis::review::QUEUE_REASONS},
                 "offset": {"type": "integer", "minimum": 0},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50}
             });
@@ -308,9 +303,6 @@ pub(super) fn schema(name: &str) -> Value {
         "spec_create" => "仅新建独立草稿，严禁执行。用 spec_targets 的 workspaceKey 与 scope，至少一个 core。需求文档 spec 必须包含标准 5 个一级目录（## 背景与现状、## 目标、## 功能需求、## 验收标准、## 非目标），开发文档 execution 必须包含标准 5 个一级目录（## 总体设计、## 改造方案、## 风险与兼容、## 测试方案、## 任务清单）。每个一级目录下按模块/端拆分二级条目时使用「### 主题」紧跟「> 概括：一句话摘要」再写详情（或「### 主题：一句话摘要」）。同时保留追踪行：需求含 - FR1 内容 与 - AC1 [FR1] 内容，开发任务清单含 - [ ] T1 [AC1] [N1] 内容（N1 起按 associations 顺序，逐项覆盖）。相同草稿重试返回原 ID。",
         "spec_get" => "读取 Spec 当前版本、确认状态、需求、开发与选配文档及 FR、AC、任务、节点之间的引用。",
         "spec_context" => "按独立 specId 读取关联工程知识与功能摘要，仅供设计讨论。",
-        "spec_read" => "获取项目、工程、模块档案，需求、开发文档及各自 revision、当前功能、业务域和依赖。",
-        "spec_check" => "核对当前模块任务、验收清单、代码功能和依赖。仅汇报清单，不代表测试通过。",
-        "spec_write" => "按 spec_read 对应文档 revision 保存 Markdown。档案保留三节，决策只追加。需求 spec（## 背景与现状 / ## 目标 / ## 功能需求 / ## 验收标准 / ## 非目标）和开发 dev（## 总体设计 / ## 改造方案 / ## 风险与兼容 / ## 测试方案 / ## 任务清单）需按标准一级目录与「### 主题 + > 概括：一句话摘要 + 详情」格式编写，并使用 status: active、相同 change 和 Markdown 复选框。验收归档由用户确认。",
         "business_domains" => "列出跨工程业务域、各工程 L3 完成度及待审核草案。人工业务域不可覆盖。",
         "business_domain_context" => "按业务域 id 查看工程、成员、域内功能关系及失效引用。",
         "business_domain_plan_context" => "按模块分页读取跨工程业务域规划证据与出边，保持 revision 一致，按 nextOffset 翻页至 null。不读取类、方法与源码。",

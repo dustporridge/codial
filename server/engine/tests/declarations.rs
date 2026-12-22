@@ -1,5 +1,5 @@
 use anyhow::Result;
-use codial_domain::analysis::{Analysis, Role};
+use codial_engine::model::{Analysis, Role};
 use codial_engine::scan;
 use std::{collections::BTreeSet, fs};
 

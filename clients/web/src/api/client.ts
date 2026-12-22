@@ -68,35 +68,6 @@ export const api = {
     client.addProject({ ...body, scan: true }),
   removeProject: (id: string) => client.removeProject(id),
 
-  // ── 数据库 ──
-  listDatabases: () => client.databases(),
-  saveDatabase: (body: {
-    id?: string;
-    name?: string;
-    driver?: string;
-    dsnEnv?: string;
-    defaultSchema?: string;
-    tblsPath?: string;
-    include?: string[];
-    exclude?: string[];
-  }) => client.saveDatabase(body),
-  removeDatabase: (id: string) => client.removeDatabase(id),
-  snapshotDatabase: (id: string) => client.snapshotDatabase(id),
-  databaseSnapshot: (id: string) => client.databaseSnapshot(id),
-  // ★ 内核 drivers() 返回的是 { drivers, dsnExamples }，不是扁平数组 —— 别拿错。
-  drivers: () => client.drivers(),
-
-  // ── 连接（codial-cursor 那套 profile 模型）──
-  testConnection: (body: { profile: ConnectionProfile; defaultSchema?: string }) =>
-    client.testConnection(body),
-  saveConnection: (body: {
-    id?: string;
-    profile: ConnectionProfile;
-    defaultSchema?: string;
-    tblsPath?: string;
-  }) => client.saveConnection(body),
-  connectionInfo: (id: string) => client.connectionInfo(id),
-
   // ── 事实 ──
   status: () => client.status(),
   modules: () => client.modules(),

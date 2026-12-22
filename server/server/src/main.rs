@@ -3,9 +3,7 @@ mod contract;
 mod http;
 mod logging;
 mod mcp;
-mod spec;
-use codial_application::{projects, query, relations, workspace};
-use codial_infra::LocalStore;
+use codial_workflows::runtime::{impact, projects, query, relations, workspace, LocalStore};
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -55,15 +53,6 @@ enum Command {
     },
     Scan,
     Status,
-    /// Export leak-free UnitClassifyInput v1 JSONL dataset for expert model evaluation/training.
-    ExportClassify {
-        #[arg(long)]
-        project: Option<String>,
-        #[arg(long)]
-        labeled_only: bool,
-        #[arg(long, short)]
-        output: Option<PathBuf>,
-    },
     Mcp {
         /// Only advertise and run read operations.
         #[arg(long)]
@@ -122,14 +111,20 @@ async fn main() -> Result<()> {
             )
         }
         (None, None) => {
-            if let Some(recent) = codial_application::registry::recent(&LocalStore)? {
+            if let Some(recent) = codial_workflows::runtime::registry::recent(&LocalStore)? {
                 recent
             } else {
-                if matches!(command, Command::Serve { read_only: false, .. }) {
+                if matches!(
+                    command,
+                    Command::Serve {
+                        read_only: false,
+                        ..
+                    }
+                ) {
                     // First launch: the user chooses a root in the desktop explorer.
                     PathBuf::new()
                 } else {
-                    codial_infra::default_workspace()?
+                    codial_workflows::runtime::default_workspace()?
                 }
             }
         }
@@ -138,7 +133,7 @@ async fn main() -> Result<()> {
         return workspace::init(&LocalStore, &root, projects);
     }
     let ws = if root.as_os_str().is_empty() {
-        codial_application::registry::closed_workspace(Arc::new(LocalStore))?
+        codial_workflows::runtime::registry::closed_workspace(Arc::new(LocalStore))?
     } else {
         Workspace::open(root, Arc::new(LocalStore))?
     };
@@ -166,28 +161,6 @@ async fn main() -> Result<()> {
         }
         Command::Scan => println!("{}", ws.status(&ws.scan()?)),
         Command::Status => println!("{}", ws.status(&ws.load()?)),
-        Command::ExportClassify {
-            project,
-            labeled_only,
-            output,
-        } => {
-            let data = ws.load()?;
-            let jsonl = codial_application::classify::export_jsonl(
-                &data,
-                project.as_deref(),
-                labeled_only,
-            )?;
-            if let Some(path) = output {
-                std::fs::write(&path, &jsonl)?;
-                eprintln!(
-                    "Exported {} samples to {}",
-                    jsonl.lines().count(),
-                    path.display()
-                );
-            } else {
-                print!("{jsonl}");
-            }
-        }
         Command::Serve {
             port,
             web,

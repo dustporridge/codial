@@ -1,9 +1,9 @@
 //! SQLAlchemy engine and block-scoped connections.
+use crate::model::*;
 use crate::{
     languages::python::flow::{imported, BindingSource},
     syntax::field,
 };
-use codial_domain::analysis::*;
 use std::collections::HashMap;
 pub(crate) fn connections(
     src: &str,

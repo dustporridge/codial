@@ -1,5 +1,5 @@
 //! Resolve stored observations against current providers, never against previous projections.
-use codial_domain::analysis::*;
+use crate::model::*;
 use std::collections::HashSet;
 pub(crate) fn resolve(
     units: &[CodeUnit],

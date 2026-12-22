@@ -1,9 +1,9 @@
 //! Extract framework facts. File paths are only used to resolve imports.
 use super::vue;
 use crate::languages::typescript::{self, typescript_fields};
+use crate::model::*;
 use crate::shared::http::http_request;
 use crate::syntax::{children, field, literal, nodes, text};
-use codial_domain::analysis::*;
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 

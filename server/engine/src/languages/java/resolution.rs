@@ -1,6 +1,6 @@
 use super::JavaImpl;
+use crate::model::{Call, CodeUnit};
 use crate::resolve::*;
-use codial_domain::analysis::{Call, CodeUnit};
 impl Resolver<'_> {
     pub(crate) fn java_type(&self, u: &CodeUnit, symbol: &str) -> Option<usize> {
         let name = symbol.split('<').next()?.trim_end_matches("[]");
@@ -30,7 +30,7 @@ impl Resolver<'_> {
         unique(self.symbols.get(&("java", name)))
     }
 }
-use codial_domain::analysis::Method;
+use crate::model::Method;
 pub(super) fn overload(u: &CodeUnit, call: &Call, by_name: Vec<usize>) -> MethodMatch {
     let same_arity: Vec<usize> = by_name
         .iter()

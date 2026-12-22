@@ -1,4 +1,4 @@
-use codial_domain::analysis::CodeUnit;
+use crate::model::CodeUnit;
 /// Advance only for changes to derived graph semantics; no file syntax invalidation.
 pub const GRAPH_REVISION: &str = "codial-graph-8";
 pub fn signature(units: &[CodeUnit]) -> String {

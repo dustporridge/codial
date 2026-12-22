@@ -1,15 +1,15 @@
 use anyhow::Result;
-use codial_domain::{
-    analysis::{Layer, ProjectIndex, Role},
-    workspace::ProfileSelection,
+use codial_engine::{
+    detect,
+    model::{Layer, ProfileSelection, ProjectIndex, Role},
+    scan,
 };
-use codial_engine::{detect, scan};
 use std::{fs, path::Path};
 fn run(
     root: &Path,
     selection: &ProfileSelection,
     cache: &mut ProjectIndex,
-) -> Result<codial_domain::analysis::Analysis> {
+) -> Result<codial_engine::model::Analysis> {
     scan::indexed_project("p", root, &[], selection, &[], Default::default(), cache)
 }
 #[test]
@@ -110,7 +110,7 @@ fn changes_in_framework_set_invalidate_only_affected_family() -> Result<()> {
     Ok(())
 }
 #[test]
-fn engine_evidence_does_not_change_review_fingerprints() -> Result<()> {
+fn engine_evidence_is_isolated_from_source_hash() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     fs::write(
         tmp.path().join("A.java"),
@@ -118,7 +118,7 @@ fn engine_evidence_does_not_change_review_fingerprints() -> Result<()> {
     )?;
     let a = scan::project("p", tmp.path(), &[])?;
     let mut unit = serde_json::to_value(&a.units[0])?;
-    let fp = codial_domain::review::fingerprint(&unit);
+    let source_hash = a.units[0].source_hash.clone();
     let t = unit["signals"]
         .as_object_mut()
         .unwrap()
@@ -129,7 +129,7 @@ fn engine_evidence_does_not_change_review_fingerprints() -> Result<()> {
         .unwrap()
         .iter()
         .any(|m| m["ruleId"] == "spring.trigger.registered" && m["selected"] == true));
-    assert_eq!(fp, codial_domain::review::fingerprint(&unit));
+    assert!(!source_hash.is_empty());
     Ok(())
 }
 

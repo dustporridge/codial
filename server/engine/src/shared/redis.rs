@@ -1,4 +1,4 @@
-use codial_domain::analysis::{CodeUnit, Method};
+use crate::model::{CodeUnit, Method};
 pub(crate) fn redis_factory(
     u: &CodeUnit,
     m: &Method,

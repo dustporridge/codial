@@ -1,5 +1,5 @@
 use anyhow::Result;
-use codial_domain::analysis::{Analysis, Layer, Role};
+use codial_engine::model::{Analysis, Layer, Role};
 use codial_engine::scan;
 use std::{fs, path::Path};
 
@@ -701,7 +701,7 @@ fn spring_http_exchange_primary_redis_mq_and_generic_crud() -> Result<()> {
     assert_eq!(exchange.role.layer(), Some(Layer::Foundation));
     assert!(exchange.routes.is_empty());
     assert!(exchange.exit_points.iter().any(|p| {
-        p.kind == codial_domain::analysis::ExitKind::Http
+        p.kind == codial_engine::model::ExitKind::Http
             && p.via == "http-exchange"
             && p.operation == "POST"
             && p.target.as_deref() == Some("/stock/release")
@@ -725,29 +725,29 @@ fn spring_http_exchange_primary_redis_mq_and_generic_crud() -> Result<()> {
     assert!(mapper.tables.iter().any(|t| t.key == "t_order"));
     let svc = unit("PrimaryOrderService.java");
     assert!(svc.exit_points.iter().any(|p| {
-        p.kind == codial_domain::analysis::ExitKind::Table
+        p.kind == codial_engine::model::ExitKind::Table
             && p.operation == "SELECT"
             && p.target.as_deref() == Some("t_order")
     }));
     assert!(svc.exit_points.iter().any(|p| {
-        p.kind == codial_domain::analysis::ExitKind::Table
+        p.kind == codial_engine::model::ExitKind::Table
             && p.operation == "UPDATE"
             && p.target.as_deref() == Some("t_order")
     }));
 
     // RedisTemplate, RabbitTemplate, and WebClient produce Cache, Message, and Http exits.
     assert!(svc.exit_points.iter().any(|p| {
-        p.kind == codial_domain::analysis::ExitKind::Cache
+        p.kind == codial_engine::model::ExitKind::Cache
             && p.operation == "WRITE"
             && p.target.as_deref() == Some("order:lock")
     }));
     assert!(svc.exit_points.iter().any(|p| {
-        p.kind == codial_domain::analysis::ExitKind::Message
+        p.kind == codial_engine::model::ExitKind::Message
             && p.operation == "PUBLISH"
             && p.target.as_deref() == Some("order.cancelled")
     }));
     assert!(svc.exit_points.iter().any(|p| {
-        p.kind == codial_domain::analysis::ExitKind::Http
+        p.kind == codial_engine::model::ExitKind::Http
             && p.via == "WebClient"
             && p.operation == "POST"
             && p.target.as_deref() == Some("/audit/log")

@@ -3,8 +3,8 @@ use crate::frameworks::java::spring::annotations::{
     annotation_string_arg, extract_constructor_qualifiers, qualifier_from_annotations,
     spring_routes,
 };
+use crate::model::*;
 use crate::syntax::{annotations, children, field, paths};
-use codial_domain::analysis::*;
 use regex::Regex;
 use std::sync::LazyLock;
 use tree_sitter::Node;

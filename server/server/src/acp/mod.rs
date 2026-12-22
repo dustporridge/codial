@@ -1,6 +1,6 @@
-//! HTTP facade. Agent process and session state live in the infrastructure adapter.
-use codial_application::agent::context;
-pub use codial_infra::agent::AcpManager;
-use codial_infra::agent::{client, discover, mcp_probe, tasks};
-pub mod actions;
+//! HTTP facade. Agent process and session state live in the ACP adapter.
+pub use codial_acp::AcpManager;
+use codial_acp::{client, discover, mcp_probe, tasks};
+use codial_agent::managed::context;
+pub use codial_workflows::runtime::actions;
 pub mod http;

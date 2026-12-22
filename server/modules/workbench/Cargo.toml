@@ -1,0 +1,20 @@
+[package]
+name = "codial-workbench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+codial-foundation = { path = "../../foundation", features = ["sqlite"] }
+codial-analysis = { path = "../analysis" }
+anyhow.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+codial-engine = { path = "../../engine" }
+tempfile.workspace = true
+
+[lints]
+workspace = true

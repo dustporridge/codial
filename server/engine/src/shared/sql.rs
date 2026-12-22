@@ -1,4 +1,4 @@
-use codial_domain::analysis::{ExitKind, ExitPoint, TableRef};
+use crate::model::{ExitKind, ExitPoint, TableRef};
 use regex::Regex;
 use std::sync::LazyLock;
 

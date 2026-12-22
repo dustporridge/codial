@@ -1,4 +1,4 @@
-use codial_domain::analysis::*;
+use crate::model::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 pub(crate) type Position = (usize, Option<usize>);

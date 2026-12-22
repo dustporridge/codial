@@ -1,5 +1,5 @@
 use crate::classify::rule::*;
-use codial_domain::analysis::Role;
+use crate::model::Role;
 pub(super) static RULES: &[&dyn ClassifyRule] = &[
     &Rule("web.trigger", Priority::Framework, 98, ENTRY, |c| {
         matches!(c.unit().kind.as_str(), "bootstrap" | "guard" | "router")

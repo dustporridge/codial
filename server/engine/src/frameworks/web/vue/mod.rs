@@ -1,7 +1,7 @@
 use super::frontend::record;
 use crate::languages::typescript::route_path;
+use crate::model::{Call, CodeUnit};
 use crate::syntax::{children, field, literal, nodes};
-use codial_domain::analysis::{Call, CodeUnit};
 use regex::Regex;
 use std::{collections::HashSet, sync::LazyLock};
 use tree_sitter::Node;
@@ -96,7 +96,7 @@ pub(crate) fn setup(root: Node<'_>, source: &str, unit: &mut CodeUnit) {
             "identifier" => {
                 let local = crate::syntax::text(lhs, source);
                 if !local.is_empty() && !unit.signals.imports.iter().any(|b| b.local == local) {
-                    unit.signals.imports.push(codial_domain::analysis::Import {
+                    unit.signals.imports.push(crate::model::Import {
                         source: binding_source,
                         local: local.into(),
                         imported: "*".into(),
@@ -132,7 +132,7 @@ pub(crate) fn setup(root: Node<'_>, source: &str, unit: &mut CodeUnit) {
                         && !unit.methods.iter().any(|m| m.name == local)
                         && !unit.signals.imports.iter().any(|b| b.local == local)
                     {
-                        unit.signals.imports.push(codial_domain::analysis::Import {
+                        unit.signals.imports.push(crate::model::Import {
                             source: binding_source.clone(),
                             local: local.into(),
                             imported: imported.into(),
@@ -344,7 +344,7 @@ impl crate::core::traits::FrameworkPlugin for Vue {
         n: tree_sitter::Node,
         s: &str,
         raw: &str,
-        u: &mut codial_domain::analysis::CodeUnit,
+        u: &mut crate::model::CodeUnit,
         p: &mut tree_sitter::Parser,
     ) {
         if u.stack != "vue" {

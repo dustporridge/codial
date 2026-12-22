@@ -1,5 +1,5 @@
 use anyhow::Result;
-use codial_domain::analysis::Analysis;
+use codial_engine::model::Analysis;
 use codial_engine::scan;
 use std::{fs, path::Path};
 

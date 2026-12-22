@@ -1,5 +1,5 @@
 use crate::facts::FactSnapshot;
-use codial_domain::analysis::*;
+use crate::model::*;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) enum Priority {
     Common,

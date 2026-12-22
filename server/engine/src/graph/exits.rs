@@ -1,5 +1,5 @@
 //! Local observations. A provider can be absent from the workspace.
-use codial_domain::analysis::{CodeUnit, ExitKind, ExitPoint};
+use crate::model::{CodeUnit, ExitKind, ExitPoint};
 use std::collections::HashMap;
 
 pub(crate) fn point(

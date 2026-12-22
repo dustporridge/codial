@@ -6,8 +6,11 @@ use axum::{
     routing::get,
     Json, Router,
 };
-use codial_application::spec::{self, SpecStore};
-use codial_infra::spec::LocalSpecs;
+use codial_spec::explorer::{
+    commands::{self, SpecStore},
+    store::LocalSpecs,
+};
+use codial_workflows::runtime::spec_bridge as spec;
 use serde_json::{json, Value};
 
 pub(super) fn router() -> Router<App> {
@@ -71,7 +74,7 @@ async fn operate(app: App, body: Value, write: bool, linked: bool) -> Response {
             let store = if app.read_only {
                 let Some(store) = LocalSpecs::read_only(&ws.root)? else {
                     return Ok(
-                        json!({"workspace":key,"documentTypes":codial_domain::spec::document::TYPES,"targets":spec::scopes(&ws,&facts),"list":[]}),
+                        json!({"workspace":key,"documentTypes":codial_spec::explorer::model::document::TYPES,"targets":spec::scopes(&ws,&facts),"list":[]}),
                     );
                 };
                 store
@@ -84,10 +87,10 @@ async fn operate(app: App, body: Value, write: bool, linked: bool) -> Response {
                 } else {
                     Vec::new()
                 };
-                return codial_application::spec_agent::collaborate(&store, &body, &targets);
+                return spec::collaborate(&ws, &store, &body, &targets);
             }
             if write {
-                return spec::command(&store, &spec::scopes(&ws, &facts), body, store.new_id()?);
+                return commands::command(&store, &spec::scopes(&ws, &facts), body, store.new_id()?);
             }
             if let Some(id) = body["id"].as_str() {
                 if let Some(rev) = body["rev"].as_str() {
@@ -95,15 +98,7 @@ async fn operate(app: App, body: Value, write: bool, linked: bool) -> Response {
                 }
                 return Ok(json!({"record":store.current(id)?.view(),"history":store.history(id)?}));
             }
-            if let Some(scope) = body["legacy"].as_str() {
-                let scope = serde_json::from_str(scope)?;
-                anyhow::ensure!(
-                    spec::scopes(&ws, &facts).iter().any(|t| t.scope == scope),
-                    "未知范围"
-                );
-                return Ok(json!(store.legacy(&scope)?));
-            }
-            Ok(json!({"workspace":key,"documentTypes":codial_domain::spec::document::TYPES,"targets":spec::scopes(&ws,&facts),"list":store.list()?}))
+            Ok(json!({"workspace":key,"documentTypes":codial_spec::explorer::model::document::TYPES,"targets":spec::scopes(&ws,&facts),"list":store.list()?}))
         })()
         .map_err(|e| ApiError::from_anyhow(StatusCode::CONFLICT, e))?;
         if write {

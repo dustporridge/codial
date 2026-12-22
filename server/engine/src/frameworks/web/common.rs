@@ -1,8 +1,8 @@
 //! Router records shared by TS/JS hosts. Keep setup and template processing separate.
 use super::{frontend, vue};
 use crate::languages::typescript::route_path;
+use crate::model::*;
 use crate::syntax::{children, field, file_symbol, literal, nodes, text};
-use codial_domain::analysis::*;
 use tree_sitter::{Node, Parser};
 fn nested_route(mut object: Node<'_>, source: &str) -> Option<String> {
     let mut path = route_path(object, source)?.to_string();

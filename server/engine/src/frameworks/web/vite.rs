@@ -1,6 +1,6 @@
 //! Local proxy evidence only. Never execute project configuration or read process secrets.
+use crate::model::CodeUnit;
 use crate::syntax::{children, field, literal, nodes, text};
-use codial_domain::analysis::CodeUnit;
 use tree_sitter::Node;
 
 fn prop<'a>(obj: Node<'a>, key: &str, src: &str) -> Option<Node<'a>> {
@@ -87,7 +87,7 @@ impl crate::core::traits::FrameworkPlugin for Vite {
         n: tree_sitter::Node,
         s: &str,
         _: &str,
-        u: &mut codial_domain::analysis::CodeUnit,
+        u: &mut crate::model::CodeUnit,
         _: &mut tree_sitter::Parser,
     ) {
         vite(n, s, u)

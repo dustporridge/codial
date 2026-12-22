@@ -1,6 +1,6 @@
 //! Only collect syntax here. Do not assume a variable called redis or session has that type.
+use crate::model::*;
 use crate::syntax::{children, field, nodes, text};
-use codial_domain::analysis::*;
 use std::collections::HashMap;
 use tree_sitter::Node;
 

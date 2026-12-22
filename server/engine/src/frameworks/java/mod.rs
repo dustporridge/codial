@@ -1,7 +1,7 @@
 pub(crate) mod mybatis;
 pub(crate) mod spring;
+use crate::model::*;
 use crate::syntax::{children, nodes, text};
-use codial_domain::analysis::*;
 use tree_sitter::Node;
 fn table(args: &str, u: &mut CodeUnit) {
     if let Some(key) = args.split('"').nth(1).filter(|s| !s.is_empty()) {

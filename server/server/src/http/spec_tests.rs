@@ -4,8 +4,8 @@ use axum::{
     body::{to_bytes, Body},
     http::Request,
 };
-use codial_application::workspace::init;
-use codial_infra::LocalStore;
+use codial_workflows::runtime::workspace::init;
+use codial_workflows::runtime::LocalStore;
 use tower::ServiceExt;
 
 async fn request(router: &Router, path: &str, body: Value) -> (u16, Value) {
@@ -36,15 +36,23 @@ async fn workspace_explorer_round_trip() {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .env("CODIAL_HOME", home.path())
             .env("CODIAL_EXPLORER_CHILD", home.path())
-            .args(["--exact", "http::spec_tests::workspace_explorer_round_trip", "--nocapture"])
-            .status().unwrap();
+            .args([
+                "--exact",
+                "http::spec_tests::workspace_explorer_round_trip",
+                "--nocapture",
+            ])
+            .status()
+            .unwrap();
         assert!(status.success());
         assert!(home.path().join("verified").is_file());
         return;
     }
     let home = PathBuf::from(std::env::var_os("CODIAL_EXPLORER_CHILD").unwrap());
-    assert_eq!(home, PathBuf::from(std::env::var_os("CODIAL_HOME").unwrap()));
-    let ws = codial_application::registry::closed_workspace(Arc::new(LocalStore)).unwrap();
+    assert_eq!(
+        home,
+        PathBuf::from(std::env::var_os("CODIAL_HOME").unwrap())
+    );
+    let ws = codial_workflows::runtime::registry::closed_workspace(Arc::new(LocalStore)).unwrap();
     let state = Service::new(ws.clone(), ws.load().unwrap(), false);
     let api = build_router(state, None).unwrap();
     let current = "/api/workspace";
@@ -52,14 +60,27 @@ async fn workspace_explorer_round_trip() {
     let projects = "/api/projects";
     assert!(ok(&api, current, Value::Null).await["workspace"].is_null());
     assert_eq!(request(&api, "/api/specs", Value::Null).await.0, 409);
-    assert_eq!(request(&api, "/api/workspaces/create", json!({})).await.0, 400);
+    assert_eq!(
+        request(&api, "/api/workspaces/create", json!({})).await.0,
+        400
+    );
     let root = home.join("测试目录 A");
     let open = json!({"root":root, "initialize":true, "name":"平台"});
     ok(&api, current, open.clone()).await;
     assert_eq!(ok(&api, current, Value::Null).await["root"], json!(root));
     assert!(root.join("codial/workspace.json").is_file());
     assert_eq!(ok(&api, board, Value::Null).await["projects"], json!([]));
-    for path in ["", "..", "../outside", "a/b", "a\\b", "C:app", "codial", ".git", ".codial"] {
+    for path in [
+        "",
+        "..",
+        "../outside",
+        "a/b",
+        "a\\b",
+        "C:app",
+        "codial",
+        ".git",
+        ".codial",
+    ] {
         let req = json!({"root":root, "path":path, "create":true});
         assert_eq!(request(&api, projects, req).await.0, 400, "{path}");
     }
@@ -69,12 +90,20 @@ async fn workspace_explorer_round_trip() {
     assert!(dir.is_dir());
     std::fs::write(dir.join("app.py"), "def hello(): return 1").unwrap();
     assert_eq!(request(&api, projects, create.clone()).await.0, 400);
-    assert_eq!(ok(&api, board, Value::Null).await["projects"][0]["id"], "backend");
+    assert_eq!(
+        ok(&api, board, Value::Null).await["projects"][0]["id"],
+        "backend"
+    );
     ok(&api, "/api/scan", json!({})).await;
     let external = home.join("external");
     std::fs::create_dir(&external).unwrap();
     std::fs::write(external.join("App.java"), "class App { void run() {} }").unwrap();
-    ok(&api, projects, json!({"root":root, "path":external, "scan":true})).await;
+    ok(
+        &api,
+        projects,
+        json!({"root":root, "path":external, "scan":true}),
+    )
+    .await;
     let facts = ok(&api, "/api/facts?workbench=1", Value::Null).await;
     assert_eq!(facts["workbench"]["projects"].as_array().unwrap().len(), 2);
     assert_eq!(facts["units"].as_array().unwrap().len(), 2);
@@ -84,11 +113,30 @@ async fn workspace_explorer_round_trip() {
     assert!(!second.join("backend").exists());
     assert_eq!(ok(&api, board, Value::Null).await["projects"], json!([]));
     ok(&api, current, open).await;
-    assert_eq!(ok(&api, "/api/workspaces", Value::Null).await.as_array().unwrap().len(), 2);
-    assert_eq!(ok(&api, board, Value::Null).await["projects"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        ok(&api, "/api/workspaces", Value::Null)
+            .await
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        ok(&api, board, Value::Null).await["projects"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
     ok(&api, "/api/projects/remove", json!({"id":"backend"})).await;
     assert!(dir.join("app.py").is_file());
-    assert_eq!(ok(&api, board, Value::Null).await["projects"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        ok(&api, board, Value::Null).await["projects"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     std::fs::write(home.join("verified"), "ok").unwrap();
 }
 
@@ -126,7 +174,7 @@ async fn paired_documents_and_local_acp() {
         .output()
         .expect("Node.js required for ACP fixture");
     let path = String::from_utf8(node.stdout).unwrap();
-    codial_infra::acp_config::upsert(serde_json::from_value(json!({"id":"spec-fixture","name":"Fixture","command":path.trim(),"enabled":true,"args":[fixture,stamp]})).unwrap()).unwrap();
+    codial_agent::managed::acp_config::upsert(serde_json::from_value(json!({"id":"spec-fixture","name":"Fixture","command":path.trim(),"enabled":true,"args":[fixture,stamp]})).unwrap()).unwrap();
     init(&LocalStore, root, &[]).unwrap();
     let ws = Workspace::open(root.to_owned(), Arc::new(LocalStore)).unwrap();
     let facts = ws.load().unwrap();
@@ -271,7 +319,7 @@ async fn verify_notes(api: &Router, key: &Value, root: &std::path::Path, scope: 
     let saved = ok(api, path, body.clone()).await;
     let note = root.join(".codial/project.md");
     assert_eq!(saved["content"], "# Draft");
-    assert_eq!(ok(api,&url,Value::Null).await["content"],"# Draft");
+    assert_eq!(ok(api, &url, Value::Null).await["content"], "# Draft");
     assert_eq!(request(api, path, body.clone()).await.0, 409);
     let mut r=ok(api,"/api/specs",json!({"workspace":key,"action":"create","associations":[{"scope":scope,"role":"core"}],"title":"accepted update","spec":"- AC1 check","execution":"- T1 fix"})).await;
     body["action"] = json!("generate");

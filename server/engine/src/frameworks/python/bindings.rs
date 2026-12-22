@@ -1,6 +1,6 @@
 //! Project-scoped framework bindings. Cached syntax is immutable input to this pass.
 
-use codial_domain::analysis::*;
+use crate::model::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 fn qualified(u: &CodeUnit, key: &str) -> Option<String> {

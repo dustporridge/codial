@@ -1,5 +1,5 @@
 //! Per-project source lookup. An unresolved or ambiguous reference is not a call.
-use codial_domain::analysis::{Call, CodeUnit};
+use crate::model::{Call, CodeUnit};
 use std::collections::HashMap;
 
 use crate::registry;

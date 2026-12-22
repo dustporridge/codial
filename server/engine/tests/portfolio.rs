@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, path::PathBuf, time::Instant};
 fn digest(x: Value) -> String {
     blake3::hash(x.to_string().as_bytes()).to_hex().to_string()
 }
-fn snapshot(a: &codial_domain::analysis::Analysis) -> BTreeMap<String, String> {
+fn snapshot(a: &codial_engine::model::Analysis) -> BTreeMap<String, String> {
     let mut rows = BTreeMap::new();
     for u in &a.units {
         let mut unit = json!(u);
@@ -52,8 +52,8 @@ fn four_projects() -> Result<()> {
     let mut changes = 0;
     for p in ["backend", "frontend", "quantor", "collector"] {
         let start = Instant::now();
-        let mut index = codial_domain::analysis::ProjectIndex::default();
-        let run = |cache: &mut codial_domain::analysis::ProjectIndex| {
+        let mut index = codial_engine::model::ProjectIndex::default();
+        let run = |cache: &mut codial_engine::model::ProjectIndex| {
             scan::indexed_project(
                 p,
                 &root.join(p),
@@ -76,6 +76,11 @@ fn four_projects() -> Result<()> {
             a.parse_issues.len()
         );
         let rows = snapshot(&a);
+        let classification_rows: BTreeMap<String, Value> = a
+            .units
+            .iter()
+            .map(|u| (u.id.clone(), json!(u.signals.classification)))
+            .collect();
         let warm_start = Instant::now();
         let warm = run(&mut index)?;
         eprintln!(
@@ -95,9 +100,12 @@ fn four_projects() -> Result<()> {
             );
         }
         let path = out.join(format!("{p}.json"));
+        let cls_path = out.join(format!("{p}.classification.json"));
         if std::env::var("CODIAL_CAPTURE").as_deref() == Ok("1") {
             use std::io::Write;
             std::fs::File::create_new(path)?.write_all(&serde_json::to_vec_pretty(&rows)?)?;
+            std::fs::File::create_new(cls_path)?
+                .write_all(&serde_json::to_vec_pretty(&classification_rows)?)?;
         } else {
             let before: BTreeMap<String, String> = serde_json::from_slice(&std::fs::read(path)?)?;
             let diff = before
@@ -119,6 +127,25 @@ fn four_projects() -> Result<()> {
                 diff.len(),
                 diff.iter().take(8).collect::<Vec<_>>()
             );
+            if cls_path.exists() {
+                let before_cls: BTreeMap<String, Value> =
+                    serde_json::from_slice(&std::fs::read(&cls_path)?)?;
+                let cls_diff = before_cls
+                    .keys()
+                    .filter(|k| before_cls.get(*k) != classification_rows.get(*k))
+                    .chain(
+                        classification_rows
+                            .keys()
+                            .filter(|k| !before_cls.contains_key(*k)),
+                    )
+                    .collect::<Vec<_>>();
+                changes += cls_diff.len();
+                eprintln!(
+                    "{p} classification_changed={} {:?}",
+                    cls_diff.len(),
+                    cls_diff.iter().take(8).collect::<Vec<_>>()
+                );
+            }
         }
     }
     assert_eq!(changes, 0);

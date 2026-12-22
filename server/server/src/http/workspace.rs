@@ -110,7 +110,7 @@ async fn rename_workspace(State(app): State<App>, Json(body): Json<Value>) -> Re
 async fn init_workspace(State(app): State<App>, Json(_body): Json<Value>) -> Response {
     let ws = app.current.read().await.0.clone();
     run_blocking("本地文件操作失败", move || {
-        codial_infra::files::prepare(&ws.root)
+        codial_workspace::files::prepare(&ws.root)
             .map_err(|e| ApiError::from_anyhow(StatusCode::BAD_REQUEST, e))?;
         Ok(Json(json!(ws.config)))
     })
@@ -119,14 +119,14 @@ async fn init_workspace(State(app): State<App>, Json(_body): Json<Value>) -> Res
 
 async fn pick_file(State(_app): State<App>, Json(body): Json<Value>) -> Response {
     run_blocking("本地文件操作失败", move || {
-        Ok(Json(codial_infra::files::pick(&body, true)))
+        Ok(Json(codial_workspace::files::pick(&body, true)))
     })
     .await
 }
 
 async fn pick_directory(State(_app): State<App>, Json(body): Json<Value>) -> Response {
     run_blocking("本地文件操作失败", move || {
-        Ok(Json(codial_infra::files::pick(&body, false)))
+        Ok(Json(codial_workspace::files::pick(&body, false)))
     })
     .await
 }
@@ -134,7 +134,7 @@ async fn pick_directory(State(_app): State<App>, Json(body): Json<Value>) -> Res
 async fn directories(State(app): State<App>, Query(q): Query<Filters>) -> Response {
     let ws = app.current.read().await.0.clone();
     run_blocking("无法读取目录", move || {
-        codial_infra::files::directories(&ws.root, q.get("cwd").map(String::as_str))
+        codial_workspace::files::directories(&ws.root, q.get("cwd").map(String::as_str))
             .map(Json)
             .map_err(|e| ApiError::from_anyhow(StatusCode::BAD_REQUEST, e))
     })

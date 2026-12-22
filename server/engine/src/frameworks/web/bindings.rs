@@ -1,7 +1,7 @@
 //! Component responsibility follows calls. Reuse and ownership follow renders.
 //! Neither a module import nor mounting a business child transfers its effects.
 use crate::graph::{Graph, Position};
-use codial_domain::analysis::{CodeUnit, ComponentInfo, ExitKind};
+use crate::model::{CodeUnit, ComponentInfo, ExitKind};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 type Reasons = BTreeSet<&'static str>;

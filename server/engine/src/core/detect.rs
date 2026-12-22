@@ -1,5 +1,5 @@
 use super::{registry::*, traits::Plugins};
-use codial_domain::workspace::ProfileSelection;
+use crate::model::ProfileSelection;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,

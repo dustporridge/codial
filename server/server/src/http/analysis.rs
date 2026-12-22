@@ -12,8 +12,6 @@ use std::sync::Arc;
 pub(super) fn router() -> Router<App> {
     Router::new()
         .route("/api/{resource}", get(resource))
-        .route("/api/spec", get(read_spec).post(write_spec))
-        .route("/api/spec/finish", post(finish_spec))
         .route("/api/units/{id}", get(detail))
         .route("/api/relations/{id}", get(relations))
         .route("/api/fchains/{id}/units", get(fchain_units))
@@ -32,11 +30,6 @@ pub(super) fn router() -> Router<App> {
         )
         .route("/api/layer-status", get(layer_status))
         .route("/api/sync-state", get(sync_state))
-        .route("/api/classify/dataset", get(classify_dataset))
-        .route(
-            "/api/classify/routing-preview",
-            get(classify_routing_preview),
-        )
         .route("/api/hierarchy/lineage", get(hierarchy_lineage))
         .route("/api/domains", get(domains))
         .route("/api/functional-chains", get(functional_chains))
@@ -48,35 +41,6 @@ pub(super) fn router() -> Router<App> {
         .route("/api/drift", get(drift))
 }
 
-async fn spec_op(app: App, op: &'static str, body: Value) -> Response {
-    let write = op != "read";
-    let guard = if write {
-        Some(try_lock_mutation(&app, "工作区忙碌中")?)
-    } else {
-        None
-    };
-    run_blocking("文档操作失败", move || {
-        let _guard = guard;
-        let (ws, facts) = app.current.blocking_read().clone();
-        let out = crate::spec::handle(&ws, &facts, op, &body)
-            .map_err(|e| ApiError::from_anyhow(StatusCode::CONFLICT, e))?;
-        if write {
-            app.changes.send_replace(());
-        }
-        Ok(Json(out))
-    })
-    .await
-}
-async fn read_spec(State(app): State<App>, Query(q): Query<Filters>) -> Response {
-    spec_op(app, "read", json!(q)).await
-}
-async fn write_spec(State(app): State<App>, Json(body): Json<Value>) -> Response {
-    spec_op(app, "write", body).await
-}
-async fn finish_spec(State(app): State<App>, Json(body): Json<Value>) -> Response {
-    spec_op(app, "finish", body).await
-}
-
 async fn resource(
     State(app): State<App>,
     Path(key): Path<String>,
@@ -85,25 +49,21 @@ async fn resource(
     let (ws, data) = app.current.read().await.clone();
     Ok(Json(match key.as_str() {
         "workbench" if q.contains_key("businessDomainId") => {
-            let graph = codial_application::workbench::project(&data, &ws.config);
-            codial_application::business_domains::context(
+            let graph = codial_workflows::runtime::workbench_view::project(&data, &ws.config);
+            codial_workflows::runtime::business_domains::context(
                 &graph,
                 "business_domain_context",
                 &json!({"id":q["businessDomainId"]}),
             )
             .map_err(|e| ApiError::from_anyhow(StatusCode::NOT_FOUND, e))?
         }
-        "workbench" => {
-            let mut g = codial_application::workbench::project(&data, &ws.config);
-            crate::spec::progress(&ws, &mut g);
-            g
-        }
+        "workbench" => codial_workflows::runtime::workbench_view::project(&data, &ws.config),
         "facts" if q.get("workbench").is_some_and(|v| v == "1") => {
             let mut facts = data.as_ref().clone();
-            facts["workbench"] = codial_application::workbench::project(&data, &ws.config);
-            crate::spec::progress(&ws, &mut facts["workbench"]);
-            facts["impact"] = super::incremental::latest(&ws);
-            facts["projectVersions"] = json!(super::incremental::versions(&data));
+            facts["workbench"] =
+                codial_workflows::runtime::workbench_view::project(&data, &ws.config);
+            facts["impact"] = crate::impact::latest(&ws);
+            facts["projectVersions"] = json!(crate::impact::versions(&data));
             facts
         }
         "facts" => data.as_ref().clone(),
@@ -157,7 +117,7 @@ pub(crate) async fn detail(State(app): State<App>, Path(id): Path<String>) -> Re
 
 async fn module_view_for(app: App, view: &'static str, id: String) -> Response {
     let facts = app.current.read().await.1.clone();
-    codial_application::navigation::module(&facts, view, &id)
+    codial_workflows::runtime::navigation::module(&facts, view, &id)
         .map(Json)
         .map_err(|e| ApiError::from_anyhow(StatusCode::NOT_FOUND, e))
 }
@@ -246,7 +206,7 @@ async fn configure_key(app: App, key: &'static str, body: Value) -> Response {
             .configure(key, body, &facts)
             .map_err(|e| ApiError::from_anyhow(StatusCode::BAD_REQUEST, e))?;
         if key.starts_with("domains") || key.starts_with("plan/") {
-            codial_application::views::derive(Arc::make_mut(&mut facts), &next.config);
+            codial_workflows::runtime::derive_views(Arc::make_mut(&mut facts), &next.config);
         }
         *app.current.blocking_write() = (Arc::new(next), facts);
         app.changes.send_replace(());
@@ -277,97 +237,11 @@ async fn save_intent(State(app): State<App>, Json(body): Json<Value>) -> Respons
     configure_key(app, "intent", body).await
 }
 
-async fn classify_dataset(
-    State(app): State<App>,
-    Query(q): Query<Filters>,
-) -> axum::response::Response {
-    use axum::response::IntoResponse;
-    let (_, data) = app.current.read().await.clone();
-    let project = q
-        .get("projectId")
-        .map(String::as_str)
-        .filter(|s| !s.is_empty());
-    let labeled_only = q
-        .get("labeledOnly")
-        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-    let format = q.get("format").map(String::as_str).unwrap_or("jsonl");
-    if format.eq_ignore_ascii_case("json") {
-        let samples =
-            codial_application::classify::extract_classify_samples(&data, project, labeled_only);
-        return Json(json!({
-            "schemaVersion": codial_domain::analysis::CLASSIFY_SCHEMA_VERSION,
-            "count": samples.len(),
-            "samples": samples,
-        }))
-        .into_response();
-    }
-    match codial_application::classify::export_jsonl(&data, project, labeled_only) {
-        Ok(body) => (
-            [(
-                axum::http::header::CONTENT_TYPE,
-                "application/x-ndjson; charset=utf-8",
-            )],
-            body,
-        )
-            .into_response(),
-        Err(e) => ApiError::from_anyhow(StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
-    }
-}
-
-async fn classify_routing_preview(State(app): State<App>, Query(q): Query<Filters>) -> Response {
-    let (_, data) = app.current.read().await.clone();
-    let project = q
-        .get("projectId")
-        .map(String::as_str)
-        .filter(|s| !s.is_empty());
-    let mut cfg = codial_application::classify::RouterConfig::default();
-    if let Some(t) = q
-        .get("skipThreshold")
-        .and_then(|v| v.parse::<f32>().ok())
-        .filter(|v| (0.0..=1.0).contains(v))
-    {
-        cfg.skip_threshold = t;
-    }
-    let samples = codial_application::classify::extract_classify_samples(&data, project, false);
-    let mut skipped = 0usize;
-    let mut model_primary = 0usize;
-    let mut model_audit = 0usize;
-    for s in &samples {
-        let (call_model, is_audit) = codial_application::classify::needs_model_call(
-            &s.input.identity.id,
-            s.label,
-            s.meta.rule_confidence,
-            &cfg,
-        );
-        if !call_model {
-            skipped += 1;
-        } else if is_audit {
-            model_audit += 1;
-        } else {
-            model_primary += 1;
-        }
-    }
-    let total = samples.len();
-    let model_total = model_primary + model_audit;
-    let model_ratio = if total == 0 {
-        0.0
-    } else {
-        (model_total as f32 / total as f32 * 1000.0).round() / 1000.0
-    };
-    Ok(Json(json!({
-        "config": cfg,
-        "totalUnits": total,
-        "skippedByRule": skipped,
-        "routedToModel": model_primary,
-        "sampledForAudit": model_audit,
-        "modelCallRatio": model_ratio,
-    })))
-}
-
 async fn hierarchy_lineage(State(app): State<App>, Query(q): Query<Filters>) -> Response {
     let (ws, data) = app.current.read().await.clone();
     let kind = q.get("kind").map(String::as_str).unwrap_or("unit");
     let id = q.get("id").map(String::as_str).unwrap_or("");
-    let lineage = codial_application::workbench::resolve_lineage(&data, &ws.config, kind, id);
+    let lineage =
+        codial_workflows::runtime::workbench_view::resolve_lineage(&data, &ws.config, kind, id);
     Ok(Json(serde_json::to_value(lineage).unwrap_or_default()))
 }

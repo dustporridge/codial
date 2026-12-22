@@ -121,8 +121,8 @@ impl Profile {
             Self::Dev => &[
                 "layer_status",
                 "sync_state",
-                "spec_read",
-                "spec_check",
+                "spec_get",
+                "spec_context",
                 "change_summary",
                 "relations",
                 "functional_chains",
@@ -160,8 +160,6 @@ impl Profile {
                 "graph",
                 "functional_chains",
                 "change_summary",
-                "spec_read",
-                "spec_check",
                 "unit_digest",
                 "method_context",
                 "unresolved_calls",
@@ -217,7 +215,6 @@ impl Profile {
                 "layer_feedback",
             ],
             Self::Dev => &[
-                "spec_write",
                 "scan",
                 "doc_create",
                 "skill_create",
@@ -230,7 +227,6 @@ impl Profile {
                 "review_responsibility",
                 "classify_units",
                 "classify_revert",
-                "spec_write",
                 "business_domain_plan_propose",
                 "business_domain_plan_patch",
                 "business_domain_plan_apply",
@@ -249,19 +245,19 @@ impl Profile {
 
 fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
     if matches!(name, "spec_get" | "spec_context") {
-        use codial_application::spec::SpecStore;
-        let store = codial_infra::spec::LocalSpecs::read_only(&ws.root)?
+        use codial_spec::explorer::commands::SpecStore;
+        let store = codial_spec::explorer::store::LocalSpecs::read_only(&ws.root)?
             .ok_or_else(|| anyhow::anyhow!("未找到 Spec 管理库"))?;
         let r = store.current(args["specId"].as_str().unwrap_or_default())?;
         return if name == "spec_context" {
-            store.spec_context(ws, &ws.load()?, &r)
+            codial_workflows::runtime::spec_bridge::spec_context(ws, &ws.load()?, &r)
         } else {
             Ok(r.view())
         };
     }
     if matches!(name, "skill_list" | "skill_get") {
         let id = std::env::var("CODIAL_AGENT_ID").unwrap_or_default();
-        let catalog = codial_infra::capabilities::load()?.resolve(&id);
+        let catalog = codial_agent::managed::capabilities::load()?.resolve(&id);
         if name == "skill_list" {
             return Ok(json!(catalog
                 .skills
@@ -289,7 +285,7 @@ fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
     };
     Ok(match name {
         "spec_targets" => {
-            use codial_application::spec;
+            use codial_workflows::runtime::spec_bridge as spec;
             let query = args["query"].as_str().unwrap_or("").to_lowercase();
             let targets = spec::scopes(&ws, &ws.load()?)
                 .into_iter()
@@ -298,16 +294,22 @@ fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
             json!({"workspaceKey":spec::key(&ws),"targets":targets})
         }
         "spec_create" => {
-            use codial_application::spec;
+            use codial_workflows::runtime::spec_bridge as spec;
             let targets = spec::scopes(&ws, &ws.load()?);
-            let store = codial_infra::spec::LocalSpecs::open(&ws.root)?;
-            let r = spec::agent_draft(&ws, &store, &targets, args, store.new_id()?)?;
+            let store = codial_spec::explorer::store::LocalSpecs::open(&ws.root)?;
+            let r = codial_spec::explorer::commands::agent_draft(
+                &spec::key(&ws),
+                &store,
+                &targets,
+                args,
+                store.new_id()?,
+            )?;
             json!({"specId":r["id"],"title":r["definition"]["title"],"stage":r["stage"],"revision":r["revision"],"nodes":r["trace"]["nodes"]})
         }
         "layer_status" => ws.layer_status(&ws.load()?, args["projectId"].as_str())?,
         "sync_state" => ws.sync_state(&ws.load()?, args["projectId"].as_str())?,
         "method_context" | "unresolved_calls" => {
-            codial_application::facts::query(&ws.load()?, &args, name == "unresolved_calls")?
+            codial_analysis::facts::query(&ws.load()?, &args, name == "unresolved_calls")?
         }
         "unit_digest" => ws.unit_digest(
             &ws.load()?,
@@ -332,13 +334,10 @@ fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
             out
         }
         "layer_feedback" => ws.submit_layer_feedback(args, &ws.load()?)?,
-        "change_summary" => crate::http::incremental::latest(&ws),
-        "spec_read" | "spec_write" | "spec_check" => {
-            crate::spec::handle(&ws, &ws.load()?, &name[5..], &args)?
-        }
+        "change_summary" => crate::impact::latest(&ws),
         "business_domains" | "business_domain_context" | "business_domain_plan_context" => {
-            let graph = codial_application::workbench::project(&ws.load()?, &ws.config);
-            codial_application::business_domains::context(&graph, name, &args)?
+            let graph = codial_workflows::runtime::workbench_view::project(&ws.load()?, &ws.config);
+            codial_workflows::runtime::business_domains::context(&graph, name, &args)?
         }
         "business_domain_plan_propose" => {
             ws.configure("business-domains/propose", args, &ws.load()?)?
@@ -356,7 +355,7 @@ fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
         "scan" => {
             let previous = ws.load()?;
             let mut data = ws.scan_with(serde_json::from_value(args)?)?;
-            crate::http::incremental::publish(&ws, &previous, &mut data);
+            crate::impact::publish(&ws, &previous, &mut data);
             ws.status(&data)
         }
         "review_responsibility" => ws.agent_review("review/responsibility", args)?,
@@ -443,7 +442,7 @@ fn execute(
                 Err(error) => {
                     let mut out = json!({"isError": true, "content": [{"type": "text", "text": format!("{error:#}")}]});
                     if let Some(issue) =
-                        error.downcast_ref::<codial_application::review::ReviewIssue>()
+                        error.downcast_ref::<codial_analysis::review::ReviewIssue>()
                     {
                         out["structuredContent"] = json!({"error":{"code":issue.0,"path":issue.1,"suggestedTool":issue.2,"retryable":issue.0!="human_locked"}});
                     }
@@ -484,8 +483,8 @@ pub fn run(ws: &Workspace, read_only: bool, profile: Profile) -> anyhow::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use codial_application::workspace::init;
-    use codial_infra::LocalStore;
+    use codial_workflows::runtime::workspace::init;
+    use codial_workflows::runtime::LocalStore;
     use std::sync::Arc;
 
     fn test_workspace() -> (tempfile::TempDir, Workspace) {
@@ -505,7 +504,7 @@ mod tests {
 
     #[test]
     fn spec_planning_creates_only_a_valid_idempotent_draft() {
-        use codial_application::spec::SpecStore;
+        use codial_spec::explorer::commands::SpecStore;
         let (_tmp, ws) = test_workspace();
         let profile = Profile::parse("spec-plan");
         let targets = call(&ws, "spec_targets", json!({})).unwrap();
@@ -549,7 +548,7 @@ mod tests {
         let mut changed = draft;
         changed["execution"] = json!("- T1 [AC1] [N1] 不同的任务");
         assert_eq!(send(profile, false, changed).unwrap()["isError"], true);
-        let store = codial_infra::spec::LocalSpecs::read_only(&ws.root)
+        let store = codial_spec::explorer::store::LocalSpecs::read_only(&ws.root)
             .unwrap()
             .unwrap();
         assert_eq!(store.list().unwrap().len(), 1);
@@ -599,8 +598,7 @@ mod tests {
     #[test]
     fn feature_review_keeps_calls_and_human_lock() {
         let tmp = tempfile::tempdir().unwrap();
-        let spring =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../application/tests/spring");
+        let spring = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spring");
         init(&LocalStore, tmp.path(), &[spring]).unwrap();
         let ws = Workspace::open(tmp.path().to_owned(), Arc::new(LocalStore)).unwrap();
         let facts = ws.scan().unwrap();
@@ -644,8 +642,7 @@ mod tests {
     #[test]
     fn classify_units_accepts_queue_evidence_and_rejects_invalid_batches_atomically() {
         let tmp = tempfile::tempdir().unwrap();
-        let spring =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../application/tests/spring");
+        let spring = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spring");
         init(&LocalStore, tmp.path(), &[spring]).unwrap();
         let ws = Workspace::open(tmp.path().to_owned(), Arc::new(LocalStore)).unwrap();
         ws.scan().unwrap();
@@ -733,8 +730,7 @@ mod tests {
     #[test]
     fn business_domain_and_module_planning_round_trip() {
         let tmp = tempfile::tempdir().unwrap();
-        let spring =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../application/tests/spring");
+        let spring = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spring");
         init(&LocalStore, tmp.path(), &[spring]).unwrap();
         let ws = Workspace::open(tmp.path().to_owned(), Arc::new(LocalStore)).unwrap();
         ws.scan().unwrap();

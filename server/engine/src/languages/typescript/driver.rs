@@ -1,8 +1,8 @@
+use crate::model::{Call, CodeUnit};
 use crate::{
     core::traits::{LanguageDriver, Plugins},
     resolve::*,
 };
-use codial_domain::analysis::{Call, CodeUnit};
 use tree_sitter::{Language, Node};
 pub(crate) struct Driver;
 impl LanguageDriver for Driver {

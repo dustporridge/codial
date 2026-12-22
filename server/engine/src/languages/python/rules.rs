@@ -1,5 +1,5 @@
 use crate::classify::rule::*;
-use codial_domain::analysis::Role;
+use crate::model::Role;
 pub(super) static RULES: &[&dyn ClassifyRule] = &[
     &Rule(
         "python.classification.script_guard",
@@ -96,7 +96,7 @@ pub(super) static RULES: &[&dyn ClassifyRule] = &[
         |c| lifecycle_only(c.unit()),
     ),
 ];
-use codial_domain::analysis::CodeUnit;
+use crate::model::CodeUnit;
 use std::collections::HashSet;
 // Python context manager protocol is structural. Do not demote classes
 // that also expose a public API or have stronger resource evidence.

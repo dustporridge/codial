@@ -3,11 +3,11 @@ pub(crate) mod bindings;
 pub(crate) mod cache;
 pub mod scan;
 use crate::graph::{self, Graph};
-use codial_domain::analysis::{Analysis, Layer};
+use crate::model::{Analysis, Layer};
 use std::collections::HashMap;
 fn resolve(
     result: &mut Analysis,
-    index: Option<&mut codial_domain::analysis::ProjectIndex>,
+    index: Option<&mut crate::model::ProjectIndex>,
     plugins: &crate::core::traits::Plugins,
 ) -> Graph {
     for plugin in plugins {
@@ -22,9 +22,9 @@ fn resolve(
 }
 pub(crate) fn analyze(
     result: &mut Analysis,
-    index: Option<&mut codial_domain::analysis::ProjectIndex>,
+    index: Option<&mut crate::model::ProjectIndex>,
     plugins: &crate::core::traits::Plugins,
-    profiles: &codial_domain::workspace::ProfileSelection,
+    profiles: &crate::model::ProfileSelection,
 ) {
     for plugin in plugins {
         plugin.prepare_project(&mut result.units)

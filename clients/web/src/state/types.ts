@@ -92,18 +92,6 @@ export interface AppActions {
   addProject: (path: string, name?: string) => Promise<void>;
   removeProject: (id: string) => Promise<void>;
 
-  // ── 数据库 ──
-  saveDatabase: (body: {
-    id?: string;
-    name?: string;
-    driver?: string;
-    dsnEnv?: string;
-    defaultSchema?: string;
-    tblsPath?: string;
-  }) => Promise<void>;
-  removeDatabase: (id: string) => Promise<void>;
-  snapshotDatabase: (id: string) => Promise<void>;
-
   // ── 领域 ──
   applyDomains: () => Promise<void>;
   proposeDomains: (domains: Domain[]) => Promise<void>;

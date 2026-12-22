@@ -1,5 +1,5 @@
+use crate::model::{Call, CodeUnit};
 use crate::resolve::*;
-use codial_domain::analysis::{Call, CodeUnit};
 impl Resolver<'_> {
     pub fn module(&self, u: &CodeUnit, source: &str) -> Option<usize> {
         let source = source.split(['?', '#']).next()?;
@@ -177,7 +177,7 @@ impl Resolver<'_> {
         found
     }
 
-    pub fn page(&self, u: &CodeUnit, route: &codial_domain::analysis::Route) -> Option<usize> {
+    pub fn page(&self, u: &CodeUnit, route: &crate::model::Route) -> Option<usize> {
         let path = route.component.as_deref()?;
         self.component(u, path, &route.handler)
     }

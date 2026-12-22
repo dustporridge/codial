@@ -1,11 +1,11 @@
 //! Static extension boundary. All hooks run in-process; only registered languages own grammars.
+use crate::model::{Analysis, Call, CodeUnit};
 use crate::{
     classify::ClassifyRule,
     core::detect::Manifest,
     graph::Graph,
     resolve::{unique, CallResolution, MethodMatch, Resolver},
 };
-use codial_domain::analysis::{Analysis, Call, CodeUnit};
 use std::{any::Any, path::Path};
 use tree_sitter::{Language, Node, Parser};
 pub(crate) type Plugins = Vec<&'static dyn FrameworkPlugin>;
@@ -115,7 +115,7 @@ pub(crate) trait FrameworkPlugin: Sync {
     fn restore(&self, _u: &mut CodeUnit) {}
     fn project(&self, _u: &mut CodeUnit, _winner: Option<&str>) {}
     fn prepare_project(&self, _units: &mut [CodeUnit]) {}
-    fn restore_links(&self, _units: &[CodeUnit], _links: &mut Vec<codial_domain::analysis::Link>) {}
+    fn restore_links(&self, _units: &[CodeUnit], _links: &mut Vec<crate::model::Link>) {}
     fn bind_project(&self, _units: &mut [CodeUnit]) {}
     fn derive(&self, _graph: &Graph, _a: &mut Analysis, _obs: &mut [crate::facts::Observations]) {}
     fn rules(&self) -> &'static [&'static dyn ClassifyRule] {

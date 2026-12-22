@@ -1,7 +1,7 @@
 mod driver;
 mod resolution;
+use crate::model::*;
 use crate::syntax::{children, field, file_symbol, literal, method, nodes, text};
-use codial_domain::analysis::*;
 pub(crate) use driver::Driver;
 use tree_sitter::Node;
 pub(crate) fn constant<'a>(n: Node<'_>, name: &str, source: &'a str) -> Option<&'a str> {

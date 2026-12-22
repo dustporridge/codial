@@ -1,13 +1,22 @@
 [workspace]
-members = ["domain","engine","application","infra","server"]
+members = [
+    "foundation",
+    "engine",
+    "modules/workspace",
+    "modules/analysis",
+    "modules/workbench",
+    "modules/agent",
+    "modules/spec",
+    "modules/knowledge",
+    "adapters/acp",
+    "workflows",
+    "server",
+]
 default-members = ["server"]
 resolver = "2"
 
 [workspace.dependencies]
-codial-domain = { path = "domain" }
-codial-application = { path = "application" }
-codial-engine = { path = "engine" }
-codial-infra = { path = "infra" }
+codial-foundation = { path = "foundation" }
 anyhow = "1"
 chrono = "0.4"
 serde_json = "1"

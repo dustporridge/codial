@@ -1,5 +1,5 @@
 use anyhow::Result;
-use codial_domain::analysis::{Analysis, CodeUnit, Layer, Role};
+use codial_engine::model::{Analysis, CodeUnit, Layer, Role};
 use codial_engine::scan;
 use std::fs;
 use tempfile::TempDir;
@@ -346,12 +346,12 @@ fn vue_named_views_concatenated_urls_storage_and_isolated_shared_table() -> Resu
     // Concatenated URL and template literal URL both produce Http exits.
     let api = unit(&a, "src/api/orders.ts");
     assert!(api.exit_points.iter().any(|p| {
-        p.kind == codial_domain::analysis::ExitKind::Http
+        p.kind == codial_engine::model::ExitKind::Http
             && p.operation == "POST"
             && p.target.as_deref() == Some("/api/orders/{param}/cancel")
     }));
     assert!(api.exit_points.iter().any(|p| {
-        p.kind == codial_domain::analysis::ExitKind::Http
+        p.kind == codial_engine::model::ExitKind::Http
             && p.operation == "POST"
             && p.target.as_deref() == Some("/api/archive/${id}")
     }));
@@ -360,13 +360,11 @@ fn vue_named_views_concatenated_urls_storage_and_isolated_shared_table() -> Resu
     assert!(unit(&a, "src/pages/OrderList.vue")
         .exit_points
         .iter()
-        .any(|p| {
-            p.kind == codial_domain::analysis::ExitKind::Storage && p.via == "localStorage"
-        }));
+        .any(|p| { p.kind == codial_engine::model::ExitKind::Storage && p.via == "localStorage" }));
     assert!(unit(&a, "src/pages/ArchiveList.vue")
         .exit_points
         .iter()
-        .any(|p| { p.kind == codial_domain::analysis::ExitKind::Storage && p.via == "indexedDB" }));
+        .any(|p| { p.kind == codial_engine::model::ExitKind::Storage && p.via == "indexedDB" }));
 
     // OrderList and ArchiveList chains stay isolated even though they share OrderTable and orders.ts.
     let order_chain = a
