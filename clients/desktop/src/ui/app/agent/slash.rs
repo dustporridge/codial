@@ -1,0 +1,470 @@
+//! Line-start / slash command picker, 2-level target menus, and Tool Chips.
+use super::*;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ToolChip {
+    CodialWorkspace,
+    CodialProject { project_id: String, name: String },
+    SpecCreate,
+    SpecRun { spec_id: String, title: String },
+    SpecCheck { spec_id: String, title: String },
+    Native { name: String },
+}
+
+impl ToolChip {
+    pub(super) fn icon(&self) -> &'static str {
+        match self {
+            Self::CodialWorkspace | Self::CodialProject { .. } => "✦",
+            Self::SpecCreate | Self::SpecRun { .. } | Self::SpecCheck { .. } => "✦",
+            Self::Native { name } => native_cmd_icon(name),
+        }
+    }
+
+    pub(super) fn label(&self) -> String {
+        match self {
+            Self::CodialWorkspace => "codial · 工作台".into(),
+            Self::CodialProject { name, .. } => format!("codial · {name}"),
+            Self::SpecCreate => "spec-create".into(),
+            Self::SpecRun { title, .. } => format!("spec-run · {title}"),
+            Self::SpecCheck { title, .. } => format!("spec-check · {title}"),
+            Self::Native { name } => name.clone(),
+        }
+    }
+
+    pub(super) fn is_platform(&self) -> bool {
+        !matches!(self, Self::Native { .. })
+    }
+}
+
+pub(super) fn native_cmd_icon(name: &str) -> &'static str {
+    match name.to_ascii_lowercase().as_str() {
+        "compact" => "⇕",
+        "goal" => "⏱",
+        "browser" => "🌐",
+        "plan" => "☰",
+        "schedule" => "◔",
+        "teamwork" => "⌘",
+        "grill-me" => "💬",
+        "btw" => "✎",
+        _ => "/",
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SlashStage {
+    #[default]
+    Root,
+    CodialTarget,
+    SpecRunTarget,
+    SpecCheckTarget,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum SlashOptionAction {
+    EnterStage(SlashStage),
+    AttachChip(ToolChip),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct SlashOption {
+    pub(super) icon: &'static str,
+    pub(super) name: String,
+    pub(super) description: String,
+    pub(super) badge: Option<String>,
+    pub(super) is_platform: bool,
+    pub(super) action: SlashOptionAction,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct SlashCommand {
+    pub(super) name: String,
+    pub(super) description: String,
+    pub(super) input_hint: Option<String>,
+}
+
+/// Detects `/<query>` only when `/` starts the current cursor line (ignoring leading spaces),
+/// returning `(slash_byte_start, cursor_byte_end, query_after_slash)`.
+pub(super) fn slash_line_range(text: &str, cursor: usize) -> Option<(usize, usize, &str)> {
+    let cur = text.floor_char_boundary(cursor.min(text.len()));
+    let line_start = text[..cur].rfind('\n').map_or(0, |i| i + 1);
+    let prefix = &text[line_start..cur];
+    let trimmed = prefix.trim_start_matches([' ', '\t']);
+    let rest = trimmed.strip_prefix('/')?;
+    if rest.contains(char::is_whitespace) {
+        return None;
+    }
+    let slash_pos = cur - trimmed.len();
+    Some((slash_pos, cur, rest))
+}
+
+#[cfg(test)]
+pub(super) fn slash_query(text: &str) -> Option<&str> {
+    slash_line_range(text, text.len()).map(|(_, _, q)| q)
+}
+
+pub(super) fn filter_slash_commands(commands: &[SlashCommand], query: &str) -> Vec<SlashCommand> {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return commands.to_vec();
+    }
+    let mut prefix_hits = Vec::new();
+    let mut name_hits = Vec::new();
+    let mut desc_hits = Vec::new();
+    for cmd in commands {
+        let name_lc = cmd.name.to_ascii_lowercase();
+        let desc_lc = cmd.description.to_ascii_lowercase();
+        if name_lc.starts_with(&q) {
+            prefix_hits.push(cmd.clone());
+        } else if name_lc.contains(&q) {
+            name_hits.push(cmd.clone());
+        } else if desc_lc.contains(&q) {
+            desc_hits.push(cmd.clone());
+        }
+    }
+    prefix_hits.extend(name_hits);
+    prefix_hits.extend(desc_hits);
+    prefix_hits
+}
+
+impl CodialApp {
+    pub(super) fn slash_menu_options(&self, draft: &str, cursor: usize) -> Option<(SlashStage, String, Vec<SlashOption>, usize)> {
+        let line_match = slash_line_range(draft, cursor)
+            .filter(|_| self.agent.slash_dismissed_text.as_deref() != Some(draft));
+        if !self.agent.slash_menu_open && line_match.is_none() {
+            return None;
+        }
+        let stage = self.agent.slash_stage;
+        let query = line_match.map(|(_, _, q)| q).unwrap_or("").to_owned();
+        let q_lc = query.trim().to_ascii_lowercase();
+
+        match stage {
+            SlashStage::Root => {
+                let mut opts = Vec::new();
+                let (wb_pending, _) = self.workspace_sync_badge();
+                let platform = [
+                    SlashOption {
+                        icon: "✦",
+                        name: "codial".into(),
+                        description: "按需增量同步工作台或指定工程（L1/L3/L5）".into(),
+                        badge: (wb_pending > 0).then(|| format!("{wb_pending}")),
+                        is_platform: true,
+                        action: SlashOptionAction::EnterStage(SlashStage::CodialTarget),
+                    },
+                    SlashOption {
+                        icon: "✦",
+                        name: "spec-create".into(),
+                        description: "新建 Spec 需求与开发草稿（按标准 5 节格式）".into(),
+                        badge: None,
+                        is_platform: true,
+                        action: SlashOptionAction::AttachChip(ToolChip::SpecCreate),
+                    },
+                    SlashOption {
+                        icon: "✦",
+                        name: "spec-run".into(),
+                        description: "选择 Spec 按开发文档与任务清单执行落地".into(),
+                        badge: None,
+                        is_platform: true,
+                        action: SlashOptionAction::EnterStage(SlashStage::SpecRunTarget),
+                    },
+                    SlashOption {
+                        icon: "✦",
+                        name: "spec-check".into(),
+                        description: "选择 Spec 执行只读验收核对与差距分析".into(),
+                        badge: None,
+                        is_platform: true,
+                        action: SlashOptionAction::EnterStage(SlashStage::SpecCheckTarget),
+                    },
+                ];
+                for p in platform {
+                    if q_lc.is_empty()
+                        || p.name.to_ascii_lowercase().contains(&q_lc)
+                        || p.description.to_ascii_lowercase().contains(&q_lc)
+                    {
+                        opts.push(p);
+                    }
+                }
+                let native_all = self.agent.available_commands();
+                let native_filtered = filter_slash_commands(&native_all, &query);
+                for cmd in native_filtered {
+                    opts.push(SlashOption {
+                        icon: native_cmd_icon(&cmd.name),
+                        name: cmd.name.clone(),
+                        description: if !cmd.description.is_empty() {
+                            cmd.description
+                        } else {
+                            cmd.input_hint.unwrap_or_default()
+                        },
+                        badge: None,
+                        is_platform: false,
+                        action: SlashOptionAction::AttachChip(ToolChip::Native { name: cmd.name }),
+                    });
+                }
+                let total = 4 + native_all.len();
+                Some((stage, query, opts, total))
+            }
+            SlashStage::CodialTarget => {
+                let mut opts = Vec::new();
+                let (wb_pending, _) = self.workspace_sync_badge();
+                opts.push(SlashOption {
+                    icon: "◈",
+                    name: "全部工作台".into(),
+                    description: "自底向上按需同步全部工程与跨工程业务域".into(),
+                    badge: Some(if wb_pending > 0 {
+                        format!("{wb_pending} 待同步")
+                    } else {
+                        "已同步".into()
+                    }),
+                    is_platform: true,
+                    action: SlashOptionAction::AttachChip(ToolChip::CodialWorkspace),
+                });
+                for proj in &self.tree {
+                    let (p_pending, _) = self.project_sync_badge(&proj.project_id);
+                    opts.push(SlashOption {
+                        icon: "▪",
+                        name: proj.project_name.clone(),
+                        description: format!("同步工程 {} 的 L1 基础分类与 L3 业务模块", proj.project_id),
+                        badge: Some(if p_pending > 0 {
+                            format!("{p_pending} 待同步")
+                        } else {
+                            "已同步".into()
+                        }),
+                        is_platform: true,
+                        action: SlashOptionAction::AttachChip(ToolChip::CodialProject {
+                            project_id: proj.project_id.clone(),
+                            name: proj.project_name.clone(),
+                        }),
+                    });
+                }
+                let total = opts.len();
+                Some((stage, query, opts, total))
+            }
+            SlashStage::SpecRunTarget | SlashStage::SpecCheckTarget => {
+                let is_run = stage == SlashStage::SpecRunTarget;
+                let mut opts = Vec::new();
+                for entry in self.specs.entries() {
+                    let sid = entry["id"].as_str().unwrap_or_default().to_owned();
+                    if sid.is_empty() {
+                        continue;
+                    }
+                    let title = entry["title"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(&sid)
+                        .to_owned();
+                    let st = specs::stage(entry).to_owned();
+                    let chip = if is_run {
+                        ToolChip::SpecRun {
+                            spec_id: sid.clone(),
+                            title: title.clone(),
+                        }
+                    } else {
+                        ToolChip::SpecCheck {
+                            spec_id: sid.clone(),
+                            title: title.clone(),
+                        }
+                    };
+                    opts.push(SlashOption {
+                        icon: if is_run { "▶" } else { "✓" },
+                        name: title,
+                        description: sid,
+                        badge: Some(st),
+                        is_platform: true,
+                        action: SlashOptionAction::AttachChip(chip),
+                    });
+                }
+                let total = opts.len();
+                Some((stage, query, opts, total))
+            }
+        }
+    }
+
+    pub(super) fn apply_slash_option(
+        &mut self,
+        opt: &SlashOption,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        match &opt.action {
+            SlashOptionAction::EnterStage(next_stage) => {
+                self.agent.slash_menu_open = true;
+                self.agent.slash_stage = *next_stage;
+                self.agent.slash_index = 0;
+                if matches!(
+                    next_stage,
+                    SlashStage::SpecRunTarget | SlashStage::SpecCheckTarget
+                ) && self.specs.entries().is_empty()
+                {
+                    self.spec_request("index", String::new(), Value::Null);
+                }
+                return;
+            }
+            SlashOptionAction::AttachChip(chip) => {
+                // Remove the line-start `/<query>` trigger from composer, keeping surrounding text intact.
+                let (draft, cursor) = {
+                    let c = self.composer.read(cx);
+                    (c.text.clone(), c.cursor)
+                };
+                if let Some((start, end, _)) = slash_line_range(&draft, cursor) {
+                    let mut next = String::with_capacity(draft.len() - (end - start));
+                    next.push_str(&draft[..start]);
+                    next.push_str(&draft[end..]);
+                    self.composer.update(cx, |c, cx| {
+                        c.replace_with_undo(next, cx);
+                        if let Some(w) = window {
+                            c.focus(w, cx);
+                        }
+                    });
+                } else if let Some(w) = window {
+                    self.composer.update(cx, |c, cx| c.focus(w, cx));
+                }
+
+                // Route to dedicated tab if needed for SpecCreate / Codial
+                match chip {
+                    ToolChip::SpecCreate => {
+                        if self.agent.scope["profile"] != "spec-plan" {
+                            if !self.agent.messages.is_empty() {
+                                self.open_new_chat_tab(
+                                    "Spec 规划".into(),
+                                    json!({"scope":"workspace","profile":"spec-plan"}),
+                                    None,
+                                    cx,
+                                );
+                            } else {
+                                self.agent.scope =
+                                    json!({"scope":"workspace","profile":"spec-plan"});
+                                if self.agent.tab_title.is_empty() {
+                                    self.agent.tab_title = "Spec 规划".into();
+                                }
+                            }
+                        }
+                    }
+                    ToolChip::CodialWorkspace | ToolChip::CodialProject { .. } => {
+                        let ws = self.workspace_binding_prefix();
+                        let binding_key = format!("plan:{ws}");
+                        self.open_bound_plan_tab(
+                            binding_key,
+                            "架构规划".into(),
+                            json!({"scope":"workspace","profile":"plan"}),
+                            cx,
+                        );
+                    }
+                    _ => {}
+                }
+
+                if chip.is_platform() {
+                    self.agent.active_tools.retain(|t| !t.is_platform());
+                    self.agent.active_tools.insert(0, chip.clone());
+                } else if !self.agent.active_tools.contains(chip) {
+                    self.agent.active_tools.push(chip.clone());
+                }
+                self.agent.slash_menu_open = false;
+                self.agent.slash_stage = SlashStage::Root;
+                self.agent.slash_index = 0;
+                self.agent.slash_dismissed_text = None;
+            }
+        }
+    }
+
+    pub(super) fn build_turn_from_chips(&self, text: String, chips: &[ToolChip]) -> Option<QueuedTurn> {
+        let trimmed = text.trim().to_owned();
+        if chips.is_empty() {
+            return (!trimmed.is_empty()).then(|| QueuedTurn::plain(trimmed));
+        }
+        // Platform tool chip takes priority
+        if let Some(platform) = chips.iter().find(|c| c.is_platform()) {
+            let header = format!("{} {}", platform.icon(), platform.label());
+            let display = if trimmed.is_empty() {
+                header.clone()
+            } else {
+                format!("{header}\n{trimmed}")
+            };
+            let content = if trimmed.is_empty() {
+                header
+            } else {
+                trimmed.clone()
+            };
+            return match platform {
+                ToolChip::CodialWorkspace => Some(QueuedTurn {
+                    display,
+                    content,
+                    action: Some("sync_workspace".into()),
+                    action_project_id: None,
+                    action_spec_id: None,
+                }),
+                ToolChip::CodialProject { project_id, .. } => Some(QueuedTurn {
+                    display,
+                    content,
+                    action: Some("sync_project".into()),
+                    action_project_id: Some(project_id.clone()),
+                    action_spec_id: None,
+                }),
+                ToolChip::SpecCreate => {
+                    if trimmed.is_empty() {
+                        return None;
+                    }
+                    Some(QueuedTurn {
+                        display,
+                        content: trimmed,
+                        action: Some("spec_create".into()),
+                        action_project_id: None,
+                        action_spec_id: None,
+                    })
+                }
+                ToolChip::SpecRun { spec_id, .. } => Some(QueuedTurn {
+                    display,
+                    content,
+                    action: Some("spec_run".into()),
+                    action_project_id: None,
+                    action_spec_id: Some(spec_id.clone()),
+                }),
+                ToolChip::SpecCheck { spec_id, .. } => Some(QueuedTurn {
+                    display,
+                    content,
+                    action: Some("spec_check".into()),
+                    action_project_id: None,
+                    action_spec_id: Some(spec_id.clone()),
+                }),
+                ToolChip::Native { .. } => None,
+            };
+        }
+
+        // Native ACP command chips (e.g. [compact] or [goal, browser] + user text)
+        let native_cmds: Vec<&str> = chips
+            .iter()
+            .filter_map(|c| match c {
+                ToolChip::Native { name } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        if native_cmds.is_empty() {
+            return (!trimmed.is_empty()).then(|| QueuedTurn::plain(trimmed));
+        }
+        let wire_prefix = native_cmds
+            .iter()
+            .map(|n| format!("/{n}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let display_prefix = chips
+            .iter()
+            .map(|c| format!("{} {}", c.icon(), c.label()))
+            .collect::<Vec<_>>()
+            .join("  ");
+        let content = if trimmed.is_empty() {
+            wire_prefix
+        } else {
+            format!("{wire_prefix} {trimmed}")
+        };
+        let display = if trimmed.is_empty() {
+            display_prefix
+        } else {
+            format!("{display_prefix}\n{trimmed}")
+        };
+        Some(QueuedTurn {
+            display,
+            content,
+            action: None,
+            action_project_id: None,
+            action_spec_id: None,
+        })
+    }
+}
