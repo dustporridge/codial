@@ -521,6 +521,20 @@ impl UiDesignStore {
         })?;
         Ok(props.clone())
     }
+
+    pub fn delete_component_props(&self, project_id: &str, file: &str) -> Result<()> {
+        let mut conn = self.open_rw_ready()?;
+        let norm = normalize_file_key(file);
+        in_tx(&mut conn, |tx| {
+            tx.execute(
+                "DELETE FROM ui_component_props WHERE project_id = ?1 AND file = ?2",
+                params![project_id, &norm],
+            )
+            .map_err(|e| CodialError::internal(format!("delete component props: {e}")))?;
+            bump_workspace_revision(tx)?;
+            Ok(())
+        })
+    }
 }
 
 fn normalize_file_key(file: &str) -> String {

@@ -6,8 +6,9 @@ use axum::{
     Json, Router,
 };
 use codial_ui::{
-    render_preview_page, ComponentPreviewRequest, ComponentScreenshotRequest, CreateUiDesignInput,
-    CreateUiPinInput, SaveUiRevisionInput, UiDesignStore, UpdateUiDesignInput, UpdateUiPinInput,
+    infer_component_props, render_preview_page, ComponentPreviewRequest, ComponentScreenshotRequest,
+    CreateUiDesignInput, CreateUiPinInput, SaveUiRevisionInput, UiDesignStore, UpdateUiDesignInput,
+    UpdateUiPinInput,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -61,14 +62,52 @@ async fn get_component_props(
     State(app): State<App>,
     Query(q): Query<ComponentPropsQuery>,
 ) -> Response {
-    let root = app.current.read().await.0.root.clone();
-    let props = run_blocking("get component props failed", move || {
-        UiDesignStore::for_workspace(&root)
+    let ws = app.current.read().await.0.clone();
+    let root = ws.root.clone();
+    let project_root = ws
+        .projects
+        .iter()
+        .find(|p| p.id.as_str() == q.project_id.as_str())
+        .map(|p| p.absolute_path.clone());
+    let payload = run_blocking("get component props failed", move || {
+        let saved = UiDesignStore::for_workspace(&root)
             .get_component_props(&q.project_id, &q.file)
+            .map_err(ApiError::from)?;
+        let inferred = project_root
+            .as_deref()
+            .map(|pr| infer_component_props(pr, &q.file))
+            .unwrap_or_else(|| json!({}));
+        let mut effective = inferred.clone();
+        if let (Some(eff_obj), Some(saved_obj)) = (
+            effective.as_object_mut(),
+            saved.as_ref().and_then(|v| v.as_object()),
+        ) {
+            for (k, v) in saved_obj {
+                eff_obj.insert(k.clone(), v.clone());
+            }
+        }
+        Ok(json!({
+            "savedProps": saved,
+            "inferredProps": inferred,
+            "effectiveProps": effective,
+        }))
+    })
+    .await?;
+    Ok(Json(payload))
+}
+
+async fn reset_component_props(
+    State(app): State<App>,
+    Query(q): Query<ComponentPropsQuery>,
+) -> Response {
+    let root = app.current.read().await.0.root.clone();
+    run_blocking("reset component props failed", move || {
+        UiDesignStore::for_workspace(&root)
+            .delete_component_props(&q.project_id, &q.file)
             .map_err(ApiError::from)
     })
     .await?;
-    Ok(Json(json!({ "props": props })))
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn save_component_props(
@@ -361,7 +400,9 @@ pub(super) fn router() -> Router<App> {
         )
         .route(
             "/api/ui/preview/component/props",
-            get(get_component_props).post(save_component_props),
+            get(get_component_props)
+                .post(save_component_props)
+                .delete(reset_component_props),
         )
         .route("/api/ui/preview/sandboxes", get(list_sandboxes))
         .route("/api/ui/preview/sandboxes/stop", post(stop_sandboxes))

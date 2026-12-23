@@ -6,7 +6,7 @@ pub mod store;
 pub use model::*;
 pub use preview::render_preview_page;
 pub use sandbox::{
-    ComponentPreviewRequest, ComponentPreviewResult, ComponentScreenshotRequest,
-    ComponentScreenshotResult, SandboxInfo, SandboxManager,
+    infer_component_props, ComponentPreviewRequest, ComponentPreviewResult,
+    ComponentScreenshotRequest, ComponentScreenshotResult, SandboxInfo, SandboxManager,
 };
 pub use store::UiDesignStore;

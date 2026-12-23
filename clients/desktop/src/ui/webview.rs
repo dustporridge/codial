@@ -1,0 +1,120 @@
+use gpui::{Bounds, Pixels, Window};
+use wry::{
+    Rect, WebContext, WebView, WebViewBuilder,
+    dpi::{LogicalPosition, LogicalSize},
+};
+
+/// Native child WebView host (Edge WebView2 on Windows, WKWebView on macOS)
+/// embedded directly inside Codial's Design Pane main stage.
+pub struct DesignWebView {
+    context: Option<WebContext>,
+    webview: Option<WebView>,
+    current_url: String,
+    visible: bool,
+    last_bounds: (i32, i32, u32, u32),
+    init_error: Option<String>,
+}
+
+impl Default for DesignWebView {
+    fn default() -> Self {
+        Self {
+            context: None,
+            webview: None,
+            current_url: String::new(),
+            visible: false,
+            last_bounds: (0, 0, 0, 0),
+            init_error: None,
+        }
+    }
+}
+
+impl DesignWebView {
+    pub fn error(&self) -> Option<&str> {
+        self.init_error.as_deref()
+    }
+
+    pub fn hide(&mut self) {
+        if self.visible {
+            if let Some(wv) = &self.webview {
+                let _ = wv.set_visible(false);
+            }
+            self.visible = false;
+        }
+    }
+
+    pub fn reload(&self) {
+        if let Some(wv) = &self.webview {
+            if !self.current_url.is_empty() {
+                let _ = wv.evaluate_script("location.reload()");
+            }
+        }
+    }
+
+    pub fn open_devtools(&self) {
+        if let Some(wv) = &self.webview {
+            wv.open_devtools();
+        }
+    }
+
+    pub fn sync(&mut self, window: &Window, url: &str, bounds: Bounds<Pixels>) {
+        let x = f32::from(bounds.origin.x).round() as i32;
+        let y = f32::from(bounds.origin.y).round() as i32;
+        let w = f32::from(bounds.size.width).round().max(0.0) as u32;
+        let h = f32::from(bounds.size.height).round().max(0.0) as u32;
+
+        if w < 40 || h < 40 || url.is_empty() {
+            self.hide();
+            return;
+        }
+
+        let rect = Rect {
+            position: LogicalPosition::new(x as f64, y as f64).into(),
+            size: LogicalSize::new(w as f64, h as f64).into(),
+        };
+
+        if self.webview.is_none() {
+            if self.init_error.is_some() {
+                return;
+            }
+            let data_dir = std::env::temp_dir().join("codial-webview2");
+            let _ = std::fs::create_dir_all(&data_dir);
+            let ctx = self
+                .context
+                .get_or_insert_with(|| WebContext::new(Some(data_dir)));
+            let builder = WebViewBuilder::with_web_context(ctx)
+                .with_url(url)
+                .with_bounds(rect)
+                .with_devtools(true)
+                .with_visible(true);
+            match builder.build_as_child(window) {
+                Ok(wv) => {
+                    self.webview = Some(wv);
+                    self.current_url = url.to_string();
+                    self.last_bounds = (x, y, w, h);
+                    self.visible = true;
+                }
+                Err(err) => {
+                    self.init_error = Some(format!("初始化内嵌 WebView 失败：{err}"));
+                }
+            }
+            return;
+        }
+
+        let Some(wv) = &self.webview else {
+            return;
+        };
+        if self.current_url != url {
+            if wv.load_url(url).is_ok() {
+                self.current_url = url.to_string();
+            }
+        }
+        if self.last_bounds != (x, y, w, h) {
+            let _ = wv.set_bounds(rect);
+            self.last_bounds = (x, y, w, h);
+        }
+        if !self.visible {
+            let _ = wv.set_visible(true);
+            self.visible = true;
+        }
+    }
+}

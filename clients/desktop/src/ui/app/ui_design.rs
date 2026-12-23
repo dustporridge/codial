@@ -18,6 +18,12 @@ pub(super) enum ComponentShotEntry {
     Error(String),
 }
 
+pub(super) enum LiveSandboxEntry {
+    Loading,
+    Ready { url: String, framework: String },
+    Error(String),
+}
+
 pub(super) enum UiDesignMsg {
     ListLoaded(Result<Vec<UiDesignSummary>, String>),
     DetailLoaded(String, Result<UiDesignDetail, String>),
@@ -27,6 +33,18 @@ pub(super) enum UiDesignMsg {
     PinDeleted(String, Result<(), String>),
     ComponentPreviewReady(Result<serde_json::Value, String>),
     ComponentShotReady(String, Result<serde_json::Value, String>),
+    ComponentLiveReady(String, Result<serde_json::Value, String>),
+    ComponentPropsLoaded(String, Result<serde_json::Value, String>),
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct DesignModeState {
+    pub(super) project_id: String,
+    pub(super) project_name: String,
+    pub(super) selected_module_id: Option<String>,
+    pub(super) selected_unit_id: Option<String>,
+    pub(super) prev_left_collapsed: bool,
+    pub(super) prev_sidebar_width: f32,
 }
 
 pub(super) struct UiDesignState {
@@ -43,7 +61,14 @@ pub(super) struct UiDesignState {
     pub(super) module_preview_open: bool,
     pub(super) props_editor_open: bool,
     pub(super) props_error: Option<String>,
+    pub(super) props_loaded_for: Option<String>,
+    pub(super) lightbox: Option<(String, String, String)>,
+    pub(super) design_mode: Option<DesignModeState>,
+    pub(super) lane_context_menu: Option<(String, String, gpui::Point<gpui::Pixels>)>,
     pub(super) shots: HashMap<String, ComponentShotEntry>,
+    pub(super) live_urls: HashMap<String, LiveSandboxEntry>,
+    pub(super) live_rev: u64,
+    pub(super) webview: std::rc::Rc<std::cell::RefCell<crate::ui::webview::DesignWebView>>,
     pub(super) props_input: gpui::Entity<Composer>,
 
     // Draft / edit fields
@@ -87,7 +112,16 @@ impl UiDesignState {
             module_preview_open: true,
             props_editor_open: false,
             props_error: None,
+            props_loaded_for: None,
+            lightbox: None,
+            design_mode: None,
+            lane_context_menu: None,
             shots: HashMap::new(),
+            live_urls: HashMap::new(),
+            live_rev: 0,
+            webview: std::rc::Rc::new(std::cell::RefCell::new(
+                crate::ui::webview::DesignWebView::default(),
+            )),
             props_input,
             draft_kind: "page".to_string(),
             draft_source: "prototype".to_string(),
@@ -111,7 +145,13 @@ impl UiDesignState {
         self.preview_notice = None;
         self.error = None;
         self.props_error = None;
+        self.props_loaded_for = None;
+        self.lightbox = None;
+        self.design_mode = None;
+        self.lane_context_menu = None;
         self.shots.clear();
+        self.live_urls.clear();
+        self.webview.borrow_mut().hide();
         self.draft_project_id = None;
         self.draft_unit_id = None;
         self.draft_unit_name = None;
@@ -167,6 +207,18 @@ pub(super) fn shot_cache_key(project_id: &str, file: &str, mobile: bool) -> Stri
 pub(super) fn is_previewable_frontend_file(file: &str) -> bool {
     let lower = file.to_ascii_lowercase();
     lower.ends_with(".vue") || lower.ends_with(".tsx") || lower.ends_with(".jsx")
+}
+
+pub(super) fn is_ui_template_file(file: &str) -> bool {
+    let lower = file.to_ascii_lowercase();
+    is_previewable_frontend_file(file)
+        || lower.ends_with(".html")
+        || lower.ends_with(".htm")
+        || lower.ends_with(".jsp")
+        || lower.ends_with(".ftl")
+        || lower.ends_with(".ejs")
+        || lower.ends_with(".hbs")
+        || lower.ends_with(".svelte")
 }
 
 impl CodialApp {
@@ -473,7 +525,56 @@ impl CodialApp {
             UiDesignMsg::ComponentShotReady(key, Err(e)) => {
                 self.ui_design.shots.insert(key, ComponentShotEntry::Error(e));
             }
+            UiDesignMsg::ComponentLiveReady(key, Ok(val)) => {
+                if let Some(url) = val["url"].as_str() {
+                    let framework = val["framework"].as_str().unwrap_or("vite").to_string();
+                    self.ui_design.live_rev += 1;
+                    let embed_url = format!("{url}&embed=1&_r={}", self.ui_design.live_rev);
+                    self.ui_design.live_urls.insert(
+                        key,
+                        LiveSandboxEntry::Ready {
+                            url: embed_url,
+                            framework,
+                        },
+                    );
+                } else {
+                    self.ui_design.live_urls.insert(
+                        key,
+                        LiveSandboxEntry::Error("服务端未返回有效沙箱地址".to_string()),
+                    );
+                }
+            }
+            UiDesignMsg::ComponentLiveReady(key, Err(e)) => {
+                self.ui_design.live_urls.insert(key, LiveSandboxEntry::Error(e));
+            }
+            UiDesignMsg::ComponentPropsLoaded(target_key, Ok(val)) => {
+                self.ui_design.props_loaded_for = Some(target_key);
+                let eff = &val["effectiveProps"];
+                let formatted = serde_json::to_string_pretty(eff)
+                    .unwrap_or_else(|_| "{}".to_string());
+                self.ui_design
+                    .props_input
+                    .update(cx, |c, cx| c.set(formatted, cx));
+            }
+            UiDesignMsg::ComponentPropsLoaded(_, Err(_)) => {}
         }
+    }
+
+    pub(super) fn load_component_props_if_needed(&mut self, project_id: String, file: String) {
+        let key = format!("{project_id}:{file}");
+        if self.ui_design.props_loaded_for.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        let client = self.client.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = client
+                .get_component_props(&project_id, &file)
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(AsyncMsg::UiDesign(UiDesignMsg::ComponentPropsLoaded(
+                key, res,
+            )));
+        });
     }
 
     pub(super) fn request_component_screenshot(
@@ -571,6 +672,13 @@ impl CodialApp {
         let file_refresh = file.clone();
         let pid_props = pid.clone();
         let file_props = file.clone();
+        let pid_props_toggle = pid.clone();
+        let file_props_toggle = file.clone();
+        let pid_props_reset = pid.clone();
+        let file_props_reset = file.clone();
+        let pid_lb = pid.clone();
+        let file_lb = file.clone();
+        let title_lb = unit.display_name().to_string();
         let pid_vp = pid.clone();
         let file_vp = file.clone();
         let pid_ext = pid.clone();
@@ -582,6 +690,7 @@ impl CodialApp {
 
         let preview_stage: AnyElement = match shot {
             Some(ComponentShotEntry::Ready { image_path, .. }) => div()
+                .id("unit-inline-preview-img")
                 .w_full()
                 .h(px(210.))
                 .rounded(px(6.))
@@ -589,9 +698,15 @@ impl CodialApp {
                 .border_1()
                 .border_color(Theme::border())
                 .bg(gpui::rgb(0xffffff))
+                .cursor_pointer()
                 .flex()
                 .items_center()
                 .justify_center()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.ui_design.lightbox =
+                        Some((pid_lb.clone(), file_lb.clone(), title_lb.clone()));
+                    cx.notify();
+                }))
                 .child(
                     gpui::img(image_path.clone())
                         .w_full()
@@ -701,9 +816,15 @@ impl CodialApp {
                                             Theme::text_secondary()
                                         })
                                         .hover(|s| s.bg(Theme::bg_hover()))
-                                        .on_click(cx.listener(|this, _, _, cx| {
+                                        .on_click(cx.listener(move |this, _, _, cx| {
                                             this.ui_design.props_editor_open ^= true;
                                             this.ui_design.props_error = None;
+                                            if this.ui_design.props_editor_open {
+                                                this.load_component_props_if_needed(
+                                                    pid_props_toggle.clone(),
+                                                    file_props_toggle.clone(),
+                                                );
+                                            }
                                             cx.notify();
                                         }))
                                         .child("⚙ Props"),
@@ -796,63 +917,116 @@ impl CodialApp {
                             })
                             .child(
                                 div()
-                                    .id("unit-preview-save-props")
-                                    .px(px(8.))
-                                    .py(px(4.))
-                                    .rounded(px(4.))
-                                    .bg(Theme::bg_selected())
-                                    .text_color(Theme::accent_blue())
-                                    .text_size(px(11.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .cursor_pointer()
                                     .flex()
-                                    .justify_center()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let raw = this.ui_design.props_input.read(cx).text.trim().to_string();
-                                        let parsed: Result<serde_json::Value, _> = if raw.is_empty() {
-                                            Ok(serde_json::json!({}))
-                                        } else {
-                                            serde_json::from_str(&raw)
-                                        };
-                                        match parsed {
-                                            Ok(val) if val.is_object() => {
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .id("unit-preview-save-props")
+                                            .flex_1()
+                                            .px(px(8.))
+                                            .py(px(4.))
+                                            .rounded(px(4.))
+                                            .bg(Theme::bg_selected())
+                                            .text_color(Theme::accent_blue())
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .cursor_pointer()
+                                            .flex()
+                                            .justify_center()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let raw = this.ui_design.props_input.read(cx).text.trim().to_string();
+                                                let parsed: Result<serde_json::Value, _> = if raw.is_empty() {
+                                                    Ok(serde_json::json!({}))
+                                                } else {
+                                                    serde_json::from_str(&raw)
+                                                };
+                                                match parsed {
+                                                    Ok(val) if val.is_object() => {
+                                                        this.ui_design.props_error = None;
+                                                        let client = this.client.clone();
+                                                        let pid_c = pid_props.clone();
+                                                        let file_c = file_props.clone();
+                                                        let m = this.ui_design.mobile_preview;
+                                                        let tx = this.tx.clone();
+                                                        let key = shot_cache_key(&pid_c, &file_c, m);
+                                                        this.ui_design
+                                                            .shots
+                                                            .insert(key.clone(), ComponentShotEntry::Loading);
+                                                        let (w, h) = if m { (390, 640) } else { (960, 600) };
+                                                        std::thread::spawn(move || {
+                                                            let res = client
+                                                                .save_component_props(&pid_c, &file_c, &val)
+                                                                .and_then(|_| {
+                                                                    client.screenshot_component(
+                                                                        &pid_c, &file_c, w, h, true,
+                                                                    )
+                                                                })
+                                                                .map_err(|e| format!("{e:#}"));
+                                                            let _ = tx.send(AsyncMsg::UiDesign(
+                                                                UiDesignMsg::ComponentShotReady(key, res),
+                                                            ));
+                                                        });
+                                                    }
+                                                    Ok(_) => {
+                                                        this.ui_design.props_error =
+                                                            Some("Props 必须是 JSON 对象（例如 {\"rows\": []}）".to_string());
+                                                    }
+                                                    Err(e) => {
+                                                        this.ui_design.props_error =
+                                                            Some(format!("JSON 格式错误：{e}"));
+                                                    }
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child("保存 Props 并重新渲染"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("unit-preview-reset-props")
+                                            .px(px(8.))
+                                            .py(px(4.))
+                                            .rounded(px(4.))
+                                            .border_1()
+                                            .border_color(Theme::border())
+                                            .text_color(Theme::text_secondary())
+                                            .text_size(px(11.))
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(Theme::bg_hover()))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.ui_design.props_error = None;
+                                                this.ui_design.props_loaded_for = None;
                                                 let client = this.client.clone();
-                                                let pid_c = pid_props.clone();
-                                                let file_c = file_props.clone();
+                                                let pid_c = pid_props_reset.clone();
+                                                let file_c = file_props_reset.clone();
                                                 let m = this.ui_design.mobile_preview;
                                                 let tx = this.tx.clone();
                                                 let key = shot_cache_key(&pid_c, &file_c, m);
+                                                let props_key = format!("{pid_c}:{file_c}");
                                                 this.ui_design
                                                     .shots
                                                     .insert(key.clone(), ComponentShotEntry::Loading);
                                                 let (w, h) = if m { (390, 640) } else { (960, 600) };
                                                 std::thread::spawn(move || {
+                                                    let _ = client.reset_component_props(&pid_c, &file_c);
+                                                    let props_res = client
+                                                        .get_component_props(&pid_c, &file_c)
+                                                        .map_err(|e| format!("{e:#}"));
+                                                    let _ = tx.send(AsyncMsg::UiDesign(
+                                                        UiDesignMsg::ComponentPropsLoaded(
+                                                            props_key, props_res,
+                                                        ),
+                                                    ));
                                                     let res = client
-                                                        .save_component_props(&pid_c, &file_c, &val)
-                                                        .and_then(|_| {
-                                                            client.screenshot_component(
-                                                                &pid_c, &file_c, w, h, true,
-                                                            )
-                                                        })
+                                                        .screenshot_component(&pid_c, &file_c, w, h, true)
                                                         .map_err(|e| format!("{e:#}"));
                                                     let _ = tx.send(AsyncMsg::UiDesign(
                                                         UiDesignMsg::ComponentShotReady(key, res),
                                                     ));
                                                 });
-                                            }
-                                            Ok(_) => {
-                                                this.ui_design.props_error =
-                                                    Some("Props 必须是 JSON 对象（例如 {\"rows\": []}）".to_string());
-                                            }
-                                            Err(e) => {
-                                                this.ui_design.props_error =
-                                                    Some(format!("JSON 格式错误：{e}"));
-                                            }
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child("保存 Props 并重新渲染"),
+                                                cx.notify();
+                                            }))
+                                            .child("恢复默认"),
+                                    ),
                             ),
                     )
                 })
@@ -973,11 +1147,15 @@ impl CodialApp {
             let file_load = file.clone();
             let pid_ref = pid.clone();
             let file_ref = file.clone();
+            let pid_lb = pid.clone();
+            let file_lb = file.clone();
+            let title_lb = uname.clone();
             let uid_open = uid.clone();
             let uname_open = uname.clone();
 
             let thumb: AnyElement = match shot {
                 Some(ComponentShotEntry::Ready { image_path, .. }) => div()
+                    .id(SharedString::from(format!("mod-comp-thumb-{uid}")))
                     .w_full()
                     .h(px(120.))
                     .rounded(px(5.))
@@ -985,6 +1163,12 @@ impl CodialApp {
                     .border_1()
                     .border_color(Theme::border())
                     .bg(gpui::rgb(0xffffff))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ui_design.lightbox =
+                            Some((pid_lb.clone(), file_lb.clone(), title_lb.clone()));
+                        cx.notify();
+                    }))
                     .child(
                         gpui::img(image_path.clone())
                             .w_full()
@@ -1168,6 +1352,1153 @@ impl CodialApp {
                         }),
                 )
                 .when(open, |d| d.child(list)),
+        )
+    }
+
+    pub(super) fn request_live_sandbox(
+        &mut self,
+        project_id: String,
+        file: String,
+        force_refresh: bool,
+    ) {
+        let key = format!("{project_id}:{file}");
+        if !force_refresh
+            && matches!(
+                self.ui_design.live_urls.get(&key),
+                Some(LiveSandboxEntry::Loading | LiveSandboxEntry::Ready { .. })
+            )
+        {
+            return;
+        }
+        self.ui_design
+            .live_urls
+            .insert(key.clone(), LiveSandboxEntry::Loading);
+        let client = self.client.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = client
+                .preview_component(&project_id, &file)
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(AsyncMsg::UiDesign(UiDesignMsg::ComponentLiveReady(
+                key, res,
+            )));
+        });
+    }
+
+    pub(super) fn enter_design_mode(&mut self, project_id: String, project_name: String) {
+        self.ui_design.lane_context_menu = None;
+        let (prev_left, prev_side) = match &self.ui_design.design_mode {
+            Some(existing) => (existing.prev_left_collapsed, existing.prev_sidebar_width),
+            None => (self.left_sidebar_collapsed, self.sidebar_width),
+        };
+        self.left_sidebar_collapsed = true;
+        self.sidebar_collapsed = false;
+        self.ui_design.props_editor_open = false;
+        self.ui_design.props_error = None;
+        self.ui_design.props_loaded_for = None;
+
+        // Pick the first module of this project (prefer one with UI components)
+        let proj_modules: Vec<String> = self
+            .facts
+            .domains
+            .domains
+            .iter()
+            .filter(|m| m.project_id == project_id)
+            .map(|m| m.id.clone())
+            .collect();
+        let default_module = proj_modules
+            .iter()
+            .find(|mid| !self.ui_components_for_scope(&project_id, Some(mid.as_str())).is_empty())
+            .or_else(|| proj_modules.first())
+            .cloned();
+
+        let comps = self.ui_components_for_scope(&project_id, default_module.as_deref());
+        let first_unit = comps.first().map(|(id, _, _)| id.clone());
+        let first_file = comps.first().map(|(_, _, f)| f.clone());
+
+        self.ui_design.design_mode = Some(DesignModeState {
+            project_id: project_id.clone(),
+            project_name,
+            selected_module_id: default_module.clone(),
+            selected_unit_id: first_unit,
+            prev_left_collapsed: prev_left,
+            prev_sidebar_width: prev_side,
+        });
+
+        self.layout.show_workbench();
+        self.layout.show_design();
+        for v in self.canvas_viewports.values_mut() {
+            v.initialized = false;
+        }
+        if let Some(mid) = default_module {
+            self.board.focus_card(&project_id, &mid, None);
+        }
+        if let Some(file) = first_file {
+            if is_previewable_frontend_file(&file) {
+                self.request_live_sandbox(project_id, file, false);
+            }
+        }
+    }
+
+    pub(super) fn exit_design_mode(&mut self) {
+        self.ui_design.webview.borrow_mut().hide();
+        if let Some(dm) = self.ui_design.design_mode.take() {
+            self.left_sidebar_collapsed = dm.prev_left_collapsed;
+            self.sidebar_width = dm.prev_sidebar_width;
+        }
+        self.ui_design.lane_context_menu = None;
+        self.ui_design.props_editor_open = false;
+        self.layout.close_design();
+        for v in self.canvas_viewports.values_mut() {
+            v.initialized = false;
+        }
+    }
+
+    pub(super) fn select_design_module(&mut self, project_id: &str, module_id: &str) {
+        let matches_dm = self
+            .ui_design
+            .design_mode
+            .as_ref()
+            .is_some_and(|dm| dm.project_id == project_id);
+        if !matches_dm {
+            return;
+        }
+        let comps = self.ui_components_for_scope(project_id, Some(module_id));
+        let next_unit = comps.first().map(|(id, _, _)| id.clone());
+        let next_file = comps.first().map(|(_, _, f)| f.clone());
+        if let Some(dm) = &mut self.ui_design.design_mode {
+            dm.selected_module_id = Some(module_id.to_string());
+            dm.selected_unit_id = next_unit;
+        }
+        self.ui_design.props_loaded_for = None;
+        self.ui_design.props_error = None;
+        if let Some(file) = next_file {
+            if is_previewable_frontend_file(&file) {
+                self.request_live_sandbox(project_id.to_string(), file, false);
+            }
+        }
+    }
+
+    fn select_design_unit(&mut self, unit_id: String, file: String) {
+        let Some(pid) = self
+            .ui_design
+            .design_mode
+            .as_ref()
+            .map(|dm| dm.project_id.clone())
+        else {
+            return;
+        };
+        if let Some(dm) = &mut self.ui_design.design_mode {
+            dm.selected_unit_id = Some(unit_id);
+        }
+        self.ui_design.props_loaded_for = None;
+        self.ui_design.props_error = None;
+        if self.ui_design.props_editor_open {
+            self.load_component_props_if_needed(pid.clone(), file.clone());
+        }
+        if is_previewable_frontend_file(&file) {
+            self.request_live_sandbox(pid, file, false);
+        }
+    }
+
+    /// Collects UI components/templates for a project, scoped to `module_id` when provided.
+    fn ui_components_for_scope(
+        &self,
+        project_id: &str,
+        module_id: Option<&str>,
+    ) -> Vec<(String, String, String)> {
+        let allowed_units: Option<HashSet<&str>> = module_id.and_then(|mid| {
+            let m = self
+                .facts
+                .domains
+                .domains
+                .iter()
+                .find(|m| m.project_id == project_id && m.id == mid)?;
+            let mut set = HashSet::new();
+            for cref in &m.chain_ids {
+                if let Some(fc) = self
+                    .facts
+                    .functional_chains
+                    .iter()
+                    .find(|f| f.id == cref.chain_id && f.project_id == project_id)
+                {
+                    set.insert(fc.anchor_unit_id.as_str());
+                    for uid in &fc.unit_ids {
+                        set.insert(uid.as_str());
+                    }
+                }
+            }
+            Some(set)
+        });
+
+        let mut items: Vec<(u8, String, String, String)> = self
+            .facts
+            .units
+            .iter()
+            .filter(|u| u.project_id == project_id)
+            .filter(|u| {
+                allowed_units
+                    .as_ref()
+                    .is_none_or(|set| set.contains(u.id.as_str()))
+            })
+            .filter(|u| is_ui_template_file(&u.file))
+            .map(|u| {
+                let prio = if is_previewable_frontend_file(&u.file) { 0 } else { 1 };
+                (prio, u.id.clone(), u.display_name().to_string(), u.file.clone())
+            })
+            .collect();
+        items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+        items.dedup_by(|a, b| a.1 == b.1);
+        items
+            .into_iter()
+            .map(|(_, id, name, file)| (id, name, file))
+            .collect()
+    }
+
+    pub(super) fn render_design_pane(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let Some(dm) = self.ui_design.design_mode.as_ref() else {
+            return div()
+                .size_full()
+                .bg(Theme::bg_panel())
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(8.))
+                .text_size(px(12.5))
+                .text_color(Theme::text_muted())
+                .child("在项目工作台的任意工程泳道上右键，选择「进入设计模式」")
+                .into_any_element();
+        };
+
+        let pid = dm.project_id.clone();
+        let pname = dm.project_name.clone();
+        let module_name = dm.selected_module_id.as_deref().and_then(|mid| {
+            self.facts
+                .domains
+                .domains
+                .iter()
+                .find(|m| m.project_id == pid && m.id == mid)
+                .map(|m| m.name.clone())
+        });
+
+        let scoped_comps = self.ui_components_for_scope(&pid, dm.selected_module_id.as_deref());
+        let using_project_fallback = scoped_comps.is_empty() && dm.selected_module_id.is_some();
+        let comps = if using_project_fallback {
+            self.ui_components_for_scope(&pid, None)
+        } else {
+            scoped_comps
+        };
+
+        let active_comp = dm
+            .selected_unit_id
+            .as_deref()
+            .and_then(|uid| comps.iter().find(|(id, _, _)| id == uid))
+            .or_else(|| comps.first())
+            .cloned();
+
+        let mobile = self.ui_design.mobile_preview;
+
+        // Top toolbar
+        let mut toolbar = div()
+            .flex_none()
+            .h(px(42.))
+            .px(px(14.))
+            .border_b_1()
+            .border_color(Theme::border())
+            .bg(Theme::bg_panel_header())
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(10.));
+
+        let mut left_info = div().flex().items_center().gap(px(8.)).min_w_0().child(
+            div()
+                .px(px(7.))
+                .py(px(2.))
+                .rounded(px(4.))
+                .bg(Theme::accent_purple_dim())
+                .text_color(Theme::accent_purple())
+                .text_size(px(11.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(format!("✦ 设计模式 · {pname}")),
+        );
+        if let Some(mname) = module_name.clone() {
+            left_info = left_info.child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(Theme::text_secondary())
+                    .truncate()
+                    .child(format!("/ {mname}")),
+            );
+        }
+        if let Some((_, uname, ufile)) = &active_comp {
+            left_info = left_info
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(Theme::text_primary())
+                        .truncate()
+                        .child(format!("/ {uname}")),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(Theme::text_muted())
+                        .truncate()
+                        .max_w(px(220.))
+                        .child(ufile.clone()),
+                );
+        }
+
+        let mut right_actions = div().flex().items_center().gap(px(6.)).flex_none();
+        if let Some((uid, uname, file)) = active_comp.clone() {
+            let can_sandbox = is_previewable_frontend_file(&file);
+            if can_sandbox {
+                let p_props = pid.clone();
+                let f_props = file.clone();
+                let p_vp = pid.clone();
+                let f_vp = file.clone();
+                let p_ref = pid.clone();
+                let f_ref = file.clone();
+                let p_ext = pid.clone();
+                let f_ext = file.clone();
+                right_actions = right_actions
+                    .child(
+                        div()
+                            .id("design-pane-props-btn")
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(if self.ui_design.props_editor_open {
+                                Theme::accent_blue()
+                            } else {
+                                Theme::border()
+                            })
+                            .text_size(px(11.))
+                            .text_color(if self.ui_design.props_editor_open {
+                                Theme::accent_blue()
+                            } else {
+                                Theme::text_secondary()
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ui_design.props_editor_open ^= true;
+                                this.ui_design.props_error = None;
+                                if this.ui_design.props_editor_open {
+                                    this.load_component_props_if_needed(
+                                        p_props.clone(),
+                                        f_props.clone(),
+                                    );
+                                }
+                                cx.notify();
+                            }))
+                            .child("⚙ Props"),
+                    )
+                    .child(
+                        div()
+                            .id("design-pane-vp-btn")
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(Theme::border())
+                            .text_size(px(11.))
+                            .text_color(Theme::text_secondary())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = (&p_vp, &f_vp);
+                                this.ui_design.mobile_preview ^= true;
+                                cx.notify();
+                            }))
+                            .child(if mobile { "Mobile (390px)" } else { "Desktop" }),
+                    )
+                    .child(
+                        div()
+                            .id("design-pane-refresh-btn")
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(Theme::border())
+                            .text_size(px(11.))
+                            .text_color(Theme::text_secondary())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ui_design.webview.borrow().reload();
+                                this.request_live_sandbox(p_ref.clone(), f_ref.clone(), true);
+                                cx.notify();
+                            }))
+                            .child("↻ 刷新"),
+                    )
+                    .child(
+                        div()
+                            .id("design-pane-devtools-btn")
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(Theme::border())
+                            .text_size(px(11.))
+                            .text_color(Theme::text_secondary())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(|this, _, _, _| {
+                                this.ui_design.webview.borrow().open_devtools();
+                            }))
+                            .child("DevTools"),
+                    )
+                    .child(
+                        div()
+                            .id("design-pane-interactive-btn")
+                            .px(px(8.))
+                            .py(px(4.))
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(Theme::border())
+                            .text_size(px(11.))
+                            .text_color(Theme::text_secondary())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.trigger_component_preview(p_ext.clone(), f_ext.clone());
+                                cx.notify();
+                            }))
+                            .child("浏览器打开 ↗"),
+                    );
+            }
+            let p_ag = pid.clone();
+            right_actions = right_actions.child(
+                div()
+                    .id("design-pane-agent-btn")
+                    .px(px(9.))
+                    .py(px(4.))
+                    .rounded(px(5.))
+                    .bg(Theme::accent_blue())
+                    .text_color(gpui::rgb(0xffffff))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.launch_agent_for_component_design(&p_ag, &uid, &uname, &file, cx);
+                        cx.notify();
+                    }))
+                    .child("✦ Agent 设计"),
+            );
+        }
+        right_actions = right_actions.child(
+            div()
+                .id("design-pane-exit-btn")
+                .px(px(9.))
+                .py(px(4.))
+                .rounded(px(5.))
+                .border_1()
+                .border_color(Theme::border())
+                .text_size(px(11.))
+                .text_color(Theme::text_secondary())
+                .cursor_pointer()
+                .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.exit_design_mode();
+                    cx.notify();
+                }))
+                .child("退出设计"),
+        );
+        toolbar = toolbar.child(left_info).child(right_actions);
+
+        // Optional inline Props editor bar
+        let props_drawer: Option<gpui::Div> = if self.ui_design.props_editor_open {
+            active_comp.as_ref().map(|(_, _, file)| {
+                let p_save = pid.clone();
+                let f_save = file.clone();
+                let p_reset = pid.clone();
+                let f_reset = file.clone();
+                div()
+                    .flex_none()
+                    .px(px(14.))
+                    .py(px(8.))
+                    .border_b_1()
+                    .border_color(Theme::border())
+                    .bg(Theme::bg_app())
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(Theme::text_secondary())
+                                    .child("组件 Props (JSON，已自动推断默认值，保存后自动重绘)"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .id("design-pane-save-props")
+                                            .px(px(9.))
+                                            .py(px(3.))
+                                            .rounded(px(4.))
+                                            .bg(Theme::bg_selected())
+                                            .text_color(Theme::accent_blue())
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let raw = this.ui_design.props_input.read(cx).text.trim().to_string();
+                                                let parsed: Result<serde_json::Value, _> = if raw.is_empty() {
+                                                    Ok(serde_json::json!({}))
+                                                } else {
+                                                    serde_json::from_str(&raw)
+                                                };
+                                                match parsed {
+                                                    Ok(val) if val.is_object() => {
+                                                        this.ui_design.props_error = None;
+                                                        let client = this.client.clone();
+                                                        let pid_c = p_save.clone();
+                                                        let file_c = f_save.clone();
+                                                        let tx = this.tx.clone();
+                                                        let key = format!("{pid_c}:{file_c}");
+                                                        this.ui_design
+                                                            .live_urls
+                                                            .insert(key.clone(), LiveSandboxEntry::Loading);
+                                                        std::thread::spawn(move || {
+                                                            let res = client
+                                                                .save_component_props(&pid_c, &file_c, &val)
+                                                                .and_then(|_| {
+                                                                    client.preview_component(&pid_c, &file_c)
+                                                                })
+                                                                .map_err(|e| format!("{e:#}"));
+                                                            let _ = tx.send(AsyncMsg::UiDesign(
+                                                                UiDesignMsg::ComponentLiveReady(key, res),
+                                                            ));
+                                                        });
+                                                    }
+                                                    Ok(_) => {
+                                                        this.ui_design.props_error = Some(
+                                                            "Props 必须是 JSON 对象".to_string(),
+                                                        );
+                                                    }
+                                                    Err(e) => {
+                                                        this.ui_design.props_error =
+                                                            Some(format!("JSON 格式错误：{e}"));
+                                                    }
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child("保存并重绘"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("design-pane-reset-props")
+                                            .px(px(8.))
+                                            .py(px(3.))
+                                            .rounded(px(4.))
+                                            .border_1()
+                                            .border_color(Theme::border())
+                                            .text_color(Theme::text_secondary())
+                                            .text_size(px(11.))
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(Theme::bg_hover()))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.ui_design.props_error = None;
+                                                this.ui_design.props_loaded_for = None;
+                                                let client = this.client.clone();
+                                                let pid_c = p_reset.clone();
+                                                let file_c = f_reset.clone();
+                                                let tx = this.tx.clone();
+                                                let key = format!("{pid_c}:{file_c}");
+                                                let props_key = key.clone();
+                                                this.ui_design
+                                                    .live_urls
+                                                    .insert(key.clone(), LiveSandboxEntry::Loading);
+                                                std::thread::spawn(move || {
+                                                    let _ = client.reset_component_props(&pid_c, &file_c);
+                                                    let props_res = client
+                                                        .get_component_props(&pid_c, &file_c)
+                                                        .map_err(|e| format!("{e:#}"));
+                                                    let _ = tx.send(AsyncMsg::UiDesign(
+                                                        UiDesignMsg::ComponentPropsLoaded(
+                                                            props_key, props_res,
+                                                        ),
+                                                    ));
+                                                    let res = client
+                                                        .preview_component(&pid_c, &file_c)
+                                                        .map_err(|e| format!("{e:#}"));
+                                                    let _ = tx.send(AsyncMsg::UiDesign(
+                                                        UiDesignMsg::ComponentLiveReady(key, res),
+                                                    ));
+                                                });
+                                                cx.notify();
+                                            }))
+                                            .child("恢复默认"),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .rounded(px(5.))
+                            .border_1()
+                            .border_color(Theme::border())
+                            .bg(Theme::bg_panel())
+                            .px(px(6.))
+                            .child(self.ui_design.props_input.clone()),
+                    )
+                    .when_some(self.ui_design.props_error.clone(), |d, err| {
+                        d.child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(Theme::accent_red())
+                                .child(err),
+                        )
+                    })
+            })
+        } else {
+            None
+        };
+
+        // Main preview canvas (top ~80%)
+        let main_stage: AnyElement = match active_comp.clone() {
+            None => {
+                self.ui_design.webview.borrow_mut().hide();
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .p(px(24.))
+                    .text_size(px(12.5))
+                    .text_color(Theme::text_muted())
+                    .child("当前工程/模块暂未扫描到页面或组件文件（.vue / .tsx / .jsx / .html / .jsp 等）")
+                    .child("你可以在左侧切换其他业务模块，或点击右上角 Agent 对话为该模块设计新界面。")
+                    .into_any_element()
+            }
+            Some((_, uname, file)) if !is_previewable_frontend_file(&file) => {
+                self.ui_design.webview.borrow_mut().hide();
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(8.))
+                    .p(px(24.))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::text_primary())
+                            .child(format!("{uname}（{file}）")),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(Theme::text_muted())
+                            .child("该页面为服务端模板/静态模板（非 Vite 单组件），可点击右上角「✦ Agent 设计」生成原型或直接编辑模板源码。"),
+                    )
+                    .into_any_element()
+            }
+            Some((_, uname, file)) => {
+                let key = format!("{pid}:{file}");
+                let live = self.ui_design.live_urls.get(&key);
+                let webview_err = self.ui_design.webview.borrow().error().map(str::to_string);
+                if let Some(err) = webview_err {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .p(px(20.))
+                        .bg(Theme::bg_canvas())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .max_w(px(640.))
+                                .p(px(14.))
+                                .rounded(px(8.))
+                                .border_1()
+                                .border_color(Theme::accent_red())
+                                .bg(Theme::bg_panel())
+                                .text_size(px(12.))
+                                .text_color(Theme::accent_red())
+                                .child(err),
+                        )
+                        .into_any_element()
+                } else {
+                    match live {
+                        Some(LiveSandboxEntry::Ready { url, .. }) => {
+                            let target_url = url.clone();
+                            let wv_rc = self.ui_design.webview.clone();
+                            let blocked = self.has_webview_occluding_overlay();
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .p(px(12.))
+                                .bg(Theme::bg_canvas())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .when(mobile, |d| d.w(px(390.)).h_full())
+                                        .when(!mobile, |d| d.size_full())
+                                        .rounded(px(8.))
+                                        .overflow_hidden()
+                                        .border_1()
+                                        .border_color(Theme::border())
+                                        .bg(gpui::rgb(0xffffff))
+                                        .child(
+                                            canvas(
+                                                move |bounds, window, _| {
+                                                    if blocked {
+                                                        wv_rc.borrow_mut().hide();
+                                                    } else {
+                                                        wv_rc
+                                                            .borrow_mut()
+                                                            .sync(window, &target_url, bounds);
+                                                    }
+                                                },
+                                                |_, _, _, _| {},
+                                            )
+                                            .size_full(),
+                                        ),
+                                )
+                                .into_any_element()
+                        }
+                        Some(LiveSandboxEntry::Loading) => {
+                            self.ui_design.webview.borrow_mut().hide();
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .bg(Theme::bg_canvas())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(13.))
+                                .text_color(Theme::text_muted())
+                                .child(format!("正在启动 {uname} 实时交互沙箱…"))
+                                .into_any_element()
+                        }
+                        Some(LiveSandboxEntry::Error(err)) => {
+                            self.ui_design.webview.borrow_mut().hide();
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .p(px(20.))
+                                .bg(Theme::bg_canvas())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .max_w(px(640.))
+                                        .p(px(14.))
+                                        .rounded(px(8.))
+                                        .border_1()
+                                        .border_color(Theme::accent_red())
+                                        .bg(Theme::bg_panel())
+                                        .text_size(px(12.))
+                                        .text_color(Theme::accent_red())
+                                        .child(format!("启动组件交互沙箱失败：{err}")),
+                                )
+                                .into_any_element()
+                        }
+                        None => {
+                            self.ui_design.webview.borrow_mut().hide();
+                            let p_go = pid.clone();
+                            let f_go = file.clone();
+                            div()
+                                .id("design-pane-stage-start")
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .bg(Theme::bg_canvas())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.request_live_sandbox(p_go.clone(), f_go.clone(), false);
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .px(px(14.))
+                                        .py(px(8.))
+                                        .rounded(px(6.))
+                                        .bg(Theme::bg_selected())
+                                        .text_color(Theme::accent_blue())
+                                        .text_size(px(12.5))
+                                        .child(format!("▶ 启动 {uname} 实时交互预览")),
+                                )
+                                .into_any_element()
+                        }
+                    }
+                }
+            }
+        };
+
+        // Bottom component switcher strip (1 horizontal row)
+        let active_uid = active_comp.as_ref().map(|(id, _, _)| id.as_str());
+        let mut strip_row = div()
+            .id("design-pane-component-strip")
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .overflow_x_scroll()
+            .flex_1()
+            .min_w_0();
+
+        if comps.is_empty() {
+            strip_row = strip_row.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(Theme::text_muted())
+                    .child("暂无可切换组件"),
+            );
+        } else {
+            for (uid, uname, ufile) in comps {
+                let selected = active_uid == Some(uid.as_str());
+                let uid_c = uid.clone();
+                let ufile_c = ufile.clone();
+                let ext_tag = ufile
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_uppercase();
+                strip_row = strip_row.child(
+                    div()
+                        .id(SharedString::from(format!("design-strip-{uid}")))
+                        .flex_none()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(if selected {
+                            Theme::accent_blue()
+                        } else {
+                            Theme::border()
+                        })
+                        .bg(if selected {
+                            Theme::bg_selected()
+                        } else {
+                            Theme::bg_card()
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Theme::bg_hover()))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.select_design_unit(uid_c.clone(), ufile_c.clone());
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .text_size(px(11.5))
+                                .font_weight(if selected {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(if selected {
+                                    Theme::accent_blue()
+                                } else {
+                                    Theme::text_primary()
+                                })
+                                .child(uname),
+                        )
+                        .child(
+                            div()
+                                .px(px(4.))
+                                .py(px(1.))
+                                .rounded(px(3.))
+                                .bg(Theme::bg_panel_header())
+                                .text_size(px(9.5))
+                                .text_color(Theme::text_muted())
+                                .child(ext_tag),
+                        ),
+                );
+            }
+        }
+
+        let bottom_strip = div()
+            .flex_none()
+            .h(px(52.))
+            .px(px(14.))
+            .border_t_1()
+            .border_color(Theme::border())
+            .bg(Theme::bg_panel())
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.))
+                    .text_color(Theme::text_secondary())
+                    .child(if using_project_fallback {
+                        "工程组件："
+                    } else {
+                        "模块组件："
+                    }),
+            )
+            .child(strip_row);
+
+        div()
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(Theme::bg_panel())
+            .child(toolbar)
+            .when_some(props_drawer, |d, drawer| d.child(drawer))
+            .child(main_stage)
+            .child(bottom_strip)
+            .into_any_element()
+    }
+
+    pub(super) fn render_preview_lightbox(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (pid, file, title) = self.ui_design.lightbox.as_ref()?.clone();
+        let mobile = self.ui_design.mobile_preview;
+        let key = shot_cache_key(&pid, &file, mobile);
+        let shot = self.ui_design.shots.get(&key);
+
+        let pid_vp = pid.clone();
+        let file_vp = file.clone();
+        let pid_ref = pid.clone();
+        let file_ref = file.clone();
+        let pid_ext = pid.clone();
+        let file_ext = file.clone();
+
+        let body: AnyElement = match shot {
+            Some(ComponentShotEntry::Ready { image_path, .. }) => div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .rounded(px(8.))
+                .overflow_hidden()
+                .border_1()
+                .border_color(Theme::border())
+                .bg(gpui::rgb(0xffffff))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    gpui::img(image_path.clone())
+                        .w_full()
+                        .h_full()
+                        .object_fit(gpui::ObjectFit::Contain),
+                )
+                .into_any_element(),
+            Some(ComponentShotEntry::Loading) => div()
+                .flex_1()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(13.))
+                .text_color(Theme::text_muted())
+                .child("正在重新渲染高清预览…")
+                .into_any_element(),
+            Some(ComponentShotEntry::Error(err)) => div()
+                .p(px(14.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(Theme::accent_red())
+                .text_size(px(12.))
+                .text_color(Theme::accent_red())
+                .child(err.clone())
+                .into_any_element(),
+            None => div()
+                .flex_1()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(Theme::text_muted())
+                .child("暂无预览图")
+                .into_any_element(),
+        };
+
+        Some(
+            div()
+                .id("ui-preview-lightbox-backdrop")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(gpui::rgba(0x000000aa))
+                .flex()
+                .items_center()
+                .justify_center()
+                .p(px(32.))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.ui_design.lightbox = None;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .id("ui-preview-lightbox-dialog")
+                        .w(px(960.))
+                        .h(px(680.))
+                        .max_w_full()
+                        .max_h_full()
+                        .rounded(px(10.))
+                        .border_1()
+                        .border_color(Theme::border_strong())
+                        .bg(Theme::bg_panel())
+                        .shadow_lg()
+                        .p(px(14.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(10.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.))
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_size(px(14.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(Theme::text_primary())
+                                                .child(title),
+                                        )
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .text_size(px(11.))
+                                                .text_color(Theme::text_muted())
+                                                .child(file),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(
+                                            div()
+                                                .id("lb-vp-toggle")
+                                                .px(px(8.))
+                                                .py(px(4.))
+                                                .rounded(px(5.))
+                                                .border_1()
+                                                .border_color(Theme::border())
+                                                .cursor_pointer()
+                                                .text_size(px(11.))
+                                                .text_color(Theme::text_secondary())
+                                                .hover(|s| s.bg(Theme::bg_hover()))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.ui_design.mobile_preview ^= true;
+                                                    let m = this.ui_design.mobile_preview;
+                                                    this.request_component_screenshot(
+                                                        pid_vp.clone(),
+                                                        file_vp.clone(),
+                                                        m,
+                                                        false,
+                                                    );
+                                                    cx.notify();
+                                                }))
+                                                .child(if mobile { "Mobile" } else { "Desktop" }),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("lb-refresh")
+                                                .px(px(8.))
+                                                .py(px(4.))
+                                                .rounded(px(5.))
+                                                .border_1()
+                                                .border_color(Theme::border())
+                                                .cursor_pointer()
+                                                .text_size(px(11.))
+                                                .text_color(Theme::text_secondary())
+                                                .hover(|s| s.bg(Theme::bg_hover()))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    let m = this.ui_design.mobile_preview;
+                                                    this.request_component_screenshot(
+                                                        pid_ref.clone(),
+                                                        file_ref.clone(),
+                                                        m,
+                                                        true,
+                                                    );
+                                                    cx.notify();
+                                                }))
+                                                .child("↻ 刷新"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("lb-interactive")
+                                                .px(px(8.))
+                                                .py(px(4.))
+                                                .rounded(px(5.))
+                                                .bg(Theme::bg_selected())
+                                                .text_color(Theme::accent_blue())
+                                                .cursor_pointer()
+                                                .text_size(px(11.))
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.trigger_component_preview(
+                                                        pid_ext.clone(),
+                                                        file_ext.clone(),
+                                                    );
+                                                    cx.notify();
+                                                }))
+                                                .child("交互调试 ↗"),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("lb-close")
+                                                .px(px(8.))
+                                                .py(px(4.))
+                                                .rounded(px(5.))
+                                                .cursor_pointer()
+                                                .text_size(px(12.))
+                                                .text_color(Theme::text_muted())
+                                                .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.ui_design.lightbox = None;
+                                                    cx.notify();
+                                                }))
+                                                .child("✕"),
+                                        ),
+                                ),
+                        )
+                        .child(body),
+                )
+                .into_any_element(),
         )
     }
 

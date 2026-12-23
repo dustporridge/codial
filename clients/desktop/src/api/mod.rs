@@ -432,6 +432,19 @@ impl CodialClient {
         serde_json::from_str(&text).context("decode screenshot response")
     }
 
+    pub fn get_component_props(
+        &self,
+        project_id: &str,
+        file: &str,
+    ) -> Result<serde_json::Value> {
+        let path = format!(
+            "/api/ui/preview/component/props?projectId={}&file={}",
+            encode_path_segment(project_id),
+            encode_path_segment(file)
+        );
+        self.get_json(&path)
+    }
+
     pub fn save_component_props(
         &self,
         project_id: &str,
@@ -446,6 +459,19 @@ impl CodialClient {
                 "props": props,
             }),
         )
+    }
+
+    pub fn reset_component_props(
+        &self,
+        project_id: &str,
+        file: &str,
+    ) -> Result<serde_json::Value> {
+        let path = format!(
+            "/api/ui/preview/component/props?projectId={}&file={}",
+            encode_path_segment(project_id),
+            encode_path_segment(file)
+        );
+        self.delete_json(&path)
     }
 
     pub fn workspace(&self) -> Result<WorkspaceInfo> {

@@ -2,7 +2,7 @@
 
 [文档导航](./README.md) · [引擎契约](./classification/引擎分层与扩展契约.md) · [服务端开发](./server/Rust服务端.md)
 
-Codial 的桌面端和 Web 端共用本机 Rust 服务。服务端由七个 crate 组成，构建为一个 `codial` 可执行文件。查找实现和测试时从[服务端模块表](server/README.md#开发定位)进入。
+Codial 的桌面端和 Web 端共用本机 Rust 服务。服务端由八个 crate 组成，构建为一个 `codial` 可执行文件。查找实现和测试时从[服务端模块表](server/README.md#开发定位)进入。
 
 ## 工作区与项目工作台
 
@@ -28,11 +28,12 @@ CLI ─────────────────────────�
                                    ├─ found       工作区与工程登记
                                    ├─ classifier  快照、复核、工作台 → engine
                                    ├─ spec        Spec 与节点状态文档
+                                   ├─ ui          UI 设计、单组件 Vite 沙箱与 Props
                                    └─ agent       安装、会话、ACP → Agent 子进程
 Agent 子进程 ── MCP stdio ── codial mcp → app / workflows
 ```
 
-[Cargo 工作区](../server/Cargo.toml)通过 `shared` 提供公共类型、文件和 SQLite 工具。四个业务模块之间的协作由 `app` 编排。引擎只消费非数据库公共能力。新增依赖或协议入口时运行[边界检查](../tooling/scripts/check-server-boundaries.mjs)。
+[Cargo 工作区](../server/Cargo.toml)通过 `shared` 提供公共类型、文件和 SQLite 工具。五个业务模块之间的协作由 `app` 编排。引擎只消费非数据库公共能力。新增依赖或协议入口时运行[边界检查](../tooling/scripts/check-server-boundaries.mjs)。
 
 桌面端和 Web 可以连接同一个服务进程。该进程维护当前工作区和对应事实快照，切换后通知客户端刷新。独立 MCP 进程仍使用启动时指定的根目录。客户端切换工作区前应保存草稿。详见[工作区选择](server/Rust服务端.md#工作区选择)。
 
@@ -40,7 +41,7 @@ Agent 子进程 ── MCP stdio ── codial mcp → app / workflows
 
 | 范围 | 保存内容 | 维护入口 |
 |---|---|---|
-| 工作区 `.codial/state.sqlite3` | 工程配置、分析快照、复核、会话、Spec 历史和文档元数据 | [存储与事务](server/README.md#工作区数据) |
+| 工作区 `.codial/state.sqlite3` | 工程配置、分析快照、复核、会话、Spec 历史、文档元数据与 UI 设计/组件 Props | [存储与事务](server/README.md#工作区数据) |
 | 工作区 `.codial/` 中的 Markdown | 四级节点正文和独立 Spec 的文件镜像 | [正文与版本](spec/Spec驱动开发落地方案.md#3-存储与恢复) |
 | 工作区 `codial/docs/`、`codial/skills/` | 标注生成的文档和 Skill | [备份范围](spec/工作区开发记录与跨设备迁移设计.md#备份范围) |
 | 用户级目录 | 工作区注册表、Agent 设置和安装、桌面偏好 | [Agent 会话偏好](agent/README.md#桌面会话偏好) |

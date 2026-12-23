@@ -333,7 +333,7 @@ fn screenshot_cache_path(
     use std::collections::hash_map::DefaultHasher;
     use std::hash::{Hash, Hasher};
     let mut h = DefaultHasher::new();
-    "codial-sandbox-v2".hash(&mut h);
+    "codial-sandbox-v3".hash(&mut h);
     project_id.hash(&mut h);
     rel_file.hash(&mut h);
     width.hash(&mut h);
@@ -437,6 +437,157 @@ fn normalize_project_file(root: &Path, raw: &str) -> Result<String> {
         .replace('\\', "/");
     let rel = rel.trim_start_matches("./").trim_start_matches('/').to_string();
     Ok(format!("/{rel}"))
+}
+
+/// Fast static inference of a Vue/React component's props from its source file.
+/// Used to pre-populate the desktop Props editor without needing a running browser.
+pub fn infer_component_props(project_root: &Path, file: &str) -> serde_json::Value {
+    let Ok(rel) = normalize_project_file(project_root, file) else {
+        return serde_json::json!({});
+    };
+    let abs = project_root.join(rel.trim_start_matches('/'));
+    let Ok(src) = std::fs::read_to_string(&abs) else {
+        return serde_json::json!({});
+    };
+    let mut fields: Vec<(String, String)> = Vec::new();
+    if let Some(body) = extract_define_props_block(&src) {
+        fields = parse_ts_fields(&body);
+    } else if let Some(body) = extract_props_interface_block(&src) {
+        fields = parse_ts_fields(&body);
+    }
+    let mut map = serde_json::Map::new();
+    for (name, ty) in fields {
+        if let Some(val) = default_value_for_ts_type(&name, &ty) {
+            map.insert(name, val);
+        }
+    }
+    serde_json::Value::Object(map)
+}
+
+fn extract_define_props_block(src: &str) -> Option<String> {
+    let idx = src.find("defineProps")?;
+    let rest = &src[idx + "defineProps".len()..];
+    let lt = rest.find('<')?;
+    let after_lt = rest[lt + 1..].trim_start();
+    if after_lt.starts_with('{') {
+        return extract_balanced_braces(after_lt);
+    }
+    let name: String = after_lt
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '$')
+        .collect();
+    if !name.is_empty() {
+        return extract_named_interface_block(src, &name);
+    }
+    None
+}
+
+fn extract_props_interface_block(src: &str) -> Option<String> {
+    extract_named_interface_block(src, "Props")
+}
+
+fn extract_named_interface_block(src: &str, name: &str) -> Option<String> {
+    for kw in [format!("interface {name}"), format!("type {name}")] {
+        if let Some(idx) = src.find(&kw) {
+            let rest = &src[idx + kw.len()..];
+            if let Some(brace) = rest.find('{') {
+                if let Some(block) = extract_balanced_braces(&rest[brace..]) {
+                    return Some(block);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_balanced_braces(s: &str) -> Option<String> {
+    let mut depth = 0usize;
+    let mut start = None;
+    for (i, ch) in s.char_indices() {
+        if ch == '{' {
+            if depth == 0 {
+                start = Some(i + 1);
+            }
+            depth += 1;
+        } else if ch == '}' {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return start.map(|st| s[st..i].to_string());
+            }
+        }
+    }
+    None
+}
+
+fn parse_ts_fields(body: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for raw in body.split([';', '\n']) {
+        let line = raw.split("//").next().unwrap_or("").trim();
+        if line.is_empty() || line.starts_with("/*") || line.starts_with('*') {
+            continue;
+        }
+        let Some((lhs, rhs)) = line.split_once(':') else {
+            continue;
+        };
+        let name = lhs.trim().trim_end_matches('?').trim();
+        let ty = rhs.trim().trim_end_matches(',').trim();
+        if !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$')
+        {
+            out.push((name.to_string(), ty.to_string()));
+        }
+    }
+    out
+}
+
+fn default_value_for_ts_type(name: &str, raw_ty: &str) -> Option<serde_json::Value> {
+    let clean = raw_ty
+        .replace("| undefined", "")
+        .replace("| null", "")
+        .trim()
+        .to_string();
+    if clean.contains("=>") || clean.eq_ignore_ascii_case("Function") {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    if clean.ends_with("[]") || clean.starts_with("Array<") {
+        return Some(serde_json::json!([
+            { "id": 1, "name": "示例项 1", "status": "active", "enabled": true },
+            { "id": 2, "name": "示例项 2", "status": "paused", "enabled": false }
+        ]));
+    }
+    if clean.eq_ignore_ascii_case("boolean") {
+        let on = lower == "modelvalue"
+            || lower == "show"
+            || lower.contains("visible")
+            || lower.contains("open")
+            || lower.contains("enable");
+        return Some(serde_json::json!(on));
+    }
+    if clean.eq_ignore_ascii_case("number") {
+        return Some(serde_json::json!(1));
+    }
+    if clean.eq_ignore_ascii_case("string") {
+        let v = if lower.contains("id") {
+            "1"
+        } else if lower.contains("status") || lower.contains("state") {
+            "active"
+        } else if lower.contains("name") || lower.contains("title") {
+            "示例名称"
+        } else {
+            "示例文本"
+        };
+        return Some(serde_json::json!(v));
+    }
+    if clean.starts_with('\'') || clean.starts_with('"') {
+        let quote = clean.chars().next().unwrap();
+        if let Some(end) = clean[1..].find(quote) {
+            return Some(serde_json::json!(&clean[1..1 + end]));
+        }
+    }
+    Some(serde_json::json!({ "id": 1, "name": "示例名称", "status": "active" }))
 }
 
 fn detect_framework(root: &Path, rel_file: &str) -> String {
@@ -866,6 +1017,13 @@ function inferPropsFromFile(relFile) {
           }
         }
       }
+      if (propFields.length === 0) {
+        const arrDefine = src.match(/defineProps\s*\(\s*\[([\s\S]*?)\]\s*\)/);
+        if (arrDefine) {
+          const names = [...arrDefine[1].matchAll(/['"]([^'"]+)['"]/g)].map((x) => x[1]);
+          propFields = names.map((n) => [n, 'string']);
+        }
+      }
     }
 
     const out = {};
@@ -906,6 +1064,9 @@ function buildShellHtml(file, framework, propsRaw, embed, inferredProps) {
     .codial-error {
       padding: 12px 14px; border-radius: 8px; background: #fef2f2; border: 1px solid #ef4444;
       color: #991b1b; font-size: 12px; white-space: pre-wrap; font-family: ui-monospace, Consolas, monospace;
+    }
+    .el-message, .el-notification, .ant-message, .ant-notification, .n-message-container {
+      display: none !important;
     }
   </style>
 </head>

@@ -638,7 +638,6 @@ impl CodialApp {
     }
 
     fn fetch_detail_if_needed(&mut self, unit_id: &str) {
-        self.maybe_autoload_unit_preview(unit_id);
         let base_unit_id = unit_id.split('#').next().unwrap_or(unit_id);
         if self.unit_detail_cache.contains_key(base_unit_id) {
             return;
@@ -1528,6 +1527,7 @@ impl CodialApp {
                     .size_full()
                     .child(self.render_inspector_panel(tab.id, cx))
                     .into_any_element(),
+                TabKind::Design => self.render_design_pane(cx),
             },
             None => div().size_full().bg(Theme::bg_panel()).into_any_element(),
         };
@@ -1570,6 +1570,14 @@ impl CodialApp {
                 )
             })
     }
+    pub(super) fn has_webview_occluding_overlay(&self) -> bool {
+        self.workspace_menu_open
+            || self.pane_add_menu.is_some()
+            || self.project_context_menu.is_some()
+            || self.ui_design.lane_context_menu.is_some()
+            || self.directory_mode.is_some()
+            || self.ui_design.lightbox.is_some()
+    }
 }
 
 impl Render for CodialApp {
@@ -1577,6 +1585,13 @@ impl Render for CodialApp {
         self.follow_inspector();
         self.follow_note();
         self.follow_inspector_note();
+        if self.sidebar_collapsed
+            || !self.layout.design_visible()
+            || self.ui_design.design_mode.is_none()
+            || self.has_webview_occluding_overlay()
+        {
+            self.ui_design.webview.borrow_mut().hide();
+        }
         let total_width: f32 = window.bounds().size.width.into();
         let left_occupied = if self.left_sidebar_collapsed {
             28.0
@@ -1592,7 +1607,16 @@ impl Render for CodialApp {
         } = &mut self.layout.root
             && matches!(second.as_ref(),PaneNode::Leaf(g) if g.tabs.iter().any(|t|!matches!(t.kind,TabKind::Canvas{..})))
         {
-            *ratio = (1. - (self.sidebar_width + 4.) / main_width).clamp(0.28, 0.9);
+            let design_active = matches!(
+                second.as_ref(),
+                PaneNode::Leaf(g) if g.active().is_some_and(|t| t.kind == TabKind::Design)
+            );
+            if design_active {
+                let target_w = self.sidebar_width.max(main_width * 0.68);
+                *ratio = (1. - (target_w + 4.) / main_width).clamp(0.22, 0.55);
+            } else {
+                *ratio = (1. - (self.sidebar_width + 4.) / main_width).clamp(0.28, 0.9);
+            }
         }
         div()
             .flex()
@@ -1936,6 +1960,87 @@ impl Render for CodialApp {
             })
             .when_some(self.render_settings_confirm_modal(cx), |d, modal| {
                 d.child(gpui::deferred(modal).with_priority(11))
+            })
+            .when_some(self.ui_design.lane_context_menu.clone(), |d, (lpid, lpname, pos)| {
+                let in_design = self
+                    .ui_design
+                    .design_mode
+                    .as_ref()
+                    .is_some_and(|dm| dm.project_id == lpid);
+                d.child(
+                    gpui::deferred(
+                        div()
+                            .id("lane-ctx-backdrop")
+                            .absolute()
+                            .inset_0()
+                            .occlude()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|this, _, _, cx| {
+                                    this.ui_design.lane_context_menu = None;
+                                    cx.notify();
+                                }),
+                            )
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|this, _, _, cx| {
+                                    this.ui_design.lane_context_menu = None;
+                                    cx.notify();
+                                }),
+                            ),
+                    )
+                    .with_priority(8),
+                )
+                .child(
+                    gpui::deferred(
+                        div()
+                            .id("lane-ctx-menu")
+                            .absolute()
+                            .left(pos.x)
+                            .top(pos.y)
+                            .w(px(164.0))
+                            .p(px(4.0))
+                            .rounded(px(6.0))
+                            .bg(Theme::bg_popover())
+                            .border_1()
+                            .border_color(Theme::border_strong())
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .occlude()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                div()
+                                    .id("lane-ctx-design-mode")
+                                    .px(px(8.0))
+                                    .py(px(6.0))
+                                    .rounded(px(4.0))
+                                    .cursor_pointer()
+                                    .text_size(px(11.5))
+                                    .text_color(Theme::accent_purple())
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .hover(|s| s.bg(Theme::bg_hover()))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.ui_design.lane_context_menu = None;
+                                        if in_design {
+                                            this.exit_design_mode();
+                                        } else {
+                                            this.enter_design_mode(lpid.clone(), lpname.clone());
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(if in_design {
+                                        "退出设计模式"
+                                    } else {
+                                        "✦ 进入设计模式"
+                                    }),
+                            ),
+                    )
+                    .with_priority(9),
+                )
+            })
+            .when_some(self.render_preview_lightbox(cx), |d, modal| {
+                d.child(gpui::deferred(modal).with_priority(12))
             })
     }
 }

@@ -35,7 +35,6 @@ impl CodialApp {
                 .map(|u| u.display_name().to_string())
                 .unwrap_or_else(|| base_id.rsplit(':').next().unwrap_or(base_id).to_owned());
             let crumb = self.unit_breadcrumb(base_id, &unit_label, cx);
-            let preview_bar = self.render_component_preview_bar(base_id, detail, cx);
             return div()
                 .id(SharedString::from(format!("inspector-unit-{base_id}")))
                 .overflow_y_scroll()
@@ -44,7 +43,6 @@ impl CodialApp {
                 .size_full()
                 .bg(Theme::bg_panel())
                 .child(div().px(px(12.)).pt(px(10.)).child(crumb))
-                .when_some(preview_bar, |d, bar| d.child(bar))
                 .child(render_inspector_body(Some(inspected_id), detail))
                 .into_any_element();
         }
@@ -548,9 +546,6 @@ impl CodialApp {
                     .border_color(Theme::border())
                     .child(self.render_hierarchy_breadcrumb(&doms, &[m], None, "module", cx)),
             );
-            if let Some(previews) = self.render_module_component_previews(m, cx) {
-                root = root.child(previews);
-            }
         }
 
         root.child(self.inspector_note_section(cx))

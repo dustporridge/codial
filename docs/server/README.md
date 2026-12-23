@@ -23,9 +23,10 @@
 | codial-classifier | [classifier](../../server/modules/classifier/src) | 快照和复核、有效视图、模块、跨工程关系、业务域 |
 | codial-agent | [agent](../../server/modules/agent/src) | managed 管理安装、认证和能力，acp 管理进程和协议 |
 | codial-spec | [spec](../../server/modules/spec/src) | explorer 管理变更文档、关联和版本，knowledge 管理节点文档 |
+| codial-ui | [ui](../../server/modules/ui/src) | UI 设计稿与批注存储、虚拟 Vite 单组件沙箱、Props 自动推断与持久化 |
 | codial-app | [app](../../server/app/src) | 进程装配、HTTP、MCP、CLI 和跨模块用例，生成 codial |
 
-四个业务模块直接依赖 shared，classifier 额外依赖 engine。引擎只依赖 shared 的非数据库能力。业务模块间的转换由 app 完成。新增依赖要通过仓库根目录的 `node tooling/scripts/check-server-boundaries.mjs --strict`。暂不建立外部数据源、设计稿、模型推理等占位包。
+五个业务模块直接依赖 shared，classifier 额外依赖 engine。引擎只依赖 shared 的非数据库能力。业务模块间的转换由 app 完成。新增依赖要通过仓库根目录的 `node tooling/scripts/check-server-boundaries.mjs --strict`。
 
 ## 运行路径
 
@@ -36,7 +37,7 @@
 
 ## 工作区数据
 
-新建工作区使用 `.codial/state.sqlite3`。实际运行路径下 workspace_config 存配置，analysis_rows 等表保存静态快照，review_state 等表保存复核，spec_revisions、spec_links、spec_proposals 和 spec_pending 保存 Spec 及镜像恢复状态，knowledge 保存节点文档信息。共用数据库时不能以文件存在推断某个模块已初始化。只读查询必须检查其表，不能顺手建表。
+新建工作区使用 `.codial/state.sqlite3`。实际运行路径下 workspace_config 存配置，analysis_rows 等表保存静态快照，review_state 等表保存复核，spec_revisions、spec_links、spec_proposals 和 spec_pending 保存 Spec 及镜像恢复状态，knowledge 保存节点文档信息，ui_designs、ui_design_revisions、ui_design_pins 和 ui_component_props 保存 UI 设计与组件自定义 Props。共用数据库时不能以文件存在推断某个模块已初始化。只读查询必须检查其表，不能顺手建表。
 
 会话摘要、消息和工具记录写入 `agent_chats`。工作区注册表、托管安装及桌面偏好保存在用户级目录。参见[打开工作区](Rust服务端.md#工作区选择)和[数据备份](../spec/工作区开发记录与跨设备迁移设计.md)。
 

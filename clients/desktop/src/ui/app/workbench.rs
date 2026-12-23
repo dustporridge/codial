@@ -153,7 +153,7 @@ impl State {
         });
     }
 
-    fn focus_card(&mut self, project: &str, module: &str, feature: Option<String>) {
+    pub(super) fn focus_card(&mut self, project: &str, module: &str, feature: Option<String>) {
         self.focus_domain = None;
         self.selected_wire = None;
         self.focus = Some(Focus {
@@ -887,6 +887,7 @@ impl CodialApp {
                     this.selected_node_id = Some(format!("module:{id}"));
                     this.selected_feature = feature.clone();
                     this.inspected = None;
+                    this.select_design_module(&project, &id);
                 }
                 cx.notify();
             }))
@@ -1006,6 +1007,23 @@ impl CodialApp {
             );
         }
         let source = g;
+        if let Some(dm) = self.ui_design.design_mode.as_ref() {
+            if let Some(single) = self.project_board_view(&dm.project_id) {
+                let board_key = Some(format!("workbench:design:{}", dm.project_id));
+                return self.render_board_scene(
+                    &single,
+                    &single,
+                    None,
+                    board_key,
+                    None,
+                    surface,
+                    tab,
+                    vp,
+                    bounds,
+                    cx,
+                );
+            }
+        }
         let domain = self.domains.selected(g);
         let filtered = self.domains.project(g);
         let view = filtered.as_ref().unwrap_or(g);
@@ -1092,8 +1110,18 @@ impl CodialApp {
         for (col, &orig_idx) in scene.lane_order.iter().enumerate() {
             let p = &g.projects[orig_idx];
             let n = scene.counts[col];
+            let lane_pid = p.id.clone();
+            let lane_pname = p.name.clone();
+            let lane_pid_btn = p.id.clone();
+            let lane_pname_btn = p.name.clone();
+            let in_design = self
+                .ui_design
+                .design_mode
+                .as_ref()
+                .is_some_and(|dm| dm.project_id == p.id);
             surface = surface.child(
                 div()
+                    .id(SharedString::from(format!("wb-lane-{}", p.id)))
                     .absolute()
                     .left(x(col as f32 * LANE + 6.))
                     .top(y(0.))
@@ -1101,8 +1129,25 @@ impl CodialApp {
                     .h(px(scene.h * z))
                     .rounded(px(9. * z))
                     .border_1()
-                    .border_color(Theme::border())
+                    .border_color(if in_design {
+                        Theme::accent_purple()
+                    } else {
+                        Theme::border()
+                    })
                     .bg(Theme::bg_app())
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.project_context_menu = None;
+                            this.ui_design.lane_context_menu = Some((
+                                lane_pid.clone(),
+                                lane_pname.clone(),
+                                ev.position,
+                            ));
+                            cx.notify();
+                        }),
+                    )
                     .child(
                         div()
                             .flex()
@@ -1112,8 +1157,12 @@ impl CodialApp {
                             .h(px(39. * z))
                             .bg(Theme::bg_panel_header())
                             .text_size(px(13. * z))
-                            .text_color(Theme::accent_blue())
-                            .child("◇")
+                            .text_color(if in_design {
+                                Theme::accent_purple()
+                            } else {
+                                Theme::accent_blue()
+                            })
+                            .child(if in_design { "✦" } else { "◇" })
                             .child(
                                 div()
                                     .flex_1()
@@ -1127,6 +1176,42 @@ impl CodialApp {
                                     .text_size(px(11. * z))
                                     .text_color(Theme::text_muted())
                                     .child(format!("{n} 个模块")),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("wb-lane-design-{}", p.id)))
+                                    .px(px(6. * z))
+                                    .py(px(2. * z))
+                                    .rounded(px(4. * z))
+                                    .cursor_pointer()
+                                    .text_size(px(10.5 * z))
+                                    .when(in_design, |d| {
+                                        d.bg(Theme::accent_purple_dim())
+                                            .text_color(Theme::accent_purple())
+                                    })
+                                    .when(!in_design, |d| {
+                                        d.text_color(Theme::text_secondary())
+                                            .hover(|s| {
+                                                s.bg(Theme::bg_hover())
+                                                    .text_color(Theme::accent_purple())
+                                            })
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if in_design {
+                                            this.exit_design_mode();
+                                        } else {
+                                            this.enter_design_mode(
+                                                lane_pid_btn.clone(),
+                                                lane_pname_btn.clone(),
+                                            );
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(if in_design { "退出设计" } else { "✦ 设计" }),
                             ),
                     )
                     .when(n == 0, |d| {

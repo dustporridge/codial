@@ -19,6 +19,7 @@ Codial 在本机扫描工程，展示类、方法、调用链和跨工程契约�
 | 修复分类、调用或跨工程关系 | [分类与验收索引](./classification/README.md) · [链路与工作台](./classification/功能链路与业务模块.md) |
 | 安装 Agent、复核分类、规划模块 | [ACP 接入](./agent/README.md) · [MCP 协作](./agent/静态分析与Agent协作规范.md) |
 | 管理需求、开发任务与验收 | [Spec 文档](./spec/README.md) · [备份恢复](./spec/工作区开发记录与跨设备迁移设计.md) |
+| 预览与设计前端组件（设计模式与沙箱） | [UI 设计与单组件预览](./ui/README.md) |
 | 开发 Web、更新 SDK、打包 | [构建与发布](./publishing.md) |
 
 ## 3. 当前支持范围

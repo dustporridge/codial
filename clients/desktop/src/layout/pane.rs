@@ -13,6 +13,7 @@ pub enum TabKind {
         title: String,
     },
     Inspector,
+    Design,
     Agent,
     AgentSettings,
 }
@@ -25,6 +26,7 @@ impl TabKind {
             TabKind::Agent => "Agent 对话",
             TabKind::AgentSettings => "Agent 设置",
             TabKind::Inspector => "节点详情",
+            TabKind::Design => "设计模式",
         }
     }
 }
@@ -308,6 +310,35 @@ impl PaneLayout {
     }
     pub fn show_inspector(&mut self) {
         self.show_panel(TabKind::Inspector);
+    }
+    pub fn show_design(&mut self) {
+        self.show_panel(TabKind::Design);
+    }
+    pub fn design_visible(&self) -> bool {
+        fn visible(n: &PaneNode) -> bool {
+            match n {
+                PaneNode::Split { first, second, .. } => visible(first) || visible(second),
+                PaneNode::Leaf(g) => g.active().is_some_and(|t| t.kind == TabKind::Design),
+            }
+        }
+        visible(&self.root)
+    }
+    pub fn close_design(&mut self) {
+        fn find_design(n: &PaneNode) -> Option<(u64, usize)> {
+            match n {
+                PaneNode::Split { first, second, .. } => {
+                    find_design(second).or_else(|| find_design(first))
+                }
+                PaneNode::Leaf(g) => g
+                    .tabs
+                    .iter()
+                    .position(|t| t.kind == TabKind::Design)
+                    .map(|idx| (g.id, idx)),
+            }
+        }
+        while let Some((pane_id, idx)) = find_design(&self.root) {
+            self.close_tab(pane_id, idx);
+        }
     }
     fn show_panel(&mut self, kind: TabKind) {
         fn show(n: &mut PaneNode, kind: &TabKind) -> bool {
