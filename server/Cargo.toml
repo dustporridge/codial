@@ -1,5 +1,5 @@
 [workspace]
-members = ["shared", "modules/found", "modules/classifier", "modules/classifier/engine", "modules/agent", "modules/spec", "app"]
+members = ["shared", "modules/found", "modules/classifier", "modules/classifier/engine", "modules/agent", "modules/spec", "modules/ui", "app"]
 default-members = ["app"]
 resolver = "2"
 

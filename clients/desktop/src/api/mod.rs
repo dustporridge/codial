@@ -23,7 +23,7 @@ fn api_error_message(path: &str, text: &str) -> Option<String> {
     let resource = path.strip_prefix("/api/")?.split(['/', '?']).next()?;
     if !matches!(
         resource,
-        "workspace" | "workspaces" | "business-domains" | "spec" | "specs"
+        "workspace" | "workspaces" | "business-domains" | "spec" | "specs" | "ui"
     ) {
         return None;
     }
@@ -200,6 +200,252 @@ impl CodialClient {
 
     pub fn sync_state(&self) -> Result<serde_json::Value> {
         self.get_json("/api/sync-state")
+    }
+
+    pub(crate) fn patch_json<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<T> {
+        let url = format!("{}{}", self.base_url, path);
+        let body_str = body.to_string();
+        let started = std::time::Instant::now();
+        let resp = match self
+            .agent
+            .request("PATCH", &url)
+            .set("Content-Type", "application/json")
+            .send_string(&body_str)
+        {
+            Ok(r) => r,
+            Err(ureq::Error::Status(code, r)) => {
+                let text = r.into_string().unwrap_or_default();
+                netlog::record(
+                    "PATCH",
+                    path,
+                    Some(code),
+                    false,
+                    started.elapsed().as_millis() as u64,
+                    Some(&body_str),
+                    &text,
+                );
+                if let Some(message) = api_error_message(path, &text) {
+                    return Err(anyhow!("{message}"));
+                }
+                return Err(anyhow!("PATCH {url} failed: HTTP {code}"));
+            }
+            Err(e) => return Err(anyhow!("PATCH {url} failed: {e}")),
+        };
+        let status = resp.status();
+        let text = resp
+            .into_string()
+            .with_context(|| format!("read response body from {url}"))?;
+        let decoded =
+            serde_json::from_str(&text).with_context(|| format!("decode JSON from {url}"));
+        netlog::record(
+            "PATCH",
+            path,
+            Some(status),
+            decoded.is_ok(),
+            started.elapsed().as_millis() as u64,
+            Some(&body_str),
+            &text,
+        );
+        decoded
+    }
+
+    pub(crate) fn delete_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<T> {
+        let url = format!("{}{}", self.base_url, path);
+        let started = std::time::Instant::now();
+        let resp = match self.agent.delete(&url).call() {
+            Ok(r) => r,
+            Err(ureq::Error::Status(code, r)) => {
+                let text = r.into_string().unwrap_or_default();
+                netlog::record(
+                    "DELETE",
+                    path,
+                    Some(code),
+                    false,
+                    started.elapsed().as_millis() as u64,
+                    None,
+                    &text,
+                );
+                if let Some(message) = api_error_message(path, &text) {
+                    return Err(anyhow!("{message}"));
+                }
+                return Err(anyhow!("DELETE {url} failed: HTTP {code}"));
+            }
+            Err(e) => return Err(anyhow!("DELETE {url} failed: {e}")),
+        };
+        let status = resp.status();
+        let text = resp
+            .into_string()
+            .with_context(|| format!("read response body from {url}"))?;
+        let decoded =
+            serde_json::from_str(&text).with_context(|| format!("decode JSON from {url}"));
+        netlog::record(
+            "DELETE",
+            path,
+            Some(status),
+            decoded.is_ok(),
+            started.elapsed().as_millis() as u64,
+            None,
+            &text,
+        );
+        decoded
+    }
+
+    pub fn ui_designs(&self) -> Result<Vec<types::UiDesignSummary>> {
+        let resp: types::UiDesignListResponse = self.get_json("/api/ui/designs")?;
+        Ok(resp.designs)
+    }
+
+    pub fn ui_design_detail(&self, id: &str) -> Result<types::UiDesignDetail> {
+        let path = format!("/api/ui/designs/{}", encode_path_segment(id));
+        self.get_json(&path)
+    }
+
+    pub fn create_ui_design(&self, body: &serde_json::Value) -> Result<types::UiDesignDetail> {
+        self.post_json("/api/ui/designs", body)
+    }
+
+    pub fn update_ui_design(
+        &self,
+        id: &str,
+        body: &serde_json::Value,
+    ) -> Result<types::UiDesignDetail> {
+        let path = format!("/api/ui/designs/{}", encode_path_segment(id));
+        self.patch_json(&path, body)
+    }
+
+    pub fn delete_ui_design(&self, id: &str) -> Result<serde_json::Value> {
+        let path = format!("/api/ui/designs/{}", encode_path_segment(id));
+        self.delete_json(&path)
+    }
+
+    pub fn add_ui_pin(
+        &self,
+        id: &str,
+        body: &serde_json::Value,
+    ) -> Result<types::UiDesignPin> {
+        let path = format!("/api/ui/designs/{}/pins", encode_path_segment(id));
+        self.post_json(&path, body)
+    }
+
+    pub fn update_ui_pin(
+        &self,
+        id: &str,
+        pin_id: &str,
+        body: &serde_json::Value,
+    ) -> Result<types::UiDesignPin> {
+        let path = format!(
+            "/api/ui/designs/{}/pins/{}",
+            encode_path_segment(id),
+            encode_path_segment(pin_id)
+        );
+        self.patch_json(&path, body)
+    }
+
+    pub fn delete_ui_pin(&self, id: &str, pin_id: &str) -> Result<serde_json::Value> {
+        let path = format!(
+            "/api/ui/designs/{}/pins/{}",
+            encode_path_segment(id),
+            encode_path_segment(pin_id)
+        );
+        self.delete_json(&path)
+    }
+
+    pub fn ui_preview_url(&self, id: &str) -> String {
+        format!("{}/api/ui/designs/{}/preview", self.base_url, encode_path_segment(id))
+    }
+
+    pub fn preview_component(
+        &self,
+        project_id: &str,
+        file: &str,
+    ) -> Result<serde_json::Value> {
+        let url = format!("{}/api/ui/preview/component", self.base_url);
+        let body = serde_json::json!({
+            "projectId": project_id,
+            "file": file,
+        });
+        let body_str = body.to_string();
+        let preview_agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(3))
+            .timeout_read(Duration::from_secs(30))
+            .build();
+        let resp = match preview_agent
+            .post(&url)
+            .set("Content-Type", "application/json")
+            .send_string(&body_str)
+        {
+            Ok(r) => r,
+            Err(ureq::Error::Status(code, r)) => {
+                let text = r.into_string().unwrap_or_default();
+                if let Some(msg) = api_error_message("/api/ui/preview/component", &text) {
+                    return Err(anyhow!("{msg}"));
+                }
+                return Err(anyhow!("启动组件预览失败: HTTP {code}"));
+            }
+            Err(e) => return Err(anyhow!("启动组件预览失败: {e}")),
+        };
+        let text = resp.into_string().context("read preview response")?;
+        serde_json::from_str(&text).context("decode preview response")
+    }
+
+    pub fn screenshot_component(
+        &self,
+        project_id: &str,
+        file: &str,
+        width: u32,
+        height: u32,
+        refresh: bool,
+    ) -> Result<serde_json::Value> {
+        let url = format!("{}/api/ui/preview/component/screenshot", self.base_url);
+        let body = serde_json::json!({
+            "projectId": project_id,
+            "file": file,
+            "width": width,
+            "height": height,
+            "refresh": refresh,
+        });
+        let body_str = body.to_string();
+        let preview_agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(3))
+            .timeout_read(Duration::from_secs(45))
+            .build();
+        let resp = match preview_agent
+            .post(&url)
+            .set("Content-Type", "application/json")
+            .send_string(&body_str)
+        {
+            Ok(r) => r,
+            Err(ureq::Error::Status(code, r)) => {
+                let text = r.into_string().unwrap_or_default();
+                if let Some(msg) = api_error_message("/api/ui/preview/component/screenshot", &text) {
+                    return Err(anyhow!("{msg}"));
+                }
+                return Err(anyhow!("生成组件预览图失败: HTTP {code}"));
+            }
+            Err(e) => return Err(anyhow!("生成组件预览图失败: {e}")),
+        };
+        let text = resp.into_string().context("read screenshot response")?;
+        serde_json::from_str(&text).context("decode screenshot response")
+    }
+
+    pub fn save_component_props(
+        &self,
+        project_id: &str,
+        file: &str,
+        props: &serde_json::Value,
+    ) -> Result<serde_json::Value> {
+        self.post_json(
+            "/api/ui/preview/component/props",
+            &serde_json::json!({
+                "projectId": project_id,
+                "file": file,
+                "props": props,
+            }),
+        )
     }
 
     pub fn workspace(&self) -> Result<WorkspaceInfo> {

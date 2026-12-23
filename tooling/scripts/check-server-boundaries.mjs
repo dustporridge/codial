@@ -24,7 +24,8 @@ const TARGET_ALLOWED_DEPS = {
   'codial-classifier': ['codial-shared', 'codial-engine'],
   'codial-agent': ['codial-shared'],
   'codial-spec': ['codial-shared'],
-  'codial-app': ['codial-shared', 'codial-found', 'codial-classifier', 'codial-agent', 'codial-spec'],
+  'codial-ui': ['codial-shared'],
+  'codial-app': ['codial-shared', 'codial-found', 'codial-classifier', 'codial-agent', 'codial-spec', 'codial-ui'],
 };
 
 const LEGACY_CRATES = new Set(['codial-domain', 'codial-application', 'codial-infra']);

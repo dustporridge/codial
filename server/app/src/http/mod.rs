@@ -3,6 +3,7 @@ pub(crate) mod incremental;
 mod projects;
 mod review;
 mod spec;
+mod ui;
 mod workspace;
 
 use crate::{
@@ -85,6 +86,7 @@ pub(crate) struct Service {
     pub(crate) changes: tokio::sync::watch::Sender<()>,
     pub(crate) scanning: Arc<Mutex<()>>,
     pub(crate) acp: Arc<crate::acp::AcpManager>,
+    pub(crate) ui_sandboxes: codial_ui::SandboxManager,
 }
 
 impl Service {
@@ -95,6 +97,7 @@ impl Service {
             scanning: Arc::default(),
             changes: tokio::sync::watch::channel(()).0,
             acp: Arc::default(),
+            ui_sandboxes: codial_ui::SandboxManager::new(),
         })
     }
 }
@@ -224,6 +227,7 @@ pub(crate) fn build_router(state: App, web: Option<PathBuf>) -> anyhow::Result<R
         .merge(review::router())
         .merge(analysis::router())
         .merge(spec::router())
+        .merge(ui::router())
         .merge(crate::acp::http::router())
         .layer(middleware::from_fn_with_state(
             state.clone(),

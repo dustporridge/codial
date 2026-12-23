@@ -2,6 +2,7 @@ mod agent;
 use super::composer::Composer;
 use gpui::AppContext;
 mod modules;
+mod ui_design;
 mod workbench;
 mod explorer;
 use explorer::DirectoryMode;
@@ -53,6 +54,7 @@ enum AsyncMsg {
     Note(u64, knowledge::NoteSlot, u64, Result<serde_json::Value, String>),
     Link(u64, collaboration::Update),
     Specs((u64, u64), &'static str, Result<serde_json::Value,String>),
+    UiDesign(ui_design::UiDesignMsg),
     Agent(u64, agent::Update),
     Scanned(Result<(), String>),
     InitialLoaded(u64, Result<BootstrapData, String>),
@@ -80,6 +82,7 @@ struct BootstrapData {
     workspaces: Vec<WorkspaceRecord>,
     facts: FactsSnapshot,
     sync_state: serde_json::Value,
+    ui_designs: Vec<crate::api::types::UiDesignSummary>,
 }
 
 struct SplitResize {
@@ -119,6 +122,7 @@ pub struct CodialApp {
     inspector_drafts: HashMap<String, knowledge::Notes>,
     domains: business_domains::Browser,
     board: workbench::State,
+    ui_design: ui_design::UiDesignState,
     agent: agent::Agent,
     agent_epoch: u64,
     composer: gpui::Entity<Composer>,
@@ -402,10 +406,12 @@ impl CodialApp {
             cx.notify();
         })
         .detach();
+        let ui_design = ui_design::UiDesignState::new(cx);
         let mut app = Self {
             agent: Default::default(),
             agent_epoch: 0,
             composer,
+            ui_design,
             inspected: None,
             tree_anchor: gpui::ScrollAnchor::for_handle(tree_scroll.clone()),
             tree_scroll,
@@ -516,12 +522,14 @@ impl CodialApp {
                 let workspaces = client.workspaces().unwrap_or_default();
                 let facts = client.facts()?;
                 let sync_state = client.sync_state().unwrap_or(serde_json::Value::Null);
+                let ui_designs = client.ui_designs().unwrap_or_default();
                 Ok(BootstrapData {
                     health,
                     workspace,
                     workspaces,
                     facts,
                     sync_state,
+                    ui_designs,
                 })
             })()
             .map_err(|e| format!("{e:#}"));
@@ -630,6 +638,7 @@ impl CodialApp {
     }
 
     fn fetch_detail_if_needed(&mut self, unit_id: &str) {
+        self.maybe_autoload_unit_preview(unit_id);
         let base_unit_id = unit_id.split('#').next().unwrap_or(unit_id);
         if self.unit_detail_cache.contains_key(base_unit_id) {
             return;
@@ -698,6 +707,7 @@ impl CodialApp {
                 self.receive_note(epoch, slot, serial, result)
             }
             AsyncMsg::Specs(epoch, op, result) => self.specs_response(epoch, op, result, cx),
+            AsyncMsg::UiDesign(msg) => self.handle_ui_design_msg(msg, cx),
             AsyncMsg::Agent(epoch, msg) => {
                 if epoch == self.agent_epoch {
                     self.handle_agent(msg, cx);
@@ -729,6 +739,7 @@ impl CodialApp {
                     self.canvas_viewports.clear();
                     self.board = Default::default();
                     self.board.mode = self.canvas_prefs.canvas_mode;
+                    self.ui_design.reset_for_workspace(cx);
                     self.domains = Default::default();
                     self.specs = Default::default();
                     self.notes = Default::default();
@@ -773,6 +784,15 @@ impl CodialApp {
                 self.unit_detail_cache.retain(|id,_|keep.contains(id));
                 self.facts = data.facts;
                 self.sync_state = data.sync_state;
+                self.ui_design.designs = data.ui_designs;
+                if let Some(sel) = self.ui_design.selected_id.clone() {
+                    if self.ui_design.designs.iter().any(|d| d.id == sel) {
+                        self.fetch_ui_design_detail(sel);
+                    } else {
+                        self.ui_design.selected_id = None;
+                        self.ui_design.detail = None;
+                    }
+                }
                 self.domains.sync(self.facts.workbench.as_ref());
                 self.board.sync(self.facts.workbench.as_ref());
                 if reconnect && self.agent.initialized() {

@@ -544,3 +544,79 @@ pub struct BusinessDraft {
     pub stale: bool,
     pub domains: Vec<BusinessDomain>,
 }
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UiDesignSummary {
+    pub id: String,
+    pub title: String,
+    pub kind: String,
+    pub source_type: String,
+    pub project_id: Option<String>,
+    pub target_unit_id: Option<String>,
+    pub target_unit_name: Option<String>,
+    pub external_url: Option<String>,
+    pub status: String,
+    pub current_revision: i64,
+    pub spec_id: Option<String>,
+    pub description: String,
+    pub open_pin_count: i64,
+    pub total_pin_count: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UiDesignRevision {
+    pub version: i64,
+    pub source_type: String,
+    pub html: String,
+    pub image_data_url: String,
+    pub external_url: String,
+    pub note: String,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UiDesignRevisionSummary {
+    pub version: i64,
+    pub source_type: String,
+    pub note: String,
+    pub created_by: String,
+    pub created_at: String,
+    pub has_html: bool,
+    pub has_image: bool,
+    pub has_external_url: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UiDesignPin {
+    pub id: String,
+    pub design_id: String,
+    pub revision: i64,
+    pub x: f64,
+    pub y: f64,
+    pub selector: String,
+    pub comment: String,
+    pub resolved: bool,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UiDesignDetail {
+    pub design: UiDesignSummary,
+    pub current: Option<UiDesignRevision>,
+    pub revisions: Vec<UiDesignRevisionSummary>,
+    pub pins: Vec<UiDesignPin>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UiDesignListResponse {
+    pub designs: Vec<UiDesignSummary>,
+}

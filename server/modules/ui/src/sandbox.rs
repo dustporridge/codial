@@ -1,0 +1,1328 @@
+use codial_shared::{CodialError, Result};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader},
+    net::TcpListener,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComponentPreviewRequest {
+    pub project_id: String,
+    pub project_root: PathBuf,
+    /// Relative path inside `project_root` (e.g. `src/components/OrderCard.vue`) or absolute path inside it.
+    pub file: String,
+    /// Optional explicit framework override (`"vue"` or `"react"`). Auto-detected when omitted.
+    pub framework: Option<String>,
+    /// Optional initial props JSON object.
+    pub props: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComponentPreviewResult {
+    pub ok: bool,
+    pub project_id: String,
+    pub file: String,
+    pub framework: String,
+    pub port: u16,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComponentScreenshotRequest {
+    pub project_id: String,
+    pub project_root: PathBuf,
+    pub file: String,
+    pub framework: Option<String>,
+    pub props: Option<serde_json::Value>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub refresh: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComponentScreenshotResult {
+    pub ok: bool,
+    pub project_id: String,
+    pub file: String,
+    pub framework: String,
+    pub url: String,
+    pub image_path: String,
+    pub width: u32,
+    pub height: u32,
+    pub cached: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SandboxInfo {
+    pub project_id: String,
+    pub project_root: String,
+    pub port: u16,
+    pub running: bool,
+}
+
+struct SandboxInstance {
+    project_root: PathBuf,
+    port: u16,
+    child: Child,
+}
+
+impl SandboxInstance {
+    fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
+
+    fn kill(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for SandboxInstance {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+#[derive(Default, Clone)]
+pub struct SandboxManager {
+    instances: Arc<Mutex<HashMap<String, SandboxInstance>>>,
+}
+
+impl SandboxManager {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn list(&self) -> Vec<SandboxInfo> {
+        let mut guard = self.instances.lock().unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::new();
+        for (project_id, inst) in guard.iter_mut() {
+            out.push(SandboxInfo {
+                project_id: project_id.clone(),
+                project_root: inst.project_root.display().to_string(),
+                port: inst.port,
+                running: inst.is_alive(),
+            });
+        }
+        out
+    }
+
+    pub fn stop(&self, project_id: Option<&str>) -> usize {
+        let mut guard = self.instances.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pid) = project_id {
+            if let Some(mut inst) = guard.remove(pid) {
+                inst.kill();
+                return 1;
+            }
+            return 0;
+        }
+        let count = guard.len();
+        for (_, mut inst) in guard.drain() {
+            inst.kill();
+        }
+        count
+    }
+
+    /// Ensures a virtual Vite component sandbox is running for `req.project_root`
+    /// and returns the preview URL for `req.file`.
+    pub fn preview_component(&self, req: ComponentPreviewRequest) -> Result<ComponentPreviewResult> {
+        if !req.project_root.is_dir() {
+            return Err(CodialError::not_found(format!(
+                "工程目录不存在：{}",
+                req.project_root.display()
+            )));
+        }
+        let rel_file = normalize_project_file(&req.project_root, &req.file)?;
+        let framework = req
+            .framework
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_else(|| detect_framework(&req.project_root, &rel_file));
+
+        // Reuse existing live sandbox for this project if root matches.
+        {
+            let mut guard = self.instances.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(inst) = guard.get_mut(&req.project_id) {
+                if inst.project_root == req.project_root && inst.is_alive() {
+                    let url = build_preview_url(inst.port, &rel_file, &framework, req.props.as_ref());
+                    return Ok(ComponentPreviewResult {
+                        ok: true,
+                        project_id: req.project_id,
+                        file: rel_file,
+                        framework,
+                        port: inst.port,
+                        url,
+                    });
+                }
+                if let Some(mut stale) = guard.remove(&req.project_id) {
+                    stale.kill();
+                }
+            }
+        }
+
+        // Allocate an ephemeral local port and spawn the lightweight virtual Vite runner.
+        let port = pick_free_port()?;
+        let runner_path = write_runner_script(&req.project_id)?;
+        let child = spawn_vite_runner(&runner_path, &req.project_root, port)?;
+
+        {
+            let mut guard = self.instances.lock().unwrap_or_else(|e| e.into_inner());
+            guard.insert(
+                req.project_id.clone(),
+                SandboxInstance {
+                    project_root: req.project_root,
+                    port,
+                    child,
+                },
+            );
+        }
+
+        let url = build_preview_url(port, &rel_file, &framework, req.props.as_ref());
+        Ok(ComponentPreviewResult {
+            ok: true,
+            project_id: req.project_id,
+            file: rel_file,
+            framework,
+            port,
+            url,
+        })
+    }
+
+    /// Renders a component inside the virtual Vite sandbox and captures a PNG screenshot
+    /// using the host's installed Edge/Chrome headless browser (cached by file mtime + viewport).
+    pub fn screenshot_component(
+        &self,
+        req: ComponentScreenshotRequest,
+    ) -> Result<ComponentScreenshotResult> {
+        let width = req.width.unwrap_or(960).clamp(320, 1920);
+        let height = req.height.unwrap_or(600).clamp(240, 1440);
+        let preview = self.preview_component(ComponentPreviewRequest {
+            project_id: req.project_id.clone(),
+            project_root: req.project_root.clone(),
+            file: req.file.clone(),
+            framework: req.framework.clone(),
+            props: req.props.clone(),
+        })?;
+
+        let abs_file = req
+            .project_root
+            .join(preview.file.trim_start_matches('/'));
+        let mtime_secs = std::fs::metadata(&abs_file)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let props_sig = req
+            .props
+            .as_ref()
+            .and_then(|v| serde_json::to_string(v).ok())
+            .unwrap_or_default();
+        let shot_path = screenshot_cache_path(
+            &preview.project_id,
+            &preview.file,
+            width,
+            height,
+            mtime_secs,
+            &props_sig,
+        )?;
+
+        if !req.refresh
+            && shot_path.is_file()
+            && std::fs::metadata(&shot_path).is_ok_and(|m| m.len() > 100)
+        {
+            return Ok(ComponentScreenshotResult {
+                ok: true,
+                project_id: preview.project_id,
+                file: preview.file,
+                framework: preview.framework,
+                url: preview.url,
+                image_path: shot_path.display().to_string(),
+                width,
+                height,
+                cached: true,
+            });
+        }
+
+        let browser = find_headless_browser().ok_or_else(|| {
+            CodialError::not_found(
+                "未在本机找到 Edge 或 Chrome 浏览器，无法生成内嵌预览图（仍可在浏览器打开交互预览）",
+            )
+        })?;
+
+        let embed_url = format!("{}&embed=1", preview.url);
+        let tmp_out = shot_path.with_extension("tmp.png");
+        let _ = std::fs::remove_file(&tmp_out);
+
+        let mut cmd = Command::new(&browser);
+        cmd.args([
+            "--headless=new",
+            "--disable-gpu",
+            "--hide-scrollbars",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-extensions",
+            "--disable-background-networking",
+            &format!("--window-size={width},{height}"),
+            "--virtual-time-budget=3500",
+            &format!("--screenshot={}", tmp_out.display()),
+            &embed_url,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        let output = cmd
+            .output()
+            .map_err(|e| CodialError::internal(format!("执行 Headless 截图失败: {e}")))?;
+
+        if !tmp_out.is_file() || std::fs::metadata(&tmp_out).map_or(true, |m| m.len() <= 100) {
+            let err_text = String::from_utf8_lossy(&output.stderr);
+            return Err(CodialError::internal(format!(
+                "组件渲染截图未生成：{}",
+                err_text.trim()
+            )));
+        }
+
+        let _ = std::fs::remove_file(&shot_path);
+        std::fs::rename(&tmp_out, &shot_path)
+            .map_err(|e| CodialError::internal(format!("保存组件预览图失败: {e}")))?;
+
+        Ok(ComponentScreenshotResult {
+            ok: true,
+            project_id: preview.project_id,
+            file: preview.file,
+            framework: preview.framework,
+            url: preview.url,
+            image_path: shot_path.display().to_string(),
+            width,
+            height,
+            cached: false,
+        })
+    }
+}
+
+fn screenshot_cache_path(
+    project_id: &str,
+    rel_file: &str,
+    width: u32,
+    height: u32,
+    mtime_secs: u64,
+    props_sig: &str,
+) -> Result<PathBuf> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    "codial-sandbox-v2".hash(&mut h);
+    project_id.hash(&mut h);
+    rel_file.hash(&mut h);
+    width.hash(&mut h);
+    height.hash(&mut h);
+    mtime_secs.hash(&mut h);
+    props_sig.hash(&mut h);
+    let key = format!("{:016x}", h.finish());
+    let dir = std::env::temp_dir().join("codial-ui-sandbox").join("shots");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| CodialError::internal(format!("创建截图缓存目录失败: {e}")))?;
+    Ok(dir.join(format!("{key}.png")))
+}
+
+fn find_headless_browser() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        for env_key in ["PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"] {
+            if let Ok(base) = std::env::var(env_key) {
+                let p = PathBuf::from(base);
+                candidates.push(p.join("Microsoft/Edge/Application/msedge.exe"));
+                candidates.push(p.join("Google/Chrome/Application/chrome.exe"));
+            }
+        }
+        if let Some(found) = candidates.into_iter().find(|p| p.is_file()) {
+            return Some(found);
+        }
+        for cmd in ["msedge.exe", "chrome.exe"] {
+            if Command::new("where")
+                .arg(cmd)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                return Some(PathBuf::from(cmd));
+            }
+        }
+        None
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let candidates = [
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+            "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        ];
+        candidates.iter().map(PathBuf::from).find(|p| p.is_file())
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        for cmd in ["google-chrome", "chromium", "chromium-browser", "microsoft-edge"] {
+            if Command::new("which")
+                .arg(cmd)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+            {
+                return Some(PathBuf::from(cmd));
+            }
+        }
+        None
+    }
+}
+
+fn pick_free_port() -> Result<u16> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| CodialError::internal(format!("无法分配本地预览端口: {e}")))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| CodialError::internal(format!("读取本地预览端口失败: {e}")))?
+        .port();
+    Ok(port)
+}
+
+fn normalize_project_file(root: &Path, raw: &str) -> Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CodialError::invalid_input("组件文件路径不能为空"));
+    }
+    let candidate = Path::new(trimmed);
+    let abs = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        root.join(trimmed)
+    };
+    if !codial_shared::fs::is_within_root(root, &abs) {
+        return Err(CodialError::invalid_input("组件路径超出工程根目录范围"));
+    }
+    if !abs.is_file() {
+        return Err(CodialError::not_found(format!(
+            "组件文件不存在：{}",
+            abs.display()
+        )));
+    }
+    let rel = abs
+        .strip_prefix(root)
+        .unwrap_or(&abs)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let rel = rel.trim_start_matches("./").trim_start_matches('/').to_string();
+    Ok(format!("/{rel}"))
+}
+
+fn detect_framework(root: &Path, rel_file: &str) -> String {
+    let lower = rel_file.to_ascii_lowercase();
+    if lower.ends_with(".vue") {
+        return "vue".to_string();
+    }
+    if lower.ends_with(".tsx") || lower.ends_with(".jsx") {
+        return "react".to_string();
+    }
+    if let Ok(pkg) = std::fs::read_to_string(root.join("package.json")) {
+        if pkg.contains("\"vue\"") {
+            return "vue".to_string();
+        }
+        if pkg.contains("\"react\"") {
+            return "react".to_string();
+        }
+    }
+    "react".to_string()
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 16);
+    for b in input.bytes() {
+        let safe = b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~' | b'/');
+        if safe {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{:02X}", b));
+        }
+    }
+    out
+}
+
+fn build_preview_url(
+    port: u16,
+    rel_file: &str,
+    framework: &str,
+    props: Option<&serde_json::Value>,
+) -> String {
+    let mut url = format!(
+        "http://127.0.0.1:{port}/__codial_preview?file={}&framework={}",
+        percent_encode(rel_file),
+        percent_encode(framework)
+    );
+    if let Some(p) = props {
+        if let Ok(raw) = serde_json::to_string(p) {
+            url.push_str("&props=");
+            url.push_str(&percent_encode(&raw));
+        }
+    }
+    url
+}
+
+fn write_runner_script(project_id: &str) -> Result<PathBuf> {
+    let safe_id: String = project_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let dir = std::env::temp_dir().join("codial-ui-sandbox").join(safe_id);
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| CodialError::internal(format!("创建沙箱临时目录失败: {e}")))?;
+    let path = dir.join("runner.mjs");
+    codial_shared::fs::atomic_write(&path, RUNNER_MJS.as_bytes())?;
+    Ok(path)
+}
+
+fn spawn_vite_runner(runner_path: &Path, project_root: &Path, port: u16) -> Result<Child> {
+    let mut child = Command::new("node")
+        .arg(runner_path)
+        .arg(project_root)
+        .arg(port.to_string())
+        .current_dir(project_root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| {
+            CodialError::internal(format!(
+                "启动 Node.js 失败（请确认本机已安装 node 并在 PATH 中）: {e}"
+            ))
+        })?;
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| CodialError::internal("无法读取沙箱标准输出"))?;
+    let stderr = child.stderr.take();
+
+    let (tx, rx) = std::sync::mpsc::channel::<std::result::Result<(), String>>();
+    let stderr_buf = Arc::new(Mutex::new(String::new()));
+    let root_label = project_root.display().to_string();
+    if let Some(err_stream) = stderr {
+        let buf = stderr_buf.clone();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(err_stream);
+            for line in reader.lines().map_while(std::result::Result::ok) {
+                if !line.trim().is_empty() {
+                    tracing::warn!(target: "codial_ui::sandbox", port, stderr = %line, "vite sandbox stderr");
+                }
+                if let Ok(mut b) = buf.lock() {
+                    if b.len() < 4096 {
+                        b.push_str(&line);
+                        b.push('\n');
+                    }
+                }
+            }
+        });
+    }
+
+    std::thread::spawn(move || {
+        let reader = BufReader::new(stdout);
+        let mut ready_sent = false;
+        for line in reader.lines().map_while(std::result::Result::ok) {
+            if line.starts_with("CODIAL_SANDBOX_READY") {
+                tracing::info!(
+                    target: "codial_ui::sandbox",
+                    port,
+                    project_root = %root_label,
+                    "virtual vite component sandbox listening"
+                );
+                if !ready_sent {
+                    ready_sent = true;
+                    let _ = tx.send(Ok(()));
+                }
+                continue;
+            }
+            if let Some(err) = line.strip_prefix("CODIAL_SANDBOX_ERROR ") {
+                tracing::error!(target: "codial_ui::sandbox", port, error = %err, "vite sandbox failed to start");
+                if !ready_sent {
+                    ready_sent = true;
+                    let _ = tx.send(Err(err.to_string()));
+                }
+                continue;
+            }
+            if let Some(payload) = line.strip_prefix("CODIAL_SANDBOX_LOG ") {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(payload) {
+                    let level = v["level"].as_str().unwrap_or("warn");
+                    let kind = v["kind"].as_str().unwrap_or("runtime");
+                    let file = v["file"].as_str().unwrap_or("");
+                    let message = v["message"].as_str().unwrap_or("");
+                    let stack = v["stack"].as_str().unwrap_or("");
+                    match level {
+                        "error" => tracing::error!(
+                            target: "codial_ui::sandbox",
+                            port,
+                            kind,
+                            file,
+                            message,
+                            stack,
+                            "component preview error"
+                        ),
+                        "info" => tracing::info!(
+                            target: "codial_ui::sandbox",
+                            port,
+                            kind,
+                            file,
+                            message,
+                            "component preview info"
+                        ),
+                        _ => tracing::warn!(
+                            target: "codial_ui::sandbox",
+                            port,
+                            kind,
+                            file,
+                            message,
+                            stack,
+                            "component preview warning"
+                        ),
+                    }
+                } else {
+                    tracing::warn!(target: "codial_ui::sandbox", port, raw = %payload, "component preview log");
+                }
+            }
+        }
+        if !ready_sent {
+            let _ = tx.send(Err("沙箱进程提前退出".to_string()));
+        }
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let remain = deadline.saturating_duration_since(Instant::now());
+        if remain.is_zero() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let err_tail = stderr_buf.lock().map(|s| s.clone()).unwrap_or_default();
+            return Err(CodialError::internal(format!(
+                "启动单组件 Vite 沙箱超时（20s）{}",
+                if err_tail.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!("：{}", err_tail.trim())
+                }
+            )));
+        }
+        match rx.recv_timeout(remain.min(Duration::from_millis(200))) {
+            Ok(Ok(())) => return Ok(child),
+            Ok(Err(msg)) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let err_tail = stderr_buf.lock().map(|s| s.clone()).unwrap_or_default();
+                let full = if err_tail.trim().is_empty() {
+                    msg
+                } else {
+                    format!("{msg} ({})", err_tail.trim())
+                };
+                return Err(CodialError::invalid_input(full));
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let err_tail = stderr_buf.lock().map(|s| s.clone()).unwrap_or_default();
+                return Err(CodialError::internal(format!(
+                    "沙箱进程启动失败：{}",
+                    err_tail.trim()
+                )));
+            }
+        }
+    }
+}
+
+const RUNNER_MJS: &str = r#"import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const projectRoot = process.argv[2];
+const port = Number(process.argv[3] || '4179');
+
+if (!projectRoot || !fs.existsSync(projectRoot)) {
+  console.log('CODIAL_SANDBOX_ERROR 工程目录不存在');
+  process.exit(1);
+}
+
+const pkgAnchor = path.join(projectRoot, 'package.json');
+const req = createRequire(fs.existsSync(pkgAnchor) ? pkgAnchor : path.join(projectRoot, '_codial_anchor.js'));
+
+let vitePath;
+try {
+  vitePath = req.resolve('vite');
+} catch {
+  console.log('CODIAL_SANDBOX_ERROR 该工程未检测到 Vite 依赖（仅 Vite + Vue/React 工程支持单组件实时沙箱，请先确认已执行 npm install）');
+  process.exit(1);
+}
+
+const vite = await import(pathToFileURL(vitePath).href);
+
+const globalCssCandidates = [
+  'src/index.css',
+  'src/style.css',
+  'src/styles.css',
+  'src/main.css',
+  'src/App.css',
+  'src/styles/index.css',
+  'src/assets/main.css',
+  'src/assets/index.css',
+  'src/assets/style.css',
+];
+const detectedCss = globalCssCandidates
+  .filter((rel) => fs.existsSync(path.join(projectRoot, rel)))
+  .map((rel) => '/' + rel);
+
+let projectDefaultFramework = 'react';
+try {
+  if (fs.existsSync(pkgAnchor)) {
+    const pkgText = fs.readFileSync(pkgAnchor, 'utf8');
+    if (pkgText.includes('"vue"')) projectDefaultFramework = 'vue';
+    else if (pkgText.includes('"react"')) projectDefaultFramework = 'react';
+  }
+} catch {}
+
+function hasPkg(name) {
+  try {
+    req.resolve(name);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const HAS_PINIA = hasPkg('pinia');
+const HAS_VUE_ROUTER = hasPkg('vue-router');
+const HAS_ELEMENT_PLUS = hasPkg('element-plus');
+const HAS_ELEMENT_PLUS_CSS = hasPkg('element-plus/dist/index.css');
+const HAS_ELEMENT_PLUS_ICONS = hasPkg('@element-plus/icons-vue');
+const HAS_ANTD_VUE = hasPkg('ant-design-vue');
+const HAS_ANTD_VUE_RESET_CSS = hasPkg('ant-design-vue/dist/reset.css');
+const HAS_NAIVE_UI = hasPkg('naive-ui');
+
+function resolveFramework(explicit, file) {
+  const e = (explicit || '').trim().toLowerCase();
+  if (e === 'vue' || e === 'react') return e;
+  const f = (file || '').trim().toLowerCase();
+  if (f.endsWith('.vue')) return 'vue';
+  if (f.endsWith('.tsx') || f.endsWith('.jsx')) return 'react';
+  return projectDefaultFramework;
+}
+
+function defaultForField(name, rawType, ifaceMap, depth = 0) {
+  if (depth > 2) return {};
+  const t = (rawType || '').replace(/\s+/g, ' ').trim();
+  const lowerName = (name || '').toLowerCase();
+  const clean = t.replace(/\|\s*undefined/g, '').replace(/\|\s*null/g, '').trim();
+
+  // Union of string literals: 'active' | 'paused'
+  const litMatch = clean.match(/^['"]([^'"]+)['"]/);
+  if (litMatch) return litMatch[1];
+
+  // Array types: Foo[] or Array<Foo>
+  const arrMatch = clean.match(/^Array<(.+)>$/i) || clean.match(/^(.+)\[\]$/);
+  if (arrMatch) {
+    const elemType = arrMatch[1].trim().replace(/^\((.+)\)$/, '$1');
+    const item1 = defaultForField('item', elemType, ifaceMap, depth + 1);
+    const item2 = defaultForField('item', elemType, ifaceMap, depth + 1);
+    if (item1 && typeof item1 === 'object' && !Array.isArray(item1)) {
+      return [
+        { id: 1, name: '示例项 1', ...item1 },
+        { id: 2, name: '示例项 2', ...item2 },
+      ];
+    }
+    return [item1, item2];
+  }
+
+  if (/^boolean$/i.test(clean)) {
+    return (
+      lowerName === 'modelvalue' ||
+      lowerName === 'show' ||
+      lowerName.includes('enable') ||
+      lowerName.includes('visible') ||
+      lowerName.includes('open')
+    );
+  }
+  if (/^number$/i.test(clean)) {
+    if (lowerName.includes('total') || lowerName.includes('count')) return 24;
+    if (lowerName.includes('page')) return 1;
+    if (lowerName.includes('size') || lowerName.includes('limit')) return 10;
+    return 1;
+  }
+  if (/^string$/i.test(clean)) {
+    if (lowerName.includes('id')) return '1';
+    if (lowerName.includes('time') || lowerName.includes('date') || lowerName.includes('at')) return '2026-01-01 12:00:00';
+    if (lowerName.includes('status') || lowerName.includes('state')) return 'active';
+    if (lowerName.includes('cron')) return '0 9 * * 1-5';
+    if (lowerName.includes('title') || lowerName.includes('name')) return '示例名称';
+    return '示例文本';
+  }
+  if (/=>|Function/i.test(clean)) return undefined;
+
+  if (ifaceMap.has(clean)) {
+    const obj = {};
+    for (const [k, ft] of ifaceMap.get(clean)) {
+      const v = defaultForField(k, ft, ifaceMap, depth + 1);
+      if (v !== undefined) obj[k] = v;
+    }
+    return obj;
+  }
+
+  if (clean.startsWith('{') && clean.endsWith('}')) {
+    const fields = parseObjectFields(clean.slice(1, -1));
+    const obj = {};
+    for (const [k, ft] of fields) {
+      const v = defaultForField(k, ft, ifaceMap, depth + 1);
+      if (v !== undefined) obj[k] = v;
+    }
+    return obj;
+  }
+
+  // Fallback safe generic row/object so table/card components don't crash on destructuring
+  if (/^[A-Z]/.test(clean) || /^Record</i.test(clean) || /^object$/i.test(clean)) {
+    return {
+      id: 1,
+      name: '示例名称',
+      title: '示例标题',
+      status: 'active',
+      enabled: true,
+      cron: '0 9 * * 1-5',
+      description: '示例描述',
+      updatedAt: '2026-01-01 12:00:00',
+    };
+  }
+  return '示例';
+}
+
+function parseObjectFields(body) {
+  const fields = [];
+  const lines = body.split(/[;\n]/);
+  for (const raw of lines) {
+    const line = raw.replace(/\/\/.*$/, '').trim();
+    if (!line || line.startsWith('/*') || line.startsWith('*')) continue;
+    const m = line.match(/^([a-zA-Z_$][\w$]*)\??\s*:\s*(.+?)(?:,)?$/);
+    if (m) fields.push([m[1], m[2].trim()]);
+  }
+  return fields;
+}
+
+function inferPropsFromFile(relFile) {
+  try {
+    const cleanRel = (relFile || '').replace(/^\/+/, '');
+    const absPath = path.join(projectRoot, cleanRel);
+    if (!fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) return {};
+    const src = fs.readFileSync(absPath, 'utf8');
+
+    const ifaceMap = new Map();
+    const ifaceRe = /(?:interface|type)\s+([A-Z][\w$]*)\s*(?:=\s*)?\{([^{}]*)\}/g;
+    let m;
+    while ((m = ifaceRe.exec(src)) !== null) {
+      ifaceMap.set(m[1], parseObjectFields(m[2]));
+    }
+
+    let propFields = [];
+    const inlineDefine = src.match(/defineProps\s*<\s*\{([\s\S]*?)\}\s*>/);
+    if (inlineDefine) {
+      propFields = parseObjectFields(inlineDefine[1]);
+    } else {
+      const namedDefine = src.match(/defineProps\s*<\s*([A-Z][\w$]*)\s*>/);
+      if (namedDefine && ifaceMap.has(namedDefine[1])) {
+        propFields = ifaceMap.get(namedDefine[1]);
+      } else if (ifaceMap.has('Props')) {
+        propFields = ifaceMap.get('Props');
+      } else {
+        for (const [k, v] of ifaceMap.entries()) {
+          if (k.endsWith('Props')) {
+            propFields = v;
+            break;
+          }
+        }
+      }
+    }
+
+    const out = {};
+    for (const [k, ft] of propFields) {
+      const val = defaultForField(k, ft, ifaceMap, 0);
+      if (val !== undefined) out[k] = val;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+const VIRTUAL_MOUNT_PREFIX = 'virtual:codial-sandbox-mount-';
+const RESOLVED_MOUNT_PREFIX = '\0' + VIRTUAL_MOUNT_PREFIX;
+
+function buildShellHtml(file, framework, propsRaw, embed, inferredProps) {
+  const safeFile = file.replace(/[<>&"]/g, '');
+  const safeFw = framework === 'vue' ? 'vue' : 'react';
+  let userProps = {};
+  try {
+    const parsed = propsRaw ? JSON.parse(propsRaw) : {};
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) userProps = parsed;
+  } catch {}
+  const mergedProps = { ...(inferredProps || {}), ...userProps };
+  const prettyProps = JSON.stringify(mergedProps, null, 2).replace(/<\//g, '<\\/');
+  if (embed) {
+    return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${safeFile}</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: #ffffff; color: #111827; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    #codialStage { padding: 16px; min-height: 100vh; }
+    .codial-error {
+      padding: 12px 14px; border-radius: 8px; background: #fef2f2; border: 1px solid #ef4444;
+      color: #991b1b; font-size: 12px; white-space: pre-wrap; font-family: ui-monospace, Consolas, monospace;
+    }
+  </style>
+</head>
+<body>
+  <div id="codialStage">
+    <div id="codial-error-box" style="display:none;margin-bottom:10px;"></div>
+    <div id="codial-mount"></div>
+  </div>
+  <textarea id="propsEditor" style="display:none;">${prettyProps}</textarea>
+  <script type="module">
+    window.__CODIAL_SANDBOX_TARGET__ = ${JSON.stringify({ file, framework: safeFw })};
+  </script>
+  <script type="module" src="/@id/__x00__${VIRTUAL_MOUNT_PREFIX}${safeFw}"></script>
+</body>
+</html>`;
+  }
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>${safeFile} · Codial 单组件沙箱</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; height: 100%; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    body.codial-shell { display: flex; flex-direction: column; background: #0d1117; color: #e6edf3; overflow: hidden; }
+    .codial-bar {
+      height: 44px; padding: 0 14px; display: flex; align-items: center; gap: 10px;
+      background: #161b22; border-bottom: 1px solid #30363d; flex: none; font-size: 12px;
+    }
+    .codial-badge { padding: 2px 8px; border-radius: 999px; background: #21262d; border: 1px solid #30363d; color: #79c0ff; font-size: 11px; }
+    .codial-spacer { flex: 1; }
+    .codial-btn {
+      background: #21262d; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px;
+      padding: 4px 9px; font-size: 12px; cursor: pointer;
+    }
+    .codial-btn:hover { background: #30363d; }
+    .codial-btn.active { background: #1f6feb; border-color: #388bfd; color: #fff; }
+    .codial-main { flex: 1; display: flex; min-height: 0; }
+    .codial-stage-wrap {
+      flex: 1; overflow: auto; display: flex; justify-content: center; align-items: flex-start; padding: 24px;
+      background: radial-gradient(circle at 1px 1px, #21262d 1px, transparent 0) 0 0 / 20px 20px;
+    }
+    .codial-stage {
+      background: #ffffff; color: #111827; border-radius: 10px; padding: 20px;
+      width: 100%; max-width: 1100px; min-height: 360px;
+      box-shadow: 0 12px 36px rgba(0,0,0,0.42); border: 1px solid #30363d;
+      transition: max-width 0.2s ease, background 0.2s ease;
+    }
+    .codial-stage.dark { background: #111827; color: #f3f4f6; }
+    .codial-stage.tablet { max-width: 768px; }
+    .codial-stage.mobile { max-width: 390px; }
+    .codial-panel {
+      width: 320px; background: #161b22; border-left: 1px solid #30363d;
+      display: flex; flex-direction: column; padding: 12px; gap: 8px;
+    }
+    .codial-panel textarea {
+      flex: 1; background: #0d1117; color: #e6edf3; border: 1px solid #30363d;
+      border-radius: 6px; padding: 10px; font-family: ui-monospace, Consolas, monospace; font-size: 12px; resize: none;
+    }
+    .codial-error {
+      padding: 12px 14px; border-radius: 8px; background: #2d1215; border: 1px solid #f85149;
+      color: #ffa198; font-size: 12px; white-space: pre-wrap; font-family: ui-monospace, Consolas, monospace;
+    }
+  </style>
+</head>
+<body class="codial-shell">
+  <div class="codial-bar">
+    <strong>✦ Codial 单组件沙箱</strong>
+    <span class="codial-badge">${safeFw.toUpperCase()}</span>
+    <span class="codial-badge">${safeFile}</span>
+    <div class="codial-spacer"></div>
+    <button class="codial-btn active" data-vp="desktop">Desktop</button>
+    <button class="codial-btn" data-vp="tablet">Tablet</button>
+    <button class="codial-btn" data-vp="mobile">Mobile</button>
+    <button class="codial-btn" id="themeBtn">切换底色</button>
+  </div>
+  <div class="codial-main">
+    <div class="codial-stage-wrap">
+      <div class="codial-stage" id="codialStage">
+        <div id="codial-error-box" style="display:none;margin-bottom:12px;"></div>
+        <div id="codial-mount"></div>
+      </div>
+    </div>
+    <aside class="codial-panel">
+      <div style="font-size:12px;font-weight:600;">Props 实时调试 (已自动识别默认值)</div>
+      <div style="font-size:11px;color:#8b949e;">修改下方 JSON 并点击应用，可实时测试组件不同状态；也可在桌面端保存为该组件的默认 Mock Props。</div>
+      <textarea id="propsEditor">${prettyProps}</textarea>
+      <button class="codial-btn active" id="applyPropsBtn">应用 Props</button>
+    </aside>
+  </div>
+  <script type="module">
+    window.__CODIAL_SANDBOX_TARGET__ = ${JSON.stringify({ file, framework: safeFw })};
+  </script>
+  <script type="module" src="/@id/__x00__${VIRTUAL_MOUNT_PREFIX}${safeFw}"></script>
+</body>
+</html>`;
+}
+
+function buildMountModule(framework) {
+  const cssImports = detectedCss.map((c) => `import ${JSON.stringify(c)};`).join('\n');
+  const vuePluginImports = [];
+  const vuePluginUses = [];
+  if (framework === 'vue') {
+    if (HAS_PINIA) {
+      vuePluginImports.push(`import { createPinia } from 'pinia';`);
+      vuePluginUses.push(`app.use(createPinia());`);
+    }
+    if (HAS_VUE_ROUTER) {
+      vuePluginImports.push(`import { createRouter, createMemoryHistory } from 'vue-router';`);
+      vuePluginUses.push(`const _codialRouter = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', name: 'codial-preview', component: { render: () => null } }] }); app.use(_codialRouter); await _codialRouter.push('/').catch(() => {}); await _codialRouter.isReady();`);
+    }
+    if (HAS_ELEMENT_PLUS) {
+      vuePluginImports.push(`import ElementPlus from 'element-plus';`);
+      if (HAS_ELEMENT_PLUS_CSS) vuePluginImports.push(`import 'element-plus/dist/index.css';`);
+      vuePluginUses.push(`app.use(ElementPlus);`);
+    }
+    if (HAS_ELEMENT_PLUS_ICONS) {
+      vuePluginImports.push(`import * as ElementPlusIconsVue from '@element-plus/icons-vue';`);
+      vuePluginUses.push(`for (const [k, iconComp] of Object.entries(ElementPlusIconsVue)) { app.component(k, iconComp); }`);
+    }
+    if (HAS_ANTD_VUE) {
+      vuePluginImports.push(`import Antd from 'ant-design-vue';`);
+      if (HAS_ANTD_VUE_RESET_CSS) vuePluginImports.push(`import 'ant-design-vue/dist/reset.css';`);
+      vuePluginUses.push(`app.use(Antd);`);
+    }
+    if (HAS_NAIVE_UI) {
+      vuePluginImports.push(`import naive from 'naive-ui';`);
+      vuePluginUses.push(`app.use(naive);`);
+    }
+  }
+
+  const fwBlock = framework === 'vue'
+    ? `
+    const { createApp, reactive, h } = await import('vue');
+    const initialProps = fillVueRuntimeDefaults(Comp, parseProps() || {});
+    if (propsEditor && Object.keys(initialProps).length > 0) {
+      propsEditor.value = JSON.stringify(initialProps, null, 2);
+    }
+    const toggleKeys = Object.keys(initialProps).filter((k) => {
+      const lk = k.toLowerCase();
+      return typeof initialProps[k] === 'boolean' && initialProps[k] === true &&
+        (lk === 'modelvalue' || lk === 'show' || lk.includes('visible') || lk.includes('open'));
+    });
+    const startProps = { ...initialProps };
+    for (const k of toggleKeys) startProps[k] = false;
+    const state = reactive({ props: attachVueRuntimeFunctions(Comp, startProps) });
+    const app = createApp({
+      render() {
+        return h(Comp, state.props);
+      },
+    });
+    app.config.errorHandler = (err) => {
+      if (isNetworkLikeError(err)) {
+        reportLog('warn', 'api_error', err);
+        return;
+      }
+      showError(err, 'vue_error');
+    };
+    ${vuePluginUses.join('\n    ')}
+    app.config.globalProperties.$t = (k) => String(k ?? '');
+    if (!app.config.globalProperties.$route) {
+      app.config.globalProperties.$route = { path: '/', params: {}, query: {}, meta: {} };
+    }
+    if (!app.config.globalProperties.$router) {
+      app.config.globalProperties.$router = { push: () => Promise.resolve(), replace: () => Promise.resolve(), back: () => {} };
+    }
+    app.mount(mountEl);
+    if (toggleKeys.length > 0) {
+      setTimeout(() => {
+        for (const k of toggleKeys) state.props[k] = true;
+      }, 30);
+    }
+    currentRender = (nextProps) => {
+      clearError();
+      state.props = attachVueRuntimeFunctions(Comp, nextProps);
+    };
+    `
+    : `
+    const React = await import('react');
+    const { createRoot } = await import('react-dom/client');
+    class CodialErrorBoundary extends React.Component {
+      constructor(props) { super(props); this.state = { error: null }; }
+      static getDerivedStateFromError(error) { return { error }; }
+      componentDidCatch(error) { showError(error); }
+      render() {
+        if (this.state.error) return null;
+        return this.props.children;
+      }
+    }
+    const root = createRoot(mountEl);
+    const renderReact = (propsObj) => {
+      clearError();
+      root.render(
+        React.createElement(
+          CodialErrorBoundary,
+          { key: JSON.stringify(propsObj) },
+          React.createElement(Comp, propsObj)
+        )
+      );
+    };
+    renderReact(parseProps() || {});
+    currentRender = renderReact;
+    `;
+  return `${cssImports}
+${vuePluginImports.join('\n')}
+
+window.addEventListener('unhandledrejection', (ev) => {
+  ev.preventDefault();
+  reportLog('warn', 'unhandled_rejection', ev.reason);
+});
+window.addEventListener('error', (ev) => {
+  reportLog('error', 'window_error', ev.error || ev.message);
+});
+
+const stage = document.getElementById('codialStage');
+const mountEl = document.getElementById('codial-mount');
+const errorBox = document.getElementById('codial-error-box');
+const propsEditor = document.getElementById('propsEditor');
+const applyPropsBtn = document.getElementById('applyPropsBtn');
+
+function isNetworkLikeError(err) {
+  if (!err) return false;
+  if (err.isAxiosError) return true;
+  const msg = String(err.message || err);
+  return /Request failed with status code|Network Error|ECONNREFUSED|Failed to fetch|timeout of \\d+ms exceeded/i.test(msg);
+}
+
+function reportLog(level, kind, err) {
+  try {
+    const file = window.__CODIAL_SANDBOX_TARGET__?.file || '';
+    const message = err?.message ? String(err.message) : String(err ?? '');
+    const stack = err?.stack ? String(err.stack).split('\\n').slice(0, 6).join(' | ') : '';
+    fetch('/__codial_log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ level, kind, file, message, stack }),
+    }).catch(() => {});
+  } catch {}
+}
+
+document.querySelectorAll('[data-vp]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('[data-vp]').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    stage.classList.remove('tablet', 'mobile');
+    if (btn.dataset.vp !== 'desktop') stage.classList.add(btn.dataset.vp);
+  });
+});
+document.getElementById('themeBtn')?.addEventListener('click', () => {
+  stage.classList.toggle('dark');
+});
+
+function showError(err, kind = 'render_error') {
+  reportLog('error', kind, err);
+  errorBox.style.display = 'block';
+  errorBox.className = 'codial-error';
+  errorBox.textContent = '组件渲染异常（可能是缺少必传 Props、Store 上下文或接口 Mock）：\\n' + (err?.stack || err?.message || String(err));
+}
+function clearError() {
+  errorBox.style.display = 'none';
+  errorBox.textContent = '';
+}
+function parseProps() {
+  try {
+    const raw = (propsEditor?.value || '').trim();
+    return raw ? JSON.parse(raw) : {};
+  } catch (e) {
+    showError(new Error('Props JSON 格式错误: ' + e.message));
+    return null;
+  }
+}
+
+function fillVueRuntimeDefaults(Comp, existing) {
+  const out = { ...existing };
+  const decl = Comp?.props;
+  if (!decl) return out;
+  const entries = Array.isArray(decl) ? decl.map((k) => [k, null]) : Object.entries(decl);
+  for (const [key, def] of entries) {
+    if (out[key] !== undefined) continue;
+    if (def && typeof def === 'object' && 'default' in def) continue;
+    const t = def && typeof def === 'object' ? def.type : def;
+    const primary = Array.isArray(t) ? t[0] : t;
+    if (primary === String) out[key] = '示例文本';
+    else if (primary === Number) out[key] = 1;
+    else if (primary === Boolean) {
+      const lk = key.toLowerCase();
+      out[key] = lk === 'modelvalue' || lk === 'show' || lk.includes('visible') || lk.includes('open');
+    }
+    else if (primary === Array) {
+      out[key] = [
+        { id: 1, name: '示例项 1', title: '示例标题 1', status: 'active', enabled: true, cron: '0 9 * * 1-5', updatedAt: '2026-01-01 12:00:00' },
+        { id: 2, name: '示例项 2', title: '示例标题 2', status: 'paused', enabled: false, cron: '0 18 * * 1-5', updatedAt: '2026-01-02 18:00:00' },
+      ];
+    } else if (primary === Object) {
+      out[key] = { id: 1, name: '示例名称', status: 'active' };
+    } else if (primary === Function) {
+      // handled at runtime by attachVueRuntimeFunctions (not JSON-serializable)
+    }
+  }
+  return out;
+}
+
+function attachVueRuntimeFunctions(Comp, existing) {
+  const out = { ...existing };
+  const decl = Comp?.props;
+  if (!decl) return out;
+  const entries = Array.isArray(decl) ? decl.map((k) => [k, null]) : Object.entries(decl);
+  for (const [key, def] of entries) {
+    if (out[key] !== undefined) continue;
+    const t = def && typeof def === 'object' ? def.type : def;
+    const types = Array.isArray(t) ? t : [t];
+    if (types.includes(Function)) {
+      out[key] = (arg) => (typeof arg === 'number' || typeof arg === 'string' ? arg : undefined);
+    }
+  }
+  return out;
+}
+
+const target = window.__CODIAL_SANDBOX_TARGET__ || {};
+let currentRender = null;
+
+async function boot() {
+  try {
+    const mod = await import(/* @vite-ignore */ target.file);
+    const Comp = mod.default || Object.values(mod).find((v) => typeof v === 'function' || (v && typeof v === 'object' && ('render' in v || 'setup' in v || '__vccOpts' in v)));
+    if (!Comp) {
+      throw new Error('未在模块中找到可渲染的默认或命名导出组件：' + target.file);
+    }
+    ${fwBlock}
+  } catch (err) {
+    showError(err);
+  }
+}
+
+applyPropsBtn?.addEventListener('click', () => {
+  const next = parseProps();
+  if (next && currentRender) currentRender(next);
+});
+
+boot();
+`;
+}
+
+function codialSandboxPlugin() {
+  return {
+    name: 'codial-virtual-component-sandbox',
+    enforce: 'pre',
+    resolveId(id) {
+      if (id.startsWith(VIRTUAL_MOUNT_PREFIX)) return '\0' + id;
+      return null;
+    },
+    load(id) {
+      if (id.startsWith(RESOLVED_MOUNT_PREFIX)) {
+        const fw = id.slice(RESOLVED_MOUNT_PREFIX.length);
+        return buildMountModule(fw);
+      }
+      return null;
+    },
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        if (req.url === '/__codial_log' && req.method === 'POST') {
+          let body = '';
+          req.on('data', (chunk) => {
+            if (body.length < 16384) body += chunk;
+          });
+          req.on('end', () => {
+            try {
+              const parsed = JSON.parse(body || '{}');
+              console.log('CODIAL_SANDBOX_LOG ' + JSON.stringify(parsed));
+            } catch {}
+            res.statusCode = 204;
+            res.end();
+          });
+          return;
+        }
+        if (!req.url || !req.url.startsWith('/__codial_preview')) {
+          return next();
+        }
+        try {
+          const url = new URL(req.url, 'http://127.0.0.1');
+          const file = url.searchParams.get('file') || '';
+          const framework = resolveFramework(url.searchParams.get('framework'), file);
+          const propsRaw = url.searchParams.get('props') || '{}';
+          const embed = url.searchParams.get('embed') === '1';
+          const inferred = inferPropsFromFile(file);
+          const rawHtml = buildShellHtml(file, framework, propsRaw, embed, inferred);
+          const transformed = await server.transformIndexHtml(req.url, rawHtml);
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          res.end(transformed);
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          res.end(String(err?.stack || err));
+        }
+      });
+    },
+  };
+}
+
+try {
+  const server = await vite.createServer({
+    root: projectRoot,
+    server: {
+      host: '127.0.0.1',
+      port,
+      strictPort: true,
+      open: false,
+    },
+    plugins: [codialSandboxPlugin()],
+    logLevel: 'silent',
+  });
+  await server.listen();
+  console.log(`CODIAL_SANDBOX_READY ${port}`);
+} catch (err) {
+  console.log('CODIAL_SANDBOX_ERROR ' + (err?.message || String(err)));
+  process.exit(1);
+}
+"#;
