@@ -15,7 +15,7 @@ cd server
 cargo run -- serve
 ```
 
-默认监听 `http://127.0.0.1:3780`，读取最近使用的工作区（首次启动初始化 `~/.codial/default`；指定仓库开发工作区可加 `--root ../.codial-home/native-dev`）。
+默认监听 `http://127.0.0.1:3780`，读取最近使用的工作区（没有可用工作区时等待用户选择目录；指定仓库开发工作区可加 `--root ../.codial-home/native-dev`）。
 
 ### 2. 启动 GPUI 桌面客户端（推荐）
 
@@ -26,7 +26,7 @@ cd clients/desktop
 cargo run
 ```
 
-也可在未启动服务端时直接打开桌面端，点击顶栏「启动本机服务端」拉起本机 `codial-server`。详见 [Codial Desktop 说明](clients/desktop/README.md) 与 [桌面客户端规范](docs/client/桌面客户端规范.md)。
+也可在未启动服务端时直接打开桌面端，点击顶栏「启动本机服务端」拉起本机 `codial` 服务端。详见 [Codial Desktop 说明](clients/desktop/README.md) 与 [桌面客户端规范](docs/client/桌面客户端规范.md)。
 
 ### 3. 启动 Web 客户端（可选）
 
@@ -37,7 +37,7 @@ cd clients/web
 npm run dev:ui
 ```
 
-打开 `http://127.0.0.1:5199`（Vite 将 `/api` 代理到 `127.0.0.1:3780`）。注：Web / SDK 部分旧规划路由待同步至最新 `/api/business-domains/*` 接口，详见 [文档总览](docs/README.md#5-已知缺口与下一步)。
+打开 `http://127.0.0.1:5199`（Vite 将 `/api` 代理到 `127.0.0.1:3780`）。Web 开发和发布步骤见[构建与发布](docs/publishing.md)。
 
 ## 让 ACP Agent 一键分层规划
 
@@ -69,6 +69,6 @@ npm pack
 
 - **总览与架构**：[文档总览](docs/README.md) · [工程架构](docs/ARCHITECTURE.md) · [构建与发布](docs/publishing.md)
 - **Agent（`docs/agent/`）**：[ACP 接入](docs/agent/README.md) · [协议与接口设计](docs/agent/协议与接口设计.md) · [静态分析与 Agent 协作规范](docs/agent/静态分析与Agent协作规范.md) · [Agent 分类修正](docs/agent/Agent分类修正.md)
-- **分类体系（`docs/classification/`）**：[分类体系与解耦架构简介](docs/classification/分类体系与解耦架构简介.md) · [源码事实与分析验收](docs/classification/源码事实与分析验收.md) · [分层归纳规范](docs/classification/分层归纳规范.md) · [功能链路与业务模块](docs/classification/功能链路与业务模块.md) · [后端分类规则](docs/classification/rules/backend/README.md) · [前端分类规则](docs/classification/rules/frontend/README.md)
+- **分类体系（`docs/classification/`）**：[分类体系与分层职责](docs/classification/README.md#分层速览) · [源码事实与分析验收](docs/classification/源码事实与分析验收.md) · [分层归纳规范](docs/classification/分层归纳规范.md) · [功能链路与业务模块](docs/classification/功能链路与业务模块.md) · [后端分类规则](docs/classification/rules/backend/README.md) · [前端分类规则](docs/classification/rules/frontend/README.md)
 - **Spec 驱动开发（`docs/spec/`）**：[驱动开发与四级关联设计](docs/spec/驱动开发与四级关联设计.md) · [Spec 关联协作](docs/spec/Spec关联协作.md) · [Spec 驱动开发落地方案](docs/spec/Spec驱动开发落地方案.md) · [工作区开发记录与跨设备迁移设计](docs/spec/工作区开发记录与跨设备迁移设计.md)
 - **客户端与服务端（`docs/client/` · `docs/server/`）**：[桌面客户端规范](docs/client/桌面客户端规范.md) · [画布设计规范](docs/client/画布设计规范.md) · [Rust 服务端](docs/server/Rust服务端.md)

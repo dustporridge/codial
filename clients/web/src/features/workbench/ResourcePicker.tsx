@@ -147,18 +147,6 @@ export function ResourcePicker(): React.ReactElement {
     [actions],
   );
 
-  const removeDatabase = useCallback(
-    async (id: string, name: string): Promise<void> => {
-      if (!window.confirm(`移除数据库「${name}」？`)) return;
-      try {
-        await actions.removeDatabase(id);
-      } catch (e) {
-        actions.reportError((e as Error).message);
-      }
-    },
-    [actions],
-  );
-
   return (
     <div className="rs-picker" ref={rootRef}>
       {/* ══ 工程 ══ */}
@@ -237,64 +225,6 @@ export function ResourcePicker(): React.ReactElement {
                   className="btn-icon sm rs-menu-del"
                   title="移除工程"
                   onClick={() => void removeProject(p.id, p.name ?? p.id)}
-                >
-                  ×
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
-
-      {/* ══ 数据库 ══ */}
-      <div className="rs-group">
-        <button
-          className={`rs-picker-btn ${open === 'database' ? 'open' : ''}`}
-          title="数据库连接 —— 添加 / 移除 / 快照"
-          onClick={() => setOpen((v) => (v === 'database' ? null : 'database'))}
-        >
-          <span className="rs-picker-icon">⛁</span>
-          <span className="rs-picker-name">数据库 {state.databases.length}</span>
-          <span className="rs-picker-caret">{open === 'database' ? '▴' : '▾'}</span>
-        </button>
-        <button
-          className="btn-icon rs-picker-add"
-          title="添加数据库连接"
-          onClick={() => {
-            setOpen(null);
-            actions.openModal({ kind: 'connection' });
-          }}
-        >
-          +
-        </button>
-
-        {open === 'database' && (
-          <ul className="rs-menu">
-            {state.databases.length === 0 && <li className="rs-menu-empty">还没有数据库连接</li>}
-            {state.databases.map((db) => (
-              <li
-                key={db.id}
-                className="rs-menu-item"
-                title={`${db.driver ?? ''}${db.endpoint ? ` · ${db.endpoint}` : ''}`}
-              >
-                <span className="rs-menu-name">
-                  {db.name ?? db.id}
-                  <span className="rs-menu-sub">
-                    {db.driver ?? ''}
-                    {db.defaultSchema ? ` / ${db.defaultSchema}` : ''}
-                  </span>
-                </span>
-                <button
-                  className="btn-icon sm rs-menu-del"
-                  title="生成 tbls 快照"
-                  onClick={() => void actions.snapshotDatabase(db.id)}
-                >
-                  ⟳
-                </button>
-                <button
-                  className="btn-icon sm rs-menu-del"
-                  title="移除数据库"
-                  onClick={() => void removeDatabase(db.id, db.name ?? db.id)}
                 >
                   ×
                 </button>

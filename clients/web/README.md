@@ -21,6 +21,6 @@ const api = new CodialClient({ url: 'http://127.0.0.1:3780' });
 console.log(await api.projects());
 ```
 
-本版本的包入口改为 HTTP SDK，已移除进程内 `createCodial`。本地存储使用 `codial/analysis.sqlite3`，需要重新扫描源码。旧版数据不会自动迁移。
+本版本的包入口改为 HTTP SDK，已移除进程内 `createCodial`。本地存储使用 `.codial/state.sqlite3`，需要重新扫描源码。旧版数据不会自动迁移。
 
 从源码开发时，在仓库根目录执行一次 `npm ci`。进入 `server` 运行 `cargo run -- serve`，另开终端进入 `clients/web` 运行 `npm run dev:ui`。发布前在 `server` 执行 `cargo build --release --locked`，再到 `clients/web` 执行 `npm pack`。客户端会携带本机的 Release 程序。

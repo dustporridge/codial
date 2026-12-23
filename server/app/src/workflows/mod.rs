@@ -1,0 +1,154 @@
+//! Cross-module runtime facade & storage coordination built purely on the 4 business modules.
+pub mod actions;
+pub mod business_domains;
+pub mod digest;
+pub mod impact;
+pub mod knowledge;
+pub mod module_plan;
+pub mod projects;
+pub mod registry;
+pub mod review_ops;
+pub mod scan;
+pub mod settings;
+pub mod snapshot;
+pub mod spec_bridge;
+pub mod sync_state;
+pub mod workbench_view;
+pub mod workspace;
+
+pub use codial_classifier::query;
+pub use codial_classifier::workbench::navigation;
+pub use codial_classifier::workbench::relations;
+pub use workspace::Workspace;
+
+use anyhow::Result;
+use codial_classifier::{
+    engine_facade::ProjectIndex,
+    review::sqlite_store as review_sqlite,
+    snapshot_store::{self, ProjectSourceSpec},
+};
+use codial_found::{
+    config::{ProjectConfig, WorkspaceConfig},
+    user_registry,
+};
+use codial_shared::sqlite::open_rw;
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+};
+
+pub fn default_workspace() -> Result<PathBuf> {
+    Ok(user_registry::home()?.join("default"))
+}
+
+pub fn revision(root: &Path) -> u64 {
+    let mut h = blake3::Hasher::new();
+    for rel in [".codial/state.sqlite3", ".codial/state.sqlite3-wal"] {
+        if let Ok(meta) = fs::metadata(root.join(rel)) {
+            h.update(rel.as_bytes());
+            h.update(&meta.len().to_le_bytes());
+            if let Ok(modified) = meta.modified() {
+                if let Ok(d) = modified.duration_since(std::time::UNIX_EPOCH) {
+                    h.update(&d.as_nanos().to_le_bytes());
+                }
+            }
+        }
+    }
+    let bytes = h.finalize();
+    u64::from_le_bytes(bytes.as_bytes()[..8].try_into().unwrap_or([0; 8]))
+}
+
+fn project_spec(p: &ProjectConfig) -> Result<ProjectSourceSpec> {
+    let source_key = serde_json::to_string(&(&p.path, &p.scan, p.extra.get("stacks")))?;
+    Ok(ProjectSourceSpec {
+        id: p.id.0.clone(),
+        source_key,
+    })
+}
+
+fn commit(
+    root: &Path,
+    data: &Value,
+    config: &WorkspaceConfig,
+    previous: &WorkspaceConfig,
+    signatures: &BTreeMap<String, String>,
+    indexes: &BTreeMap<String, ProjectIndex>,
+) -> Result<()> {
+    let path = codial_shared::sqlite::state_path(root);
+    let mut db = open_rw(&path)?;
+    let specs: Vec<ProjectSourceSpec> = config
+        .projects
+        .iter()
+        .map(project_spec)
+        .collect::<Result<_>>()?;
+    let proj_json = serde_json::to_value(&config.projects)?;
+
+    let tx = db.transaction_with_behavior(
+        codial_shared::sqlite::rusqlite::TransactionBehavior::Immediate,
+    )?;
+    codial_found::registration::save_tx(&tx, previous, config)?;
+    snapshot_store::commit_tx(&tx, data, &specs, &proj_json, signatures, indexes)?;
+    tx.commit()?;
+    Ok(())
+}
+fn remove_project(
+    root: &Path,
+    previous: &WorkspaceConfig,
+    next: &WorkspaceConfig,
+    project_id: &str,
+) -> Result<()> {
+    let mut db = open_rw(&codial_shared::sqlite::state_path(root))?;
+    let tx = db.transaction_with_behavior(
+        codial_shared::sqlite::rusqlite::TransactionBehavior::Immediate,
+    )?;
+    codial_found::registration::save_tx(&tx, previous, next)?;
+    review_sqlite::purge_project_tx(&tx, project_id)?;
+    snapshot_store::purge_project_tx(&tx, project_id)?;
+    tx.commit()?;
+    Ok(())
+}
+/// Converts a `WorkspaceConfig` into the pure `WorkbenchInput` snapshot for `codial-classifier::workbench`.
+pub fn workbench_input(config: &WorkspaceConfig) -> codial_classifier::workbench::WorkbenchInput {
+    codial_classifier::workbench::WorkbenchInput {
+        projects: config
+            .projects
+            .iter()
+            .map(|p| codial_classifier::workbench::ProjectDescriptor {
+                id: p.id.clone(),
+                name: p.name.clone().unwrap_or_else(|| p.id.0.clone()),
+                services: p
+                    .extra
+                    .get("services")
+                    .and_then(Value::as_array)
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+            })
+            .collect(),
+        service_bindings: config
+            .extra
+            .get("serviceBindings")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+    }
+}
+
+/// Derives L2 functional chains (via `codial-classifier`) and L3/L4 workbench projections (via `codial-classifier::workbench`).
+pub fn derive_views(data: &mut Value, config: &WorkspaceConfig) {
+    let input = workbench_input(config);
+    let _ = codial_classifier::workbench::projection::derive_all(
+        data,
+        &input,
+        config.extra.get("modules"),
+    );
+    if let Some(proposals) = config.extra.get("domainProposals") {
+        data["domains"]["proposals"] = proposals.clone();
+    }
+}

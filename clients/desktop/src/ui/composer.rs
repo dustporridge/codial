@@ -42,7 +42,7 @@ pub struct Composer {
     hint: String,
     focus: FocusHandle,
     pub text: String,
-    cursor: usize,
+    pub cursor: usize,
     anchor: usize,
     marked: Option<Range<usize>>,
     layout: Rc<RefCell<Option<TextLayout>>>,

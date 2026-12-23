@@ -1,13 +1,10 @@
 [workspace]
-members = ["domain","engine","application","infra","server"]
-default-members = ["server"]
+members = ["shared", "modules/found", "modules/classifier", "modules/classifier/engine", "modules/agent", "modules/spec", "app"]
+default-members = ["app"]
 resolver = "2"
 
 [workspace.dependencies]
-codial-domain = { path = "domain" }
-codial-application = { path = "application" }
-codial-engine = { path = "engine" }
-codial-infra = { path = "infra" }
+codial-shared = { path = "shared" }
 anyhow = "1"
 chrono = "0.4"
 serde_json = "1"

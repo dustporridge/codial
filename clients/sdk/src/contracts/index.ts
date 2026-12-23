@@ -1898,6 +1898,17 @@ export interface ClassificationTrace {
   methodDecisions?: (ClassificationDecision & {stale:boolean})[];
 }
 
+export interface ClassificationQueuePage {
+  snapshot: string | null;
+  total: number;
+  offset: number;
+  limit: number;
+  nextOffset: number | null;
+  nextCursor: string | null;
+  reasonCounts: Record<string, number>;
+  items: ClassificationQueueItem[];
+}
+
 export interface ClassificationQueueItem {
   staleMethods?: string[];
   unitId: string;
@@ -1906,7 +1917,17 @@ export interface ClassificationQueueItem {
   file: string;
   fqn: string;
   currentRole: Role;
-  reasonTag: 'unclassified' | 'low-confidence' | 'conflicted-methods' | 'stale-override';
+  reasonTag: 'unclassified' | 'low-confidence' | 'conflicted-methods' | 'stale-override'
+    | 'rule-conflict' | 'upstream-feedback' | 'confirmed';
+  ruleTrace?: Array<{
+    ruleId: string;
+    version: number;
+    origin?: 'framework' | 'language' | 'common';
+    role?: Role;
+    strength?: number;
+    selected?: boolean;
+    evidence?: Array<{kind: string; id: string}>;
+  }>;
   fingerprint: string;
   annotations: string[];
   superTypes: string[];

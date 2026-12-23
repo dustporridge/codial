@@ -8,7 +8,7 @@ const profile = process.argv[2];
 if (!['debug','release'].includes(profile)) throw new Error('Use debug or release');
 const cwd = fileURLToPath(new URL('../../server/',import.meta.url));
 const target = join(cwd,'target');
-execFileSync('cargo', ['build','--locked','--target-dir',target,'-p','codial-server',
+execFileSync('cargo', ['build','--locked','--target-dir',target,'-p','codial-app',
   ...(profile==='release'?['--release']:[])],{cwd,stdio:'inherit'});
 const exe = join(target, profile, binaryName(host));
 const dir = join(artifactRoot,profile,host);

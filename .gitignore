@@ -87,7 +87,7 @@ _tmp_*
 *.snapshot
 *.tmp.json
 
-/server/engine/target/
+/server/modules/**/target/
 /server/target/
 /clients/web/dist-rust/
 

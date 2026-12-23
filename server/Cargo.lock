@@ -420,25 +420,57 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
 
 [[package]]
-name = "codial-application"
+name = "codial-agent"
+version = "0.1.0"
+dependencies = [
+ "agent-client-protocol",
+ "anyhow",
+ "codial-shared",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "codial-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "blake3",
+ "chrono",
+ "clap",
+ "codial-agent",
+ "codial-classifier",
+ "codial-found",
+ "codial-shared",
+ "codial-spec",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tower",
+ "tower-http",
+ "tracing",
+ "utoipa",
+]
+
+[[package]]
+name = "codial-classifier"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
  "chrono",
- "codial-domain",
  "codial-engine",
+ "codial-shared",
  "serde",
  "serde_json",
-]
-
-[[package]]
-name = "codial-domain"
-version = "0.1.0"
-dependencies = [
- "blake3",
- "serde",
- "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -447,8 +479,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "blake3",
- "codial-domain",
+ "codial-shared",
  "regex",
+ "serde",
  "serde_json",
  "tempfile",
  "tree-sitter",
@@ -459,45 +492,38 @@ dependencies = [
 ]
 
 [[package]]
-name = "codial-infra"
+name = "codial-found"
 version = "0.1.0"
 dependencies = [
- "agent-client-protocol",
  "anyhow",
- "blake3",
- "chrono",
- "codial-application",
- "codial-domain",
- "rusqlite",
+ "codial-shared",
  "serde",
  "serde_json",
  "tempfile",
- "tokio",
- "tracing",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
-name = "codial-server"
+name = "codial-shared"
 version = "0.1.0"
 dependencies = [
- "anyhow",
- "axum",
- "blake3",
- "chrono",
- "clap",
- "codial-application",
- "codial-domain",
- "codial-infra",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
- "tokio",
- "tokio-stream",
- "tower",
- "tower-http",
- "tracing",
- "utoipa",
+]
+
+[[package]]
+name = "codial-spec"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "chrono",
+ "codial-shared",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

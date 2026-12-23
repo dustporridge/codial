@@ -69,11 +69,6 @@ export function AddResourceModal({ onClose }: AddResourceModalProps): React.Reac
     }
   }, [manualPath, picking, actions, onClose]);
 
-  const openDatabaseModal = (): void => {
-    onClose();
-    actions.openModal({ kind: 'connection' });
-  };
-
   return (
     <div
       className="modal"
@@ -137,23 +132,6 @@ export function AddResourceModal({ onClose }: AddResourceModalProps): React.Reac
                 onClick={() => void submitManualPath()}
               >
                 添加
-              </button>
-            </div>
-          </section>
-
-          <section className="add-resource-section">
-            <div className="add-resource-head">
-              <h4>添加数据库连接</h4>
-              <span className="add-resource-hint">配置数据库连接以生成表结构快照并关联代码</span>
-            </div>
-            <div className="add-resource-row">
-              <button
-                type="button"
-                className="btn"
-                disabled={picking}
-                onClick={openDatabaseModal}
-              >
-                ⛁ 配置数据库连接…
               </button>
             </div>
           </section>

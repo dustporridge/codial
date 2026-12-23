@@ -4,11 +4,10 @@ import type {
   Chain,
   ClassificationDecision,
   ClassificationQueueItem,
+  ClassificationQueuePage,
   ClassificationTarget,
   ClassificationTrace,
   CodeUnit,
-  ConnectionProfile,
-  Database,
   DirListing,
   DiscoveredInstance,
   Domain,
@@ -20,8 +19,6 @@ import type {
   ModuleOverview,
   UnitSummaryRow,
   Drift,
-  DriverInfo,
-  DsnExample,
   Entry,
   Facts,
   Link,
@@ -38,7 +35,6 @@ import type {
   DetailFlags,
   RelationScope,
   RelationView,
-  Snapshot,
   Status,
   TableSnapshot,
   TaxonomyDimension,
@@ -566,83 +562,8 @@ export class CodialClient {
   }
 
   // ══════════════════════════════════════════════════════════
-  // 数据库 / 目录
+  // 目录
   // ══════════════════════════════════════════════════════════
-
-  /**
-   * 取驱动列表。
-   *
-   * ★ 内核返回的是 { drivers, dsnExamples }，不是扁平数组 —— 这里拆开。
-   */
-  async drivers(): Promise<DriverInfo[]> {
-    const res = await this.get<{ drivers?: DriverInfo[]; dsnExamples?: DsnExample[] }>('/api/drivers');
-    return res.drivers ?? [];
-  }
-
-  /** 取 DSN 示例（BigQuery / Snowflake 等自定义驱动的参考写法）。 */
-  async dsnExamples(): Promise<DsnExample[]> {
-    const res = await this.get<{ drivers?: DriverInfo[]; dsnExamples?: DsnExample[] }>('/api/drivers');
-    return res.dsnExamples ?? [];
-  }
-
-  async databases(): Promise<Database[]> {
-    return this.get('/api/databases');
-  }
-
-  async saveDatabase(body: {
-    id?: string;
-    name?: string;
-    driver?: string;
-    dsnEnv?: string;
-    defaultSchema?: string;
-    tblsPath?: string;
-    include?: string[];
-    exclude?: string[];
-  }): Promise<Database[]> {
-    return this.post('/api/databases', body);
-  }
-
-  async removeDatabase(id: string): Promise<Database[]> {
-    return this.post('/api/databases/remove', { id });
-  }
-
-  /** ★ 生成 tbls 快照（写操作 —— 重新扫数据库）。 */
-  async snapshotDatabase(id: string): Promise<Snapshot> {
-    return this.post('/api/databases/snapshot', { id });
-  }
-
-  /** ★ 读已有快照（不重新生成）。 */
-  async databaseSnapshot(id: string): Promise<Snapshot> {
-    return this.get(`/api/databases/${encodeURIComponent(id)}/snapshot`);
-  }
-
-  // ── 连接测试（codial-cursor 那套 profile 模型）──
-
-  async testConnection(body: {
-    profile: ConnectionProfile;
-    defaultSchema?: string;
-    include?: string[];
-    exclude?: string[];
-  }): Promise<{ ok: boolean; message?: string; tableCount?: number }> {
-    return this.post('/api/connections/test', body);
-  }
-
-  async saveConnection(body: {
-    id?: string;
-    profile: ConnectionProfile;
-    defaultSchema?: string;
-    tblsPath?: string;
-  }): Promise<{ id: string }> {
-    return this.post('/api/connections/save', body);
-  }
-
-  async connectionInfo(id: string): Promise<{ profile: ConnectionProfile; endpoint?: string }> {
-    return this.get(`/api/connections/${encodeURIComponent(id)}/info`);
-  }
-
-  async tblsStatus(tblsPath?: string): Promise<unknown> {
-    return this.get(`/api/tbls/status${tblsPath ? `?tblsPath=${encodeURIComponent(tblsPath)}` : ''}`);
-  }
 
   async directories(cwd?: string): Promise<DirListing> {
     return this.get(`/api/directories${cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''}`);
@@ -667,12 +588,44 @@ export class CodialClient {
   // 分类增强与人工 / Agent 覆写
   // ══════════════════════════════════════════════════════════
 
+  async classifyQueuePage(filter: {
+    projectId?: string;
+    stack?: string;
+    reasonTag?: ClassificationQueueItem['reasonTag'];
+    mode?: 'review' | 'all';
+    offset?: number;
+    limit?: number;
+  } = {}): Promise<ClassificationQueuePage> {
+    const {offset, limit, ...scope} = filter;
+    const query = qs({...scope, offset: offset?.toString(), limit: limit?.toString()});
+    const page = await this.get<ClassificationQueuePage | ClassificationQueueItem[]>(`/api/classify/queue${query}`);
+    if (!Array.isArray(page)) return page;
+    // Older servers returned the entire queue in a single response.
+    return {items: page, total: page.length, limit: page.length, offset: 0,
+      nextOffset: null, nextCursor: null, snapshot: null, reasonCounts: {}};
+  }
+
+  /** 保留列表接口，按优先级读取同一次扫描的所有页。 */
   async classifyQueue(filter: {
     projectId?: string;
     stack?: string;
     reasonTag?: ClassificationQueueItem['reasonTag'];
   } = {}): Promise<ClassificationQueueItem[]> {
-    return this.get(`/api/classify/queue${qs(filter)}`);
+    let page = await this.classifyQueuePage({...filter, limit: 50});
+    const {snapshot, total} = page;
+    const items = [...page.items];
+    while (page.nextOffset != null) {
+      const offset = page.nextOffset;
+      if (offset !== items.length || offset <= page.offset || offset >= total) {
+        throw new Error('分类复核队列分页位置无效');
+      }
+      page = await this.classifyQueuePage({...filter, offset, limit: 50});
+      if (page.snapshot !== snapshot || page.total !== total || page.offset !== offset) {
+        throw new Error('分类复核队列已更新，请重新加载');
+      }
+      items.push(...page.items);
+    }
+    return items;
   }
 
   async explainClassification(unitId: string): Promise<ClassificationTrace> {

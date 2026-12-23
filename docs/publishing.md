@@ -2,7 +2,7 @@
 
 ## 日常开发
 
-首次在仓库根目录执行 `npm ci`。两个终端都从仓库根目录开始。
+使用 Node.js 22.13 或更高版本。首次在 `clients` 目录运行 `npm ci`，这里是 npm 工作区和锁文件所在位置。桌面端与服务端使用各自的 Cargo 命令，开发 Web 时才需要启动 Vite。
 
 | 终端 | 工作目录 | 命令 |
 | --- | --- | --- |
@@ -40,15 +40,15 @@ package/
     openapi.json
 ```
 
-仅需构建页面和 SDK 时在 `clients/web` 运行 `npm run build`。修改接口后，先重新编译 Release，再在仓库根目录执行 `npm run sdk:generate` 和 `npm run sdk:check`，核对生成的类型和接口指纹。
+仅需构建页面和 SDK 时在 `clients/web` 运行 `npm run build`。修改接口后，先重新编译 Release，再在 `clients` 执行 `npm run sdk:generate`、`npm run sdk:check` 和 `npm run typecheck`，核对生成的类型与接口指纹。如果打包提示接口不匹配，应先确认服务端二进制和 SDK 来自同一源码版本。
 
 ## 验证并发布
 
-在 `clients/web` 中对同一份包进行验证和发布。版本号按实际生成的文件名替换。
+从 `clients/web` 开始，取得包的绝对路径，再回到 `clients` 运行验证。文件名请替换为 `npm pack` 实际输出。
 
 ```powershell
 $package = (Resolve-Path ./dustporridge-codial-0.2.0-preview.0.tgz).Path
-cd ../..
+cd ..
 npm run test:pack -- $package
 ```
 
@@ -58,13 +58,13 @@ npm run test:pack -- $package
 npm publish $package --access public --tag preview
 ```
 
-安装者需要 Node.js，无需安装 Rust。当前发布标签为 `preview`，本机包默认只支持打包时的系统和架构。
+安装者需要 Node.js，无需安装 Rust。上述发布示例使用 `preview` 标签，本机包默认只支持打包时的系统和架构。
 
 ## 复用外部构建
 
 使用 `CODIAL_SERVER_ARTIFACTS` 指定已准备好的制品根目录。每个平台的子目录为 `release/<平台>/`，包含二进制、`manifest.json` 和 `openapi.json`。客户端直接校验这些文件，不运行外部程序来提取协议。显式目录不完整时会停止打包。
 
-已有的根目录 `npm run server:release` 仍可在各平台导出上述三件文件到 `server/artifacts/release/<平台>/`。该命令供需要传递完整制品的流程使用。本机从源码打包只需要前面的 Cargo 命令。
+从仓库根目录运行 `node tooling/server/build.mjs release` 可在当前平台构建并导出上述三件文件到 `server/artifacts/release/<平台>/`。该命令供需要传递完整制品的流程使用。本机从源码打包只需要前面的 Cargo 命令。
 
 多平台发布前分别构建并验证每个平台，再汇总到同一制品根目录。以下示例假设已准备好 Windows x64 和 Linux x64 两份制品，在 `clients/web` 运行。
 

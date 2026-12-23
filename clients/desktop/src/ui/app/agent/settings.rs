@@ -941,7 +941,7 @@ impl CodialApp {
                                 }
                                 s.start_task(
                                     auth_id.clone(),
-                                    json!({"action":"authenticate","authMethodId":mid}),
+                                    json!({"action":"authenticate","methodId":mid}),
                                 );
                                 cx.notify();
                             }
@@ -1345,15 +1345,14 @@ impl CodialApp {
         d
     }
     pub(super) fn change_mode(&mut self, id: &str) {
-        self.agent.set_tab_permission_mode(id);
-        let data = json!({"mode":id});
-        if let Some(sid) = self.agent.sid() {
-            self.agent_request(
-                Request::Mode,
-                "POST",
-                endpoint("sessions", sid, "/permission-mode"),
-                data,
-            );
+        if self.agent.scope["profile"] == "spec-plan" {
+            self.agent.notice = "Spec 规划固定为审核模式".into();
+        } else if self.agent.busy && self.agent.sid().is_none() {
+            self.agent.notice = "正在建立会话，请稍后再切换权限".into();
+        } else if let Some(sid) = self.agent.sid() {
+            self.agent_request(Request::Mode, "POST", endpoint("sessions", sid, "/permission-mode"), json!({"mode":id}));
+        } else {
+            self.agent.set_tab_permission_mode(id);
         }
     }
     fn save_entry(&mut self, key: &str, old: &str, item: Option<Value>) {

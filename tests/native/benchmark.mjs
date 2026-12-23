@@ -47,7 +47,7 @@ function sample(label,parsed){
   const started=performance.now();
   const {totals}=JSON.parse(cli('scan'));
   const ms=Math.round(performance.now()-started);
-  const db=join(root,'codial/analysis.sqlite3');
+  const db=join(root,'.codial/state.sqlite3');
   const reader=new DatabaseSync(db,{readOnly:true});
   let stats;
   try {

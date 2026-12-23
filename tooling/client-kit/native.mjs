@@ -57,9 +57,9 @@ if(command==='build'||command==='ui') {
 } else if(command==='dev'||command==='server') {
   const executable=selectServer();
   const server=command==='dev' ? await createServer(vite) : undefined;
-  const defaultWorkspace = existsSync(join(root,'codial/workspace.json')) ? root : join(root,'.codial-home','native-dev');
+  const defaultWorkspace = existsSync(join(root,'.codial/state.sqlite3')) ? root : join(root,'.codial-home','native-dev-sqlite');
   const workspace = resolve(process.env.CODIAL_WORKSPACE || defaultWorkspace);
-  if (!process.env.CODIAL_WORKSPACE && !args.includes('--read-only') && !existsSync(join(workspace,'codial/workspace.json'))) {
+  if (!process.env.CODIAL_WORKSPACE && !args.includes('--read-only') && !existsSync(join(workspace,'.codial/state.sqlite3'))) {
     execFileSync(executable, ['init','--root',workspace], {cwd:root,stdio:'inherit'});
   }
   console.log('[codial] 工作区', workspace);

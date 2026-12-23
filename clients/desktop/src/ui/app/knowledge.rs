@@ -34,7 +34,7 @@ impl CodialApp {
         self.specs.pane_mode = "nodes";
         self.specs.dropdown = "";
         let n = &mut self.notes;
-        if n.editor.is_some() || n.busy || self.spec.editor.is_some() || self.spec.busy {
+        if n.editor.is_some() || n.busy {
             return;
         }
         n.legacy = false;

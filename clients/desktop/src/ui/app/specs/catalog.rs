@@ -324,9 +324,25 @@ impl CodialApp {
             .border_color(Theme::border())
             .overflow_hidden()
             .child(
-                div().flex().items_center().gap(px(4.)).p(px(6.))
-                    .child(button("spec-plan", "Agent 新建 Spec", true, cx, |a, cx| a.start_spec_plan(cx)))
-                    .child(button("spec-reload", "刷新", false, cx, |a, _| a.spec_request("list", String::new(), Value::Null)))
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(4.))
+                    .px(px(8.))
+                    .py(px(4.))
+                    .border_b_1()
+                    .border_color(Theme::border())
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::text_secondary())
+                            .child("Spec 列表"),
+                    )
+                    .child(button("spec-reload", "刷新", false, cx, |a, _| {
+                        a.spec_request("list", String::new(), Value::Null)
+                    })),
             )
             .child(list_body)
     }

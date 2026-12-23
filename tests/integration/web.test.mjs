@@ -16,14 +16,12 @@ test('bundled Web, SDK and application share one workspace', async () => {
   try {
     await mkdir(join(dir, 'codial'));
     await mkdir(join(dir, 'app'));
-    await writeFile(join(dir, 'codial/workspace.json'), JSON.stringify({
-      version: 1, name: 'smoke', projects: [{ id: 'app', name: 'app', path: 'app', scan: { stacks: ['java'] } }],
-      modules: [], databases: [], standards: [], staleDays: 14,
-    }));
     await writeFile(join(dir, 'app/Order.java'), 'public class Order { public int id; }');
     const dist = fileURLToPath(new URL('../../clients/web/dist/',import.meta.url));
     const binary = join(dist,'server',process.platform+'-'+process.arch,process.platform==='win32'?'codial.exe':'codial');
     const cli=(args,input)=>execFileSync(binary,[...args,'--root',dir],{encoding:'utf8',input,timeout:10000});
+    cli(['init']);
+    cli(['project','add',join(dir,'app'),'--id','app','--stacks','java']);
     cli(['scan']);
     server=spawn(binary,['serve','--root',dir,'--port','0','--static',join(dist,'web')],{stdio:['ignore','ignore','pipe']});
     const url=await new Promise((resolve,reject)=>{

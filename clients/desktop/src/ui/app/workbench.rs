@@ -1388,7 +1388,9 @@ impl CodialApp {
                                 .child("文档")
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     cx.stop_propagation();
-                                    s.show_docs(&docs_id, "module");
+                                    s.selected_node_id = Some(format!("module:{docs_id}"));
+                                    s.sidebar_collapsed = false;
+                                    s.layout.show_inspector();
                                     cx.notify();
                                 })),
                         )
@@ -1492,7 +1494,10 @@ impl CodialApp {
                                         ))
                                         .on_click(cx.listener(move |s, _, _, cx| {
                                             cx.stop_propagation();
-                                            s.show_docs(&id, "spec");
+                                            s.selected_node_id = Some(format!("module:{id}"));
+                                            s.specs.tab = "spec";
+                                            s.specs.pane_mode = "docs";
+                                            s.open_bottom_panel(BottomPanelTab::Spec);
                                             cx.notify();
                                         })),
                                 )
@@ -1503,7 +1508,10 @@ impl CodialApp {
                                         .child(format!("{done} / {total}"))
                                         .on_click(cx.listener(move |s, _, _, cx| {
                                             cx.stop_propagation();
-                                            s.show_docs(&dev, "dev");
+                                            s.selected_node_id = Some(format!("module:{dev}"));
+                                            s.specs.tab = "execution";
+                                            s.specs.pane_mode = "docs";
+                                            s.open_bottom_panel(BottomPanelTab::Spec);
                                             cx.notify();
                                         })),
                                 ),

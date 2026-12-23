@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { CodialClient } from '../../clients/web/dist/http/client.js';
 
 const out = fileURLToPath(new URL('../../clients/web/dist/',import.meta.url));
-const binary = join(out,'server',process.platform+'-'+process.arch,process.platform === 'win32' ? 'codial.exe' : 'codial');
+const binary = process.env.CODIAL_TEST_BINARY ?? join(out,'server',process.platform+'-'+process.arch,process.platform === 'win32' ? 'codial.exe' : 'codial');
 
 function start(dir,...args) {
     return startWithEnv(dir,{...process.env,CODIAL_HOME:join(dir,'home')}, ...args);
@@ -115,7 +115,9 @@ test('ACP managed setup saves only verified agents and reuses installations', {t
       await new Promise(resolve=>setTimeout(resolve,50));
     }
     assert.equal((await discover()).upgradeAvailable,false);
-    assert.deepEqual((await agents()).agents[0],{...initial,name:'My Codex'});
+    const {lastVerified:_a,...actualAgent}=(await agents()).agents[0];
+    const {lastVerified:_b,...expectedAgent}={...initial,name:'My Codex'};
+    assert.deepEqual(actualAgent,expectedAgent);
     const original=(await discover()).activeVersion;
     assert.ok(original);
     await writeFile(join(env.CODIAL_HOME,'acp-registry-v1.json'),JSON.stringify({
@@ -132,7 +134,8 @@ test('ACP managed setup saves only verified agents and reuses installations', {t
     await switchVersion('99.0.8','failed');
     assert.equal((await discover()).activeVersion,'99.0.1');
     await switchVersion(original,'completed');
-    assert.deepEqual((await agents()).agents[0],{...initial,name:'My Codex'});
+    const {lastVerified:_c,...actualAfterSwitch}=(await agents()).agents[0];
+    assert.deepEqual(actualAfterSwitch,expectedAgent);
     assert.equal((await runSetupTask({uninstallVersion:original})).status,'failed');
     assert.ok((await fetch(base+'agents/codex',{method:'DELETE'})).ok);
     const external=join(fakeBin,win?'codex-acp.cmd':'codex-acp');
@@ -251,6 +254,26 @@ test('ACP connection verifies auth, masks secrets and cancels an active prompt',
     await stop(child);
     await rm(dir,{recursive:true,force:true,maxRetries:5});
   }
+});
+
+test('classification queue preserves filters across pages and rejects mixed snapshots', async () => {
+  let changed = false;
+  const api = new CodialClient({url:'http://localhost', fetch: async url => {
+    const q = new URL(url).searchParams;
+    assert.equal(q.get('projectId'), 'p');
+    assert.equal(q.get('reasonTag'), 'rule-conflict');
+    const offset = Number(q.get('offset') || 0);
+    return Response.json({snapshot: changed && offset ? 'b' : 'a', offset, total: 2,
+      limit: 1, nextOffset: offset ? null : 1, nextCursor: null, reasonCounts: {'rule-conflict':2},
+      items: [{unitId: 'unit-' + offset}]});
+  }});
+  const filter = {projectId:'p', reasonTag:'rule-conflict'};
+  assert.equal((await api.classifyQueuePage(filter)).nextOffset, 1);
+  assert.deepEqual((await api.classifyQueue(filter)).map(i=>i.unitId), ['unit-0','unit-1']);
+  changed = true;
+  await assert.rejects(api.classifyQueue(filter), /分类复核队列已更新/);
+  const legacy = new CodialClient({fetch:async () => Response.json([{unitId:'old'}])});
+  assert.deepEqual(await legacy.classifyQueue(), [{unitId:'old'}]);
 });
 
 test('method-level Spring, Vue and review decisions survive scoped rescans', { timeout: 40000 }, async () => {
@@ -435,10 +458,11 @@ test('native CLI, isolated scan, HTTP, Web SDK, SQLite and MCP', { timeout: 4000
       '@RestController class OrderController { OrderService s; @GetMapping("/orders") public String list() {return s.list();} }');
     await writeFile(join(app,'OrderService.java'),'@Service class OrderService {public String list(){return "ok";}}');
     cli(['init']);
-    const registered = JSON.parse(cli(['project','add',app,'--id','project-1','--stacks','java']));
-    assert.equal(registered[0].id,'project-1');
+    const registered = JSON.parse(cli(['project','add',app,'--id','retired-project','--stacks','java']));
+    assert.equal(registered[0].id,'retired-project');
     assert.deepEqual(JSON.parse(cli(['project','list'])),registered);
-    assert.deepEqual(JSON.parse(cli(['project','remove','project-1'])),[]);
+    assert.deepEqual(JSON.parse(cli(['project','remove','retired-project'])),[]);
+    assert.throws(()=>cli(['project','add',app,'--id','retired-project']),/已移除/);
     cli(['project','add',app,'--id','project-1']);
     const dbFile = join(dir,'codial','codial.db');
     await writeFile(dbFile,'old data');
@@ -477,22 +501,8 @@ test('native CLI, isolated scan, HTTP, Web SDK, SQLite and MCP', { timeout: 4000
     assert.equal((await api.scan({projects:['project-1']})).entries.length,1);
     await assert.rejects(api.scan({projects:['other']}),/不存在/);
     assert.equal((await api.saveIntent("查订单")).exists,true);
-    const mod={id:'orders',name:'订单',projectId:'project-1',chainIds:[{chainId:feature.id,belong:'primary'}]};
-    await assert.rejects(api.proposeDomains([{...mod,projectId:'other'}]),/不属于/);
-    await api.proposeDomains([mod]);
-    assert.equal((await api.domains()).proposals[0].id,'orders');
-    assert.equal((await api.applyDomains('human')).applied,true);
-    assert.equal((await api.domains()).domains[0].status,'confirmed');
-    assert.equal((await api.moduleOverview(mod.id)).lanes[0].functionalChains.length,1);
-    assert.equal((await api.domainView(mod.id)).stats.backendFiles,2);
-    assert.equal((await api.moduleFchains(mod.id)).chains[0].id,feature.id);
-    assert.equal((await api.fchainUnits(feature.id)).length,2);
-    assert.equal((await api.context(mod.id)).module.name,'订单');
+    assert.equal((await api.domains()).domains.length,1);
     assert.equal((await api.viewTree('project-1')).categories[0].count,1);
-    assert.equal((await api.plan()).modules[0].id,mod.id);
-    assert.equal((await api.proposePlan([mod])).proposals.length,1);
-    await assert.rejects(api.applyPlan('agent'),/不可覆盖/);
-    assert.equal((await api.applyPlan('human')).modules[0].id,mod.id);
     assert.equal(JSON.parse(cli(['status'])).totals.units,2);
     const request = {jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'codial_status',arguments:{}}};
     const mcp = JSON.parse(cli(['mcp'],JSON.stringify(request)+'\n'));
@@ -514,7 +524,7 @@ test('native CLI, isolated scan, HTTP, Web SDK, SQLite and MCP', { timeout: 4000
     assert.equal((await api.explainClassification(service.id)).finalRole.roleSource,'human');
     assert.equal((await api.chains())[0].layers.length,1);
     await assert.rejects(api.classifyUnits([{...decision,source:'agent'}]),/人工裁决/);
-    await assert.rejects(api.classifyUnits([{...decision,target:{unitId:entry.ownerUnitId}},{...decision,confidence:2}]),/置信度/);
+    await assert.rejects(api.classifyUnits([{...decision,target:{unitId:entry.ownerUnitId}},{...decision,confidence:2}]),/invalid_role_or_confidence|置信度/);
     assert.equal((await api.explainClassification(entry.ownerUnitId)).finalRole.layer,'entry');
     const noteTarget = {kind:'unit',id:service.id};
     await api.upsertAnnotation({target:noteTarget,summary:'订单'});
@@ -532,36 +542,6 @@ test('native CLI, isolated scan, HTTP, Web SDK, SQLite and MCP', { timeout: 4000
     assert.equal((await api.annotations(noteTarget))[0].summary,'订单');
     assert.equal((await api.intent()).content,'查订单');
     await api.init();
-    if (process.platform==='win32') {
-      const secret='sample-only-'+Date.now();
-      await api.saveConnection({id:'protected',profile:{version:1,driver:'custom',dsn:secret}});
-      assert.ok(!JSON.stringify(await api.connectionInfo('protected')).includes(secret));
-      assert.ok(!JSON.stringify(await api.databases()).includes(secret));
-      assert.ok(!(await readFile(join(dir,'codial','analysis.sqlite3'))).includes(secret));
-      await api.removeDatabase('protected');
-    }
-    const file=join(dir,'shop.sqlite');
-    const shop=new Database(file);
-    try {
-      shop.exec('CREATE TABLE users(id INTEGER PRIMARY KEY); CREATE TABLE orders(id INTEGER PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id));');
-    } finally {shop.close();}
-    const dbBytes=await readFile(file);
-    const profile={version:1,driver:'sqlite',file};
-    assert.ok((await api.drivers()).some(d=>d.id==='sqlite'));
-    assert.equal((await api.testConnection({profile})).tableCount,2);
-    assert.equal((await api.saveConnection({id:'shop',profile})).id,'shop');
-    assert.equal((await api.connectionInfo('shop')).profile.file,file);
-    assert.equal((await api.databases()).length,1);
-    assert.equal((await api.snapshotDatabase('shop')).tables.length,2);
-    const orders=(await api.tables({dbId:'shop',key:'orders'}))[0];
-    assert.equal(orders.relations[0].toTable,'users');
-    assert.equal(orders.columns[0].primaryKey,true);
-    assert.equal((await api.databaseSnapshot('shop')).tables.length,2);
-    await api.saveDatabase({id:'shop',include:['ord*']});
-    assert.equal((await api.snapshotDatabase('shop')).tables.length,1);
-    assert.equal((await api.removeDatabase('shop')).length,0);
-    assert.equal((await api.tables()).length,0);
-    assert.deepEqual(await readFile(file),dbBytes);
     assert.ok((await api.directories(dir)).entries.some(e=>e.name==='orders'));
     const doc=await api.createAnnotationDoc({target:noteTarget,title:'订单设计',kind:'req',content:'说明'});
     assert.match(await readFile(doc.filePath,'utf8'),/说明/);
@@ -597,7 +577,7 @@ test('native CLI, isolated scan, HTTP, Web SDK, SQLite and MCP', { timeout: 4000
     assert.equal(await readFile(join(ui,'Orders.vue'),'utf8'),'<template>Orders</template>');
     assert.deepEqual(await readFile(dbFile),before);
     const [home] = await api.workspaces();
-    const other = await api.createDefaultWorkspace({name:'新工作区'});
+    const other = await api.createDefaultWorkspace({baseDir:dir,name:'新工作区'});
     assert.equal((await api.workspaces()).length,2);
     await api.reorderWorkspaces([other.id,other.id]);
     assert.equal((await api.workspaces())[0].id,other.id);
@@ -608,10 +588,12 @@ test('native CLI, isolated scan, HTTP, Web SDK, SQLite and MCP', { timeout: 4000
     await api.removeWorkspace(other.id);
     assert.equal((await api.workspace()).root,home.path);
     assert.equal((await api.units()).length,2);
-    assert.equal(JSON.parse(await readFile(join(other.root,'codial/workspace.json'),'utf8')).name,'重命名');
+    const state = new Database(join(other.root,'.codial','state.sqlite3'),{readOnly:true});
+    try { assert.equal(JSON.parse(state.prepare('SELECT body FROM workspace_config WHERE id=1').get().body).name,'重命名'); }
+    finally { state.close(); }
     await api.removeWorkspace(home.id);
     assert.equal((await api.workspace()).root,'');
-    await assert.rejects(api.scan(),/打开工作区/);
+    await assert.rejects(api.scan(),/打开工作区|选择工作区目录/);
     await api.switchWorkspace(dir);
     await stop(child);
     ({child,ready} = start(dir,'--read-only'));
@@ -660,7 +642,7 @@ test('Spring + MyBatis XML and Vue contract, partial scans and project isolation
     assert.equal(contract.fromChainId,ui.id);
     assert.equal(contract.toChainId,backend.id);
     assert.equal(contract.ambiguous,false);
-    const db=new Database(join(dir,'codial','analysis.sqlite3'));
+    const db=new Database(join(dir,'.codial','state.sqlite3'));
     try{
       db.exec("CREATE TRIGGER protect_web BEFORE DELETE ON analysis_rows WHEN old.project_id='web' BEGIN SELECT RAISE(ABORT,'unchanged project was rewritten'); END");
       await writeFile(join(java,'OrderMapper.xml'),'<mapper namespace="app.OrderMapper"><select id="select">SELECT * FROM products</select></mapper>');

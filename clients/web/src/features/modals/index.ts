@@ -1,2 +1,2 @@
-export * from './ConnectionModal';
 export * from './ModalHost';
+export * from './AddResourceModal';
