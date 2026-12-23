@@ -129,7 +129,6 @@ pub struct WorkbenchEdge {
     pub target_module_id: String,
     pub kind: String,
     pub label: String,
-    pub candidate: bool,
     pub exit_id: String,
     pub entry_id: String,
 }

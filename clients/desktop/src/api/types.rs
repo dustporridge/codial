@@ -506,7 +506,6 @@ pub struct BoardEdge {
     pub from: String,
     pub to: String,
     pub label: String,
-    pub candidate: bool,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]

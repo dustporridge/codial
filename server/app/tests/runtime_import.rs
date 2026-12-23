@@ -83,7 +83,7 @@ fn four_project_runtime() -> anyhow::Result<()> {
         .collect();
     let mut counts = BTreeMap::new();
     for e in items(&graph, "edges") {
-        if e["kind"] != "http" || e["candidate"] == true {
+        if e["kind"] != "http" {
             continue;
         }
         let pair = (

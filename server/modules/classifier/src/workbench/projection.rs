@@ -331,15 +331,19 @@ pub fn project_workbench(data: &Value, input: &WorkbenchInput) -> WorkbenchGraph
         if from == to {
             return;
         }
-        let (kind, label, candidate, exit, entry) = match contract {
-            Some(c) => (
-                "http",
-                format!("{} {}", text(c, "method"), text(c, "path")),
-                c["ambiguous"] == true || c["status"] != "matched",
-                text(c, "exitId"),
-                text(c, "entryId"),
-            ),
-            None => ("call", "方法调用".to_string(), false, "", ""),
+        let (kind, label, exit, entry) = match contract {
+            Some(c) => {
+                if c["ambiguous"] == true || c["status"] != "matched" {
+                    return;
+                }
+                (
+                    "http",
+                    format!("{} {}", text(c, "method"), text(c, "path")),
+                    text(c, "exitId"),
+                    text(c, "entryId"),
+                )
+            }
+            None => ("call", "方法调用".to_string(), "", ""),
         };
         let id = serde_json::to_string(&(kind, from, to, exit, entry, &label)).unwrap();
         if seen.insert(id.clone()) {
@@ -351,7 +355,6 @@ pub fn project_workbench(data: &Value, input: &WorkbenchInput) -> WorkbenchGraph
                 target_module_id: text(b, "id").to_owned(),
                 kind: kind.to_owned(),
                 label,
-                candidate,
                 exit_id: exit.to_owned(),
                 entry_id: entry.to_owned(),
             });

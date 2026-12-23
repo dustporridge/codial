@@ -65,7 +65,7 @@ fn resolve_lineage_traces_unit_to_feature_module_and_domain() {
 }
 
 #[test]
-fn projects_only_owned_chains_and_preserves_ambiguous_evidence() {
+fn projects_only_owned_chains_and_matched_contracts() {
     use serde_json::json;
     let data = json!({
  "functionalChains":[{"projectId":"web","id":"login","label":"login","calledChainIds":["local","local","gone"]},{"projectId":"web","id":"local"},{"projectId":"api","id":"verify"}],
@@ -73,7 +73,10 @@ fn projects_only_owned_chains_and_preserves_ambiguous_evidence() {
  {"projectId":"web","id":"a","chainIds":[{"chainId":"login","name":"登录"},{"chainId":"local","belong":"secondary"}]},
  {"projectId":"web","id":"b","chainIds":[{"chainId":"local"}]},
  {"projectId":"api","id":"c","chainIds":[{"chainId":"verify"}]}],
- "contracts":[{"fromChainId":"login","toChainId":"verify","status":"candidate","method":"POST","path":"/login"}]}});
+ "contracts":[
+   {"fromChainId":"login","toChainId":"verify","status":"candidate","method":"POST","path":"/login-guess"},
+   {"fromChainId":"login","toChainId":"verify","status":"matched","method":"POST","path":"/login"}
+ ]}});
     let graph = project(
         &data,
         &WorkspaceConfig {
@@ -88,7 +91,6 @@ fn projects_only_owned_chains_and_preserves_ambiguous_evidence() {
     );
     assert_eq!(items(&graph, "edges").len(), 2);
     assert_eq!(graph["edges"][0]["targetModuleId"], "b");
-    assert_eq!(graph["edges"][1]["candidate"], true);
     assert_eq!(graph["edges"][1]["label"], "POST /login");
 }
 #[cfg(test)]
