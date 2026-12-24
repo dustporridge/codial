@@ -467,23 +467,11 @@ dependencies = [
  "anyhow",
  "blake3",
  "chrono",
- "codial-engine",
- "codial-shared",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "codial-engine"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
  "codial-shared",
  "regex",
  "serde",
  "serde_json",
+ "syn 2.0.119",
  "tempfile",
  "tree-sitter",
  "tree-sitter-java",

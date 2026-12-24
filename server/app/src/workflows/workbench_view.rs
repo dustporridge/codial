@@ -1,4 +1,4 @@
-use codial_classifier::workbench::{lineage, projection, HierarchyLineage};
+use codial_classifier::planning::{lineage, projection, HierarchyLineage};
 use codial_found::config::WorkspaceConfig;
 use serde_json::Value;
 
@@ -68,15 +68,15 @@ fn resolve_lineage_traces_unit_to_feature_module_and_domain() {
 fn projects_only_owned_chains_and_matched_contracts() {
     use serde_json::json;
     let data = json!({
- "functionalChains":[{"projectId":"web","id":"login","label":"login","calledChainIds":["local","local","gone"]},{"projectId":"web","id":"local"},{"projectId":"api","id":"verify"}],
- "domains":{"domains":[
- {"projectId":"web","id":"a","chainIds":[{"chainId":"login","name":"登录"},{"chainId":"local","belong":"secondary"}]},
- {"projectId":"web","id":"b","chainIds":[{"chainId":"local"}]},
- {"projectId":"api","id":"c","chainIds":[{"chainId":"verify"}]}],
- "contracts":[
-   {"fromChainId":"login","toChainId":"verify","status":"candidate","method":"POST","path":"/login-guess"},
-   {"fromChainId":"login","toChainId":"verify","status":"matched","method":"POST","path":"/login"}
- ]}});
+    "functionalChains":[{"projectId":"web","id":"login","label":"login","calledChainIds":["local","local","gone"]},{"projectId":"web","id":"local"},{"projectId":"api","id":"verify"}],
+    "domains":{"domains":[
+    {"projectId":"web","id":"a","chainIds":[{"chainId":"login","name":"登录"},{"chainId":"local","belong":"secondary"}]},
+    {"projectId":"web","id":"b","chainIds":[{"chainId":"local"}]},
+    {"projectId":"api","id":"c","chainIds":[{"chainId":"verify"}]}],
+    "contracts":[
+      {"fromChainId":"login","toChainId":"verify","status":"candidate","method":"POST","path":"/login-guess"},
+      {"fromChainId":"login","toChainId":"verify","status":"matched","method":"POST","path":"/login"}
+    ]}});
     let graph = project(
         &data,
         &WorkspaceConfig {

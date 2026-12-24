@@ -16,16 +16,16 @@ pub mod sync_state;
 pub mod workbench_view;
 pub mod workspace;
 
+pub use codial_classifier::planning::navigation;
+pub use codial_classifier::planning::relations;
 pub use codial_classifier::query;
-pub use codial_classifier::workbench::navigation;
-pub use codial_classifier::workbench::relations;
 pub use workspace::Workspace;
 
 use anyhow::Result;
 use codial_classifier::{
-    engine_facade::ProjectIndex,
-    review::sqlite_store as review_sqlite,
-    snapshot_store::{self, ProjectSourceSpec},
+    model::ProjectIndex,
+    storage::reviews as review_sqlite,
+    storage::snapshot::{self as snapshot_store, ProjectSourceSpec},
 };
 use codial_found::{
     config::{ProjectConfig, WorkspaceConfig},
@@ -109,13 +109,13 @@ fn remove_project(
     tx.commit()?;
     Ok(())
 }
-/// Converts a `WorkspaceConfig` into the pure `WorkbenchInput` snapshot for `codial-classifier::workbench`.
-pub fn workbench_input(config: &WorkspaceConfig) -> codial_classifier::workbench::WorkbenchInput {
-    codial_classifier::workbench::WorkbenchInput {
+/// Converts a `WorkspaceConfig` into the pure `WorkbenchInput` snapshot for `codial-classifier::planning`.
+pub fn workbench_input(config: &WorkspaceConfig) -> codial_classifier::planning::WorkbenchInput {
+    codial_classifier::planning::WorkbenchInput {
         projects: config
             .projects
             .iter()
-            .map(|p| codial_classifier::workbench::ProjectDescriptor {
+            .map(|p| codial_classifier::planning::ProjectDescriptor {
                 id: p.id.clone(),
                 name: p.name.clone().unwrap_or_else(|| p.id.0.clone()),
                 services: p
@@ -140,10 +140,10 @@ pub fn workbench_input(config: &WorkspaceConfig) -> codial_classifier::workbench
     }
 }
 
-/// Derives L2 functional chains (via `codial-classifier`) and L3/L4 workbench projections (via `codial-classifier::workbench`).
+/// Derives L2 functional chains (via `codial-classifier`) and L3/L4 workbench projections (via `codial-classifier::planning`).
 pub fn derive_views(data: &mut Value, config: &WorkspaceConfig) {
     let input = workbench_input(config);
-    let _ = codial_classifier::workbench::projection::derive_all(
+    let _ = codial_classifier::planning::projection::derive_all(
         data,
         &input,
         config.extra.get("modules"),

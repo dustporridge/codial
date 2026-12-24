@@ -16,7 +16,7 @@ impl StaticSnapshot {
         ws: &Workspace,
         previous: &codial_found::config::WorkspaceConfig,
         signatures: &BTreeMap<String, String>,
-        indexes: &BTreeMap<String, codial_classifier::engine_facade::ProjectIndex>,
+        indexes: &BTreeMap<String, codial_classifier::model::ProjectIndex>,
     ) -> Result<()> {
         super::commit(&ws.root, &self.0, &ws.config, previous, signatures, indexes)
     }

@@ -19,9 +19,8 @@ const strict = process.argv.includes('--strict');
 
 const TARGET_ALLOWED_DEPS = {
   'codial-shared': [],
-  'codial-engine': ['codial-shared'],
   'codial-found': ['codial-shared'],
-  'codial-classifier': ['codial-shared', 'codial-engine'],
+  'codial-classifier': ['codial-shared'],
   'codial-agent': ['codial-shared'],
   'codial-spec': ['codial-shared'],
   'codial-ui': ['codial-shared'],

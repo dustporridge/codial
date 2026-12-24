@@ -97,7 +97,7 @@ test('七个 crate 遵守模块依赖，Web 不引入旧版服务端',()=>{
   const root=fileURLToPath(new URL('../../',import.meta.url));
   const check=execFileSync(process.execPath,['tooling/scripts/check-server-boundaries.mjs','--strict'],{cwd:root,encoding:'utf8'});
   assert.match(check,/7 crates, bin=codial-app:codial/);
-  for(const dir of ['app','shared','modules/found','modules/classifier','modules/classifier/engine','modules/agent','modules/spec']){
+  for(const dir of ['app','shared','modules/found','modules/classifier','modules/ui','modules/agent','modules/spec']){
     const files=readdirSync(join(root,'server',dir,'src'),{recursive:true});
     assert.ok(!files.some(f=>f.endsWith('.ts')),dir);
   }

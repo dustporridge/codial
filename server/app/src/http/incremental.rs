@@ -58,7 +58,7 @@ pub async fn watch(app: App) {
         let result = tokio::task::spawn_blocking(move || {
             let _guard = guard;
             let (ws, prev) = app_bg.current.blocking_read().clone();
-            let options = codial_classifier::engine_facade::ScanOptions {
+            let options = codial_classifier::ScanOptions {
                 projects: dirty_ids,
                 ..Default::default()
             };

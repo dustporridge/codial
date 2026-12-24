@@ -243,7 +243,7 @@ pub(super) fn schema(name: &str) -> Value {
             let mut evidence_arr = evidence_arr;
             evidence_arr["description"]=json!("每项裁决独立提供非空数组。可将队列或摘要的 evidenceRef 放入数组，reason 说明该证据如何支持判断。");
             evidence_arr["items"]["properties"]["kind"] =
-                json!({"type":"string","enum":codial_classifier::review::CLASSIFY_EVIDENCE_KINDS});
+                json!({"type":"string","enum":codial_classifier::enhancement::CLASSIFY_EVIDENCE_KINDS});
             evidence_arr["items"]["properties"]["id"] = json!({"type":"string","minLength":1,"description":"unit 用目标自身或直接相邻的同工程 unitId，method 用 unitId#完整方法键（methods[].key），table 用目标单元的表键。"});
             fields["decisions"] = json!({
                 "type":"array","minItems":1,

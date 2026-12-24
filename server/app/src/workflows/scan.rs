@@ -6,15 +6,12 @@ impl Workspace {
     pub fn scan(&self) -> Result<Value> {
         self.scan_with(Default::default())
     }
-    pub fn scan_with(
-        &self,
-        options: codial_classifier::engine_facade::ScanOptions,
-    ) -> Result<Value> {
+    pub fn scan_with(&self, options: codial_classifier::ScanOptions) -> Result<Value> {
         self.scan_and_commit(options, &self.config)
     }
     pub(super) fn scan_and_commit(
         &self,
-        options: codial_classifier::engine_facade::ScanOptions,
+        options: codial_classifier::ScanOptions,
         previous: &codial_found::config::WorkspaceConfig,
     ) -> Result<Value> {
         ensure!(
@@ -56,7 +53,7 @@ impl Workspace {
         } = analyze(&self.root, &projects, &options, &profiles, &mut data)?;
         data["projects"] = self.status(&data)["projects"].take();
         data["generatedAt"] = json!(chrono::Utc::now().to_rfc3339());
-        let reviews = codial_classifier::review::sqlite_store::load(&self.root)?;
+        let reviews = codial_classifier::storage::reviews::load(&self.root)?;
         let baseline = super::snapshot::StaticSnapshot::new(data);
         if previous == &self.config {
             baseline.persist(self, previous, &signatures, &indexes)?;

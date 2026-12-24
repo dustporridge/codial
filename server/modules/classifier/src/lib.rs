@@ -1,16 +1,16 @@
-pub mod diagnostics;
-pub mod digest;
-pub mod engine_facade;
+//! Classifier API. Language implementations stay private to this crate.
+pub mod analysis;
 pub mod enhancement;
-pub mod facts;
-pub mod query;
-pub mod review;
-pub mod snapshot_store;
-pub mod source_index_store;
-pub mod views;
+mod languages;
+pub mod model;
+pub mod planning;
+pub mod service;
+pub mod storage;
 
-pub use codial_engine::http_key;
-pub use codial_engine::registry::{is_web, supported, supports_plugin};
-
-pub mod scans;
-pub mod workbench;
+pub use analysis::{
+    detect, http_key,
+    registry::{is_web, supported, supports_framework},
+    scan,
+};
+pub use enhancement::{diagnostics, review};
+pub use service::{digest, facts, query, scans, source_stamp, views, ScanOptions};

@@ -258,7 +258,7 @@ pub(super) fn spawn_parser_upgrade_scan(app: App, projects: Vec<String>) {
         let res = tokio::task::spawn_blocking(move || {
             let _guard = guard;
             let (ws, prev) = app_bg.current.blocking_read().clone();
-            let options = codial_classifier::engine_facade::ScanOptions {
+            let options = codial_classifier::ScanOptions {
                 projects,
                 ..Default::default()
             };

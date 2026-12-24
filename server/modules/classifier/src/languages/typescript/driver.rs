@@ -1,0 +1,123 @@
+use crate::model::{Call, CodeUnit};
+use crate::{
+    analysis::core::traits::{ActiveFrameworks, LanguageDriver},
+    analysis::resolve::*,
+};
+use tree_sitter::{Language, Node};
+pub(crate) struct Driver;
+impl LanguageDriver for Driver {
+    fn baseline_rules(&self) -> &'static [&'static dyn crate::analysis::classify::ClassifyRule] {
+        super::rules::RULES
+    }
+    fn id(&self) -> &'static str {
+        "typescript"
+    }
+    fn profile_key(&self, _stack: &str) -> Option<&'static str> {
+        match _stack {
+            "typescript" => Some("web"),
+            "react" => Some("react-router"),
+            "vue" => Some("vue3"),
+            _ => None,
+        }
+    }
+    fn hosts(&self) -> &'static [&'static str] {
+        &["typescript", "vue", "react"]
+    }
+    fn manifest_names(&self) -> &'static [&'static str] {
+        &["package.json"]
+    }
+    fn skip_file(&self, file: &str) -> bool {
+        file.ends_with(".d.ts") || file.ends_with(".min.js")
+    }
+    fn excluded_dirs(&self) -> &'static [&'static str] {
+        &["node_modules", ".next"]
+    }
+    fn extensions(&self) -> &'static [&'static str] {
+        &["ts", "js", "vue", "tsx", "jsx"]
+    }
+    fn stack(&self, ext: &str, known: &[String]) -> &'static str {
+        match ext {
+            "vue" => "vue",
+            "tsx" | "jsx" => "react",
+            _ if known.iter().any(|s| s == "vue") => "vue",
+            _ if known.iter().any(|s| s == "react") => "react",
+            _ => "typescript",
+        }
+    }
+    fn language(&self, ext: &str) -> &'static str {
+        if matches!(ext, "js" | "jsx") {
+            "javascript"
+        } else {
+            "typescript"
+        }
+    }
+    fn web(&self) -> bool {
+        true
+    }
+    fn relations(
+        &self,
+        r: &Resolver,
+        i: usize,
+        emit: &mut dyn FnMut(crate::analysis::graph::Relation),
+    ) {
+        super::relations::collect(r, i, emit);
+    }
+    fn imports(&self, r: &Resolver, i: usize, emit: &mut dyn FnMut(usize)) {
+        let u = &r.units[i];
+        for import in u.signals.imports.iter().chain(&u.signals.reexports) {
+            if let Some(j) = r.module(u, &import.source) {
+                emit(j)
+            }
+        }
+    }
+    fn chain_policy(&self) -> &'static dyn crate::analysis::chains::ChainPolicy {
+        &Driver
+    }
+    fn link_calls(&self) -> bool {
+        true
+    }
+    fn binding_header(&self, u: &CodeUnit, h: &mut blake3::Hasher) {
+        h.update(
+            &serde_json::to_vec(
+                &(u.signals
+                    .frontend
+                    .as_ref()
+                    .and_then(|f| f.default_export.as_deref())),
+            )
+            .expect("serializable binding header"),
+        );
+    }
+    fn grammar(&self, ext: &str) -> (&'static str, Language) {
+        if matches!(ext, "jsx" | "tsx") {
+            ("tsx", tree_sitter_typescript::LANGUAGE_TSX.into())
+        } else {
+            ("ts", tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
+        }
+    }
+    fn extract(
+        &self,
+        n: Node,
+        s: &str,
+        u: &mut CodeUnit,
+        _: &mut Vec<CodeUnit>,
+        frameworks: &ActiveFrameworks,
+    ) {
+        super::frontend(n, s, u);
+        if frameworks.is_empty() {
+            u.fields = super::typescript_fields(n, s);
+            if !u.fields.is_empty() && u.methods.is_empty() {
+                u.declaration_kind = "interface".into();
+                u.kind = "dto".into()
+            }
+        }
+    }
+    fn resolve(
+        &self,
+        r: &Resolver,
+        i: usize,
+        c: &Call,
+        _: Option<(&str, usize)>,
+    ) -> CallResolution {
+        r.module_call(i, c)
+    }
+}

@@ -12,13 +12,13 @@ impl Workspace {
             &self.root,
             &self.config,
             input,
-            codial_classifier::engine_facade::scan::detect_stacks,
+            codial_classifier::scan::detect_stacks,
             codial_classifier::supported,
         )
     }
     pub fn import_project(&self, input: AddProject) -> Result<(Self, serde_json::Value)> {
         let project = self.build_project(input)?;
-        let options = codial_classifier::engine_facade::ScanOptions {
+        let options = codial_classifier::ScanOptions {
             projects: vec![project.id.0.clone()],
             ..Default::default()
         };
@@ -91,7 +91,7 @@ impl Workspace {
     }
 
     fn prune_orphan_reviews(&self, valid_projects: &HashSet<&str>) -> Result<bool> {
-        let mut store = codial_classifier::review::sqlite_store::load(&self.root)?;
+        let mut store = codial_classifier::storage::reviews::load(&self.root)?;
         let before_decisions = store.decisions.len();
         store
             .decisions
@@ -101,7 +101,7 @@ impl Workspace {
             });
         let changed = store.decisions.len() != before_decisions;
         if changed {
-            codial_classifier::review::sqlite_store::save(&self.root, &store)?;
+            codial_classifier::storage::reviews::save(&self.root, &store)?;
         }
         Ok(changed)
     }
