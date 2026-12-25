@@ -944,6 +944,12 @@ impl CodialApp {
         });
     }
 
+    pub(super) fn sync_ui_design_locale(&self) {
+        let lang = crate::i18n::lang_tag();
+        let js = format!("window.__CODIAL_LANG__ = {lang:?};");
+        self.ui_design.webview.borrow().eval(&js);
+    }
+
     pub(super) fn apply_scenario_to_webview(
         &self,
         props: &serde_json::Value,
@@ -2252,7 +2258,7 @@ impl CodialApp {
                 .text_color(Theme::accent_purple())
                 .text_size(px(11.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(format!("✦ 设计模式 · {pname}")),
+                .child(format!("✦ {}", crate::tr!("uidesign-title", project = pname))),
         );
         if let Some(mname) = module_name.clone() {
             left_info = left_info.child(
@@ -2327,7 +2333,7 @@ impl CodialApp {
                                 }
                                 cx.notify();
                             }))
-                            .child("🎭场景/Mock"),
+                            .child(format!("🎭 {}", crate::tr!("uidesign-mock-panel"))),
                     )
                     .child(
                         div()
@@ -2457,9 +2463,9 @@ impl CodialApp {
                         cx.notify();
                     }))
                     .child(if working_count > 0 {
-                        format!("✦ 快照发给 Agent ({working_count})")
+                        crate::tr!("uidesign-send-to-agent", count = working_count)
                     } else {
-                        "✦ Agent 设计".to_string()
+                        "✦ Agent".to_string()
                     }),
             );
         }
@@ -2479,7 +2485,7 @@ impl CodialApp {
                     this.exit_design_mode();
                     cx.notify();
                 }))
-                .child("退出设计"),
+                .child(crate::tr!("uidesign-exit")),
         );
         toolbar = toolbar.child(left_info).child(right_actions);
 
@@ -3412,7 +3418,8 @@ impl CodialApp {
                 } else {
                     match live {
                         Some(LiveSandboxEntry::Ready { url, .. }) => {
-                            let target_url = url.clone();
+                            let sep = if url.contains('?') { '&' } else { '?' };
+                            let target_url = format!("{url}{sep}lang={}", crate::i18n::lang_tag());
                             let wv_rc = self.ui_design.webview.clone();
                             let blocked = self.has_webview_occluding_overlay();
                             let is_resizing = self.ui_design.stage_resizing.is_some();
@@ -3712,7 +3719,7 @@ impl CodialApp {
                                                 this.ui_design.stage_custom_height = None;
                                                 cx.notify();
                                             }))
-                                            .child("↺ 重置尺寸"),
+                                            .child(format!("↺ {}", crate::tr!("uidesign-reset-size"))),
                                     )
                                 })
                                 .child(

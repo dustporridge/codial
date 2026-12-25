@@ -40,6 +40,8 @@ pub(crate) use projects::{
 pub(crate) struct ApiError {
     status: StatusCode,
     message: String,
+    code: Option<&'static str>,
+    args: Vec<(String, String)>,
 }
 
 impl ApiError {
@@ -47,6 +49,8 @@ impl ApiError {
         Self {
             status,
             message: message.into(),
+            code: None,
+            args: Vec::new(),
         }
     }
 
@@ -60,20 +64,39 @@ impl ApiError {
 
 impl From<CodialError> for ApiError {
     fn from(err: CodialError) -> Self {
-        let status = match err {
-            CodialError::NotFound(_) => StatusCode::NOT_FOUND,
-            CodialError::InvalidInput(_) => StatusCode::BAD_REQUEST,
-            CodialError::Conflict(_) => StatusCode::CONFLICT,
-            CodialError::ReadOnly(_) => StatusCode::FORBIDDEN,
-            CodialError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        let status = match err.kind() {
+            codial_shared::ErrorKind::NotFound => StatusCode::NOT_FOUND,
+            codial_shared::ErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
+            codial_shared::ErrorKind::Conflict => StatusCode::CONFLICT,
+            codial_shared::ErrorKind::ReadOnly => StatusCode::FORBIDDEN,
+            codial_shared::ErrorKind::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };
-        Self::new(status, err.message())
+        Self {
+            status,
+            code: err.code(),
+            args: err.args().to_vec(),
+            message: err.message().to_string(),
+        }
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> AxumResponse {
-        (self.status, Json(json!({ "error": self.message }))).into_response()
+        let body = if let Some(code) = self.code {
+            let args_map: serde_json::Map<String, Value> = self
+                .args
+                .into_iter()
+                .map(|(k, v)| (k, Value::String(v)))
+                .collect();
+            json!({
+                "error": self.message,
+                "code": code,
+                "args": Value::Object(args_map),
+            })
+        } else {
+            json!({ "error": self.message })
+        };
+        (self.status, Json(body)).into_response()
     }
 }
 

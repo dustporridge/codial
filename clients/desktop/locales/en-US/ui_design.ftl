@@ -1,0 +1,23 @@
+# UI Design mode
+uidesign-title = UI Design · { $project }
+uidesign-exit = Exit Design
+uidesign-viewport-toggle = Toggle Desktop / Mobile viewport
+uidesign-viewport-desktop = Desktop viewport
+uidesign-viewport-mobile = Mobile viewport
+uidesign-reset-size = Reset Size
+uidesign-stage-hint = Right-click to annotate / edit text / inspect · Drag edges to resize
+uidesign-mock-panel = Scene / Mock
+uidesign-snapshots = Snapshots ({ $count })
+uidesign-send-to-agent = ✦ Send Snapshots to Agent ({ $count })
+uidesign-undo = Undo
+uidesign-reload = Reload Preview
+uidesign-open-browser = Open in Browser
+uidesign-devtools = DevTools
+uidesign-no-components = No previewable frontend components found in this project
+uidesign-loading-preview = Starting component sandbox preview…
+uidesign-select-component = Select a component below to preview
+uidesign-props-title = Props Inspector
+uidesign-props-apply = Apply Props
+uidesign-props-save = Save Default Mock
+uidesign-annotations-title = Annotations & Edits ({ $count })
+uidesign-annotations-empty = Right-click any element in the preview to annotate, edit text, or locate source

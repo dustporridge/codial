@@ -793,9 +793,10 @@ fn layout(g: &Workbench, state: &State, multi_col_modules: bool) -> Scene {
     }
 }
 
-fn button(label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+fn button(label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
+    let label: SharedString = label.into();
     div()
-        .id(label)
+        .id(ElementId::Name(label.clone()))
         .px(px(6.))
         .py(px(2.))
         .rounded(px(4.))
@@ -1764,7 +1765,7 @@ impl CodialApp {
                                 this.toggle_mode_picker(ModePickerMenu::Spec);
                                 cx.notify();
                             }))
-                            .child("📐 Spec ▾"),
+                            .child(crate::tr!("workbench-enter-spec")),
                     )
                     .child(
                         div()
@@ -1791,7 +1792,7 @@ impl CodialApp {
                                 this.toggle_mode_picker(ModePickerMenu::Design);
                                 cx.notify();
                             }))
-                            .child("✦ UI 设计 ▾"),
+                            .child(crate::tr!("workbench-enter-ui-design")),
                     )
             });
 
@@ -1818,7 +1819,7 @@ impl CodialApp {
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(domain.is_some(), |d| {
                 d.child(
-                    button("域外关联", self.domains.outside)
+                    button(crate::tr!("canvas-filter-external"), self.domains.outside)
                         .flex_none()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.domains.outside ^= true;
@@ -1834,7 +1835,7 @@ impl CodialApp {
             })
             .when(project_view.is_none(), |d| {
                 d.child(
-                    button("同工程", state.show_internal)
+                    button(crate::tr!("canvas-filter-intra"), state.show_internal)
                         .flex_none()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.board.show_internal ^= true;

@@ -190,6 +190,7 @@ pub struct CodialApp {
     workspace: Option<WorkspaceInfo>,
     workspaces: Vec<WorkspaceRecord>,
     workspace_menu_open: bool,
+    locale_menu_open: bool,
     project_context_menu: Option<(String, String, gpui::Point<gpui::Pixels>)>,
     directory_mode: Option<DirectoryMode>,
     directory_busy: bool,
@@ -490,6 +491,7 @@ impl CodialApp {
             workspace: None,
             workspaces: Vec::new(),
             workspace_menu_open: false,
+            locale_menu_open: false,
             project_context_menu: None,
             directory_mode: None,
             directory_busy: false,
@@ -833,7 +835,7 @@ impl CodialApp {
                                     .text_size(px(11.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(Theme::text_primary())
-                                    .child("节点详情"),
+                                    .child(crate::tr!("inspector-title")),
                             )
                             .child(
                                 div()
@@ -872,9 +874,9 @@ impl CodialApp {
     ) -> gpui::Stateful<gpui::Div> {
         let open = self.node_mode_dropdown_tab == Some(tab);
         let label = match cur_mode {
-            CanvasNodeMode::Minimal => "精简 ▾",
-            CanvasNodeMode::Standard => "标准 ▾",
-            CanvasNodeMode::Full => "完整 ▾",
+            CanvasNodeMode::Minimal => format!("{} ▾", crate::tr!("canvas-mode-compact")),
+            CanvasNodeMode::Standard => format!("{} ▾", crate::tr!("canvas-mode-standard")),
+            CanvasNodeMode::Full => format!("{} ▾", crate::tr!("canvas-mode-detailed")),
         };
         div()
             .id(("canvas-node-mode-btn", tab))
@@ -918,8 +920,8 @@ impl CodialApp {
             return None;
         }
         let item = |id: &'static str,
-                    title: &'static str,
-                    desc: &'static str,
+                    title: String,
+                    desc: String,
                     target: CanvasNodeMode| {
             let active = cur_mode == target;
             div()
@@ -985,9 +987,24 @@ impl CodialApp {
                 .gap(px(2.0))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(item("nm-opt-min", "精简", "仅主名称", CanvasNodeMode::Minimal))
-                .child(item("nm-opt-std", "标准", "常规摘要", CanvasNodeMode::Standard))
-                .child(item("nm-opt-full", "完整", "全部明细", CanvasNodeMode::Full))
+                .child(item(
+                    "nm-opt-min",
+                    crate::tr!("canvas-mode-compact"),
+                    crate::tr!("canvas-mode-compact-desc"),
+                    CanvasNodeMode::Minimal,
+                ))
+                .child(item(
+                    "nm-opt-std",
+                    crate::tr!("canvas-mode-standard"),
+                    crate::tr!("canvas-mode-standard-desc"),
+                    CanvasNodeMode::Standard,
+                ))
+                .child(item(
+                    "nm-opt-full",
+                    crate::tr!("canvas-mode-detailed"),
+                    crate::tr!("canvas-mode-detailed-desc"),
+                    CanvasNodeMode::Full,
+                ))
                 .into_any_element(),
         )
     }
@@ -2075,6 +2092,7 @@ impl CodialApp {
     }
     pub(super) fn has_webview_occluding_overlay(&self) -> bool {
         self.workspace_menu_open
+            || self.locale_menu_open
             || self.mode_picker_menu.is_some()
             || self.pane_add_menu.is_some()
             || self.project_context_menu.is_some()
@@ -2479,6 +2497,9 @@ impl Render for CodialApp {
                     ),
             )
             .child(self.render_statusbar())
+            .when(self.locale_menu_open, |d| {
+                self.append_locale_dropdown(d, cx)
+            })
             .when_some(self.project_context_menu.clone(), |d, (pid, pname, pos)| {
                 let detail_pid = pid.clone();
                 let rm_pid = pid;

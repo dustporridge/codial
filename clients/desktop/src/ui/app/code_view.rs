@@ -269,7 +269,7 @@ impl CodialApp {
                     .items_center()
                     .text_size(px(11.0))
                     .text_color(Theme::text_muted())
-                    .child("正在加载目录…"),
+                    .child(crate::tr!("code-loading-dir")),
             );
             return;
         }
@@ -291,12 +291,12 @@ impl CodialApp {
                     .text_size(px(10.5))
                     .text_color(Theme::accent_red())
                     .cursor_pointer()
-                    .tooltip(tree::tooltip(format!("{err}\n点击重试")))
+                    .tooltip(tree::tooltip(format!("{err}\n{}", crate::tr!("common-retry"))))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.fetch_project_dir_if_needed(&pid, &dir_s, true);
                         cx.notify();
                     }))
-                    .child("加载失败 · 点击重试"),
+                    .child(crate::tr!("code-dir-retry-hint")),
             );
             return;
         }
@@ -314,7 +314,7 @@ impl CodialApp {
                     .items_center()
                     .text_size(px(10.5))
                     .text_color(Theme::text_muted())
-                    .child("(空目录)"),
+                    .child(crate::tr!("code-empty-dir")),
             );
             return;
         }
@@ -441,10 +441,17 @@ impl CodialApp {
                     .to_ascii_uppercase()
             });
         let meta_text = file
-            .map(|f| format!("{} 行 · {}", f.lines, format_bytes(f.size)))
+            .map(|f| {
+                format!(
+                    "{} · {}",
+                    crate::tr!("code-lines-count", count = f.lines),
+                    format_bytes(f.size)
+                )
+            })
             .unwrap_or_default();
 
         let copy_path_val = rel_path.to_string();
+        let rel_path_for_copy = rel_path.to_string();
         let copy_content_val = file.map(|f| f.content.clone());
         let reload_pid = project_id.to_string();
         let reload_rel = rel_path.to_string();
@@ -504,10 +511,10 @@ impl CodialApp {
                     .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy_path_val.clone()));
-                        this.status_message = format!("已复制路径: {copy_path_val}");
+                        this.status_message = crate::tr!("code-copied-path", path = copy_path_val);
                         cx.notify();
                     }))
-                    .child("复制路径"),
+                    .child(crate::tr!("code-copy-path")),
             )
             .when_some(copy_content_val, |d, content| {
                 d.child(
@@ -525,10 +532,10 @@ impl CodialApp {
                         .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(content.clone()));
-                            this.status_message = "已复制源码到剪贴板".into();
+                            this.status_message = crate::tr!("code-copied-source", path = rel_path_for_copy);
                             cx.notify();
                         }))
-                        .child("复制源码"),
+                        .child(crate::tr!("code-copy-source")),
                 )
             })
             .child(
@@ -548,7 +555,7 @@ impl CodialApp {
                         this.fetch_source_file_if_needed(&reload_pid, &reload_rel, true);
                         cx.notify();
                     }))
-                    .child("↻ 刷新"),
+                    .child(format!("↻ {}", crate::tr!("common-refresh"))),
             );
 
         let body: AnyElement = if loading && file.is_none() {
@@ -559,7 +566,7 @@ impl CodialApp {
                 .justify_center()
                 .text_size(px(12.0))
                 .text_color(Theme::text_muted())
-                .child("正在加载源码…")
+                .child(crate::tr!("code-loading-file"))
                 .into_any_element()
         } else if let Some(msg) = err {
             let pid = project_id.to_string();
@@ -575,7 +582,7 @@ impl CodialApp {
                     div()
                         .text_size(px(12.0))
                         .text_color(Theme::accent_red())
-                        .child(format!("无法读取文件: {msg}")),
+                        .child(crate::tr!("code-file-load-failed", error = msg)),
                 )
                 .child(
                     div()
@@ -595,7 +602,7 @@ impl CodialApp {
                             this.fetch_source_file_if_needed(&pid, &rp, true);
                             cx.notify();
                         }))
-                        .child("重试"),
+                        .child(crate::tr!("common-retry")),
                 )
                 .into_any_element()
         } else if let Some(file) = file {
@@ -607,10 +614,7 @@ impl CodialApp {
                     .justify_center()
                     .text_size(px(12.0))
                     .text_color(Theme::text_muted())
-                    .child(format!(
-                        "二进制文件 ({})，暂不支持文本预览",
-                        format_bytes(file.size)
-                    ))
+                    .child(crate::tr!("code-binary-notice", size = format_bytes(file.size)))
                     .into_any_element()
             } else {
                 let mut rows = div()
@@ -632,9 +636,9 @@ impl CodialApp {
                             .border_color(Theme::accent_amber())
                             .text_size(px(11.0))
                             .text_color(Theme::accent_amber())
-                            .child(format!(
-                                "文件较大 ({})，当前仅展示前 512 KB 内容",
-                                format_bytes(file.size)
+                            .child(crate::tr!(
+                                "code-truncated-notice",
+                                size = format_bytes(file.size)
                             )),
                     );
                 }

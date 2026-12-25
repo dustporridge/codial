@@ -25,13 +25,17 @@ fn api_error_message(path: &str, text: &str) -> Option<String> {
     let resource = path.strip_prefix("/api/")?.split(['/', '?']).next()?;
     if !matches!(
         resource,
-        "workspace" | "workspaces" | "business-domains" | "spec" | "specs" | "ui"
+        "workspace" | "workspaces" | "projects" | "business-domains" | "spec" | "specs" | "ui"
     ) {
         return None;
     }
     let json: serde_json::Value = serde_json::from_str(text).ok()?;
-    let message = json["error"].as_str()?.trim();
-    (!message.is_empty()).then(|| message.chars().take(1024).collect())
+    let fallback = json["error"].as_str().unwrap_or("").trim();
+    let code = json["code"].as_str();
+    let args = json.get("args");
+    let translated = crate::i18n::translate_server_error(code, args, fallback);
+    let trimmed = translated.trim();
+    (!trimmed.is_empty()).then(|| trimmed.chars().take(1024).collect())
 }
 
 #[derive(Debug, Clone)]

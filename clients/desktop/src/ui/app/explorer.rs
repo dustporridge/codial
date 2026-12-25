@@ -104,7 +104,7 @@ impl CodialApp {
                             Theme::text_primary()
                         })
                         .cursor_pointer()
-                        .child("项目工作台")
+                        .child(crate::tr!("explorer-workbench"))
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.enter_workbench_domain(None);
                             cx.notify();

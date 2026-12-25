@@ -250,10 +250,17 @@ fn resolve_project_subpath(
             norm_parts.push(part);
         }
     }
-    let resolved = std::fs::canonicalize(&joined)
-        .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "路径不存在"))?;
+    let resolved = std::fs::canonicalize(&joined).map_err(|_| {
+        ApiError::from(
+            codial_shared::CodialError::not_found("路径不存在")
+                .with_code("file.not_found", [("path", rel.to_string())]),
+        )
+    })?;
     if !resolved.starts_with(&base) {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "路径超出工程根目录"));
+        return Err(ApiError::from(
+            codial_shared::CodialError::invalid_input("路径超出工程根目录")
+                .with_code("file.path_invalid", []),
+        ));
     }
     Ok((resolved, norm_parts.join("/")))
 }
@@ -300,7 +307,12 @@ async fn project_files(
         .iter()
         .find(|p| p.id.as_str() == id.as_str())
         .map(|p| p.absolute_path.clone())
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("未找到工程 {id}")))?;
+        .ok_or_else(|| {
+            ApiError::from(
+                codial_shared::CodialError::not_found(format!("未找到工程 {id}"))
+                    .with_code("project.not_found", [("id", id.clone())]),
+            )
+        })?;
     let dir = q.dir;
     let project_id = id.clone();
     let payload = run_blocking("list project files failed", move || {
@@ -368,7 +380,12 @@ async fn project_file(
         .iter()
         .find(|p| p.id.as_str() == id.as_str())
         .map(|p| p.absolute_path.clone())
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("未找到工程 {id}")))?;
+        .ok_or_else(|| {
+            ApiError::from(
+                codial_shared::CodialError::not_found(format!("未找到工程 {id}"))
+                    .with_code("project.not_found", [("id", id.clone())]),
+            )
+        })?;
     let rel = q.path;
     let project_id = id.clone();
     let payload = run_blocking("read project file failed", move || {

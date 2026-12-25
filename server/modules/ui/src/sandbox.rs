@@ -1662,6 +1662,38 @@ applyPropsBtn?.addEventListener('click', () => {
     });
   }
 
+  const __codialLang = () => {
+    const q = new URLSearchParams(window.location.search).get('lang') || window.__CODIAL_LANG__ || 'zh-CN';
+    return String(q).toLowerCase().startsWith('en') ? 'en' : 'zh';
+  };
+  const __codialStr = (k) => {
+    const zh = {
+      pinTitle: '📌 添加批注 · ',
+      pinPlaceholder: '输入修改意见，如：按钮改为蓝色、间距加宽…',
+      cancel: '取消',
+      add: '添加',
+      textEditPrefix: '文案修改：',
+      ctxPin: '📌 在此处批注',
+      ctxTextEdit: '✎ 修改此元素文案',
+      ctxInspect: '🎯 拾取元素（定位源码）',
+      ctxDevtools: '🛠 检查元素 (DevTools)',
+      ctxReload: '↻ 重新加载预览',
+    };
+    const en = {
+      pinTitle: '📌 Add Annotation · ',
+      pinPlaceholder: 'Describe the change, e.g. make button blue, increase spacing…',
+      cancel: 'Cancel',
+      add: 'Add',
+      textEditPrefix: 'Text edit: ',
+      ctxPin: '📌 Annotate here',
+      ctxTextEdit: '✎ Edit element text',
+      ctxInspect: '🎯 Inspect element (locate source)',
+      ctxDevtools: '🛠 Inspect Element (DevTools)',
+      ctxReload: '↻ Reload preview',
+    };
+    return (__codialLang() === 'en' ? en : zh)[k] || k;
+  };
+
   function runPin(el, clientX, clientY) {
     const m = elementMeta(el, clientX, clientY);
     const { sx, sy } = getOverlayScale();
@@ -1674,11 +1706,11 @@ applyPropsBtn?.addEventListener('click', () => {
     pop.className = '__codial-pin-pop';
     pop.style.left = Math.max(8, Math.min(maxW - 270, ox + 10)) + 'px';
     pop.style.top = Math.max(8, Math.min(maxH - 150, oy + 10)) + 'px';
-    pop.innerHTML = '<div style="font-weight:600;color:#c4b5fd;">📌 添加批注 · &lt;' + m.tag + '&gt;</div>'
-      + '<textarea placeholder="输入修改意见，如：按钮改为蓝色、间距加宽…"></textarea>'
+    pop.innerHTML = '<div style="font-weight:600;color:#c4b5fd;">' + __codialStr('pinTitle') + '&lt;' + m.tag + '&gt;</div>'
+      + '<textarea placeholder="' + __codialStr('pinPlaceholder') + '"></textarea>'
       + '<div style="display:flex;justify-content:flex-end;gap:6px;">'
-      + '<button type="button" data-act="cancel">取消</button>'
-      + '<button type="button" class="primary" data-act="ok">添加</button>'
+      + '<button type="button" data-act="cancel">' + __codialStr('cancel') + '</button>'
+      + '<button type="button" class="primary" data-act="ok">' + __codialStr('add') + '</button>'
       + '</div>';
     document.body.appendChild(pop);
     activePop = pop;
@@ -1742,7 +1774,7 @@ applyPropsBtn?.addEventListener('click', () => {
           sourceHint: m.sourceHint,
           x: m.xPct,
           y: m.yPct,
-          comment: '文案修改：「' + before.slice(0, 40) + '」→「' + after.slice(0, 40) + '」',
+          comment: __codialStr('textEditPrefix') + '「' + before.slice(0, 40) + '」→「' + after.slice(0, 40) + '」',
           beforeText: before,
           afterText: after,
           computedBox: m.box,
@@ -1799,12 +1831,12 @@ applyPropsBtn?.addEventListener('click', () => {
       menu.appendChild(sep);
     };
 
-    addItem('📌 在此处批注', () => runPin(el, cx, cy));
-    addItem('✎ 修改此元素文案', () => runTextEdit(el, cx, cy));
-    addItem('🎯 拾取元素（定位源码）', () => runInspect(el, cx, cy));
+    addItem(__codialStr('ctxPin'), () => runPin(el, cx, cy));
+    addItem(__codialStr('ctxTextEdit'), () => runTextEdit(el, cx, cy));
+    addItem(__codialStr('ctxInspect'), () => runInspect(el, cx, cy));
     addSep();
-    addItem('🛠 检查元素 (DevTools)', () => postToHost('codial:open_devtools', {}));
-    addItem('↻ 重新加载预览', () => postToHost('codial:reload', {}));
+    addItem(__codialStr('ctxDevtools'), () => postToHost('codial:open_devtools', {}));
+    addItem(__codialStr('ctxReload'), () => postToHost('codial:reload', {}));
 
     document.body.appendChild(menu);
     const { sx, sy } = getOverlayScale();

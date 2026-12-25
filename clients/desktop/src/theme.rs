@@ -120,14 +120,15 @@ impl Theme {
         c.a = if DARK.get() { 0.48 } else { 0.36 };
         c
     }
-    pub fn layer_label(layer: &str) -> &'static str {
-        match layer {
-            "entry" => "入口层",
-            "function" => "核心层",
-            "foundation" | "table" => "出口层",
-            "support" => "支撑层",
-            "data" => "数据体",
-            _ => "未分类",
-        }
+    pub fn layer_label(layer: &str) -> String {
+        let role = match layer {
+            "entry" => "entry",
+            "function" | "core" => "core",
+            "foundation" | "table" | "exit" => "exit",
+            "support" => "support",
+            "data" => "data",
+            _ => "unclassified",
+        };
+        crate::i18n::role_label(role)
     }
 }

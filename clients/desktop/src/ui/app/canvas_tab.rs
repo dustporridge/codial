@@ -697,7 +697,7 @@ impl CodialApp {
                                     Theme::border_strong()
                                 }),
                         )
-                        .child("数据体"),
+                        .child(crate::tr!("canvas-filter-data")),
                 )
                 .child(
                     div()
@@ -740,7 +740,7 @@ impl CodialApp {
                                     Theme::border_strong()
                                 }),
                         )
-                        .child("支撑层"),
+                        .child(crate::tr!("canvas-filter-support")),
                 )
                 .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(Theme::border()))
                 .child(

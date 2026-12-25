@@ -23,13 +23,13 @@ pub enum TabKind {
 }
 
 impl TabKind {
-    pub fn label(&self) -> &str {
+    pub fn label(&self) -> String {
         match self {
-            TabKind::Workbench => "项目工作台",
-            TabKind::Canvas { title, .. } => title.as_str(),
-            TabKind::Code { title, .. } => title.as_str(),
-            TabKind::Agent => "Agent 对话",
-            TabKind::AgentSettings => "Agent 设置",
+            TabKind::Workbench => crate::tr!("tab-workbench"),
+            TabKind::Canvas { title, .. } => title.clone(),
+            TabKind::Code { title, .. } => title.clone(),
+            TabKind::Agent => crate::tr!("tab-agent"),
+            TabKind::AgentSettings => crate::tr!("tab-agent-settings"),
         }
     }
 }

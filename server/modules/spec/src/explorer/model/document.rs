@@ -76,6 +76,24 @@ pub const TYPES: &[DocumentType] = &[
 pub fn lookup(key: &str) -> Result<&'static DocumentType, &'static str> {
     TYPES.iter().find(|d| d.key == key).ok_or("未知文档类型")
 }
+
+/// Return a language-aware blank Markdown skeleton for a Spec document type.
+/// Defaults to the original Chinese template when `lang` is not English.
+pub fn template_for_lang(key: &str, lang: &str) -> Option<&'static str> {
+    if lang.to_ascii_lowercase().starts_with("en") {
+        return match key {
+            "spec" => Some("## Background\n\n## Goals\n\n## Functional Requirements\n- FR1 \n\n## Acceptance Criteria\n- AC1 \n\n## Non-goals\n"),
+            "execution" => Some("## Architecture Design\n\n## Tasks\n- T1 \n\n## Test Plan\n\n## Risks\n\n## Rollback\n"),
+            "ui" => Some("## Page Structure\n\n## Interactions & States\n\n## Visual References\n"),
+            "api" => Some("## API Definitions\n\n## Request & Response Fields\n\n## Error Codes\n\n## Compatibility\n"),
+            "data" => Some("## Schema Changes\n\n## Migration Scripts\n\n## Backfill\n\n## Verification & Rollback\n"),
+            "architecture" => Some("## Constraints\n\n## Options Considered\n\n## Decision Rationale\n\n## Impact Scope\n"),
+            "deployment" => Some("## Release Steps\n\n## Config Changes\n\n## Verification\n\n## Rollback Plan\n"),
+            _ => None,
+        };
+    }
+    lookup(key).ok().map(|d| d.template)
+}
 impl Definition {
     pub fn body(&self, key: &str) -> Option<&str> {
         match key {

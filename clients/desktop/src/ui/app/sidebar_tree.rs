@@ -235,9 +235,9 @@ impl CodialApp {
                             .cursor_pointer()
                             .hover(|s| s.bg(Theme::bg_selected()))
                             .tooltip(tree::tooltip(if code_mode {
-                                "切换回架构目录"
+                                crate::tr!("explorer-toggle-arch-view")
                             } else {
-                                "浏览源码 (Code View)"
+                                crate::tr!("explorer-toggle-code-view")
                             }))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, _, _, cx| {
