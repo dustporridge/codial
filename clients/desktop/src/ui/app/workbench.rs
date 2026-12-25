@@ -1713,16 +1713,6 @@ impl CodialApp {
                         .child(format!("工程 · {pname}")),
                 )
             })
-            .when(project_view.is_none() && domain.is_none(), |v| {
-                v.child(
-                    div()
-                        .max_w(px(160.))
-                        .truncate()
-                        .text_size(px(11.5))
-                        .text_color(Theme::text_primary())
-                        .child(self.current_workspace_name()),
-                )
-            })
             .when_some(domain, |v, d| {
                 v.child(
                     div()
@@ -1733,18 +1723,77 @@ impl CodialApp {
                         .child(d.name.clone()),
                 )
             })
-            .child(
-                div()
-                    .flex_none()
-                    .px(px(4.))
-                    .text_size(px(11.))
-                    .text_color(Theme::text_secondary())
-                    .child(if project_view.is_some() {
-                        format!("{} 模块", g.modules.len())
-                    } else {
-                        format!("{} 工程 · {} 模块", g.projects.len(), g.modules.len())
-                    }),
-            );
+            .when(project_view.is_some(), |v| {
+                v.child(
+                    div()
+                        .flex_none()
+                        .px(px(4.))
+                        .text_size(px(11.))
+                        .text_color(Theme::text_secondary())
+                        .child(format!("{} 模块", g.modules.len())),
+                )
+            })
+            .when(project_view.is_none(), |v| {
+                let spec_open = self.mode_picker_menu == Some(ModePickerMenu::Spec);
+                let design_open = self.mode_picker_menu == Some(ModePickerMenu::Design);
+                v.when(domain.is_some(), |d| {
+                    d.child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
+                })
+                .child(
+                    div()
+                        .id("wb-hud-mode-spec")
+                            .flex_none()
+                            .px(px(7.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .bg(if spec_open {
+                                Theme::bg_selected()
+                            } else {
+                                gpui::rgba(0x00000000)
+                            })
+                            .text_size(px(11.))
+                            .text_color(if spec_open {
+                                Theme::accent_blue()
+                            } else {
+                                Theme::text_secondary()
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_mode_picker(ModePickerMenu::Spec);
+                                cx.notify();
+                            }))
+                            .child("📐 Spec ▾"),
+                    )
+                    .child(
+                        div()
+                            .id("wb-hud-mode-design")
+                            .flex_none()
+                            .px(px(7.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .bg(if design_open {
+                                Theme::accent_purple_dim()
+                            } else {
+                                gpui::rgba(0x00000000)
+                            })
+                            .text_size(px(11.))
+                            .text_color(if design_open {
+                                Theme::accent_purple()
+                            } else {
+                                Theme::text_secondary()
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_mode_picker(ModePickerMenu::Design);
+                                cx.notify();
+                            }))
+                            .child("✦ UI 设计 ▾"),
+                    )
+            });
 
         let ic = Theme::text_secondary();
         let zoom_out_bounds = bounds.clone();
@@ -1891,8 +1940,10 @@ impl CodialApp {
             )
             .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
             .child(self.render_node_mode_picker_btn(tab, cur_board_mode, cx))
-            .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
-            .child(self.render_canvas_inspector_toggle_btn(tab, cx));
+            .when(!self.canvas_inspector_open, |d| {
+                d.child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
+                    .child(self.render_canvas_inspector_toggle_btn(tab, cx))
+            });
 
         surface
             .child(left_hud)

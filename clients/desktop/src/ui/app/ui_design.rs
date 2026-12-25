@@ -1951,6 +1951,17 @@ impl CodialApp {
 
     pub(super) fn enter_design_mode(&mut self, project_id: String, project_name: String) {
         self.mode_dir_expanded_projects.clear();
+        let was_in_mode = self.canvas_side_pane.is_some();
+        let from_left = if self.left_sidebar_collapsed {
+            28.0
+        } else {
+            self.left_sidebar_width
+        };
+        let from_ratio = match self.canvas_side_pane {
+            Some(CanvasSidePane::Design) => self.canvas_design_ratio,
+            Some(CanvasSidePane::Spec) => self.canvas_spec_ratio,
+            None => 0.0,
+        };
         self.ensure_webview_ipc_wired();
         self.refresh_ui_snapshots();
         self.ui_design.lane_context_menu = None;
@@ -2009,6 +2020,10 @@ impl CodialApp {
 
         self.layout.show_workbench();
         self.canvas_side_pane = Some(CanvasSidePane::Design);
+        if !was_in_mode {
+            let target = self.canvas_design_ratio.clamp(0.40, 0.84);
+            self.start_mode_transition(from_left, 28.0, from_ratio, target, None);
+        }
         for v in self.canvas_viewports.values_mut() {
             v.initialized = false;
         }
@@ -2024,13 +2039,37 @@ impl CodialApp {
 
     pub(super) fn exit_design_mode(&mut self) {
         self.ui_design.webview.borrow_mut().hide();
-        if let Some(dm) = self.ui_design.design_mode.take() {
-            self.left_sidebar_collapsed = dm.prev_left_collapsed;
-        }
+        let from_left = if self.left_sidebar_collapsed {
+            28.0
+        } else {
+            self.left_sidebar_width
+        };
+        let from_ratio = self.canvas_design_ratio.clamp(0.40, 0.84);
+        let prev_left = self
+            .ui_design
+            .design_mode
+            .as_ref()
+            .map(|dm| dm.prev_left_collapsed)
+            .unwrap_or(false);
+        self.left_sidebar_collapsed = prev_left;
+        let to_left = if prev_left {
+            28.0
+        } else {
+            self.left_sidebar_width
+        };
         self.ui_design.lane_context_menu = None;
         self.ui_design.props_editor_open = false;
         if self.canvas_side_pane == Some(CanvasSidePane::Design) {
             self.canvas_side_pane = None;
+            self.start_mode_transition(
+                from_left,
+                to_left,
+                from_ratio,
+                0.0,
+                Some(CanvasSidePane::Design),
+            );
+        } else {
+            self.ui_design.design_mode = None;
         }
         for v in self.canvas_viewports.values_mut() {
             v.initialized = false;
@@ -2198,7 +2237,7 @@ impl CodialApp {
             .px(px(12.))
             .border_b_1()
             .border_color(Theme::border())
-            .bg(Theme::bg_panel_header())
+            .bg(Theme::bg_stage())
             .flex()
             .items_center()
             .justify_between()
@@ -3692,7 +3731,7 @@ impl CodialApp {
                                 .px(px(8.))
                                 .pt(px(6.))
                                 .pb(px(4.))
-                                .bg(Theme::bg_canvas())
+                                .bg(Theme::bg_stage())
                                 .flex()
                                 .flex_col()
                                 .items_center()
@@ -3745,7 +3784,7 @@ impl CodialApp {
                                 .flex_1()
                                 .min_h_0()
                                 .w_full()
-                                .bg(Theme::bg_canvas())
+                                .bg(Theme::bg_stage())
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -3761,7 +3800,7 @@ impl CodialApp {
                                 .min_h_0()
                                 .w_full()
                                 .p(px(20.))
-                                .bg(Theme::bg_canvas())
+                                .bg(Theme::bg_stage())
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -3788,7 +3827,7 @@ impl CodialApp {
                                 .flex_1()
                                 .min_h_0()
                                 .w_full()
-                                .bg(Theme::bg_canvas())
+                                .bg(Theme::bg_stage())
                                 .flex()
                                 .items_center()
                                 .justify_center()

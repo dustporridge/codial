@@ -14,9 +14,9 @@ use std::{
     time::Duration,
 };
 use types::{
-    FactsSnapshot, HealthResponse, RelationView, UiComponentPreset, UiComponentPresetListResponse,
-    UiProjectMockConfig, UiSnapshot, UiSnapshotListResponse, UnitDetail, WorkspaceInfo,
-    WorkspaceRecord,
+    FactsSnapshot, HealthResponse, ProjectFileContent, ProjectFilesResponse, RelationView,
+    UiComponentPreset, UiComponentPresetListResponse, UiProjectMockConfig, UiSnapshot,
+    UiSnapshotListResponse, UnitDetail, WorkspaceInfo, WorkspaceRecord,
 };
 
 pub const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:3780";
@@ -615,6 +615,23 @@ impl CodialClient {
 
     pub fn remove_project(&self, id: &str) -> Result<serde_json::Value> {
         self.post_json("/api/projects/remove", &serde_json::json!({ "id": id }))
+    }
+
+    pub fn project_files(&self, project_id: &str, dir: &str) -> Result<ProjectFilesResponse> {
+        let mut path = format!("/api/projects/{}/files", encode_path_segment(project_id));
+        if !dir.is_empty() {
+            path.push_str(&format!("?dir={}", encode_path_segment(dir)));
+        }
+        self.get_json(&path)
+    }
+
+    pub fn project_file(&self, project_id: &str, rel_path: &str) -> Result<ProjectFileContent> {
+        let path = format!(
+            "/api/projects/{}/file?path={}",
+            encode_path_segment(project_id),
+            encode_path_segment(rel_path)
+        );
+        self.get_json(&path)
     }
 
     pub fn pick_directory(&self) -> Result<Option<String>> {

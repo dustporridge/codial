@@ -9,11 +9,6 @@ impl CodialApp {
             Theme::accent_red()
         };
 
-        let in_spec = self.canvas_side_pane == Some(CanvasSidePane::Spec);
-        let in_design = self.canvas_side_pane == Some(CanvasSidePane::Design);
-        let spec_menu_open = self.mode_picker_menu == Some(ModePickerMenu::Spec);
-        let design_menu_open = self.mode_picker_menu == Some(ModePickerMenu::Design);
-
         let bar = div()
             .relative()
             .flex()
@@ -48,81 +43,6 @@ impl CodialApp {
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .when(self.connected && self.has_workspace(), |row| {
-                        row.child(
-                            div()
-                                .id("topbar-mode-spec")
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(5.0))
-                                .border_1()
-                                .border_color(if in_spec || spec_menu_open {
-                                    Theme::accent_blue()
-                                } else {
-                                    Theme::border()
-                                })
-                                .bg(if in_spec || spec_menu_open {
-                                    Theme::bg_selected()
-                                } else {
-                                    Theme::bg_card()
-                                })
-                                .text_size(px(11.5))
-                                .font_weight(if in_spec {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(if in_spec || spec_menu_open {
-                                    Theme::accent_blue()
-                                } else {
-                                    Theme::text_primary()
-                                })
-                                .cursor_pointer()
-                                .hover(|s| s.bg(Theme::bg_hover()))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_mode_picker(ModePickerMenu::Spec);
-                                    cx.notify();
-                                }))
-                                .child("📐 Spec ▾"),
-                        )
-                        .child(
-                            div()
-                                .id("topbar-mode-design")
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(5.0))
-                                .border_1()
-                                .border_color(if in_design || design_menu_open {
-                                    Theme::accent_purple()
-                                } else {
-                                    Theme::border()
-                                })
-                                .bg(if in_design || design_menu_open {
-                                    Theme::accent_purple_dim()
-                                } else {
-                                    Theme::bg_card()
-                                })
-                                .text_size(px(11.5))
-                                .font_weight(if in_design {
-                                    FontWeight::SEMIBOLD
-                                } else {
-                                    FontWeight::NORMAL
-                                })
-                                .text_color(if in_design || design_menu_open {
-                                    Theme::accent_purple()
-                                } else {
-                                    Theme::text_primary()
-                                })
-                                .cursor_pointer()
-                                .hover(|s| s.bg(Theme::bg_hover()))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_mode_picker(ModePickerMenu::Design);
-                                    cx.notify();
-                                }))
-                                .child("✦ UI 设计 ▾"),
-                        )
-                        .child(div().w(px(1.0)).h(px(16.0)).bg(Theme::border()))
-                    })
                     .child(
                         div()
                             .flex()
@@ -396,7 +316,12 @@ impl CodialApp {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let center_w_rc = self.canvas_center_width.clone();
-        match self.canvas_side_pane {
+        let tr_vals = self.mode_transition_values();
+        let effective_pane = self
+            .canvas_side_pane
+            .or_else(|| tr_vals.and_then(|(_, _, ex)| ex));
+
+        match effective_pane {
             None => div()
                 .size_full()
                 .min_w_0()
@@ -404,110 +329,11 @@ impl CodialApp {
                 .overflow_hidden()
                 .child(self.render_pane_node(center_node, center_path, cx))
                 .into_any_element(),
-            Some(CanvasSidePane::Inspector) => {
-                let main_canvas = div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(self.render_pane_node(center_node, center_path, cx));
-                let init_w = self.canvas_inspector_width;
-                let max_w = (self.canvas_center_width.get() - 220.0)
-                    .max(240.0)
-                    .min(480.0);
-                let w = init_w.clamp(220.0, max_w);
-                div()
-                    .relative()
-                    .size_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .flex()
-                    .flex_row()
-                    .overflow_hidden()
-                    .child(
-                        canvas(
-                            move |b, _, _| center_w_rc.set(b.size.width.into()),
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
-                    .child(main_canvas)
-                    .child(
-                        div()
-                            .id("canvas-side-divider")
-                            .w(px(4.0))
-                            .h_full()
-                            .flex_none()
-                            .cursor_col_resize()
-                            .bg(Theme::border())
-                            .hover(|s| s.bg(Theme::accent_blue()))
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    this.canvas_side_resizing =
-                                        Some((ev.position.x.into(), w, false));
-                                }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .w(px(w))
-                            .h_full()
-                            .flex_none()
-                            .flex()
-                            .flex_col()
-                            .overflow_hidden()
-                            .bg(Theme::bg_panel())
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .h(px(28.0))
-                                    .px(px(8.0))
-                                    .border_b_1()
-                                    .border_color(Theme::border())
-                                    .bg(Theme::bg_panel_header())
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(Theme::text_secondary())
-                                            .child("节点详情"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("canvas-inspector-close-btn")
-                                            .w(px(22.0))
-                                            .h(px(22.0))
-                                            .rounded(px(4.0))
-                                            .flex()
-                                            .items_center()
-                                            .justify_center()
-                                            .cursor_pointer()
-                                            .hover(|s| s.bg(Theme::bg_hover()))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.close_canvas_side_pane();
-                                                cx.notify();
-                                            }))
-                                            .child(Self::sidebar_toggle_icon(false, true)),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .overflow_hidden()
-                                    .child(self.render_inspector_panel(0, cx)),
-                            ),
-                    )
-                    .into_any_element()
-            }
             Some(CanvasSidePane::Design) => {
-                let ratio = self.canvas_design_ratio.clamp(0.40, 0.84);
+                let animating = tr_vals.is_some();
+                let ratio = tr_vals
+                    .map(|(_, sr, _)| sr.clamp(0.01, 0.84))
+                    .unwrap_or_else(|| self.canvas_design_ratio.clamp(0.40, 0.84));
                 let left_flex = (1.0 - ratio).max(0.16);
                 div()
                     .relative()
@@ -530,7 +356,7 @@ impl CodialApp {
                             .flex_grow(left_flex)
                             .flex_shrink(1.0)
                             .flex_basis(px(0.0))
-                            .min_w(px(200.0))
+                            .when(!animating, |d| d.min_w(px(200.0)))
                             .min_h_0()
                             .overflow_hidden()
                             .child(self.render_mode_project_directory(false, cx)),
@@ -538,12 +364,13 @@ impl CodialApp {
                     .child(
                         div()
                             .id("canvas-design-divider")
-                            .w(px(4.0))
+                            .w(px(5.0))
                             .h_full()
                             .flex_none()
+                            .flex()
+                            .justify_center()
                             .cursor_col_resize()
-                            .bg(Theme::border())
-                            .hover(|s| s.bg(Theme::accent_blue()))
+                            .group("design-div")
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -551,6 +378,13 @@ impl CodialApp {
                                     this.canvas_side_resizing =
                                         Some((ev.position.x.into(), ratio, true));
                                 }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(1.0))
+                                    .h_full()
+                                    .bg(Theme::border())
+                                    .group_hover("design-div", |s| s.bg(Theme::accent_blue())),
                             ),
                     )
                     .child(
@@ -558,15 +392,31 @@ impl CodialApp {
                             .flex_grow(ratio)
                             .flex_shrink(1.0)
                             .flex_basis(px(0.0))
-                            .min_w(px(320.0))
+                            .when(!animating, |d| d.min_w(px(320.0)))
                             .min_h_0()
                             .overflow_hidden()
-                            .child(self.render_design_pane(cx)),
+                            .child(if animating {
+                                div()
+                                    .size_full()
+                                    .bg(Theme::bg_stage())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(12.0))
+                                    .text_color(Theme::text_muted())
+                                    .child("✦ UI 设计模式")
+                                    .into_any_element()
+                            } else {
+                                self.render_design_pane(cx)
+                            }),
                     )
                     .into_any_element()
             }
             Some(CanvasSidePane::Spec) => {
-                let ratio = self.canvas_spec_ratio.clamp(0.40, 0.84);
+                let animating = tr_vals.is_some();
+                let ratio = tr_vals
+                    .map(|(_, sr, _)| sr.clamp(0.01, 0.84))
+                    .unwrap_or_else(|| self.canvas_spec_ratio.clamp(0.40, 0.84));
                 let left_flex = (1.0 - ratio).max(0.16);
                 let spec_summary = self.bottom_panel_spec_summary();
                 div()
@@ -590,7 +440,7 @@ impl CodialApp {
                             .flex_grow(left_flex)
                             .flex_shrink(1.0)
                             .flex_basis(px(0.0))
-                            .min_w(px(200.0))
+                            .when(!animating, |d| d.min_w(px(200.0)))
                             .min_h_0()
                             .overflow_hidden()
                             .child(self.render_mode_project_directory(true, cx)),
@@ -598,12 +448,13 @@ impl CodialApp {
                     .child(
                         div()
                             .id("canvas-spec-divider")
-                            .w(px(4.0))
+                            .w(px(5.0))
                             .h_full()
                             .flex_none()
+                            .flex()
+                            .justify_center()
                             .cursor_col_resize()
-                            .bg(Theme::border())
-                            .hover(|s| s.bg(Theme::accent_blue()))
+                            .group("spec-div")
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -611,6 +462,13 @@ impl CodialApp {
                                     this.canvas_side_resizing =
                                         Some((ev.position.x.into(), ratio, true));
                                 }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(1.0))
+                                    .h_full()
+                                    .bg(Theme::border())
+                                    .group_hover("spec-div", |s| s.bg(Theme::accent_blue())),
                             ),
                     )
                     .child(
@@ -618,12 +476,12 @@ impl CodialApp {
                             .flex_grow(ratio)
                             .flex_shrink(1.0)
                             .flex_basis(px(0.0))
-                            .min_w(px(360.0))
+                            .when(!animating, |d| d.min_w(px(360.0)))
                             .min_h_0()
                             .flex()
                             .flex_col()
                             .overflow_hidden()
-                            .bg(Theme::bg_panel())
+                            .bg(Theme::bg_stage())
                             .child(
                                 div()
                                     .flex_none()
@@ -631,7 +489,7 @@ impl CodialApp {
                                     .px(px(12.0))
                                     .border_b_1()
                                     .border_color(Theme::border())
-                                    .bg(Theme::bg_panel_header())
+                                    .bg(Theme::bg_stage())
                                     .flex()
                                     .items_center()
                                     .justify_between()
@@ -1138,9 +996,6 @@ impl CodialApp {
 
         let card = div()
             .id("mode-picker-card")
-            .absolute()
-            .top(px(40.0))
-            .right(px(160.0))
             .w(px(290.0))
             .p(px(10.0))
             .rounded(px(8.0))
@@ -1267,11 +1122,21 @@ impl CodialApp {
                 )
             });
 
+        let left_offset = if self.left_sidebar_collapsed {
+            40.0
+        } else {
+            self.left_sidebar_width + 16.0
+        };
         Some(
             div()
                 .id("mode-picker-backdrop")
                 .absolute()
                 .inset_0()
+                .flex()
+                .items_start()
+                .justify_start()
+                .pt(px(110.0))
+                .pl(px(left_offset))
                 .occlude()
                 .on_mouse_down(
                     MouseButton::Left,

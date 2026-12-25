@@ -5,6 +5,7 @@ mod modules;
 mod ui_design;
 mod workbench;
 mod explorer;
+mod code_view;
 use explorer::DirectoryMode;
 mod business_domains;
 mod canvas_tab;
@@ -55,6 +56,7 @@ enum AsyncMsg {
     Link(u64, collaboration::Update),
     Specs((u64, u64), &'static str, Result<serde_json::Value,String>),
     UiDesign(ui_design::UiDesignMsg),
+    CodeView(code_view::CodeViewMsg),
     Agent(u64, agent::Update),
     InitialLoaded(u64, Result<BootstrapData, String>),
     RelationLoaded {
@@ -109,7 +111,6 @@ fn split_ratio_mut<'a>(mut node: &'a mut PaneNode, path: &[bool]) -> Option<&'a 
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CanvasSidePane {
-    Inspector,
     Design,
     Spec,
 }
@@ -124,6 +125,17 @@ pub(super) enum ModePickerMenu {
 pub(super) struct SpecModeState {
     pub(super) project_ids: Vec<String>,
     pub(super) prev_left_collapsed: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ModeTransition {
+    pub(super) started_at: std::time::Instant,
+    pub(super) duration_ms: f32,
+    pub(super) from_left_w: f32,
+    pub(super) to_left_w: f32,
+    pub(super) from_side_ratio: f32,
+    pub(super) to_side_ratio: f32,
+    pub(super) exiting_pane: Option<CanvasSidePane>,
 }
 
 pub struct CodialApp {
@@ -159,7 +171,9 @@ pub struct CodialApp {
     design_picker_selection: Vec<String>,
     mode_dir_expanded_projects: std::collections::HashSet<String>,
     spec_mode: Option<SpecModeState>,
+    mode_transition: Option<ModeTransition>,
     canvas_side_pane: Option<CanvasSidePane>,
+    canvas_inspector_open: bool,
     canvas_inspector_width: f32,
     canvas_design_ratio: f32,
     canvas_spec_ratio: f32,
@@ -195,6 +209,7 @@ pub struct CodialApp {
     relations_cache: HashMap<String, RelationView>,
     relations_loading: HashSet<String>,
     unit_detail_cache: HashMap<String, UnitDetail>,
+    code_view: code_view::CodeViewState,
 
     // Split panes & canvas viewport
     layout: PaneLayout,
@@ -434,7 +449,7 @@ impl CodialApp {
             tree_anchor: gpui::ScrollAnchor::for_handle(tree_scroll.clone()),
             tree_scroll,
             reveal_target: None,
-            left_sidebar_width: 260.,
+            left_sidebar_width: 180.,
             left_sidebar_collapsed: false,
             left_resizing: None,
             mode_picker_menu: None,
@@ -443,10 +458,12 @@ impl CodialApp {
             design_picker_selection: Vec::new(),
             mode_dir_expanded_projects: std::collections::HashSet::new(),
             spec_mode: None,
+            mode_transition: None,
             canvas_side_pane: None,
+            canvas_inspector_open: false,
             canvas_inspector_width: 280.,
-            canvas_design_ratio: 0.70,
-            canvas_spec_ratio: 0.70,
+            canvas_design_ratio: 0.84,
+            canvas_spec_ratio: 0.84,
             canvas_side_resizing: None,
             canvas_center_width: std::rc::Rc::new(std::cell::Cell::new(960.)),
             sidebar_width: 340.,
@@ -488,6 +505,7 @@ impl CodialApp {
             relations_cache: HashMap::new(),
             relations_loading: HashSet::new(),
             unit_detail_cache: HashMap::new(),
+            code_view: code_view::CodeViewState::default(),
             layout: PaneLayout::default_workbench(),
             canvas_viewports: HashMap::new(),
             canvas_prefs: load_canvas_prefs(),
@@ -720,11 +738,130 @@ impl CodialApp {
     }
 
     pub(super) fn toggle_canvas_inspector(&mut self) {
-        match self.canvas_side_pane {
-            Some(CanvasSidePane::Inspector) => self.canvas_side_pane = None,
-            None => self.canvas_side_pane = Some(CanvasSidePane::Inspector),
-            Some(CanvasSidePane::Design | CanvasSidePane::Spec) => {}
+        self.canvas_inspector_open = !self.canvas_inspector_open;
+    }
+
+    pub(super) fn open_canvas_inspector(&mut self) {
+        self.canvas_inspector_open = true;
+    }
+
+    pub(super) fn wrap_canvas_with_inspector(
+        &self,
+        tab_id: u64,
+        canvas_el: gpui::AnyElement,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        if !self.canvas_inspector_open {
+            return canvas_el;
         }
+        let center_w_rc = self.canvas_center_width.clone();
+        let max_w = (self.canvas_center_width.get() - 220.0)
+            .max(240.0)
+            .min(480.0);
+        let w = self.canvas_inspector_width.clamp(220.0, max_w);
+        div()
+            .relative()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_row()
+            .overflow_hidden()
+            .child(
+                canvas(
+                    move |b, _, _| center_w_rc.set(b.size.width.into()),
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(canvas_el),
+            )
+            .child(
+                div()
+                    .id(("canvas-inline-inspector-divider", tab_id))
+                    .w(px(5.0))
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .justify_center()
+                    .cursor_col_resize()
+                    .group("inline-insp-div")
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.canvas_side_resizing = Some((ev.position.x.into(), w, false));
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w(px(1.0))
+                            .h_full()
+                            .bg(Theme::border())
+                            .group_hover("inline-insp-div", |s| s.bg(Theme::accent_blue())),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(w))
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .bg(Theme::bg_stage())
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(px(40.0))
+                            .px(px(10.0))
+                            .border_b_1()
+                            .border_color(Theme::border())
+                            .bg(Theme::bg_panel_header())
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(Theme::text_primary())
+                                    .child("节点详情"),
+                            )
+                            .child(
+                                div()
+                                    .id(("canvas-inline-inspector-collapse", tab_id))
+                                    .w(px(22.0))
+                                    .h(px(22.0))
+                                    .rounded(px(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(Theme::bg_hover()))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.canvas_inspector_open = false;
+                                        cx.notify();
+                                    }))
+                                    .child(Self::sidebar_toggle_icon(false, true)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(self.render_inspector_panel(tab_id, cx)),
+                    ),
+            )
+            .into_any_element()
     }
 
     pub(super) fn render_node_mode_picker_btn(
@@ -860,7 +997,7 @@ impl CodialApp {
         tab: u64,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let open = self.canvas_side_pane == Some(CanvasSidePane::Inspector);
+        let open = self.canvas_inspector_open;
         div()
             .id(("canvas-hud-inspector-toggle", tab))
             .w(px(22.0))
@@ -879,23 +1016,6 @@ impl CodialApp {
                 cx.notify();
             }))
             .child(Self::sidebar_toggle_icon(false, open))
-    }
-
-    pub(super) fn open_canvas_inspector(&mut self) {
-        if !matches!(
-            self.canvas_side_pane,
-            Some(CanvasSidePane::Design | CanvasSidePane::Spec)
-        ) {
-            self.canvas_side_pane = Some(CanvasSidePane::Inspector);
-        }
-    }
-
-    pub(super) fn close_canvas_side_pane(&mut self) {
-        match self.canvas_side_pane {
-            Some(CanvasSidePane::Design) => self.exit_design_mode(),
-            Some(CanvasSidePane::Spec) => self.exit_spec_mode(),
-            _ => self.canvas_side_pane = None,
-        }
     }
 
     pub(super) fn toggle_mode_picker(&mut self, menu: ModePickerMenu) {
@@ -939,9 +1059,48 @@ impl CodialApp {
         self.mode_picker_menu = Some(menu);
     }
 
+    pub(super) fn start_mode_transition(
+        &mut self,
+        from_left_w: f32,
+        to_left_w: f32,
+        from_side_ratio: f32,
+        to_side_ratio: f32,
+        exiting_pane: Option<CanvasSidePane>,
+    ) {
+        self.mode_transition = Some(ModeTransition {
+            started_at: std::time::Instant::now(),
+            duration_ms: 220.0,
+            from_left_w,
+            to_left_w,
+            from_side_ratio,
+            to_side_ratio,
+            exiting_pane,
+        });
+    }
+
+    pub(super) fn mode_transition_values(&self) -> Option<(f32, f32, Option<CanvasSidePane>)> {
+        let tr = self.mode_transition.as_ref()?;
+        let raw = (tr.started_at.elapsed().as_secs_f32() * 1000.0 / tr.duration_ms).clamp(0.0, 1.0);
+        let eased = 1.0 - (1.0 - raw).powi(3);
+        let lw = tr.from_left_w + (tr.to_left_w - tr.from_left_w) * eased;
+        let sr = tr.from_side_ratio + (tr.to_side_ratio - tr.from_side_ratio) * eased;
+        Some((lw, sr, tr.exiting_pane))
+    }
+
     pub(super) fn enter_spec_mode(&mut self, project_ids: Vec<String>) {
         self.mode_picker_menu = None;
         self.mode_dir_expanded_projects.clear();
+        let was_in_mode = self.canvas_side_pane.is_some();
+        let from_left = if self.left_sidebar_collapsed {
+            28.0
+        } else {
+            self.left_sidebar_width
+        };
+        let from_ratio = match self.canvas_side_pane {
+            Some(CanvasSidePane::Design) => self.canvas_design_ratio,
+            Some(CanvasSidePane::Spec) => self.canvas_spec_ratio,
+            None => 0.0,
+        };
         let prev_left = if let Some(existing) = &self.spec_mode {
             existing.prev_left_collapsed
         } else if let Some(dm) = self.ui_design.design_mode.take() {
@@ -964,6 +1123,10 @@ impl CodialApp {
         });
         self.left_sidebar_collapsed = true;
         self.canvas_side_pane = Some(CanvasSidePane::Spec);
+        if !was_in_mode {
+            let target = self.canvas_spec_ratio.clamp(0.40, 0.84);
+            self.start_mode_transition(from_left, 28.0, from_ratio, target, None);
+        }
     }
 
     pub(super) fn open_spec_mode_default(&mut self) {
@@ -979,11 +1142,34 @@ impl CodialApp {
     }
 
     pub(super) fn exit_spec_mode(&mut self) {
-        if let Some(sm) = self.spec_mode.take() {
-            self.left_sidebar_collapsed = sm.prev_left_collapsed;
-        }
+        let from_left = if self.left_sidebar_collapsed {
+            28.0
+        } else {
+            self.left_sidebar_width
+        };
+        let from_ratio = self.canvas_spec_ratio.clamp(0.40, 0.84);
+        let prev_left = self
+            .spec_mode
+            .as_ref()
+            .map(|sm| sm.prev_left_collapsed)
+            .unwrap_or(false);
+        self.left_sidebar_collapsed = prev_left;
+        let to_left = if prev_left {
+            28.0
+        } else {
+            self.left_sidebar_width
+        };
         if self.canvas_side_pane == Some(CanvasSidePane::Spec) {
             self.canvas_side_pane = None;
+            self.start_mode_transition(
+                from_left,
+                to_left,
+                from_ratio,
+                0.0,
+                Some(CanvasSidePane::Spec),
+            );
+        } else {
+            self.spec_mode = None;
         }
     }
 
@@ -999,6 +1185,7 @@ impl CodialApp {
             }
             AsyncMsg::Specs(epoch, op, result) => self.specs_response(epoch, op, result, cx),
             AsyncMsg::UiDesign(msg) => self.handle_ui_design_msg(msg, cx),
+            AsyncMsg::CodeView(msg) => self.handle_code_view_msg(msg),
             AsyncMsg::Agent(epoch, msg) => {
                 if epoch == self.agent_epoch {
                     self.handle_agent(msg, cx);
@@ -1024,6 +1211,7 @@ impl CodialApp {
                     self.board = Default::default();
                     self.board.mode = self.canvas_prefs.canvas_mode;
                     self.ui_design.reset_for_workspace(cx);
+                    self.code_view.reset_for_workspace();
                     self.domains = Default::default();
                     self.specs = Default::default();
                     self.notes = Default::default();
@@ -1079,7 +1267,7 @@ impl CodialApp {
                 }
                 self.domains.sync(self.facts.workbench.as_ref());
                 self.board.sync(self.facts.workbench.as_ref());
-                if reconnect && self.agent.initialized() {
+                if reconnect || !self.agent.initialized() {
                     self.init_agent();
                 }
                 // Only refresh a selected code node. A workspace opens on its overview.
@@ -1318,12 +1506,13 @@ impl CodialApp {
                 };
                 let divider = match axis_val {
                     SplitAxis::Horizontal => div()
-                        .w(px(4.0))
+                        .w(px(5.0))
                         .flex_none()
                         .h_full()
-                        .bg(Theme::border())
+                        .flex()
+                        .justify_center()
                         .cursor_col_resize()
-                        .hover(|s| s.bg(Theme::border_active()))
+                        .group("split-h-div")
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -1337,14 +1526,22 @@ impl CodialApp {
                                     container_span: span.max(1.0),
                                 });
                             }),
+                        )
+                        .child(
+                            div()
+                                .w(px(1.0))
+                                .h_full()
+                                .bg(Theme::border())
+                                .group_hover("split-h-div", |s| s.bg(Theme::border_active())),
                         ),
                     SplitAxis::Vertical => div()
-                        .h(px(4.0))
+                        .h(px(5.0))
                         .flex_none()
                         .w_full()
-                        .bg(Theme::border())
+                        .flex()
+                        .items_center()
                         .cursor_row_resize()
-                        .hover(|s| s.bg(Theme::border_active()))
+                        .group("split-v-div")
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -1358,6 +1555,13 @@ impl CodialApp {
                                     container_span: span.max(1.0),
                                 });
                             }),
+                        )
+                        .child(
+                            div()
+                                .h(px(1.0))
+                                .w_full()
+                                .bg(Theme::border())
+                                .group_hover("split-v-div", |s| s.bg(Theme::border_active())),
                         ),
                 };
                 let is_root_h = first_path.len() == 1 && axis_val == SplitAxis::Horizontal;
@@ -1424,6 +1628,16 @@ impl CodialApp {
         for (idx, tab) in group.tabs.iter().enumerate() {
             let is_agent = tab.kind == TabKind::Agent;
             let settings = tab.kind == TabKind::AgentSettings;
+            let pinned = group.is_tab_pinned(idx);
+            let is_code_preview = matches!(tab.kind, TabKind::Code { preview: true, .. });
+            let code_target = match &tab.kind {
+                TabKind::Code {
+                    project_id,
+                    rel_path,
+                    ..
+                } => Some((project_id.clone(), rel_path.clone())),
+                _ => None,
+            };
             let active = idx == group.active_tab;
             let label = tab.kind.label().to_string();
             tabs_row = tabs_row.child(
@@ -1457,8 +1671,17 @@ impl CodialApp {
                         Theme::text_muted()
                     })
                     .hover(|s| s.bg(Theme::bg_hover()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .when(is_code_preview, |d| {
+                        d.tooltip(tree::tooltip("预览标签页（双击固定）"))
+                    })
+                    .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                         this.layout.select_tab(pane_id, idx);
+                        if is_code_preview && ev.click_count() >= 2 {
+                            this.layout.pin_code_tab(pane_id, idx);
+                        }
+                        if let Some((pid, rp)) = code_target.clone() {
+                            this.code_view.active_file = Some((pid, rp));
+                        }
                         if settings {
                             this.open_settings(cx);
                         } else if is_agent {
@@ -1471,27 +1694,30 @@ impl CodialApp {
                         div()
                             .max_w(px(200.))
                             .truncate()
+                            .when(is_code_preview, |d| d.italic())
                             .child(SharedString::from(label)),
                     )
-                    .child(
-                        div()
-                            .id(ElementId::Name(SharedString::from(format!(
-                                "tab-close-{pane_id}-{}",
-                                tab.id
-                            ))))
-                            .px(px(2.0))
-                            .rounded(px(3.0))
-                            .text_size(px(10.0))
-                            .text_color(Theme::text_muted())
-                            .hover(|s| s.text_color(Theme::accent_red()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.layout.close_tab(pane_id, idx);
-                                this.sync_selection();
-                                cx.notify();
-                            }))
-                            .child("×"),
-                    ),
+                    .when(!pinned, |d| {
+                        d.child(
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!(
+                                    "tab-close-{pane_id}-{}",
+                                    tab.id
+                                ))))
+                                .px(px(2.0))
+                                .rounded(px(3.0))
+                                .text_size(px(10.0))
+                                .text_color(Theme::text_muted())
+                                .hover(|s| s.text_color(Theme::accent_red()))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.layout.close_tab(pane_id, idx);
+                                    this.sync_selection();
+                                    cx.notify();
+                                }))
+                                .child("×"),
+                        )
+                    }),
             );
         }
 
@@ -1553,10 +1779,12 @@ impl CodialApp {
                     .bg(icon_color),
             );
 
-        let is_canvas_pane = group
-            .tabs
-            .iter()
-            .any(|t| matches!(t.kind, TabKind::Canvas { .. } | TabKind::Workbench));
+        let is_canvas_pane = group.tabs.iter().any(|t| {
+            matches!(
+                t.kind,
+                TabKind::Canvas { .. } | TabKind::Workbench | TabKind::Code { .. }
+            )
+        });
 
         let icon_collapse_sidebar = Self::sidebar_toggle_icon(false, true);
 
@@ -1784,11 +2012,24 @@ impl CodialApp {
 
         let body: AnyElement = match group.active() {
             Some(tab) => match &tab.kind {
-                TabKind::Workbench => self.render_canvas_tab(tab.id, None, true, cx).into_any_element(),
+                TabKind::Workbench => {
+                    let el = self.render_canvas_tab(tab.id, None, true, cx).into_any_element();
+                    self.wrap_canvas_with_inspector(tab.id, el, cx)
+                }
                 TabKind::AgentSettings => self.render_settings(cx).into_any_element(),
                 TabKind::Agent => self.agent_panel(cx).into_any_element(),
-                TabKind::Canvas { center_id, .. } => self
-                    .render_canvas_tab(tab.id, center_id.as_deref(), false, cx)
+                TabKind::Canvas { center_id, .. } => {
+                    let el = self
+                        .render_canvas_tab(tab.id, center_id.as_deref(), false, cx)
+                        .into_any_element();
+                    self.wrap_canvas_with_inspector(tab.id, el, cx)
+                }
+                TabKind::Code {
+                    project_id,
+                    rel_path,
+                    ..
+                } => self
+                    .render_code_tab(tab.id, project_id, rel_path, cx)
                     .into_any_element(),
             },
             None => div().size_full().bg(Theme::bg_panel()).into_any_element(),
@@ -1848,14 +2089,34 @@ impl Render for CodialApp {
         self.follow_inspector();
         self.follow_note();
         self.follow_inspector_note();
+        if let Some(tr) = &self.mode_transition {
+            let elapsed_ms = tr.started_at.elapsed().as_secs_f32() * 1000.0;
+            if elapsed_ms < tr.duration_ms {
+                window.request_animation_frame();
+            } else {
+                let exiting = tr.exiting_pane;
+                self.mode_transition = None;
+                match exiting {
+                    Some(CanvasSidePane::Spec) => self.spec_mode = None,
+                    Some(CanvasSidePane::Design) => {
+                        self.ui_design.design_mode = None;
+                    }
+                    None => {}
+                }
+            }
+        }
         if self.canvas_side_pane != Some(CanvasSidePane::Design)
+            || self.mode_transition.is_some()
             || self.ui_design.design_mode.is_none()
             || self.has_webview_occluding_overlay()
         {
             self.ui_design.webview.borrow_mut().hide();
         }
+        let anim_left_w = self.mode_transition_values().map(|(lw, _, _)| lw);
         let total_width: f32 = window.bounds().size.width.into();
-        let left_occupied = if self.left_sidebar_collapsed {
+        let left_occupied = if let Some(lw) = anim_left_w {
+            lw + if lw > 32.0 { 4.0 } else { 0.0 }
+        } else if self.left_sidebar_collapsed {
             28.0
         } else {
             self.left_sidebar_width + 4.0
@@ -1867,7 +2128,7 @@ impl Render for CodialApp {
             second,
             ..
         } = &mut self.layout.root
-            && matches!(second.as_ref(),PaneNode::Leaf(g) if g.tabs.iter().any(|t|!matches!(t.kind,TabKind::Canvas{..})))
+            && matches!(second.as_ref(),PaneNode::Leaf(g) if g.tabs.iter().any(|t|!matches!(t.kind,TabKind::Canvas{..} | TabKind::Workbench | TabKind::Code{..})))
         {
             *ratio = (1. - (self.sidebar_width + 4.) / main_width).clamp(0.28, 0.9);
         }
@@ -2002,7 +2263,43 @@ impl Render for CodialApp {
                     .flex()
                     .flex_row()
                     .overflow_hidden()
-                    .child(if self.left_sidebar_collapsed {
+                    .child(if let Some(lw) = anim_left_w {
+                        if lw <= 32.0 {
+                            let icon_expand_left = Self::sidebar_toggle_icon(true, false);
+                            div()
+                                .w(px(lw.max(28.0)))
+                                .h_full()
+                                .flex_none()
+                                .flex()
+                                .flex_col()
+                                .bg(Theme::bg_panel_header())
+                                .border_r_1()
+                                .border_color(Theme::border())
+                                .child(
+                                    div()
+                                        .h(px(28.0))
+                                        .w_full()
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .border_b_1()
+                                        .border_color(Theme::border())
+                                        .child(icon_expand_left),
+                                )
+                                .into_any_element()
+                        } else {
+                            div()
+                                .w(px(lw))
+                                .h_full()
+                                .flex_none()
+                                .overflow_hidden()
+                                .border_r_1()
+                                .border_color(Theme::border())
+                                .child(self.render_left_sidebar(cx))
+                                .into_any_element()
+                        }
+                    } else if self.left_sidebar_collapsed {
                         let icon_expand_left = Self::sidebar_toggle_icon(true, false);
                         div()
                             .w(px(28.0))
@@ -2053,17 +2350,27 @@ impl Render for CodialApp {
                             .child(
                                 div()
                                     .id("left-sidebar-divider")
-                                    .w(px(4.0))
+                                    .w(px(5.0))
                                     .h_full()
                                     .flex_none()
+                                    .flex()
+                                    .justify_center()
                                     .cursor_col_resize()
-                                    .bg(Theme::border())
-                                    .hover(|s| s.bg(Theme::accent_blue()))
+                                    .group("left-sb-div")
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(move |this, ev: &MouseDownEvent, _, _| {
                                             this.left_resizing = Some((ev.position.x.into(), init_w));
                                         }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(1.0))
+                                            .h_full()
+                                            .bg(Theme::border())
+                                            .group_hover("left-sb-div", |s| {
+                                                s.bg(Theme::accent_blue())
+                                            }),
                                     ),
                             )
                             .into_any_element()

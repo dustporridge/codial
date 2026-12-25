@@ -12,6 +12,12 @@ pub enum TabKind {
         center_id: Option<String>,
         title: String,
     },
+    Code {
+        project_id: String,
+        rel_path: String,
+        title: String,
+        preview: bool,
+    },
     Agent,
     AgentSettings,
 }
@@ -21,6 +27,7 @@ impl TabKind {
         match self {
             TabKind::Workbench => "项目工作台",
             TabKind::Canvas { title, .. } => title.as_str(),
+            TabKind::Code { title, .. } => title.as_str(),
             TabKind::Agent => "Agent 对话",
             TabKind::AgentSettings => "Agent 设置",
         }
@@ -47,6 +54,27 @@ impl PaneGroup {
 
     pub fn active_mut(&mut self) -> Option<&mut PaneTab> {
         self.tabs.get_mut(self.active_tab)
+    }
+
+    /// Primary canvas tabs (Workbench + the first project/module Canvas in the same pane)
+    /// stay pinned at the front and cannot be closed.
+    pub fn is_tab_pinned(&self, idx: usize) -> bool {
+        let Some(tab) = self.tabs.get(idx) else {
+            return false;
+        };
+        match tab.kind {
+            TabKind::Workbench => true,
+            TabKind::Canvas { .. } => {
+                let has_workbench = self.tabs.iter().any(|t| t.kind == TabKind::Workbench);
+                has_workbench
+                    && self
+                        .tabs
+                        .iter()
+                        .position(|t| matches!(t.kind, TabKind::Canvas { .. }))
+                        == Some(idx)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -209,6 +237,9 @@ impl PaneLayout {
         let mut remove_pane = false;
         if let Some(group) = find_pane_mut(&mut self.root, pane_id) {
             if tab_index < group.tabs.len() {
+                if group.is_tab_pinned(tab_index) {
+                    return;
+                }
                 group.tabs.remove(tab_index);
                 if group.tabs.is_empty() {
                     remove_pane = true;
@@ -249,9 +280,16 @@ impl PaneLayout {
             return Some(id);
         }
         let kind = TabKind::Canvas { center_id: Some(center_id), title };
-        // Reuse the overview pane for the first detail tab. Keep split panes intact.
-        if let Some((pane, _)) = locate_canvas_tab(&self.root, true) {
-            self.add_tab(pane, kind);
+        // Keep primary Canvas right after Workbench (before any Code tabs).
+        if let Some((pane, wb_idx)) = locate_canvas_tab(&self.root, true) {
+            let tab_id = self.alloc_id();
+            if let Some(group) = find_pane_mut(&mut self.root, pane) {
+                let insert_at = (wb_idx + 1).min(group.tabs.len());
+                group.tabs.insert(insert_at, PaneTab { id: tab_id, kind });
+                group.active_tab = insert_at;
+                self.active_pane_id = pane;
+                return Some(tab_id);
+            }
         } else {
             self.split_pane(self.active_pane_id, SplitAxis::Horizontal, kind);
         }
@@ -277,6 +315,88 @@ impl PaneLayout {
                 SplitAxis::Horizontal,
                 TabKind::Workbench,
             )
+        }
+    }
+
+    pub fn open_code_tab(
+        &mut self,
+        project_id: String,
+        rel_path: String,
+        title: String,
+        pin: bool,
+    ) -> Option<u64> {
+        fn find_existing(
+            n: &mut PaneNode,
+            project_id: &str,
+            rel_path: &str,
+            pin: bool,
+        ) -> Option<(u64, usize, u64)> {
+            match n {
+                PaneNode::Split { first, second, .. } => {
+                    find_existing(first, project_id, rel_path, pin)
+                        .or_else(|| find_existing(second, project_id, rel_path, pin))
+                }
+                PaneNode::Leaf(g) => g.tabs.iter_mut().enumerate().find_map(|(i, t)| match &mut t.kind {
+                    TabKind::Code {
+                        project_id: pid,
+                        rel_path: rp,
+                        preview,
+                        ..
+                    } if pid == project_id && rp == rel_path => {
+                        if pin {
+                            *preview = false;
+                        }
+                        Some((g.id, i, t.id))
+                    }
+                    _ => None,
+                }),
+            }
+        }
+        if let Some((pane_id, idx, tab_id)) =
+            find_existing(&mut self.root, &project_id, &rel_path, pin)
+        {
+            self.select_tab(pane_id, idx);
+            return Some(tab_id);
+        }
+        let target_pane = locate_canvas_tab(&self.root, true)
+            .or_else(|| locate_canvas_tab(&self.root, false))
+            .map(|(p, _)| p)
+            .unwrap_or(self.active_pane_id);
+        if !pin
+            && let Some(group) = find_pane_mut(&mut self.root, target_pane)
+            && let Some((idx, tab)) = group.tabs.iter_mut().enumerate().find(|(_, t)| {
+                matches!(t.kind, TabKind::Code { preview: true, .. })
+            })
+        {
+            tab.kind = TabKind::Code {
+                project_id,
+                rel_path,
+                title,
+                preview: true,
+            };
+            let tab_id = tab.id;
+            group.active_tab = idx;
+            self.active_pane_id = target_pane;
+            return Some(tab_id);
+        }
+        let kind = TabKind::Code {
+            project_id,
+            rel_path,
+            title,
+            preview: !pin,
+        };
+        self.add_tab(target_pane, kind);
+        find_pane(&self.root, target_pane)
+            .and_then(PaneGroup::active)
+            .map(|t| t.id)
+    }
+
+    pub fn pin_code_tab(&mut self, pane_id: u64, tab_index: usize) {
+        if let Some(group) = find_pane_mut(&mut self.root, pane_id)
+            && let Some(tab) = group.tabs.get_mut(tab_index)
+            && let TabKind::Code { preview, .. } = &mut tab.kind
+        {
+            *preview = false;
         }
     }
     pub fn show_settings(&mut self) {
@@ -308,7 +428,14 @@ impl PaneLayout {
                     PaneNode::Leaf(g) => g
                         .tabs
                         .iter()
-                        .any(|t| !matches!(t.kind, TabKind::Canvas { .. } | TabKind::Workbench))
+                        .any(|t| {
+                            !matches!(
+                                t.kind,
+                                TabKind::Canvas { .. }
+                                    | TabKind::Workbench
+                                    | TabKind::Code { .. }
+                            )
+                        })
                         .then_some(g.id),
                 }
             }

@@ -428,12 +428,15 @@ impl Agent {
         self.next_tab_id = id + 1;
         self.ensure_prefs_loaded();
         let default_agent = self.preferred_agent();
+        let pref = self.prefs.get(&default_agent);
         let snap = ChatTabSnapshot {
             id,
             title,
             agent: default_agent,
             scope,
             binding_key,
+            session_configs: pref.map(|p| p.selected.clone()).unwrap_or_default(),
+            permission_mode: pref.and_then(|p| p.permission_mode.clone()),
             ..Default::default()
         };
         self.tabs.push(snap.clone());
@@ -959,6 +962,10 @@ impl CodialApp {
 
     pub(super) fn init_agent(&mut self) {
         self.agent.ensure_prefs_loaded();
+        if self.agent.agent.is_empty() && !self.agent.session_store.last_agent.is_empty() {
+            self.agent.agent = self.agent.session_store.last_agent.clone();
+            self.agent.restore_defaults();
+        }
         if self.agent.scope.is_null() {
             self.agent.scope = json!({"scope":"workspace"});
             if let Some(id) = self.selected_node_id.as_deref() {
@@ -2504,7 +2511,7 @@ impl CodialApp {
                 .px(px(8.))
                 .pt(px(6.))
                 .pb(px(5.))
-                .bg(Theme::bg_card())
+                .bg(Theme::bg_input())
                 .flex()
                 .flex_col()
                 .gap(px(3.0))

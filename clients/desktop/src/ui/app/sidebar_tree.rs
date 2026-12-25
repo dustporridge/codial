@@ -161,8 +161,9 @@ impl CodialApp {
             let proj_key = format!("proj:{}", proj.project_id);
             let proj_open = self.expanded_nodes.contains(&proj_key);
             let proj_key_click = proj_key.clone();
-            let detail_proj_id = proj.project_id.clone();
-            let detail_btn_id = format!("detail-proj:{}", proj.project_id);
+            let code_proj_id = proj.project_id.clone();
+            let code_btn_id = format!("code-view-proj:{}", proj.project_id);
+            let code_mode = self.code_view.is_code_mode(&proj.project_id);
             let (proj_pending, proj_tip) = self.project_sync_badge(&proj.project_id);
             let proj_badge_id = format!("proj-pending-badge:{}", proj.project_id);
             let ctx_proj_id = proj.project_id.clone();
@@ -222,27 +223,42 @@ impl CodialApp {
                     })
                     .child(
                         div()
-                            .id(ElementId::Name(SharedString::from(detail_btn_id)))
+                            .id(ElementId::Name(SharedString::from(code_btn_id)))
                             .flex_none()
-                            .h(px(18.0))
+                            .w(px(22.0))
+                            .h(px(20.0))
                             .flex()
                             .items_center()
-                            .px(px(5.0))
-                            .rounded(px(3.0))
-                            .text_size(px(10.5))
-                            .text_color(Theme::accent_blue())
+                            .justify_center()
+                            .rounded(px(4.0))
+                            .when(code_mode, |s| s.bg(Theme::bg_selected()))
                             .cursor_pointer()
                             .hover(|s| s.bg(Theme::bg_selected()))
+                            .tooltip(tree::tooltip(if code_mode {
+                                "切换回架构目录"
+                            } else {
+                                "浏览源码 (Code View)"
+                            }))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.inspect_project(detail_proj_id.clone());
+                                cx.stop_propagation();
+                                this.toggle_project_code_mode(code_proj_id.clone());
                                 cx.notify();
                             }))
-                            .child("详情"),
+                            .child(code_view::code_toggle_icon(if code_mode {
+                                Theme::accent_blue()
+                            } else {
+                                Theme::text_muted()
+                            })),
                     ),
             );
 
             if !proj_open {
+                continue;
+            }
+
+            if code_mode {
+                root = root.child(self.render_project_source_tree(&proj.project_id, cx));
                 continue;
             }
 

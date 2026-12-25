@@ -847,8 +847,10 @@ impl CodialApp {
                 )
                 .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(Theme::border()))
                 .child(self.render_node_mode_picker_btn(tab_id, cur_mode, cx))
-                .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(Theme::border()))
-                .child(self.render_canvas_inspector_toggle_btn(tab_id, cx));
+                .when(!self.canvas_inspector_open, |d| {
+                    d.child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(Theme::border()))
+                        .child(self.render_canvas_inspector_toggle_btn(tab_id, cx))
+                });
             let positioned = diagram.nodes;
             // UML Class / Interface cards layer
             for item in positioned {

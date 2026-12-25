@@ -707,3 +707,34 @@ pub struct UiSnapshot {
 pub struct UiSnapshotListResponse {
     pub snapshots: Vec<UiSnapshot>,
 }
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProjectFileEntry {
+    pub name: String,
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProjectFilesResponse {
+    pub project_id: String,
+    pub dir: String,
+    pub entries: Vec<ProjectFileEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ProjectFileContent {
+    pub project_id: String,
+    pub path: String,
+    pub name: String,
+    pub language: String,
+    pub size: u64,
+    pub lines: usize,
+    pub truncated: bool,
+    pub binary: bool,
+    pub content: String,
+}
