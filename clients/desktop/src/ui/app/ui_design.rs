@@ -59,6 +59,7 @@ pub(super) enum UiDesignMsg {
 
 #[derive(Debug, Clone)]
 pub(super) struct DesignModeState {
+    pub(super) project_ids: Vec<String>,
     pub(super) project_id: String,
     pub(super) project_name: String,
     pub(super) selected_module_id: Option<String>,
@@ -1921,7 +1922,35 @@ impl CodialApp {
         });
     }
 
+    pub(super) fn enter_design_mode_projects(&mut self, project_ids: Vec<String>) {
+        let ids: Vec<String> = if project_ids.is_empty() {
+            self.tree.iter().map(|p| p.project_id.clone()).collect()
+        } else {
+            project_ids
+        };
+        let Some(active_pid) = ids
+            .iter()
+            .find(|pid| !self.ui_components_for_scope(pid, None).is_empty())
+            .or_else(|| ids.first())
+            .cloned()
+        else {
+            return;
+        };
+        let active_name = self
+            .tree
+            .iter()
+            .find(|p| p.project_id == active_pid)
+            .map(|p| p.project_name.clone())
+            .unwrap_or_else(|| active_pid.clone());
+        self.design_picker_selection = ids.clone();
+        self.enter_design_mode(active_pid, active_name);
+        if let Some(dm) = &mut self.ui_design.design_mode {
+            dm.project_ids = ids;
+        }
+    }
+
     pub(super) fn enter_design_mode(&mut self, project_id: String, project_name: String) {
+        self.mode_dir_expanded_projects.clear();
         self.ensure_webview_ipc_wired();
         self.refresh_ui_snapshots();
         self.ui_design.lane_context_menu = None;
@@ -1969,6 +1998,7 @@ impl CodialApp {
         let first_file = comps.first().map(|(_, _, f)| f.clone());
 
         self.ui_design.design_mode = Some(DesignModeState {
+            project_ids: vec![project_id.clone()],
             project_id: project_id.clone(),
             project_name,
             selected_module_id: default_module.clone(),
@@ -2008,18 +2038,24 @@ impl CodialApp {
     }
 
     pub(super) fn select_design_module(&mut self, project_id: &str, module_id: &str) {
-        let matches_dm = self
-            .ui_design
-            .design_mode
-            .as_ref()
-            .is_some_and(|dm| dm.project_id == project_id);
+        let matches_dm = self.ui_design.design_mode.as_ref().is_some_and(|dm| {
+            dm.project_id == project_id || dm.project_ids.iter().any(|p| p == project_id)
+        });
         if !matches_dm {
             return;
         }
+        let pname = self
+            .tree
+            .iter()
+            .find(|p| p.project_id == project_id)
+            .map(|p| p.project_name.clone())
+            .unwrap_or_else(|| project_id.to_string());
         let comps = self.ui_components_for_scope(project_id, Some(module_id));
         let next_unit = comps.first().map(|(id, _, _)| id.clone());
         let next_file = comps.first().map(|(_, _, f)| f.clone());
         if let Some(dm) = &mut self.ui_design.design_mode {
+            dm.project_id = project_id.to_string();
+            dm.project_name = pname;
             dm.selected_module_id = Some(module_id.to_string());
             dm.selected_unit_id = next_unit;
         }

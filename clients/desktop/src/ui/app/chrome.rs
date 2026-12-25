@@ -155,45 +155,6 @@ impl CodialApp {
                                 .child("启动本机服务端"),
                         )
                     })
-                    .when(
-                        self.connected && !self.health.as_ref().is_some_and(|h| h.read_only),
-                        |r| {
-                            r.child(
-                                div()
-                                    .id("scan")
-                                    .px(px(9.))
-                                    .py(px(4.))
-                                    .rounded(px(5.))
-                                    .cursor_pointer()
-                                    .bg(Theme::bg_selected())
-                                    .text_color(Theme::accent_blue())
-                                    .text_size(px(12.))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.scanning || this.loading {
-                                            return;
-                                        }
-                                        this.scanning = true;
-                                        this.status_message = "正在扫描当前工作区…".into();
-                                        let client = this.client.clone();
-                                        let tx = this.tx.clone();
-                                        std::thread::spawn(move || {
-                                            let _ = tx.send(AsyncMsg::Scanned(
-                                                client
-                                                    .scan()
-                                                    .map(|_| ())
-                                                    .map_err(|e| e.to_string()),
-                                            ));
-                                        });
-                                        cx.notify();
-                                    }))
-                                    .child(if self.scanning {
-                                        "扫描中…"
-                                    } else {
-                                        "重新扫描"
-                                    }),
-                            )
-                        },
-                    )
                     .child(agent::button(
                         "theme",
                         if Theme::dark() {
@@ -205,18 +166,6 @@ impl CodialApp {
                         cx,
                         |_, _| Theme::toggle(),
                     ))
-                    .child(
-                        div()
-                            .id("devtools-btn")
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .text_color(Theme::text_secondary())
-                            .hover(|s| s.text_color(Theme::accent_blue()))
-                            .child("调试")
-                            .on_click(cx.listener(|_, _, window, cx| {
-                                crate::ui::devtools::toggle(window, cx);
-                            })),
-                    )
                     .child(
                         div()
                             .id("refresh-btn")
@@ -464,9 +413,9 @@ impl CodialApp {
                     .child(self.render_pane_node(center_node, center_path, cx));
                 let init_w = self.canvas_inspector_width;
                 let max_w = (self.canvas_center_width.get() - 220.0)
-                    .max(260.0)
-                    .min(640.0);
-                let w = init_w.clamp(240.0, max_w);
+                    .max(240.0)
+                    .min(480.0);
+                let w = init_w.clamp(220.0, max_w);
                 div()
                     .relative()
                     .size_full()
@@ -514,8 +463,8 @@ impl CodialApp {
                             .child(
                                 div()
                                     .flex_none()
-                                    .h(px(34.0))
-                                    .px(px(10.0))
+                                    .h(px(28.0))
+                                    .px(px(8.0))
                                     .border_b_1()
                                     .border_color(Theme::border())
                                     .bg(Theme::bg_panel_header())
@@ -524,9 +473,9 @@ impl CodialApp {
                                     .justify_between()
                                     .child(
                                         div()
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(Theme::text_primary())
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(Theme::text_secondary())
                                             .child("节点详情"),
                                     )
                                     .child(
@@ -538,18 +487,13 @@ impl CodialApp {
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .text_size(px(13.0))
-                                            .text_color(Theme::text_muted())
                                             .cursor_pointer()
-                                            .hover(|s| {
-                                                s.bg(Theme::bg_hover())
-                                                    .text_color(Theme::text_primary())
-                                            })
+                                            .hover(|s| s.bg(Theme::bg_hover()))
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.close_canvas_side_pane();
                                                 cx.notify();
                                             }))
-                                            .child("×"),
+                                            .child(Self::sidebar_toggle_icon(false, true)),
                                     ),
                             )
                             .child(
@@ -772,7 +716,7 @@ impl CodialApp {
             self.ui_design
                 .design_mode
                 .as_ref()
-                .map(|dm| vec![dm.project_id.clone()])
+                .map(|dm| dm.project_ids.clone())
                 .unwrap_or_default()
         };
 
@@ -878,6 +822,7 @@ impl CodialApp {
                     .collect();
                 let proj_selected =
                     is_spec && selected_node == Some(format!("project:{pid}").as_str());
+                let expanded = self.mode_dir_expanded_projects.contains(pid);
                 let pid_hdr = pid.clone();
 
                 let mut proj_card = div()
@@ -897,8 +842,7 @@ impl CodialApp {
                             .id(SharedString::from(format!("mode-dir-proj-{pid}")))
                             .px(px(10.0))
                             .py(px(7.0))
-                            .border_b_1()
-                            .border_color(Theme::border())
+                            .when(expanded, |d| d.border_b_1().border_color(Theme::border()))
                             .bg(if proj_selected {
                                 Theme::bg_selected()
                             } else {
@@ -911,23 +855,39 @@ impl CodialApp {
                             .cursor_pointer()
                             .hover(|s| s.bg(Theme::bg_hover()))
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.mode_dir_expanded_projects.remove(&pid_hdr) {
+                                    this.mode_dir_expanded_projects.insert(pid_hdr.clone());
+                                }
                                 if is_spec {
                                     this.selected_node_id = Some(format!("project:{pid_hdr}"));
                                     this.specs.pane_mode = "docs";
-                                    cx.notify();
                                 }
+                                cx.notify();
                             }))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(if proj_selected {
-                                        Theme::accent_blue()
-                                    } else {
-                                        Theme::text_primary()
-                                    })
-                                    .truncate()
-                                    .child(pname),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(Theme::text_muted())
+                                            .child(if expanded { "▾" } else { "▸" }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if proj_selected {
+                                                Theme::accent_blue()
+                                            } else {
+                                                Theme::text_primary()
+                                            })
+                                            .truncate()
+                                            .child(pname),
+                                    ),
                             )
                             .child(
                                 div()
@@ -937,102 +897,104 @@ impl CodialApp {
                             ),
                     );
 
-                let mut mods_col = div().p(px(6.0)).flex().flex_col().gap(px(5.0));
-                if modules.is_empty() {
-                    mods_col = mods_col.child(
-                        div()
-                            .px(px(6.0))
-                            .py(px(4.0))
-                            .text_size(px(11.0))
-                            .text_color(Theme::text_muted())
-                            .child("暂无模块"),
-                    );
-                } else {
-                    for m in modules {
-                        let mid = m.id.clone();
-                        let mname = m.name.clone();
-                        let badge_text = if is_spec {
-                            format!("{} 链", m.chain_ids.len())
-                        } else {
-                            let c = self.ui_components_for_scope(pid, Some(&mid)).len();
-                            format!("{c} 组件")
-                        };
-                        let is_sel = if is_spec {
-                            selected_node == Some(format!("module:{mid}").as_str())
-                        } else {
-                            active_design_mod == Some(mid.as_str())
-                        };
-                        let pid_c = pid.clone();
-                        let mid_c = mid.clone();
+                if expanded {
+                    let mut mods_col = div().p(px(6.0)).flex().flex_col().gap(px(5.0));
+                    if modules.is_empty() {
                         mods_col = mods_col.child(
                             div()
-                                .id(SharedString::from(format!("mode-dir-mod-{pid}-{mid}")))
-                                .px(px(8.0))
-                                .py(px(6.0))
-                                .rounded(px(5.0))
-                                .border_1()
-                                .border_color(if is_sel {
-                                    if is_spec {
-                                        Theme::accent_blue()
-                                    } else {
-                                        Theme::accent_purple()
-                                    }
-                                } else {
-                                    Theme::border()
-                                })
-                                .bg(if is_sel {
-                                    if is_spec {
-                                        Theme::bg_selected()
-                                    } else {
-                                        Theme::accent_purple_dim()
-                                    }
-                                } else {
-                                    Theme::bg_card()
-                                })
-                                .cursor_pointer()
-                                .hover(|s| s.bg(Theme::bg_hover()))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(6.0))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if is_spec {
-                                        this.selected_node_id = Some(format!("module:{mid_c}"));
-                                    } else {
-                                        this.select_design_module(&pid_c, &mid_c);
-                                    }
-                                    cx.notify();
-                                }))
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .font_weight(if is_sel {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::NORMAL
-                                        })
-                                        .text_color(if is_sel {
-                                            if is_spec {
-                                                Theme::accent_blue()
-                                            } else {
-                                                Theme::accent_purple()
-                                            }
-                                        } else {
-                                            Theme::text_primary()
-                                        })
-                                        .truncate()
-                                        .child(mname),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .text_color(Theme::text_muted())
-                                        .child(badge_text),
-                                ),
+                                .px(px(6.0))
+                                .py(px(4.0))
+                                .text_size(px(11.0))
+                                .text_color(Theme::text_muted())
+                                .child("暂无模块"),
                         );
+                    } else {
+                        for m in modules {
+                            let mid = m.id.clone();
+                            let mname = m.name.clone();
+                            let badge_text = if is_spec {
+                                format!("{} 链", m.chain_ids.len())
+                            } else {
+                                let c = self.ui_components_for_scope(pid, Some(&mid)).len();
+                                format!("{c} 组件")
+                            };
+                            let is_sel = if is_spec {
+                                selected_node == Some(format!("module:{mid}").as_str())
+                            } else {
+                                active_design_mod == Some(mid.as_str())
+                            };
+                            let pid_c = pid.clone();
+                            let mid_c = mid.clone();
+                            mods_col = mods_col.child(
+                                div()
+                                    .id(SharedString::from(format!("mode-dir-mod-{pid}-{mid}")))
+                                    .px(px(8.0))
+                                    .py(px(6.0))
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(if is_sel {
+                                        if is_spec {
+                                            Theme::accent_blue()
+                                        } else {
+                                            Theme::accent_purple()
+                                        }
+                                    } else {
+                                        Theme::border()
+                                    })
+                                    .bg(if is_sel {
+                                        if is_spec {
+                                            Theme::bg_selected()
+                                        } else {
+                                            Theme::accent_purple_dim()
+                                        }
+                                    } else {
+                                        Theme::bg_card()
+                                    })
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(Theme::bg_hover()))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(6.0))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if is_spec {
+                                            this.selected_node_id = Some(format!("module:{mid_c}"));
+                                        } else {
+                                            this.select_design_module(&pid_c, &mid_c);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .font_weight(if is_sel {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if is_sel {
+                                                if is_spec {
+                                                    Theme::accent_blue()
+                                                } else {
+                                                    Theme::accent_purple()
+                                                }
+                                            } else {
+                                                Theme::text_primary()
+                                            })
+                                            .truncate()
+                                            .child(mname),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(Theme::text_muted())
+                                            .child(badge_text),
+                                    ),
+                            );
+                        }
                     }
+                    proj_card = proj_card.child(mods_col);
                 }
-                proj_card = proj_card.child(mods_col);
                 list = list.child(proj_card);
             }
         }
@@ -1082,6 +1044,23 @@ impl CodialApp {
             .flex_col()
             .gap(px(3.0));
 
+        let current_sel: &[String] = if is_spec {
+            &self.spec_picker_selection
+        } else {
+            &self.design_picker_selection
+        };
+        let sel_count = current_sel.len();
+        let accent = if is_spec {
+            Theme::accent_blue()
+        } else {
+            Theme::accent_purple()
+        };
+        let accent_bg = if is_spec {
+            Theme::bg_selected()
+        } else {
+            Theme::accent_purple_dim()
+        };
+
         if all_projects.is_empty() {
             rows = rows.child(
                 div()
@@ -1094,124 +1073,67 @@ impl CodialApp {
         } else {
             for (pid, pname, mcnt) in &all_projects {
                 let pid_c = pid.clone();
-                let pname_c = pname.clone();
-                if is_spec {
-                    let checked = self.spec_picker_selection.contains(pid);
-                    rows = rows.child(
-                        div()
-                            .id(SharedString::from(format!("mode-pick-spec-{pid}")))
-                            .px(px(8.0))
-                            .py(px(6.0))
-                            .rounded(px(5.0))
-                            .bg(if checked {
-                                Theme::bg_selected()
+                let checked = current_sel.contains(pid);
+                rows = rows.child(
+                    div()
+                        .id(SharedString::from(format!("mode-pick-item-{pid}")))
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(5.0))
+                        .bg(if checked { accent_bg } else { Theme::bg_panel() })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Theme::bg_hover()))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let target = if is_spec {
+                                &mut this.spec_picker_selection
                             } else {
-                                Theme::bg_panel()
-                            })
-                            .cursor_pointer()
-                            .hover(|s| s.bg(Theme::bg_hover()))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(pos) = this
-                                    .spec_picker_selection
-                                    .iter()
-                                    .position(|x| x == &pid_c)
-                                {
-                                    this.spec_picker_selection.remove(pos);
-                                } else {
-                                    this.spec_picker_selection.push(pid_c.clone());
-                                }
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(7.0))
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(if checked {
-                                                Theme::accent_blue()
-                                            } else {
-                                                Theme::text_muted()
-                                            })
-                                            .child(if checked { "☑" } else { "☐" }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.0))
-                                            .text_color(Theme::text_primary())
-                                            .truncate()
-                                            .child(pname.clone()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(Theme::text_muted())
-                                    .child(format!("{mcnt} 模块")),
-                            ),
-                    );
-                } else {
-                    let is_active = self
-                        .ui_design
-                        .design_mode
-                        .as_ref()
-                        .is_some_and(|dm| &dm.project_id == pid);
-                    rows = rows.child(
-                        div()
-                            .id(SharedString::from(format!("mode-pick-design-{pid}")))
-                            .px(px(8.0))
-                            .py(px(6.0))
-                            .rounded(px(5.0))
-                            .bg(if is_active {
-                                Theme::accent_purple_dim()
+                                &mut this.design_picker_selection
+                            };
+                            if let Some(pos) = target.iter().position(|x| x == &pid_c) {
+                                target.remove(pos);
                             } else {
-                                Theme::bg_panel()
-                            })
-                            .cursor_pointer()
-                            .hover(|s| s.bg(Theme::bg_hover()))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.enter_design_mode(pid_c.clone(), pname_c.clone());
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .font_weight(if is_active {
-                                        FontWeight::SEMIBOLD
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(if is_active {
-                                        Theme::accent_purple()
-                                    } else {
-                                        Theme::text_primary()
-                                    })
-                                    .truncate()
-                                    .child(pname.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .text_color(Theme::text_muted())
-                                    .child(format!("{mcnt} 模块 →")),
-                            ),
-                    );
-                }
+                                target.push(pid_c.clone());
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(7.0))
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(if checked {
+                                            accent
+                                        } else {
+                                            Theme::text_muted()
+                                        })
+                                        .child(if checked { "☑" } else { "☐" }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(Theme::text_primary())
+                                        .truncate()
+                                        .child(pname.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(Theme::text_muted())
+                                .child(format!("{mcnt} 模块")),
+                        ),
+                );
             }
         }
 
-        let sel_count = self.spec_picker_selection.len();
         let all_ids_btn: Vec<String> = all_projects.iter().map(|(id, _, _)| id.clone()).collect();
 
         let card = div()
@@ -1247,18 +1169,23 @@ impl CodialApp {
                                 "✦ UI 设计模式 · 选择工程"
                             }),
                     )
-                    .when(is_spec && !all_projects.is_empty(), |d| {
+                    .when(!all_projects.is_empty(), |d| {
                         d.child(
                             div()
-                                .id("mode-pick-spec-all")
+                                .id("mode-pick-toggle-all")
                                 .text_size(px(10.5))
-                                .text_color(Theme::accent_blue())
+                                .text_color(accent)
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.spec_picker_selection.len() == all_ids_btn.len() {
-                                        this.spec_picker_selection.clear();
+                                    let target = if is_spec {
+                                        &mut this.spec_picker_selection
                                     } else {
-                                        this.spec_picker_selection = all_ids_btn.clone();
+                                        &mut this.design_picker_selection
+                                    };
+                                    if target.len() == all_ids_btn.len() {
+                                        target.clear();
+                                    } else {
+                                        *target = all_ids_btn.clone();
                                     }
                                     cx.notify();
                                 }))
@@ -1271,33 +1198,42 @@ impl CodialApp {
                     }),
             )
             .child(rows)
-            .when(is_spec, |d| {
-                d.child(
-                    div()
-                        .id("mode-pick-spec-enter")
-                        .w_full()
-                        .py(px(6.0))
-                        .rounded(px(5.0))
-                        .bg(Theme::accent_blue())
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(gpui::rgb(0xffffff))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
+            .child(
+                div()
+                    .id("mode-pick-confirm-enter")
+                    .w_full()
+                    .py(px(6.0))
+                    .rounded(px(5.0))
+                    .bg(accent)
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(gpui::rgb(0xffffff))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if is_spec {
                             let ids = this.spec_picker_selection.clone();
                             this.enter_spec_mode(ids);
-                            cx.notify();
-                        }))
-                        .child(if sel_count > 0 {
-                            format!("进入 Spec 模式 ({sel_count} 个工程)")
                         } else {
-                            "进入 Spec 模式 (全部工程)".to_string()
-                        }),
-                )
-            })
+                            let ids = this.design_picker_selection.clone();
+                            this.enter_design_mode_projects(ids);
+                        }
+                        cx.notify();
+                    }))
+                    .child(if is_spec {
+                        if sel_count > 0 {
+                            format!("确认进入 Spec 模式 ({sel_count} 个工程)")
+                        } else {
+                            "确认进入 Spec 模式 (全部工程)".to_string()
+                        }
+                    } else if sel_count > 0 {
+                        format!("确认进入 UI 设计模式 ({sel_count} 个工程)")
+                    } else {
+                        "确认进入 UI 设计模式 (全部工程)".to_string()
+                    }),
+            )
             .when(in_current_mode, |d| {
                 d.child(
                     div()

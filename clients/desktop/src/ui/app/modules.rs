@@ -590,7 +590,6 @@ impl CodialApp {
         cx: &mut Context<Self>,
     ) {
         self.inspected = Some(id.to_owned());
-        self.open_canvas_inspector();
         self.fetch_detail_if_needed(id);
         if !reveal {
             return;
@@ -620,7 +619,6 @@ impl CodialApp {
     }
 
     pub(super) fn open_module(&mut self, id: &str, title: &str, feature: Option<String>) {
-        self.open_canvas_inspector();
         let center = format!("module:{id}");
         self.interface_popover = None;
         self.inspected = None;
@@ -679,12 +677,10 @@ impl CodialApp {
             if vp.feature.as_deref() == Some(method_id) {
                 vp.feature = None;
                 self.inspected = Some(unit_id.to_owned());
-                self.open_canvas_inspector();
             } else {
                 vp.feature = Some(method_id.to_owned());
                 vp.selected_edge = None;
                 self.inspected = Some(method_id.to_owned());
-                self.open_canvas_inspector();
             }
         }
         if reset_vp {

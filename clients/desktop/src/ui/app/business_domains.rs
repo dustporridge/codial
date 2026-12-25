@@ -101,7 +101,6 @@ impl CodialApp {
         self.board = Default::default();
         self.board.mode = self.canvas_prefs.canvas_mode;
         self.layout.show_workbench();
-        self.open_canvas_inspector();
         let tab = self.layout.active_canvas().map(|(id, _)| id).unwrap_or(0);
         self.enter_domain(id, tab);
         self.inspected = None;

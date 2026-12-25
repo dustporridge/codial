@@ -645,6 +645,7 @@ impl CodialClient {
             .filter(|s| !s.is_empty()))
     }
 
+    #[allow(dead_code)]
     pub fn scan(&self) -> Result<serde_json::Value> {
         self.post_json("/api/scan", &serde_json::json!({}))
     }

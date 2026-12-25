@@ -1447,7 +1447,6 @@ impl CodialApp {
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     cx.stop_propagation();
                                     s.selected_node_id = Some(format!("module:{docs_id}"));
-                                    s.open_canvas_inspector();
                                     cx.notify();
                                 })),
                         )
@@ -1671,32 +1670,6 @@ impl CodialApp {
                 }),
             );
         let cur_board_mode = state.mode;
-        let board_mode_btn = |id: &'static str, label: &'static str, target_mode: CanvasNodeMode| {
-            let active = cur_board_mode == target_mode;
-            div()
-                .id((id, tab))
-                .flex_none()
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
-                .cursor_pointer()
-                .text_size(px(11.0))
-                .when(active, |d| {
-                    d.bg(Theme::bg_selected())
-                        .text_color(Theme::accent_blue())
-                        .font_weight(FontWeight::SEMIBOLD)
-                })
-                .when(!active, |d| {
-                    d.text_color(Theme::text_secondary())
-                        .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.set_workbench_mode(target_mode, tab);
-                    cx.notify();
-                }))
-                .child(label)
-        };
         let project_hud_title = project_view.map(|pid| {
             g.projects
                 .first()
@@ -1794,12 +1767,6 @@ impl CodialApp {
             .bg(Theme::bg_popover())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(board_mode_btn("board-mode-min", "精简", CanvasNodeMode::Minimal))
-            .child(board_mode_btn("board-mode-std", "标准", CanvasNodeMode::Standard))
-            .child(board_mode_btn("board-mode-full", "完整", CanvasNodeMode::Full))
-            .when(domain.is_some() || project_view.is_none(), |d| {
-                d.child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
-            })
             .when(domain.is_some(), |d| {
                 d.child(
                     button("域外关联", self.domains.outside)
@@ -1826,42 +1793,9 @@ impl CodialApp {
                         })),
                 )
             })
-            .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
-            .child(
-                div()
-                    .id(("board-fit", tab))
-                    .w(px(22.0))
-                    .h(px(22.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.0))
-                    .cursor_pointer()
-                    .when(vp.auto_fit, |d| d.bg(Theme::bg_selected()))
-                    .hover(|d| d.bg(Theme::bg_hover()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        let size = fit_bounds.get().size;
-                        let v = this.viewport_mut(tab);
-                        v.auto_fit = !v.auto_fit;
-                        if v.auto_fit {
-                            let w: f32 = size.width.into();
-                            let h: f32 = size.height.into();
-                            v.fit(w, h, width, height);
-                            v.pan_y = v.pan_y.max(54.);
-                            v.initialized = true;
-                            v.last_bounds = (w, h);
-                            v.last_content = (width, height);
-                        }
-                        cx.notify();
-                    }))
-                    .child(super::canvas_icon_fit(if vp.auto_fit {
-                        Theme::accent_blue()
-                    } else {
-                        ic
-                    })),
-            )
-            .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
+            .when(domain.is_some() || project_view.is_none(), |d| {
+                d.child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
+            })
             .child(
                 div()
                     .id(("board-zoom-out", tab))
@@ -1919,9 +1853,54 @@ impl CodialApp {
                         cx.notify();
                     }))
                     .child(super::canvas_icon_plus(ic)),
-            );
+            )
+            .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
+            .child(
+                div()
+                    .id(("board-fit", tab))
+                    .w(px(22.0))
+                    .h(px(22.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .when(vp.auto_fit, |d| d.bg(Theme::bg_selected()))
+                    .hover(|d| d.bg(Theme::bg_hover()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let size = fit_bounds.get().size;
+                        let v = this.viewport_mut(tab);
+                        v.auto_fit = !v.auto_fit;
+                        if v.auto_fit {
+                            let w: f32 = size.width.into();
+                            let h: f32 = size.height.into();
+                            v.fit(w, h, width, height);
+                            v.pan_y = v.pan_y.max(54.);
+                            v.initialized = true;
+                            v.last_bounds = (w, h);
+                            v.last_content = (width, height);
+                        }
+                        cx.notify();
+                    }))
+                    .child(super::canvas_icon_fit(if vp.auto_fit {
+                        Theme::accent_blue()
+                    } else {
+                        ic
+                    })),
+            )
+            .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
+            .child(self.render_node_mode_picker_btn(tab, cur_board_mode, cx))
+            .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
+            .child(self.render_canvas_inspector_toggle_btn(tab, cx));
 
-        surface.child(left_hud).child(right_hud)
+        surface
+            .child(left_hud)
+            .child(right_hud)
+            .when_some(
+                self.render_node_mode_dropdown_menu(tab, cur_board_mode, cx),
+                |s, menu| s.child(menu),
+            )
     }
 }
 
