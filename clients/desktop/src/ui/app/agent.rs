@@ -1390,6 +1390,25 @@ impl CodialApp {
         }
     }
 
+    pub(super) fn attach_ui_design_chip(
+        &mut self,
+        snapshot_id: String,
+        component_name: String,
+        title: String,
+        selected_count: usize,
+        total_count: usize,
+    ) {
+        let chip = slash::ToolChip::UiDesign {
+            snapshot_id,
+            component_name,
+            title,
+            selected_count,
+            total_count,
+        };
+        self.agent.active_tools.retain(|t| !t.is_platform());
+        self.agent.active_tools.insert(0, chip);
+    }
+
     fn dispatch_turn(&mut self, turn: QueuedTurn) {
         let tid = self.agent.active_tab_id;
         self.dispatch_turn_for_tab(tid, turn);
@@ -2565,6 +2584,7 @@ impl CodialApp {
                         SlashStage::CodialTarget => "← 选择同步目标（Esc 返回）",
                         SlashStage::SpecRunTarget => "← 选择要执行的 Spec（Esc 返回）",
                         SlashStage::SpecCheckTarget => "← 选择要核对的 Spec（Esc 返回）",
+                        SlashStage::UiDesignTarget => "← 选择 UI 设计变更快照（Esc 返回）",
                         SlashStage::Root => "",
                     };
                     menu = menu.child(
@@ -2592,6 +2612,9 @@ impl CodialApp {
                     let empty_msg = match stage {
                         SlashStage::SpecRunTarget | SlashStage::SpecCheckTarget => {
                             "当前工作区暂无 Spec，可先使用 /spec-create 新建".to_owned()
+                        }
+                        SlashStage::UiDesignTarget => {
+                            "当前暂无 UI 设计快照，请在设计模式中拾取/批注/修改后保存快照".to_owned()
                         }
                         _ => format!("无匹配 \"/{query}\"，按 Enter 仍会原样发送"),
                     };

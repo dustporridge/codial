@@ -7,8 +7,9 @@ use axum::{
 };
 use codial_ui::{
     infer_component_props, render_preview_page, ComponentPreviewRequest, ComponentScreenshotRequest,
-    CreateUiDesignInput, CreateUiPinInput, SaveUiRevisionInput, UiDesignStore, UpdateUiDesignInput,
-    UpdateUiPinInput,
+    CreateUiDesignInput, CreateUiPinInput, SaveComponentPresetInput, SaveProjectMockInput,
+    SaveUiRevisionInput, SaveUiSnapshotInput, UiDesignStore, UpdateUiDesignInput, UpdateUiPinInput,
+    UpdateUiSnapshotInput,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -379,6 +380,152 @@ async fn preview_design(
     Ok(Html(html))
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapshotListQuery {
+    project_id: Option<String>,
+    file: Option<String>,
+}
+
+async fn get_project_mock(
+    State(app): State<App>,
+    Query(q): Query<ListQuery>,
+) -> Response {
+    let pid = q.project_id.unwrap_or_default();
+    let root = app.current.read().await.0.root.clone();
+    let cfg = run_blocking("get project mock failed", move || {
+        UiDesignStore::for_workspace(&root)
+            .get_project_mock(&pid)
+            .map_err(ApiError::from)
+    })
+    .await?;
+    Ok(Json(json!(cfg)))
+}
+
+async fn save_project_mock(
+    State(app): State<App>,
+    Json(input): Json<SaveProjectMockInput>,
+) -> Response {
+    let root = app.current.read().await.0.root.clone();
+    let cfg = run_blocking("save project mock failed", move || {
+        UiDesignStore::for_workspace(&root)
+            .save_project_mock(input)
+            .map_err(ApiError::from)
+    })
+    .await?;
+    app.changes.send_replace(());
+    Ok(Json(json!(cfg)))
+}
+
+async fn list_presets(
+    State(app): State<App>,
+    Query(q): Query<ComponentPropsQuery>,
+) -> Response {
+    let root = app.current.read().await.0.root.clone();
+    let items = run_blocking("list component presets failed", move || {
+        UiDesignStore::for_workspace(&root)
+            .list_presets(&q.project_id, &q.file)
+            .map_err(ApiError::from)
+    })
+    .await?;
+    Ok(Json(json!({ "presets": items })))
+}
+
+async fn save_preset(
+    State(app): State<App>,
+    Json(input): Json<SaveComponentPresetInput>,
+) -> Response {
+    let root = app.current.read().await.0.root.clone();
+    let saved = run_blocking("save component preset failed", move || {
+        UiDesignStore::for_workspace(&root)
+            .save_preset(input)
+            .map_err(ApiError::from)
+    })
+    .await?;
+    app.changes.send_replace(());
+    Ok(Json(json!(saved)))
+}
+
+async fn delete_preset(State(app): State<App>, Path(id): Path<String>) -> Response {
+    let root = app.current.read().await.0.root.clone();
+    run_blocking("delete component preset failed", move || {
+        UiDesignStore::for_workspace(&root)
+            .delete_preset(&id)
+            .map_err(ApiError::from)
+    })
+    .await?;
+    app.changes.send_replace(());
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn list_snapshots(
+    State(app): State<App>,
+    Query(q): Query<SnapshotListQuery>,
+) -> Response {
+    let root = app.current.read().await.0.root.clone();
+    let items = run_blocking("list ui snapshots failed", move || {
+        UiDesignStore::for_workspace(&root)
+            .list_snapshots(q.project_id.as_deref(), q.file.as_deref())
+            .map_err(ApiError::from)
+    })
+    .await?;
+    Ok(Json(json!({ "snapshots": items })))
+}
+
+async fn save_snapshot(
+    State(app): State<App>,
+    Json(input): Json<SaveUiSnapshotInput>,
+) -> Response {
+    let root = app.current.read().await.0.root.clone();
+    let saved = run_blocking("save ui snapshot failed", move || {
+        UiDesignStore::for_workspace(&root)
+            .save_snapshot(input)
+            .map_err(ApiError::from)
+    })
+    .await?;
+    app.changes.send_replace(());
+    Ok(Json(json!(saved)))
+}
+
+async fn get_snapshot(State(app): State<App>, Path(id): Path<String>) -> Response {
+    let root = app.current.read().await.0.root.clone();
+    let item = run_blocking("get ui snapshot failed", move || {
+        UiDesignStore::for_workspace(&root)
+            .get_snapshot(&id)
+            .map_err(ApiError::from)
+    })
+    .await?;
+    Ok(Json(json!(item)))
+}
+
+async fn update_snapshot(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(input): Json<UpdateUiSnapshotInput>,
+) -> Response {
+    let root = app.current.read().await.0.root.clone();
+    let item = run_blocking("update ui snapshot failed", move || {
+        UiDesignStore::for_workspace(&root)
+            .update_snapshot(&id, input)
+            .map_err(ApiError::from)
+    })
+    .await?;
+    app.changes.send_replace(());
+    Ok(Json(json!(item)))
+}
+
+async fn delete_snapshot(State(app): State<App>, Path(id): Path<String>) -> Response {
+    let root = app.current.read().await.0.root.clone();
+    run_blocking("delete ui snapshot failed", move || {
+        UiDesignStore::for_workspace(&root)
+            .delete_snapshot(&id)
+            .map_err(ApiError::from)
+    })
+    .await?;
+    app.changes.send_replace(());
+    Ok(Json(json!({ "ok": true })))
+}
+
 pub(super) fn router() -> Router<App> {
     Router::new()
         .route("/api/ui/designs", get(list_designs).post(create_design))
@@ -403,6 +550,19 @@ pub(super) fn router() -> Router<App> {
             get(get_component_props)
                 .post(save_component_props)
                 .delete(reset_component_props),
+        )
+        .route(
+            "/api/ui/mocks/project",
+            get(get_project_mock).put(save_project_mock),
+        )
+        .route("/api/ui/presets", get(list_presets).post(save_preset))
+        .route("/api/ui/presets/{id}", axum::routing::delete(delete_preset))
+        .route("/api/ui/snapshots", get(list_snapshots).post(save_snapshot))
+        .route(
+            "/api/ui/snapshots/{id}",
+            get(get_snapshot)
+                .patch(update_snapshot)
+                .delete(delete_snapshot),
         )
         .route("/api/ui/preview/sandboxes", get(list_sandboxes))
         .route("/api/ui/preview/sandboxes/stop", post(stop_sandboxes))

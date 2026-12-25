@@ -1068,6 +1068,60 @@ function buildShellHtml(file, framework, propsRaw, embed, inferredProps) {
     .el-message, .el-notification, .ant-message, .ant-notification, .n-message-container {
       display: none !important;
     }
+    .__codial-ov-box {
+      position: fixed; pointer-events: none; z-index: 2147483640;
+      border: 2px solid #3b82f6; background: rgba(59,130,246,0.10); border-radius: 3px;
+      transition: all 0.04s linear;
+    }
+    .__codial-ov-tip {
+      position: fixed; pointer-events: none; z-index: 2147483641;
+      background: #111827; color: #f9fafb; font-size: 11px; line-height: 1.4;
+      padding: 4px 8px; border-radius: 5px; box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+      font-family: ui-monospace, Consolas, monospace; max-width: 420px; white-space: nowrap;
+    }
+    .__codial-pin-dot {
+      position: fixed; z-index: 2147483642; width: 22px; height: 22px;
+      margin-left: -11px; margin-top: -11px; border-radius: 999px;
+      background: #7c3aed; color: #fff; font-size: 11px; font-weight: 700;
+      display: flex; align-items: center; justify-content: center;
+      border: 2px solid #fff; box-shadow: 0 2px 8px rgba(0,0,0,0.35);
+      cursor: pointer; user-select: none;
+    }
+    .__codial-pin-pop {
+      position: fixed; z-index: 2147483643; width: 260px; padding: 10px;
+      background: #161b22; color: #e6edf3; border: 1px solid #30363d; border-radius: 8px;
+      box-shadow: 0 10px 28px rgba(0,0,0,0.45); font-size: 12px;
+    }
+    .__codial-pin-pop textarea {
+      width: 100%; height: 60px; background: #0d1117; color: #e6edf3;
+      border: 1px solid #30363d; border-radius: 5px; padding: 6px; font-size: 12px;
+      resize: none; outline: none; margin: 6px 0;
+    }
+    .__codial-pin-pop button {
+      padding: 4px 10px; border-radius: 5px; border: 1px solid #30363d;
+      background: #21262d; color: #e6edf3; font-size: 11px; cursor: pointer;
+    }
+    .__codial-pin-pop button.primary { background: #2563eb; border-color: #3b82f6; color: #fff; }
+    .__codial-ctx-menu {
+      position: fixed; z-index: 2147483645; min-width: 196px; padding: 5px;
+      background: #161b22; color: #e6edf3; border: 1px solid #30363d; border-radius: 8px;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.48); font-size: 12px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      user-select: none;
+    }
+    .__codial-ctx-hdr {
+      padding: 4px 8px 6px; margin-bottom: 4px; border-bottom: 1px solid #262c36;
+      font-size: 10.5px; color: #8b949e; font-family: ui-monospace, Consolas, monospace;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px;
+    }
+    .__codial-ctx-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      width: 100%; padding: 6px 8px; border: 0; border-radius: 5px;
+      background: transparent; color: #e6edf3; font-size: 12px; text-align: left;
+      cursor: pointer;
+    }
+    .__codial-ctx-item:hover { background: #2563eb; color: #fff; }
+    .__codial-ctx-sep { height: 1px; background: #262c36; margin: 4px 2px; }
   </style>
 </head>
 <body>
@@ -1177,7 +1231,7 @@ function buildMountModule(framework) {
     }
     if (HAS_VUE_ROUTER) {
       vuePluginImports.push(`import { createRouter, createMemoryHistory } from 'vue-router';`);
-      vuePluginUses.push(`const _codialRouter = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', name: 'codial-preview', component: { render: () => null } }] }); app.use(_codialRouter); await _codialRouter.push('/').catch(() => {}); await _codialRouter.isReady();`);
+      vuePluginUses.push(`const _codialRouter = createRouter({ history: createMemoryHistory(), routes: [{ path: '/:pathMatch(.*)*', name: 'codial-preview', component: { render: () => null } }] }); window.__CODIAL_VUE_ROUTER__ = _codialRouter; app.use(_codialRouter); await _codialRouter.push('/').catch(() => {}); await _codialRouter.isReady();`);
     }
     if (HAS_ELEMENT_PLUS) {
       vuePluginImports.push(`import ElementPlus from 'element-plus';`);
@@ -1406,6 +1460,495 @@ applyPropsBtn?.addEventListener('click', () => {
   const next = parseProps();
   if (next && currentRender) currentRender(next);
 });
+
+// ── Codial Interactive Design Bridge (Inspect / Pin / TextEdit / Mock / Undo) ──
+(function initCodialDesignBridge() {
+  const postToHost = (type, payload) => {
+    try {
+      if (window.ipc && typeof window.ipc.postMessage === 'function') {
+        window.ipc.postMessage(JSON.stringify({ type, payload }));
+      }
+    } catch {}
+  };
+
+  let mode = 'browse'; // 'browse' | 'inspect' | 'pin' | 'edit'
+  let altDown = false;
+  let pinSeq = 1;
+  let apiMocks = [];
+  const undoStack = []; // { type: 'text', el, before, after, id } | { type: 'pin', dot, id }
+
+  const isOverlayEl = (el) => {
+    if (!el || !el.closest) return false;
+    return !!el.closest('.__codial-ov-box, .__codial-ov-tip, .__codial-pin-dot, .__codial-pin-pop, .__codial-ctx-menu, .codial-bar, .codial-panel');
+  };
+
+  const ovBox = document.createElement('div');
+  ovBox.className = '__codial-ov-box';
+  ovBox.style.display = 'none';
+  document.body.appendChild(ovBox);
+
+  const ovTip = document.createElement('div');
+  ovTip.className = '__codial-ov-tip';
+  ovTip.style.display = 'none';
+  document.body.appendChild(ovTip);
+
+  // Measure actual ratio between viewport coords (getBoundingClientRect / clientX)
+  // and position:fixed CSS px under any html/body CSS zoom (e.g. html { zoom: 0.8 }).
+  const ovProbe = document.createElement('div');
+  ovProbe.style.cssText = 'position:fixed;left:100px;top:100px;width:0;height:0;pointer-events:none;visibility:hidden;';
+  document.body.appendChild(ovProbe);
+  function getOverlayScale() {
+    const pr = ovProbe.getBoundingClientRect();
+    const sx = pr.left > 1 ? pr.left / 100 : 1;
+    const sy = pr.top > 1 ? pr.top / 100 : 1;
+    return { sx, sy };
+  }
+
+  let activePop = null;
+  let activeMenu = null;
+  const hideHover = () => {
+    ovBox.style.display = 'none';
+    ovTip.style.display = 'none';
+  };
+  const closeMenu = () => {
+    if (activeMenu) { activeMenu.remove(); activeMenu = null; }
+    if (mode === 'browse' && !altDown) hideHover();
+  };
+  const closePop = () => {
+    if (activePop) { activePop.remove(); activePop = null; }
+  };
+
+  function buildSelector(el) {
+    if (!el || el.nodeType !== 1) return '';
+    if (el.id) return '#' + el.id;
+    const parts = [];
+    let cur = el;
+    for (let depth = 0; cur && cur.nodeType === 1 && depth < 5; depth++) {
+      if (cur.id === 'codial-mount' || cur === document.body) break;
+      let seg = cur.tagName.toLowerCase();
+      const cls = typeof cur.className === 'string'
+        ? cur.className.trim().split(/\s+/).filter((c) => c && !c.startsWith('__codial')).slice(0, 2)
+        : [];
+      if (cls.length) seg += '.' + cls.join('.');
+      if (cur.parentElement) {
+        const same = Array.from(cur.parentElement.children).filter((c) => c.tagName === cur.tagName);
+        if (same.length > 1) {
+          seg += ':nth-of-type(' + (same.indexOf(cur) + 1) + ')';
+        }
+      }
+      parts.unshift(seg);
+      cur = cur.parentElement;
+    }
+    return parts.join(' > ') || el.tagName.toLowerCase();
+  }
+
+  function extractSourceHint(el) {
+    let cur = el;
+    for (let i = 0; cur && i < 12; i++, cur = cur.parentElement) {
+      if (cur.__vueParentComponent) {
+        const type = cur.__vueParentComponent.type || {};
+        const f = type.__file || type.name || '';
+        if (f) return String(f);
+      }
+      const reactKey = Object.keys(cur).find((k) => k.startsWith('__reactFiber$') || k.startsWith('__reactInternalInstance$'));
+      if (reactKey) {
+        let fiber = cur[reactKey];
+        for (let j = 0; fiber && j < 10; j++, fiber = fiber.return) {
+          const dbg = fiber._debugSource;
+          if (dbg && dbg.fileName) return dbg.fileName + ':' + (dbg.lineNumber || 1);
+          if (fiber.type && typeof fiber.type === 'function' && fiber.type.name) return fiber.type.name;
+        }
+      }
+    }
+    return target.file || '';
+  }
+
+  function getComputedBox(el) {
+    const r = el.getBoundingClientRect();
+    const cs = window.getComputedStyle(el);
+    return {
+      width: Math.round(r.width),
+      height: Math.round(r.height),
+      padding: cs.padding,
+      margin: cs.margin,
+      fontSize: cs.fontSize,
+      color: cs.color,
+      backgroundColor: cs.backgroundColor,
+      display: cs.display,
+      gap: cs.gap,
+    };
+  }
+
+  function showHover(el) {
+    if (!el || isOverlayEl(el) || el === document.body || el === document.documentElement) {
+      ovBox.style.display = 'none';
+      ovTip.style.display = 'none';
+      return;
+    }
+    const r = el.getBoundingClientRect();
+    const box = getComputedBox(el);
+    const { sx, sy } = getOverlayScale();
+    const left = r.left / sx;
+    const top = r.top / sy;
+    const width = r.width / sx;
+    const height = r.height / sy;
+    const bottom = r.bottom / sy;
+    const maxW = window.innerWidth / sx;
+    ovBox.style.display = 'block';
+    ovBox.style.left = left + 'px';
+    ovBox.style.top = top + 'px';
+    ovBox.style.width = width + 'px';
+    ovBox.style.height = height + 'px';
+    ovBox.style.borderColor = mode === 'pin' ? '#7c3aed' : mode === 'edit' ? '#10b981' : '#3b82f6';
+
+    const tag = el.tagName.toLowerCase();
+    const cls = typeof el.className === 'string' && el.className.trim()
+      ? '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.')
+      : '';
+    ovTip.textContent = tag + cls + '  ' + box.width + '×' + box.height + '  pad:' + box.padding + '  mar:' + box.margin + '  ' + box.fontSize;
+    ovTip.style.display = 'block';
+    ovTip.style.left = Math.max(4, Math.min(maxW - 360, left)) + 'px';
+    ovTip.style.top = Math.max(4, top > 30 ? top - 26 : bottom + 4) + 'px';
+  }
+
+  document.addEventListener('keydown', (e) => { if (e.key === 'Alt') altDown = true; });
+  document.addEventListener('keyup', (e) => {
+    if (e.key === 'Alt') {
+      altDown = false;
+      if (mode === 'browse' && !activeMenu) hideHover();
+    }
+    if (e.key === 'Escape') { closePop(); closeMenu(); }
+  });
+
+  document.addEventListener('mousedown', (e) => {
+    if (activeMenu && !activeMenu.contains(e.target)) closeMenu();
+  }, true);
+  window.addEventListener('blur', closeMenu);
+  window.addEventListener('scroll', closeMenu, true);
+
+  document.addEventListener('mousemove', (e) => {
+    if (activeMenu) return;
+    if (mode === 'browse' && !altDown) return;
+    const el = document.elementFromPoint(e.clientX, e.clientY);
+    showHover(el);
+  }, true);
+
+  function elementMeta(el, clientX, clientY) {
+    const rect = stage ? stage.getBoundingClientRect() : document.body.getBoundingClientRect();
+    const xPct = Math.max(0, Math.min(100, ((clientX - rect.left) / Math.max(1, rect.width)) * 100));
+    const yPct = Math.max(0, Math.min(100, ((clientY - rect.top) / Math.max(1, rect.height)) * 100));
+    return {
+      selector: buildSelector(el),
+      sourceHint: extractSourceHint(el),
+      box: getComputedBox(el),
+      tag: el.tagName.toLowerCase(),
+      xPct: Math.round(xPct * 10) / 10,
+      yPct: Math.round(yPct * 10) / 10,
+    };
+  }
+
+  function runInspect(el, clientX, clientY) {
+    const m = elementMeta(el, clientX, clientY);
+    postToHost('codial:inspect', {
+      id: 'insp-' + Date.now(),
+      kind: 'inspect',
+      selector: m.selector,
+      tag: m.tag,
+      sourceHint: m.sourceHint,
+      x: m.xPct,
+      y: m.yPct,
+      beforeText: (el.innerText || '').trim().slice(0, 120),
+      computedBox: m.box,
+    });
+  }
+
+  function runPin(el, clientX, clientY) {
+    const m = elementMeta(el, clientX, clientY);
+    const { sx, sy } = getOverlayScale();
+    const ox = clientX / sx;
+    const oy = clientY / sy;
+    const maxW = window.innerWidth / sx;
+    const maxH = window.innerHeight / sy;
+    closePop();
+    const pop = document.createElement('div');
+    pop.className = '__codial-pin-pop';
+    pop.style.left = Math.max(8, Math.min(maxW - 270, ox + 10)) + 'px';
+    pop.style.top = Math.max(8, Math.min(maxH - 150, oy + 10)) + 'px';
+    pop.innerHTML = '<div style="font-weight:600;color:#c4b5fd;">📌 添加批注 · &lt;' + m.tag + '&gt;</div>'
+      + '<textarea placeholder="输入修改意见，如：按钮改为蓝色、间距加宽…"></textarea>'
+      + '<div style="display:flex;justify-content:flex-end;gap:6px;">'
+      + '<button type="button" data-act="cancel">取消</button>'
+      + '<button type="button" class="primary" data-act="ok">添加</button>'
+      + '</div>';
+    document.body.appendChild(pop);
+    activePop = pop;
+    const ta = pop.querySelector('textarea');
+    ta.focus();
+    const commit = () => {
+      const comment = (ta.value || '').trim();
+      closePop();
+      if (!comment) return;
+      const num = pinSeq++;
+      const id = 'pin-' + Date.now() + '-' + num;
+      const dot = document.createElement('div');
+      dot.className = '__codial-pin-dot';
+      dot.textContent = String(num);
+      dot.title = comment;
+      dot.style.left = ox + 'px';
+      dot.style.top = oy + 'px';
+      document.body.appendChild(dot);
+      undoStack.push({ type: 'pin', dot, id });
+      postToHost('codial:pin_added', {
+        id,
+        kind: 'pin',
+        selector: m.selector,
+        tag: m.tag,
+        sourceHint: m.sourceHint,
+        x: m.xPct,
+        y: m.yPct,
+        comment,
+        beforeText: (el.innerText || '').trim().slice(0, 120),
+        computedBox: m.box,
+      });
+    };
+    pop.querySelector('[data-act="cancel"]').addEventListener('click', closePop);
+    pop.querySelector('[data-act="ok"]').addEventListener('click', commit);
+    ta.addEventListener('keydown', (ke) => {
+      if (ke.key === 'Enter' && (ke.ctrlKey || ke.metaKey)) commit();
+      if (ke.key === 'Escape') closePop();
+    });
+  }
+
+  function runTextEdit(el, clientX, clientY) {
+    const m = elementMeta(el, clientX, clientY);
+    const before = (el.innerText || '').trim();
+    el.setAttribute('contenteditable', 'true');
+    el.style.outline = '2px solid #10b981';
+    el.focus();
+    const finish = () => {
+      el.removeAttribute('contenteditable');
+      el.style.outline = '';
+      el.removeEventListener('blur', finish);
+      el.removeEventListener('keydown', onKey);
+      const after = (el.innerText || '').trim();
+      if (after !== before) {
+        const id = 'txt-' + Date.now();
+        undoStack.push({ type: 'text', el, before, after, id });
+        postToHost('codial:text_edit', {
+          id,
+          kind: 'text_edit',
+          selector: m.selector,
+          tag: m.tag,
+          sourceHint: m.sourceHint,
+          x: m.xPct,
+          y: m.yPct,
+          comment: '文案修改：「' + before.slice(0, 40) + '」→「' + after.slice(0, 40) + '」',
+          beforeText: before,
+          afterText: after,
+          computedBox: m.box,
+        });
+      }
+    };
+    const onKey = (ke) => {
+      if (ke.key === 'Enter' && !ke.shiftKey) { ke.preventDefault(); el.blur(); }
+      if (ke.key === 'Escape') { el.innerText = before; el.blur(); }
+    };
+    el.addEventListener('blur', finish);
+    el.addEventListener('keydown', onKey);
+  }
+
+  // Right-click context menu on any preview element (Shift+RightClick keeps native menu)
+  document.addEventListener('contextmenu', (e) => {
+    if (e.shiftKey || isOverlayEl(e.target)) return;
+    const el = e.target;
+    if (!el || el === document.documentElement) return;
+    e.preventDefault();
+    e.stopPropagation();
+    closePop();
+    closeMenu();
+    showHover(el);
+
+    const cx = e.clientX;
+    const cy = e.clientY;
+    const box = getComputedBox(el);
+    const tag = el.tagName.toLowerCase();
+    const menu = document.createElement('div');
+    menu.className = '__codial-ctx-menu';
+
+    const hdr = document.createElement('div');
+    hdr.className = '__codial-ctx-hdr';
+    hdr.textContent = '<' + tag + '>  ' + box.width + '×' + box.height;
+    menu.appendChild(hdr);
+
+    const addItem = (label, onClick) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = '__codial-ctx-item';
+      btn.textContent = label;
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeMenu();
+        onClick();
+      });
+      menu.appendChild(btn);
+    };
+    const addSep = () => {
+      const sep = document.createElement('div');
+      sep.className = '__codial-ctx-sep';
+      menu.appendChild(sep);
+    };
+
+    addItem('📌 在此处批注', () => runPin(el, cx, cy));
+    addItem('✎ 修改此元素文案', () => runTextEdit(el, cx, cy));
+    addItem('🎯 拾取元素（定位源码）', () => runInspect(el, cx, cy));
+    addSep();
+    addItem('🛠 检查元素 (DevTools)', () => postToHost('codial:open_devtools', {}));
+    addItem('↻ 重新加载预览', () => postToHost('codial:reload', {}));
+
+    document.body.appendChild(menu);
+    const { sx, sy } = getOverlayScale();
+    const ox = cx / sx;
+    const oy = cy / sy;
+    const mw = menu.offsetWidth || 200;
+    const mh = menu.offsetHeight || 210;
+    const maxW = window.innerWidth / sx;
+    const maxH = window.innerHeight / sy;
+    menu.style.left = Math.max(6, Math.min(maxW - mw - 6, ox)) + 'px';
+    menu.style.top = Math.max(6, Math.min(maxH - mh - 6, oy)) + 'px';
+    activeMenu = menu;
+  }, true);
+
+  document.addEventListener('click', (e) => {
+    if (mode === 'browse' || isOverlayEl(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const el = e.target;
+    if (mode === 'inspect') { runInspect(el, e.clientX, e.clientY); return; }
+    if (mode === 'pin') { runPin(el, e.clientX, e.clientY); return; }
+    if (mode === 'edit') { runTextEdit(el, e.clientX, e.clientY); }
+  }, true);
+
+  // ── API Mock & Request Logger (fetch + XHR) ──
+  function matchMock(method, urlStr) {
+    const m = (method || 'GET').toUpperCase();
+    for (const rule of apiMocks) {
+      const rm = (rule.method || 'ALL').toUpperCase();
+      if (rm !== 'ALL' && rm !== '*' && rm !== m) continue;
+      if (rule.urlPattern && String(urlStr).includes(rule.urlPattern)) return rule;
+    }
+    return null;
+  }
+
+  const origFetch = window.fetch.bind(window);
+  window.fetch = async (input, init) => {
+    const urlStr = typeof input === 'string' ? input : (input && input.url) || '';
+    const method = (init && init.method) || (typeof input !== 'string' && input && input.method) || 'GET';
+    if (String(urlStr).startsWith('/__codial_')) return origFetch(input, init);
+    const t0 = performance.now();
+    const mock = matchMock(method, urlStr);
+    if (mock) {
+      if (mock.delayMs > 0) await new Promise((r) => setTimeout(r, mock.delayMs));
+      const status = mock.status || 200;
+      const text = typeof mock.body === 'string' ? mock.body : JSON.stringify(mock.body ?? {});
+      postToHost('codial:api_call', { method: method.toUpperCase(), url: urlStr, status, mocked: true, ms: Math.round(performance.now() - t0) });
+      return new Response(text, { status, headers: { 'Content-Type': 'application/json' } });
+    }
+    try {
+      const resp = await origFetch(input, init);
+      postToHost('codial:api_call', { method: method.toUpperCase(), url: urlStr, status: resp.status, mocked: false, ms: Math.round(performance.now() - t0) });
+      return resp;
+    } catch (err) {
+      postToHost('codial:api_call', { method: method.toUpperCase(), url: urlStr, status: 0, mocked: false, ms: Math.round(performance.now() - t0) });
+      throw err;
+    }
+  };
+
+  const origOpen = XMLHttpRequest.prototype.open;
+  const origSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+    this.__codialMethod = (method || 'GET').toUpperCase();
+    this.__codialUrl = String(url || '');
+    return origOpen.call(this, method, url, ...rest);
+  };
+  XMLHttpRequest.prototype.send = function (body) {
+    const urlStr = this.__codialUrl || '';
+    const method = this.__codialMethod || 'GET';
+    if (urlStr.startsWith('/__codial_')) return origSend.call(this, body);
+    const t0 = performance.now();
+    const mock = matchMock(method, urlStr);
+    if (mock) {
+      const status = mock.status || 200;
+      const text = typeof mock.body === 'string' ? mock.body : JSON.stringify(mock.body ?? {});
+      setTimeout(() => {
+        Object.defineProperty(this, 'readyState', { value: 4, configurable: true });
+        Object.defineProperty(this, 'status', { value: status, configurable: true });
+        Object.defineProperty(this, 'responseText', { value: text, configurable: true });
+        Object.defineProperty(this, 'response', { value: this.responseType === 'json' ? (mock.body ?? {}) : text, configurable: true });
+        postToHost('codial:api_call', { method, url: urlStr, status, mocked: true, ms: Math.round(performance.now() - t0) });
+        if (typeof this.onreadystatechange === 'function') this.onreadystatechange();
+        if (typeof this.onload === 'function') this.onload();
+      }, mock.delayMs || 10);
+      return;
+    }
+    this.addEventListener('loadend', () => {
+      postToHost('codial:api_call', { method, url: urlStr, status: this.status || 0, mocked: false, ms: Math.round(performance.now() - t0) });
+    });
+    return origSend.call(this, body);
+  };
+
+  window.__CODIAL_DESIGN__ = {
+    setMode(next) {
+      mode = next || 'browse';
+      closePop();
+      if (mode === 'browse') {
+        ovBox.style.display = 'none';
+        ovTip.style.display = 'none';
+      }
+      document.body.style.cursor = mode === 'browse' ? '' : mode === 'pin' ? 'crosshair' : mode === 'edit' ? 'text' : 'pointer';
+    },
+    undo() {
+      const last = undoStack.pop();
+      if (!last) return false;
+      if (last.type === 'text' && last.el) {
+        last.el.innerText = last.before;
+      } else if (last.type === 'pin' && last.dot) {
+        last.dot.remove();
+      }
+      postToHost('codial:undone', { id: last.id });
+      return true;
+    },
+    resetAll() {
+      closePop();
+      while (undoStack.length) {
+        const last = undoStack.pop();
+        if (last.type === 'text' && last.el) last.el.innerText = last.before;
+        else if (last.type === 'pin' && last.dot) last.dot.remove();
+      }
+      pinSeq = 1;
+      postToHost('codial:reset', {});
+    },
+    async applyScenario(scenario) {
+      if (!scenario || typeof scenario !== 'object') return;
+      if (Array.isArray(scenario.apiMocks)) apiMocks = scenario.apiMocks;
+      if (window.__CODIAL_VUE_ROUTER__ && (scenario.routeParams || scenario.routeQuery)) {
+        try {
+          await window.__CODIAL_VUE_ROUTER__.replace({
+            path: '/',
+            query: scenario.routeQuery || {},
+          });
+          if (scenario.routeParams && typeof scenario.routeParams === 'object') {
+            Object.assign(window.__CODIAL_VUE_ROUTER__.currentRoute.value.params, scenario.routeParams);
+          }
+        } catch {}
+      }
+      if (scenario.props && typeof scenario.props === 'object' && currentRender) {
+        if (propsEditor) propsEditor.value = JSON.stringify(scenario.props, null, 2);
+        currentRender(scenario.props);
+      }
+    },
+  };
+})();
 
 boot();
 `;

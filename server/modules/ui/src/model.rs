@@ -217,3 +217,204 @@ pub struct UpdateUiPinInput {
     pub comment: Option<String>,
     pub resolved: Option<bool>,
 }
+
+// ── Scenario Presets & Project Shared Mock ─────────────────────────────────
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiApiMockRule {
+    #[serde(default = "default_mock_method")]
+    pub method: String,
+    pub url_pattern: String,
+    #[serde(default = "default_mock_status")]
+    pub status: u16,
+    #[serde(default)]
+    pub body: serde_json::Value,
+    #[serde(default)]
+    pub delay_ms: u32,
+}
+
+fn default_mock_method() -> String {
+    "ALL".to_string()
+}
+
+fn default_mock_status() -> u16 {
+    200
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiProjectMockConfig {
+    pub project_id: String,
+    #[serde(default)]
+    pub route_params: serde_json::Value,
+    #[serde(default)]
+    pub route_query: serde_json::Value,
+    #[serde(default)]
+    pub store_patch: serde_json::Value,
+    #[serde(default)]
+    pub api_mocks: Vec<UiApiMockRule>,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveProjectMockInput {
+    pub project_id: String,
+    #[serde(default)]
+    pub route_params: serde_json::Value,
+    #[serde(default)]
+    pub route_query: serde_json::Value,
+    #[serde(default)]
+    pub store_patch: serde_json::Value,
+    #[serde(default)]
+    pub api_mocks: Vec<UiApiMockRule>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiComponentPreset {
+    pub id: String,
+    pub project_id: String,
+    pub file: String,
+    pub name: String,
+    #[serde(default)]
+    pub props: serde_json::Value,
+    #[serde(default)]
+    pub route_params: serde_json::Value,
+    #[serde(default)]
+    pub route_query: serde_json::Value,
+    #[serde(default)]
+    pub store_patch: serde_json::Value,
+    #[serde(default)]
+    pub api_mocks: Vec<UiApiMockRule>,
+    pub viewport_width: Option<u32>,
+    pub viewport_height: Option<u32>,
+    #[serde(default)]
+    pub is_default: bool,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveComponentPresetInput {
+    pub id: Option<String>,
+    pub project_id: String,
+    pub file: String,
+    pub name: String,
+    #[serde(default)]
+    pub props: serde_json::Value,
+    #[serde(default)]
+    pub route_params: serde_json::Value,
+    #[serde(default)]
+    pub route_query: serde_json::Value,
+    #[serde(default)]
+    pub store_patch: serde_json::Value,
+    #[serde(default)]
+    pub api_mocks: Vec<UiApiMockRule>,
+    pub viewport_width: Option<u32>,
+    pub viewport_height: Option<u32>,
+    #[serde(default)]
+    pub is_default: bool,
+}
+
+// ── Design Change Snapshots (Inspect + Pin + Live Text/Style Override) ─────
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiSnapshotItem {
+    pub id: String,
+    /// `"pin"` | `"text_edit"` | `"style_edit"` | `"inspect"`
+    #[serde(default = "default_item_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub selector: String,
+    #[serde(default)]
+    pub tag: String,
+    #[serde(default)]
+    pub source_hint: String,
+    #[serde(default)]
+    pub x: f64,
+    #[serde(default)]
+    pub y: f64,
+    #[serde(default)]
+    pub comment: String,
+    #[serde(default)]
+    pub before_text: Option<String>,
+    #[serde(default)]
+    pub after_text: Option<String>,
+    #[serde(default)]
+    pub style_before: Option<serde_json::Value>,
+    #[serde(default)]
+    pub style_after: Option<serde_json::Value>,
+    #[serde(default)]
+    pub computed_box: Option<serde_json::Value>,
+    #[serde(default = "default_true")]
+    pub selected: bool,
+    #[serde(default)]
+    pub applied: bool,
+}
+
+fn default_item_kind() -> String {
+    "pin".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiSnapshot {
+    pub id: String,
+    pub project_id: String,
+    pub file: String,
+    pub component_name: String,
+    pub title: String,
+    pub preset_id: Option<String>,
+    pub preset_name: Option<String>,
+    #[serde(default = "default_viewport")]
+    pub viewport: String,
+    #[serde(default)]
+    pub items: Vec<UiSnapshotItem>,
+    /// `"draft"` | `"submitted"` | `"applied"`
+    #[serde(default = "default_snapshot_status")]
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+fn default_viewport() -> String {
+    "desktop".to_string()
+}
+
+fn default_snapshot_status() -> String {
+    "draft".to_string()
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveUiSnapshotInput {
+    pub id: Option<String>,
+    pub project_id: String,
+    pub file: String,
+    #[serde(default)]
+    pub component_name: String,
+    pub title: String,
+    pub preset_id: Option<String>,
+    pub preset_name: Option<String>,
+    pub viewport: Option<String>,
+    #[serde(default)]
+    pub items: Vec<UiSnapshotItem>,
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateUiSnapshotInput {
+    pub title: Option<String>,
+    pub items: Option<Vec<UiSnapshotItem>>,
+    pub status: Option<String>,
+}

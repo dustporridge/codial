@@ -619,3 +619,91 @@ pub struct UiDesignDetail {
 pub struct UiDesignListResponse {
     pub designs: Vec<UiDesignSummary>,
 }
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UiApiMockRule {
+    pub method: String,
+    pub url_pattern: String,
+    pub status: u16,
+    pub body: Value,
+    pub delay_ms: u32,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UiProjectMockConfig {
+    pub project_id: String,
+    pub route_params: Value,
+    pub route_query: Value,
+    pub store_patch: Value,
+    pub api_mocks: Vec<UiApiMockRule>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UiComponentPreset {
+    pub id: String,
+    pub project_id: String,
+    pub file: String,
+    pub name: String,
+    pub props: Value,
+    pub route_params: Value,
+    pub route_query: Value,
+    pub store_patch: Value,
+    pub api_mocks: Vec<UiApiMockRule>,
+    pub viewport_width: Option<u32>,
+    pub viewport_height: Option<u32>,
+    pub is_default: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UiComponentPresetListResponse {
+    pub presets: Vec<UiComponentPreset>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UiSnapshotItem {
+    pub id: String,
+    pub kind: String,
+    pub selector: String,
+    pub tag: String,
+    pub source_hint: String,
+    pub x: f64,
+    pub y: f64,
+    pub comment: String,
+    pub before_text: Option<String>,
+    pub after_text: Option<String>,
+    pub style_before: Option<Value>,
+    pub style_after: Option<Value>,
+    pub computed_box: Option<Value>,
+    pub selected: bool,
+    pub applied: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UiSnapshot {
+    pub id: String,
+    pub project_id: String,
+    pub file: String,
+    pub component_name: String,
+    pub title: String,
+    pub preset_id: Option<String>,
+    pub preset_name: Option<String>,
+    pub viewport: String,
+    pub items: Vec<UiSnapshotItem>,
+    pub status: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UiSnapshotListResponse {
+    pub snapshots: Vec<UiSnapshot>,
+}

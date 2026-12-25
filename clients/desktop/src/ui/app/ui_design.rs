@@ -1,6 +1,9 @@
 #![allow(dead_code)]
 use super::*;
-use crate::api::types::{UiDesignDetail, UiDesignPin, UiDesignSummary};
+use crate::api::types::{
+    UiApiMockRule, UiComponentPreset, UiDesignDetail, UiDesignPin, UiDesignSummary,
+    UiProjectMockConfig, UiSnapshot, UiSnapshotItem,
+};
 use gpui::StyledImage;
 
 pub(super) const UI_LANE_W: f32 = 340.0;
@@ -24,6 +27,15 @@ pub(super) enum LiveSandboxEntry {
     Error(String),
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct ApiCallRecord {
+    pub(super) method: String,
+    pub(super) url: String,
+    pub(super) status: u16,
+    pub(super) mocked: bool,
+    pub(super) ms: u64,
+}
+
 pub(super) enum UiDesignMsg {
     ListLoaded(Result<Vec<UiDesignSummary>, String>),
     DetailLoaded(String, Result<UiDesignDetail, String>),
@@ -35,6 +47,14 @@ pub(super) enum UiDesignMsg {
     ComponentShotReady(String, Result<serde_json::Value, String>),
     ComponentLiveReady(String, Result<serde_json::Value, String>),
     ComponentPropsLoaded(String, Result<serde_json::Value, String>),
+    WebViewEvent(String),
+    PresetsLoaded(String, Result<Vec<UiComponentPreset>, String>),
+    PresetSaved(Result<UiComponentPreset, String>),
+    PresetDeleted(String, Result<(), String>),
+    ProjectMockLoaded(Result<UiProjectMockConfig, String>),
+    SnapshotsLoaded(Result<Vec<UiSnapshot>, String>),
+    SnapshotSaved(Result<UiSnapshot, String>, bool),
+    SnapshotDeleted(String, Result<(), String>),
 }
 
 #[derive(Debug, Clone)]
@@ -45,6 +65,24 @@ pub(super) struct DesignModeState {
     pub(super) selected_unit_id: Option<String>,
     pub(super) prev_left_collapsed: bool,
     pub(super) prev_sidebar_width: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StageResizeEdge {
+    Left,
+    Right,
+    Bottom,
+    BottomLeft,
+    BottomRight,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct StageResizeDrag {
+    pub(super) edge: StageResizeEdge,
+    pub(super) start_x: f32,
+    pub(super) start_y: f32,
+    pub(super) init_w: f32,
+    pub(super) init_h: f32,
 }
 
 pub(super) struct UiDesignState {
@@ -69,7 +107,30 @@ pub(super) struct UiDesignState {
     pub(super) live_urls: HashMap<String, LiveSandboxEntry>,
     pub(super) live_rev: u64,
     pub(super) webview: std::rc::Rc<std::cell::RefCell<crate::ui::webview::DesignWebView>>,
+    pub(super) ipc_wired: bool,
+    pub(super) viewport_preset: &'static str,
+    pub(super) more_menu_open: bool,
+    pub(super) stage_custom_width: Option<f32>,
+    pub(super) stage_custom_height: Option<f32>,
+    pub(super) stage_resizing: Option<StageResizeDrag>,
+    pub(super) stage_last_size: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    pub(super) stage_outer_size: std::rc::Rc<std::cell::Cell<(f32, f32)>>,
+    pub(super) stage_outer_bounds:
+        std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    pub(super) working_items: Vec<UiSnapshotItem>,
+    pub(super) snapshots: Vec<UiSnapshot>,
+    pub(super) snapshot_drawer_open: bool,
+    pub(super) scenario_drawer_open: bool,
+    pub(super) presets: Vec<UiComponentPreset>,
+    pub(super) presets_loaded_for: Option<String>,
+    pub(super) active_preset_id: Option<String>,
+    pub(super) project_mock: Option<UiProjectMockConfig>,
+    pub(super) api_calls: Vec<ApiCallRecord>,
     pub(super) props_input: gpui::Entity<Composer>,
+    pub(super) preset_name_input: gpui::Entity<Composer>,
+    pub(super) route_params_input: gpui::Entity<Composer>,
+    pub(super) api_mocks_input: gpui::Entity<Composer>,
+    pub(super) snapshot_title_input: gpui::Entity<Composer>,
 
     // Draft / edit fields
     pub(super) draft_kind: String,
@@ -94,10 +155,30 @@ impl UiDesignState {
             Composer::field(
                 "{}".to_string(),
                 "输入自定义 Props JSON，例如 {\"rows\": [{\"id\": 1, \"name\": \"任务A\"}]}",
-                72.0,
+                64.0,
                 cx,
             )
         });
+        let preset_name_input =
+            cx.new(|cx| Composer::field(String::new(), "场景名称（如：空数据态 / 管理员态）…", 28.0, cx));
+        let route_params_input = cx.new(|cx| {
+            Composer::field(
+                "{}".to_string(),
+                "路由参数 JSON，例如 {\"symbol\": \"000001.SZ\"}",
+                32.0,
+                cx,
+            )
+        });
+        let api_mocks_input = cx.new(|cx| {
+            Composer::field(
+                "[]".to_string(),
+                "API Mock 数组 JSON，例如 [{\"method\":\"GET\",\"urlPattern\":\"/api/list\",\"status\":200,\"body\":[]}]",
+                56.0,
+                cx,
+            )
+        });
+        let snapshot_title_input =
+            cx.new(|cx| Composer::field(String::new(), "快照名称（留空自动命名）…", 28.0, cx));
         Self {
             show_lane: true,
             designs: Vec::new(),
@@ -122,7 +203,29 @@ impl UiDesignState {
             webview: std::rc::Rc::new(std::cell::RefCell::new(
                 crate::ui::webview::DesignWebView::default(),
             )),
+            ipc_wired: false,
+            viewport_preset: "desktop",
+            more_menu_open: false,
+            stage_custom_width: None,
+            stage_custom_height: None,
+            stage_resizing: None,
+            stage_last_size: std::rc::Rc::new(std::cell::Cell::new((960.0, 640.0))),
+            stage_outer_size: std::rc::Rc::new(std::cell::Cell::new((1200.0, 760.0))),
+            stage_outer_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
+            working_items: Vec::new(),
+            snapshots: Vec::new(),
+            snapshot_drawer_open: false,
+            scenario_drawer_open: false,
+            presets: Vec::new(),
+            presets_loaded_for: None,
+            active_preset_id: None,
+            project_mock: None,
+            api_calls: Vec::new(),
             props_input,
+            preset_name_input,
+            route_params_input,
+            api_mocks_input,
+            snapshot_title_input,
             draft_kind: "page".to_string(),
             draft_source: "prototype".to_string(),
             draft_project_id: None,
@@ -152,6 +255,20 @@ impl UiDesignState {
         self.shots.clear();
         self.live_urls.clear();
         self.webview.borrow_mut().hide();
+        self.viewport_preset = "desktop";
+        self.more_menu_open = false;
+        self.stage_custom_width = None;
+        self.stage_custom_height = None;
+        self.stage_resizing = None;
+        self.working_items.clear();
+        self.snapshots.clear();
+        self.snapshot_drawer_open = false;
+        self.scenario_drawer_open = false;
+        self.presets.clear();
+        self.presets_loaded_for = None;
+        self.active_preset_id = None;
+        self.project_mock = None;
+        self.api_calls.clear();
         self.draft_project_id = None;
         self.draft_unit_id = None;
         self.draft_unit_name = None;
@@ -198,6 +315,59 @@ fn open_in_browser(url: &str) {
     {
         let _ = std::process::Command::new("xdg-open").arg(url).spawn();
     }
+}
+
+fn device_toggle_icon(is_mobile: bool) -> gpui::Div {
+    let color = if is_mobile {
+        Theme::accent_blue()
+    } else {
+        Theme::text_secondary()
+    };
+    let phone_bg = if is_mobile {
+        Theme::bg_selected()
+    } else {
+        Theme::bg_panel()
+    };
+    div()
+        .relative()
+        .w(px(16.))
+        .h(px(13.))
+        // Back monitor / tablet outline (top-left L-shape + bottom stand)
+        .child(
+            div()
+                .absolute()
+                .left(px(1.5))
+                .top(px(1.))
+                .w(px(10.))
+                .h(px(8.5))
+                .rounded_tl(px(2.))
+                .border_t(px(1.5))
+                .border_l(px(1.5))
+                .border_color(color),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(0.))
+                .bottom(px(1.5))
+                .w(px(6.5))
+                .h(px(1.5))
+                .rounded(px(1.))
+                .bg(color),
+        )
+        // Front phone outline (bottom-right overlapping rectangle)
+        .child(
+            div()
+                .absolute()
+                .right(px(0.5))
+                .bottom(px(1.))
+                .w(px(7.))
+                .h(px(9.5))
+                .rounded(px(1.5))
+                .border(px(1.5))
+                .border_color(color)
+                .bg(phone_bg),
+        )
 }
 
 pub(super) fn shot_cache_key(project_id: &str, file: &str, mobile: bool) -> String {
@@ -253,8 +423,7 @@ impl CodialApp {
             let ext = summary.external_url.clone().unwrap_or_default();
             self.ui_design.url_input.update(cx, |c, cx| c.set(ext, cx));
         }
-        self.layout.show_inspector();
-        self.sidebar_collapsed = false;
+        self.open_canvas_inspector();
         self.fetch_ui_design_detail(id);
     }
 
@@ -292,8 +461,7 @@ impl CodialApp {
         self.ui_design.unit_filter.update(cx, |c, cx| c.set(String::new(), cx));
         self.board.clear_focus();
         self.inspected = None;
-        self.layout.show_inspector();
-        self.sidebar_collapsed = false;
+        self.open_canvas_inspector();
     }
 
     fn submit_create_ui_design(&mut self, cx: &mut Context<Self>) {
@@ -557,7 +725,375 @@ impl CodialApp {
                     .update(cx, |c, cx| c.set(formatted, cx));
             }
             UiDesignMsg::ComponentPropsLoaded(_, Err(_)) => {}
+            UiDesignMsg::WebViewEvent(raw) => {
+                if let Ok(ev) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    let kind = ev["type"].as_str().unwrap_or("");
+                    let p = &ev["payload"];
+                    match kind {
+                        "codial:inspect" | "codial:pin_added" | "codial:text_edit" => {
+                            let item = UiSnapshotItem {
+                                id: p["id"]
+                                    .as_str()
+                                    .map(str::to_string)
+                                    .unwrap_or_else(|| format!("it-{}", self.ui_design.working_items.len() + 1)),
+                                kind: p["kind"].as_str().unwrap_or("inspect").to_string(),
+                                selector: p["selector"].as_str().unwrap_or("").to_string(),
+                                tag: p["tag"].as_str().unwrap_or("").to_string(),
+                                source_hint: p["sourceHint"].as_str().unwrap_or("").to_string(),
+                                x: p["x"].as_f64().unwrap_or(0.0),
+                                y: p["y"].as_f64().unwrap_or(0.0),
+                                comment: p["comment"].as_str().unwrap_or("").to_string(),
+                                before_text: p["beforeText"].as_str().map(str::to_string),
+                                after_text: p["afterText"].as_str().map(str::to_string),
+                                style_before: None,
+                                style_after: None,
+                                computed_box: (!p["computedBox"].is_null())
+                                    .then(|| p["computedBox"].clone()),
+                                selected: true,
+                                applied: false,
+                            };
+                            self.ui_design.working_items.push(item);
+                            self.ui_design.snapshot_drawer_open = true;
+                        }
+                        "codial:undone" => {
+                            if let Some(id) = p["id"].as_str() {
+                                self.ui_design.working_items.retain(|it| it.id != id);
+                            } else {
+                                self.ui_design.working_items.pop();
+                            }
+                        }
+                        "codial:reset" => {
+                            self.ui_design.working_items.clear();
+                        }
+                        "codial:api_call" => {
+                            let rec = ApiCallRecord {
+                                method: p["method"].as_str().unwrap_or("GET").to_string(),
+                                url: p["url"].as_str().unwrap_or("").to_string(),
+                                status: p["status"].as_u64().unwrap_or(0) as u16,
+                                mocked: p["mocked"].as_bool().unwrap_or(false),
+                                ms: p["ms"].as_u64().unwrap_or(0),
+                            };
+                            if !rec.url.is_empty() {
+                                self.ui_design.api_calls.insert(0, rec);
+                                if self.ui_design.api_calls.len() > 30 {
+                                    self.ui_design.api_calls.truncate(30);
+                                }
+                            }
+                        }
+                        "codial:open_devtools" => {
+                            self.ui_design.webview.borrow().open_devtools();
+                        }
+                        "codial:reload" => {
+                            self.ui_design.webview.borrow().reload();
+                            if let Some(dm) = self.ui_design.design_mode.clone() {
+                                let comps = self.ui_components_for_scope(&dm.project_id, None);
+                                let file = dm
+                                    .selected_unit_id
+                                    .as_deref()
+                                    .and_then(|uid| comps.iter().find(|(id, _, _)| id == uid))
+                                    .or_else(|| comps.first())
+                                    .map(|(_, _, f)| f.clone());
+                                if let Some(f) = file {
+                                    self.request_live_sandbox(dm.project_id, f, true);
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            UiDesignMsg::PresetsLoaded(key, Ok(list)) => {
+                self.ui_design.presets_loaded_for = Some(key);
+                self.ui_design.presets = list;
+            }
+            UiDesignMsg::PresetsLoaded(_, Err(_)) => {}
+            UiDesignMsg::PresetSaved(Ok(saved)) => {
+                self.ui_design.props_error = None;
+                self.ui_design.active_preset_id = Some(saved.id.clone());
+                if let Some(slot) = self.ui_design.presets.iter_mut().find(|p| p.id == saved.id) {
+                    *slot = saved;
+                } else {
+                    self.ui_design.presets.insert(0, saved);
+                }
+                self.ui_design
+                    .preset_name_input
+                    .update(cx, |c, cx| c.set(String::new(), cx));
+            }
+            UiDesignMsg::PresetSaved(Err(e)) => {
+                self.ui_design.props_error = Some(e);
+            }
+            UiDesignMsg::PresetDeleted(id, Ok(())) => {
+                self.ui_design.presets.retain(|p| p.id != id);
+                if self.ui_design.active_preset_id.as_deref() == Some(id.as_str()) {
+                    self.ui_design.active_preset_id = None;
+                }
+            }
+            UiDesignMsg::PresetDeleted(_, Err(e)) => {
+                self.ui_design.props_error = Some(e);
+            }
+            UiDesignMsg::ProjectMockLoaded(Ok(cfg)) => {
+                self.ui_design.project_mock = Some(cfg);
+            }
+            UiDesignMsg::ProjectMockLoaded(Err(_)) => {}
+            UiDesignMsg::SnapshotsLoaded(Ok(list)) => {
+                self.ui_design.snapshots = list;
+            }
+            UiDesignMsg::SnapshotsLoaded(Err(_)) => {}
+            UiDesignMsg::SnapshotSaved(Ok(snap), attach_to_agent) => {
+                self.ui_design.props_error = None;
+                let selected_count = snap.items.iter().filter(|it| it.selected).count();
+                let total_count = snap.items.len();
+                let sid = snap.id.clone();
+                let cname = snap.component_name.clone();
+                let stitle = snap.title.clone();
+                if let Some(slot) = self.ui_design.snapshots.iter_mut().find(|s| s.id == snap.id) {
+                    *slot = snap;
+                } else {
+                    self.ui_design.snapshots.insert(0, snap);
+                }
+                self.ui_design
+                    .snapshot_title_input
+                    .update(cx, |c, cx| c.set(String::new(), cx));
+                if attach_to_agent {
+                    self.attach_ui_design_chip(sid, cname, stitle, selected_count, total_count);
+                    self.layout.show_agent();
+                    self.sidebar_collapsed = false;
+                    self.init_agent();
+                }
+            }
+            UiDesignMsg::SnapshotSaved(Err(e), _) => {
+                self.ui_design.props_error = Some(e);
+            }
+            UiDesignMsg::SnapshotDeleted(id, Ok(())) => {
+                self.ui_design.snapshots.retain(|s| s.id != id);
+            }
+            UiDesignMsg::SnapshotDeleted(_, Err(e)) => {
+                self.ui_design.props_error = Some(e);
+            }
         }
+    }
+
+    pub(super) fn ensure_webview_ipc_wired(&mut self) {
+        if self.ui_design.ipc_wired {
+            return;
+        }
+        let (ipc_tx, ipc_rx) = std::sync::mpsc::channel::<String>();
+        self.ui_design.webview.borrow_mut().set_ipc_sender(ipc_tx);
+        self.ui_design.ipc_wired = true;
+        let app_tx = self.tx.clone();
+        std::thread::spawn(move || {
+            while let Ok(raw) = ipc_rx.recv() {
+                if app_tx
+                    .send(AsyncMsg::UiDesign(UiDesignMsg::WebViewEvent(raw)))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+    }
+
+    pub(super) fn design_undo(&mut self) {
+        self.ui_design
+            .webview
+            .borrow()
+            .eval("window.__CODIAL_DESIGN__ && window.__CODIAL_DESIGN__.undo()");
+    }
+
+    pub(super) fn design_reset_all(&mut self) {
+        self.ui_design.working_items.clear();
+        self.ui_design
+            .webview
+            .borrow()
+            .eval("window.__CODIAL_DESIGN__ && window.__CODIAL_DESIGN__.resetAll()");
+    }
+
+    pub(super) fn refresh_ui_snapshots(&mut self) {
+        let client = self.client.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = client
+                .list_ui_snapshots(None, None)
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(AsyncMsg::UiDesign(UiDesignMsg::SnapshotsLoaded(res)));
+        });
+    }
+
+    pub(super) fn load_component_presets_if_needed(&mut self, project_id: String, file: String) {
+        let key = format!("{project_id}:{file}");
+        if self.ui_design.presets_loaded_for.as_deref() == Some(key.as_str()) {
+            return;
+        }
+        let client = self.client.clone();
+        let tx = self.tx.clone();
+        let pid_m = project_id.clone();
+        let client_m = self.client.clone();
+        let tx_m = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = client
+                .list_ui_presets(&project_id, &file)
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(AsyncMsg::UiDesign(UiDesignMsg::PresetsLoaded(key, res)));
+        });
+        std::thread::spawn(move || {
+            let res = client_m
+                .get_ui_project_mock(&pid_m)
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx_m.send(AsyncMsg::UiDesign(UiDesignMsg::ProjectMockLoaded(res)));
+        });
+    }
+
+    pub(super) fn apply_scenario_to_webview(
+        &self,
+        props: &serde_json::Value,
+        route_params: &serde_json::Value,
+        api_mocks: &[UiApiMockRule],
+    ) {
+        let mut merged_mocks: Vec<UiApiMockRule> = api_mocks.to_vec();
+        if let Some(proj) = &self.ui_design.project_mock {
+            for r in &proj.api_mocks {
+                if !merged_mocks
+                    .iter()
+                    .any(|m| m.url_pattern == r.url_pattern && m.method == r.method)
+                {
+                    merged_mocks.push(r.clone());
+                }
+            }
+        }
+        let payload = serde_json::json!({
+            "props": props,
+            "routeParams": route_params,
+            "apiMocks": merged_mocks,
+        });
+        if let Ok(raw) = serde_json::to_string(&payload) {
+            let js = format!("window.__CODIAL_DESIGN__ && window.__CODIAL_DESIGN__.applyScenario({raw})");
+            self.ui_design.webview.borrow().eval(&js);
+        }
+    }
+
+    pub(super) fn save_working_snapshot(
+        &mut self,
+        project_id: String,
+        file: String,
+        component_name: String,
+        attach_to_agent: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let custom_title = self
+            .ui_design
+            .snapshot_title_input
+            .read(cx)
+            .text
+            .trim()
+            .to_string();
+        let title = if custom_title.is_empty() {
+            format!("快照 #{}", self.ui_design.snapshots.len() + 1)
+        } else {
+            custom_title
+        };
+        let active_preset = self.ui_design.active_preset_id.as_deref().and_then(|id| {
+            self.ui_design.presets.iter().find(|p| p.id == id)
+        });
+        let body = serde_json::json!({
+            "projectId": project_id,
+            "file": file,
+            "componentName": component_name,
+            "title": title,
+            "presetId": active_preset.map(|p| p.id.clone()),
+            "presetName": active_preset.map(|p| p.name.clone()),
+            "viewport": self.ui_design.viewport_preset,
+            "items": self.ui_design.working_items,
+            "status": if attach_to_agent { "submitted" } else { "draft" },
+        });
+        let client = self.client.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = client
+                .save_ui_snapshot(&body)
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(AsyncMsg::UiDesign(UiDesignMsg::SnapshotSaved(
+                res,
+                attach_to_agent,
+            )));
+        });
+    }
+
+    pub(super) fn compile_ui_snapshot_prompt(
+        &self,
+        snapshot_id: &str,
+        extra_instruction: &str,
+    ) -> String {
+        let Some(snap) = self
+            .ui_design
+            .snapshots
+            .iter()
+            .find(|s| s.id == snapshot_id)
+        else {
+            return if extra_instruction.is_empty() {
+                format!("请参照 UI 设计快照 {snapshot_id} 修改对应前端组件源码。")
+            } else {
+                format!("请参照 UI 设计快照 {snapshot_id} 修改对应前端组件源码。\n补充说明：{extra_instruction}")
+            };
+        };
+        let selected: Vec<&UiSnapshotItem> =
+            snap.items.iter().filter(|it| it.selected).collect();
+        let mut out = format!(
+            "请参照以下 UI 设计变更快照修改前端源码（保持现有工程样式体系和组件规范，不要写死无意义的内联样式）：\n\
+             - 工程：`{}`\n\
+             - 组件：`{}`（文件：`{}`）\n\
+             - 快照：`{}`（ID：`{}`，视口：`{}`{}）\n\n\
+             ### 勾选的变更项（共 {} 项）：\n",
+            snap.project_id,
+            snap.component_name,
+            snap.file,
+            snap.title,
+            snap.id,
+            snap.viewport,
+            snap.preset_name
+                .as_deref()
+                .map(|n| format!("，场景预设：`{n}`"))
+                .unwrap_or_default(),
+            selected.len()
+        );
+        for (idx, it) in selected.iter().enumerate() {
+            let kind_label = match it.kind.as_str() {
+                "pin" => "画面批注",
+                "text_edit" => "文案修改",
+                "style_edit" => "样式调整",
+                _ => "元素拾取",
+            };
+            out.push_str(&format!(
+                "{}. [{}] `<{}>` 选择器 `{}`",
+                idx + 1,
+                kind_label,
+                it.tag,
+                it.selector
+            ));
+            if !it.source_hint.is_empty() {
+                out.push_str(&format!("（源码提示：`{}`）", it.source_hint));
+            }
+            out.push('\n');
+            if let Some(box_v) = &it.computed_box {
+                out.push_str(&format!(
+                    "   - 盒模型：{}×{}，padding={}，margin={}，fontSize={}\n",
+                    box_v["width"],
+                    box_v["height"],
+                    box_v["padding"].as_str().unwrap_or(""),
+                    box_v["margin"].as_str().unwrap_or(""),
+                    box_v["fontSize"].as_str().unwrap_or("")
+                ));
+            }
+            if let (Some(before), Some(after)) = (&it.before_text, &it.after_text) {
+                out.push_str(&format!("   - 文案变更：「{before}」 → 「{after}」\n"));
+            }
+            if !it.comment.is_empty() {
+                out.push_str(&format!("   - 修改要求：{}\n", it.comment));
+            }
+        }
+        if !extra_instruction.is_empty() {
+            out.push_str(&format!("\n### 补充说明：\n{extra_instruction}\n"));
+        }
+        out
     }
 
     pub(super) fn load_component_props_if_needed(&mut self, project_id: String, file: String) {
@@ -1386,13 +1922,29 @@ impl CodialApp {
     }
 
     pub(super) fn enter_design_mode(&mut self, project_id: String, project_name: String) {
+        self.ensure_webview_ipc_wired();
+        self.refresh_ui_snapshots();
         self.ui_design.lane_context_menu = None;
+        self.ui_design.more_menu_open = false;
+        self.ui_design.stage_custom_width = None;
+        self.ui_design.stage_custom_height = None;
+        self.ui_design.stage_resizing = None;
+        self.ui_design.working_items.clear();
+        self.ui_design.api_calls.clear();
+        self.ui_design.presets_loaded_for = None;
+        self.ui_design.active_preset_id = None;
+        self.mode_picker_menu = None;
         let (prev_left, prev_side) = match &self.ui_design.design_mode {
             Some(existing) => (existing.prev_left_collapsed, existing.prev_sidebar_width),
-            None => (self.left_sidebar_collapsed, self.sidebar_width),
+            None => {
+                if let Some(sm) = self.spec_mode.take() {
+                    (sm.prev_left_collapsed, self.sidebar_width)
+                } else {
+                    (self.left_sidebar_collapsed, self.sidebar_width)
+                }
+            }
         };
         self.left_sidebar_collapsed = true;
-        self.sidebar_collapsed = false;
         self.ui_design.props_editor_open = false;
         self.ui_design.props_error = None;
         self.ui_design.props_loaded_for = None;
@@ -1426,7 +1978,7 @@ impl CodialApp {
         });
 
         self.layout.show_workbench();
-        self.layout.show_design();
+        self.canvas_side_pane = Some(CanvasSidePane::Design);
         for v in self.canvas_viewports.values_mut() {
             v.initialized = false;
         }
@@ -1444,11 +1996,12 @@ impl CodialApp {
         self.ui_design.webview.borrow_mut().hide();
         if let Some(dm) = self.ui_design.design_mode.take() {
             self.left_sidebar_collapsed = dm.prev_left_collapsed;
-            self.sidebar_width = dm.prev_sidebar_width;
         }
         self.ui_design.lane_context_menu = None;
         self.ui_design.props_editor_open = false;
-        self.layout.close_design();
+        if self.canvas_side_pane == Some(CanvasSidePane::Design) {
+            self.canvas_side_pane = None;
+        }
         for v in self.canvas_viewports.values_mut() {
             v.initialized = false;
         }
@@ -1502,7 +2055,7 @@ impl CodialApp {
     }
 
     /// Collects UI components/templates for a project, scoped to `module_id` when provided.
-    fn ui_components_for_scope(
+    pub(super) fn ui_components_for_scope(
         &self,
         project_id: &str,
         module_id: Option<&str>,
@@ -1597,20 +2150,23 @@ impl CodialApp {
             .or_else(|| comps.first())
             .cloned();
 
-        let mobile = self.ui_design.mobile_preview;
+        let vp_preset = self.ui_design.viewport_preset;
+        let working_count = self.ui_design.working_items.len();
+        let more_open = self.ui_design.more_menu_open;
+        let is_mobile = vp_preset == "mobile";
 
         // Top toolbar
         let mut toolbar = div()
             .flex_none()
             .h(px(42.))
-            .px(px(14.))
+            .px(px(12.))
             .border_b_1()
             .border_color(Theme::border())
             .bg(Theme::bg_panel_header())
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(10.));
+            .gap(px(8.));
 
         let mut left_info = div().flex().items_center().gap(px(8.)).min_w_0().child(
             div()
@@ -1658,19 +2214,15 @@ impl CodialApp {
             if can_sandbox {
                 let p_props = pid.clone();
                 let f_props = file.clone();
-                let p_vp = pid.clone();
-                let f_vp = file.clone();
                 let p_ref = pid.clone();
                 let f_ref = file.clone();
-                let p_ext = pid.clone();
-                let f_ext = file.clone();
                 right_actions = right_actions
                     .child(
                         div()
                             .id("design-pane-props-btn")
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(5.))
+                            .px(px(7.))
+                            .py(px(3.))
+                            .rounded(px(4.))
                             .border_1()
                             .border_color(if self.ui_design.props_editor_open {
                                 Theme::accent_blue()
@@ -1693,36 +2245,76 @@ impl CodialApp {
                                         p_props.clone(),
                                         f_props.clone(),
                                     );
+                                    this.load_component_presets_if_needed(
+                                        p_props.clone(),
+                                        f_props.clone(),
+                                    );
                                 }
                                 cx.notify();
                             }))
-                            .child("⚙ Props"),
+                            .child("🎭场景/Mock"),
                     )
                     .child(
                         div()
-                            .id("design-pane-vp-btn")
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(5.))
+                            .id("design-pane-snap-btn")
+                            .px(px(7.))
+                            .py(px(3.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .border_color(if self.ui_design.snapshot_drawer_open {
+                                Theme::accent_blue()
+                            } else {
+                                Theme::border()
+                            })
+                            .text_size(px(11.))
+                            .text_color(if self.ui_design.snapshot_drawer_open {
+                                Theme::accent_blue()
+                            } else {
+                                Theme::text_secondary()
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ui_design.snapshot_drawer_open ^= true;
+                                this.refresh_ui_snapshots();
+                                cx.notify();
+                            }))
+                            .child(if working_count > 0 {
+                                format!("📋快照({working_count})")
+                            } else {
+                                "📋快照".to_string()
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("design-pane-undo-btn")
+                            .px(px(6.))
+                            .py(px(3.))
+                            .rounded(px(4.))
                             .border_1()
                             .border_color(Theme::border())
                             .text_size(px(11.))
-                            .text_color(Theme::text_secondary())
+                            .text_color(if working_count > 0 {
+                                Theme::text_secondary()
+                            } else {
+                                Theme::text_muted()
+                            })
                             .cursor_pointer()
                             .hover(|s| s.bg(Theme::bg_hover()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let _ = (&p_vp, &f_vp);
-                                this.ui_design.mobile_preview ^= true;
-                                cx.notify();
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if !this.ui_design.working_items.is_empty() {
+                                    this.design_undo();
+                                    cx.notify();
+                                }
                             }))
-                            .child(if mobile { "Mobile (390px)" } else { "Desktop" }),
+                            .child("↶"),
                     )
                     .child(
                         div()
                             .id("design-pane-refresh-btn")
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(5.))
+                            .px(px(6.))
+                            .py(px(3.))
+                            .rounded(px(4.))
                             .border_1()
                             .border_color(Theme::border())
                             .text_size(px(11.))
@@ -1734,42 +2326,33 @@ impl CodialApp {
                                 this.request_live_sandbox(p_ref.clone(), f_ref.clone(), true);
                                 cx.notify();
                             }))
-                            .child("↻ 刷新"),
+                            .child("↻"),
                     )
                     .child(
                         div()
-                            .id("design-pane-devtools-btn")
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(5.))
+                            .id("design-pane-more-btn")
+                            .px(px(6.))
+                            .py(px(3.))
+                            .rounded(px(4.))
                             .border_1()
-                            .border_color(Theme::border())
+                            .border_color(if more_open {
+                                Theme::accent_blue()
+                            } else {
+                                Theme::border()
+                            })
                             .text_size(px(11.))
-                            .text_color(Theme::text_secondary())
+                            .text_color(if more_open {
+                                Theme::accent_blue()
+                            } else {
+                                Theme::text_secondary()
+                            })
                             .cursor_pointer()
                             .hover(|s| s.bg(Theme::bg_hover()))
-                            .on_click(cx.listener(|this, _, _, _| {
-                                this.ui_design.webview.borrow().open_devtools();
-                            }))
-                            .child("DevTools"),
-                    )
-                    .child(
-                        div()
-                            .id("design-pane-interactive-btn")
-                            .px(px(8.))
-                            .py(px(4.))
-                            .rounded(px(5.))
-                            .border_1()
-                            .border_color(Theme::border())
-                            .text_size(px(11.))
-                            .text_color(Theme::text_secondary())
-                            .cursor_pointer()
-                            .hover(|s| s.bg(Theme::bg_hover()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.trigger_component_preview(p_ext.clone(), f_ext.clone());
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ui_design.more_menu_open ^= true;
                                 cx.notify();
                             }))
-                            .child("浏览器打开 ↗"),
+                            .child("⋯"),
                     );
             }
             let p_ag = pid.clone();
@@ -1785,10 +2368,24 @@ impl CodialApp {
                     .font_weight(FontWeight::SEMIBOLD)
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.launch_agent_for_component_design(&p_ag, &uid, &uname, &file, cx);
+                        if !this.ui_design.working_items.is_empty() {
+                            this.save_working_snapshot(
+                                p_ag.clone(),
+                                file.clone(),
+                                uname.clone(),
+                                true,
+                                cx,
+                            );
+                        } else {
+                            this.launch_agent_for_component_design(&p_ag, &uid, &uname, &file, cx);
+                        }
                         cx.notify();
                     }))
-                    .child("✦ Agent 设计"),
+                    .child(if working_count > 0 {
+                        format!("✦ 快照发给 Agent ({working_count})")
+                    } else {
+                        "✦ Agent 设计".to_string()
+                    }),
             );
         }
         right_actions = right_actions.child(
@@ -1810,6 +2407,105 @@ impl CodialApp {
                 .child("退出设计"),
         );
         toolbar = toolbar.child(left_info).child(right_actions);
+
+        // Optional compact "More" action bar (never occluded by native WebView2)
+        let more_bar: Option<gpui::Div> = if more_open {
+            active_comp.as_ref().and_then(|(_, _, file)| {
+                if !is_previewable_frontend_file(file) {
+                    return None;
+                }
+                let p_ext = pid.clone();
+                let f_ext = file.clone();
+                Some(
+                    div()
+                        .flex_none()
+                        .px(px(12.))
+                        .py(px(5.))
+                        .border_b_1()
+                        .border_color(Theme::border())
+                        .bg(Theme::bg_app())
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.))
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(Theme::text_muted())
+                                .child("提示：在预览画布任意元素上右键可「批注 / 改文案 / 拾取源码」，按住 Alt 悬停看盒模型间距，Shift+右键显示浏览器原生菜单。"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .flex_none()
+                                .child(
+                                    div()
+                                        .id("design-more-devtools")
+                                        .px(px(8.))
+                                        .py(px(2.))
+                                        .rounded(px(4.))
+                                        .border_1()
+                                        .border_color(Theme::border())
+                                        .text_size(px(11.))
+                                        .text_color(Theme::text_secondary())
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(Theme::bg_hover()))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.ui_design.webview.borrow().open_devtools();
+                                            this.ui_design.more_menu_open = false;
+                                            cx.notify();
+                                        }))
+                                        .child("🛠 DevTools"),
+                                )
+                                .child(
+                                    div()
+                                        .id("design-more-external")
+                                        .px(px(8.))
+                                        .py(px(2.))
+                                        .rounded(px(4.))
+                                        .border_1()
+                                        .border_color(Theme::border())
+                                        .text_size(px(11.))
+                                        .text_color(Theme::text_secondary())
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(Theme::bg_hover()))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.trigger_component_preview(
+                                                p_ext.clone(),
+                                                f_ext.clone(),
+                                            );
+                                            this.ui_design.more_menu_open = false;
+                                            cx.notify();
+                                        }))
+                                        .child("↗ 浏览器打开"),
+                                )
+                                .child(
+                                    div()
+                                        .id("design-more-reset-all")
+                                        .px(px(8.))
+                                        .py(px(2.))
+                                        .rounded(px(4.))
+                                        .border_1()
+                                        .border_color(Theme::border())
+                                        .text_size(px(11.))
+                                        .text_color(Theme::text_secondary())
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(Theme::bg_hover()))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.design_reset_all();
+                                            this.ui_design.more_menu_open = false;
+                                            cx.notify();
+                                        }))
+                                        .child("⟲ 重置修改"),
+                                ),
+                        ),
+                )
+            })
+        } else {
+            None
+        };
 
         // Optional inline Props editor bar
         let props_drawer: Option<gpui::Div> = if self.ui_design.props_editor_open {
@@ -1962,6 +2658,603 @@ impl CodialApp {
                                 .child(err),
                         )
                     })
+                    .child({
+                        // Scenario presets + Route Params + API Mock + Live API calls
+                        let p_preset = pid.clone();
+                        let f_preset = file.clone();
+                        let mut preset_row = div().flex().items_center().gap(px(6.)).flex_wrap();
+                        for preset in &self.ui_design.presets {
+                            let is_active = self.ui_design.active_preset_id.as_deref()
+                                == Some(preset.id.as_str());
+                            let pr_clone = preset.clone();
+                            let pr_del = preset.id.clone();
+                            preset_row = preset_row.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .px(px(7.))
+                                    .py(px(2.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(if is_active {
+                                        Theme::accent_purple()
+                                    } else {
+                                        Theme::border()
+                                    })
+                                    .bg(if is_active {
+                                        Theme::accent_purple_dim()
+                                    } else {
+                                        Theme::bg_panel()
+                                    })
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("preset-apply-{}", preset.id)))
+                                            .text_size(px(11.))
+                                            .text_color(Theme::text_primary())
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.ui_design.active_preset_id =
+                                                    Some(pr_clone.id.clone());
+                                                let props_str = serde_json::to_string_pretty(
+                                                    &pr_clone.props,
+                                                )
+                                                .unwrap_or_else(|_| "{}".into());
+                                                let route_str = serde_json::to_string_pretty(
+                                                    &pr_clone.route_params,
+                                                )
+                                                .unwrap_or_else(|_| "{}".into());
+                                                let mocks_str = serde_json::to_string_pretty(
+                                                    &pr_clone.api_mocks,
+                                                )
+                                                .unwrap_or_else(|_| "[]".into());
+                                                this.ui_design.props_input.update(cx, |c, cx| {
+                                                    c.set(props_str, cx)
+                                                });
+                                                this.ui_design
+                                                    .route_params_input
+                                                    .update(cx, |c, cx| c.set(route_str, cx));
+                                                this.ui_design
+                                                    .api_mocks_input
+                                                    .update(cx, |c, cx| c.set(mocks_str, cx));
+                                                this.apply_scenario_to_webview(
+                                                    &pr_clone.props,
+                                                    &pr_clone.route_params,
+                                                    &pr_clone.api_mocks,
+                                                );
+                                                cx.notify();
+                                            }))
+                                            .child(preset.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("preset-del-{}", preset.id)))
+                                            .text_size(px(10.))
+                                            .text_color(Theme::text_muted())
+                                            .cursor_pointer()
+                                            .hover(|s| s.text_color(Theme::accent_red()))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let client = this.client.clone();
+                                                let tx = this.tx.clone();
+                                                let id_c = pr_del.clone();
+                                                std::thread::spawn(move || {
+                                                    let res = client
+                                                        .delete_ui_preset(&id_c)
+                                                        .map_err(|e| format!("{e:#}"));
+                                                    let _ = tx.send(AsyncMsg::UiDesign(
+                                                        UiDesignMsg::PresetDeleted(id_c, res),
+                                                    ));
+                                                });
+                                                cx.notify();
+                                            }))
+                                            .child("×"),
+                                    ),
+                            );
+                        }
+                        let mut api_log_row = div().flex().items_center().gap(px(6.)).flex_wrap();
+                        for (idx, call) in self.ui_design.api_calls.iter().take(6).enumerate() {
+                            let url_for_mock = call.url.clone();
+                            let method_for_mock = call.method.clone();
+                            api_log_row = api_log_row.child(
+                                div()
+                                    .id(SharedString::from(format!("api-call-mock-{idx}")))
+                                    .px(px(6.))
+                                    .py(px(2.))
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(if call.mocked {
+                                        Theme::accent_purple()
+                                    } else if call.status >= 400 || call.status == 0 {
+                                        Theme::accent_red()
+                                    } else {
+                                        Theme::border()
+                                    })
+                                    .bg(Theme::bg_panel())
+                                    .text_size(px(10.5))
+                                    .text_color(Theme::text_secondary())
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(Theme::bg_hover()))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let raw = this
+                                            .ui_design
+                                            .api_mocks_input
+                                            .read(cx)
+                                            .text
+                                            .trim()
+                                            .to_string();
+                                        let mut rules: Vec<UiApiMockRule> =
+                                            serde_json::from_str(&raw).unwrap_or_default();
+                                        if !rules.iter().any(|r| r.url_pattern == url_for_mock) {
+                                            rules.push(UiApiMockRule {
+                                                method: method_for_mock.clone(),
+                                                url_pattern: url_for_mock.clone(),
+                                                status: 200,
+                                                body: serde_json::json!({ "code": 0, "data": [] }),
+                                                delay_ms: 0,
+                                            });
+                                        }
+                                        if let Ok(pretty) = serde_json::to_string_pretty(&rules) {
+                                            this.ui_design
+                                                .api_mocks_input
+                                                .update(cx, |c, cx| c.set(pretty, cx));
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(format!(
+                                        "{} {} [{}]{}",
+                                        call.method,
+                                        call.url.chars().take(36).collect::<String>(),
+                                        call.status,
+                                        if call.mocked { " Mock" } else { " +Mock" }
+                                    )),
+                            );
+                        }
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .pt(px(4.))
+                            .border_t_1()
+                            .border_color(Theme::border())
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(Theme::text_secondary())
+                                                    .child("场景预设："),
+                                            )
+                                            .child(preset_row),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(
+                                                div()
+                                                    .w(px(170.))
+                                                    .rounded(px(4.))
+                                                    .border_1()
+                                                    .border_color(Theme::border())
+                                                    .bg(Theme::bg_panel())
+                                                    .px(px(5.))
+                                                    .child(self.ui_design.preset_name_input.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("design-pane-apply-scenario")
+                                                    .px(px(8.))
+                                                    .py(px(3.))
+                                                    .rounded(px(4.))
+                                                    .border_1()
+                                                    .border_color(Theme::accent_purple())
+                                                    .text_size(px(11.))
+                                                    .text_color(Theme::accent_purple())
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        let props_v: serde_json::Value =
+                                                            serde_json::from_str(
+                                                                this.ui_design.props_input.read(cx).text.trim(),
+                                                            )
+                                                            .unwrap_or_else(|_| serde_json::json!({}));
+                                                        let route_v: serde_json::Value =
+                                                            serde_json::from_str(
+                                                                this.ui_design.route_params_input.read(cx).text.trim(),
+                                                            )
+                                                            .unwrap_or_else(|_| serde_json::json!({}));
+                                                        let mocks_v: Vec<UiApiMockRule> =
+                                                            serde_json::from_str(
+                                                                this.ui_design.api_mocks_input.read(cx).text.trim(),
+                                                            )
+                                                            .unwrap_or_default();
+                                                        this.apply_scenario_to_webview(
+                                                            &props_v, &route_v, &mocks_v,
+                                                        );
+                                                        cx.notify();
+                                                    }))
+                                                    .child("实时应用"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("design-pane-save-preset")
+                                                    .px(px(8.))
+                                                    .py(px(3.))
+                                                    .rounded(px(4.))
+                                                    .bg(Theme::bg_selected())
+                                                    .text_size(px(11.))
+                                                    .text_color(Theme::accent_blue())
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        let name = this
+                                                            .ui_design
+                                                            .preset_name_input
+                                                            .read(cx)
+                                                            .text
+                                                            .trim()
+                                                            .to_string();
+                                                        if name.is_empty() {
+                                                            this.ui_design.props_error =
+                                                                Some("请先输入场景名称".into());
+                                                            cx.notify();
+                                                            return;
+                                                        }
+                                                        let props_v: serde_json::Value =
+                                                            serde_json::from_str(
+                                                                this.ui_design.props_input.read(cx).text.trim(),
+                                                            )
+                                                            .unwrap_or_else(|_| serde_json::json!({}));
+                                                        let route_v: serde_json::Value =
+                                                            serde_json::from_str(
+                                                                this.ui_design.route_params_input.read(cx).text.trim(),
+                                                            )
+                                                            .unwrap_or_else(|_| serde_json::json!({}));
+                                                        let mocks_v: Vec<UiApiMockRule> =
+                                                            serde_json::from_str(
+                                                                this.ui_design.api_mocks_input.read(cx).text.trim(),
+                                                            )
+                                                            .unwrap_or_default();
+                                                        let body = serde_json::json!({
+                                                            "projectId": p_preset,
+                                                            "file": f_preset,
+                                                            "name": name,
+                                                            "props": props_v,
+                                                            "routeParams": route_v,
+                                                            "apiMocks": mocks_v,
+                                                        });
+                                                        let client = this.client.clone();
+                                                        let tx = this.tx.clone();
+                                                        std::thread::spawn(move || {
+                                                            let res = client
+                                                                .save_ui_preset(&body)
+                                                                .map_err(|e| format!("{e:#}"));
+                                                            let _ = tx.send(AsyncMsg::UiDesign(
+                                                                UiDesignMsg::PresetSaved(res),
+                                                            ));
+                                                        });
+                                                        cx.notify();
+                                                    }))
+                                                    .child("存为预设"),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .rounded(px(4.))
+                                            .border_1()
+                                            .border_color(Theme::border())
+                                            .bg(Theme::bg_panel())
+                                            .px(px(5.))
+                                            .child(self.ui_design.route_params_input.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .rounded(px(4.))
+                                            .border_1()
+                                            .border_color(Theme::border())
+                                            .bg(Theme::bg_panel())
+                                            .px(px(5.))
+                                            .child(self.ui_design.api_mocks_input.clone()),
+                                    ),
+                            )
+                            .when(!self.ui_design.api_calls.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .text_color(Theme::text_muted())
+                                                .child("API 预览（点击生成 Mock）："),
+                                        )
+                                        .child(api_log_row),
+                                )
+                            })
+                    })
+            })
+        } else {
+            None
+        };
+
+        // Optional Snapshot Drawer (Inspect + Pins + Text Edits with per-item selection)
+        let snapshot_drawer: Option<gpui::Div> = if self.ui_design.snapshot_drawer_open {
+            active_comp.as_ref().map(|(_, uname, file)| {
+                let p_save = pid.clone();
+                let f_save = file.clone();
+                let u_save = uname.clone();
+                let p_send = pid.clone();
+                let f_send = file.clone();
+                let u_send = uname.clone();
+                let mut items_list = div()
+                    .id("design-snap-items-list")
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .max_h(px(150.))
+                    .overflow_y_scroll();
+                if self.ui_design.working_items.is_empty() {
+                    items_list = items_list.child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(Theme::text_muted())
+                            .child("暂无变更项。在预览画面任意元素上右键即可「批注 / 改文案 / 拾取源码」（按住 Alt 悬停可查看尺寸与间距）。"),
+                    );
+                } else {
+                    for (idx, it) in self.ui_design.working_items.iter().enumerate() {
+                        let badge = match it.kind.as_str() {
+                            "pin" => "📌批注",
+                            "text_edit" => "✎文案",
+                            _ => "🎯拾取",
+                        };
+                        let summary = if let (Some(b), Some(a)) = (&it.before_text, &it.after_text) {
+                            format!("「{}」→「{}」", b.chars().take(24).collect::<String>(), a.chars().take(24).collect::<String>())
+                        } else if !it.comment.is_empty() {
+                            it.comment.clone()
+                        } else {
+                            it.selector.clone()
+                        };
+                        let box_info = it.computed_box.as_ref().map(|b| {
+                            format!(
+                                "{}×{} · {}",
+                                b["width"],
+                                b["height"],
+                                b["fontSize"].as_str().unwrap_or("")
+                            )
+                        });
+                        items_list = items_list.child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .px(px(8.))
+                                .py(px(4.))
+                                .rounded(px(4.))
+                                .bg(Theme::bg_panel())
+                                .border_1()
+                                .border_color(if it.selected {
+                                    Theme::accent_blue()
+                                } else {
+                                    Theme::border()
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(
+                                            div()
+                                                .id(SharedString::from(format!("snap-chk-{idx}")))
+                                                .text_size(px(12.))
+                                                .text_color(if it.selected {
+                                                    Theme::accent_blue()
+                                                } else {
+                                                    Theme::text_muted()
+                                                })
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(slot) =
+                                                        this.ui_design.working_items.get_mut(idx)
+                                                    {
+                                                        slot.selected ^= true;
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child(if it.selected { "☑" } else { "☐" }),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(10.5))
+                                                .text_color(Theme::accent_purple())
+                                                .child(badge),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.))
+                                                .text_color(Theme::text_primary())
+                                                .truncate()
+                                                .child(format!("<{}> {summary}", it.tag)),
+                                        )
+                                        .when_some(box_info, |d, bi| {
+                                            d.child(
+                                                div()
+                                                    .text_size(px(10.))
+                                                    .text_color(Theme::text_muted())
+                                                    .child(bi),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("snap-rm-{idx}")))
+                                        .text_size(px(11.))
+                                        .text_color(Theme::text_muted())
+                                        .cursor_pointer()
+                                        .hover(|s| s.text_color(Theme::accent_red()))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if idx < this.ui_design.working_items.len() {
+                                                this.ui_design.working_items.remove(idx);
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child("×"),
+                                ),
+                        );
+                    }
+                }
+                div()
+                    .flex_none()
+                    .px(px(14.))
+                    .py(px(8.))
+                    .border_b_1()
+                    .border_color(Theme::border())
+                    .bg(Theme::bg_app())
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(Theme::text_primary())
+                                    .child(format!(
+                                        "修改快照（勾选需要发给 Agent 的项，当前已选 {}/{}）",
+                                        self.ui_design
+                                            .working_items
+                                            .iter()
+                                            .filter(|i| i.selected)
+                                            .count(),
+                                        self.ui_design.working_items.len()
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .child(
+                                        div()
+                                            .id("snap-drawer-undo-btn")
+                                            .px(px(6.))
+                                            .py(px(3.))
+                                            .rounded(px(4.))
+                                            .border_1()
+                                            .border_color(Theme::border())
+                                            .text_size(px(11.))
+                                            .text_color(Theme::text_secondary())
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(Theme::bg_hover()))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.design_undo();
+                                                cx.notify();
+                                            }))
+                                            .child("↶ 撤回"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("snap-drawer-reset-btn")
+                                            .px(px(6.))
+                                            .py(px(3.))
+                                            .rounded(px(4.))
+                                            .border_1()
+                                            .border_color(Theme::border())
+                                            .text_size(px(11.))
+                                            .text_color(Theme::text_secondary())
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(Theme::bg_hover()))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.design_reset_all();
+                                                cx.notify();
+                                            }))
+                                            .child("⟲ 清空"),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(160.))
+                                            .rounded(px(4.))
+                                            .border_1()
+                                            .border_color(Theme::border())
+                                            .bg(Theme::bg_panel())
+                                            .px(px(5.))
+                                            .child(self.ui_design.snapshot_title_input.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("snap-save-only-btn")
+                                            .px(px(8.))
+                                            .py(px(3.))
+                                            .rounded(px(4.))
+                                            .border_1()
+                                            .border_color(Theme::border())
+                                            .text_size(px(11.))
+                                            .text_color(Theme::text_secondary())
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(Theme::bg_hover()))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.save_working_snapshot(
+                                                    p_save.clone(),
+                                                    f_save.clone(),
+                                                    u_save.clone(),
+                                                    false,
+                                                    cx,
+                                                );
+                                                cx.notify();
+                                            }))
+                                            .child("保存快照"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("snap-send-agent-btn")
+                                            .px(px(9.))
+                                            .py(px(3.))
+                                            .rounded(px(4.))
+                                            .bg(Theme::accent_blue())
+                                            .text_size(px(11.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(gpui::rgb(0xffffff))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.save_working_snapshot(
+                                                    p_send.clone(),
+                                                    f_send.clone(),
+                                                    u_send.clone(),
+                                                    true,
+                                                    cx,
+                                                );
+                                                cx.notify();
+                                            }))
+                                            .child("✦ 发给 Agent (/ui-design)"),
+                                    ),
+                            ),
+                    )
+                    .child(items_list)
             })
         } else {
             None
@@ -2047,39 +3340,366 @@ impl CodialApp {
                             let target_url = url.clone();
                             let wv_rc = self.ui_design.webview.clone();
                             let blocked = self.has_webview_occluding_overlay();
-                            div()
-                                .flex_1()
-                                .min_h_0()
-                                .w_full()
-                                .p(px(12.))
-                                .bg(Theme::bg_canvas())
+                            let is_resizing = self.ui_design.stage_resizing.is_some();
+                            let custom_w = self.ui_design.stage_custom_width;
+                            let custom_h = self.ui_design.stage_custom_height;
+                            let last_sz_rc = self.ui_design.stage_last_size.clone();
+                            let outer_sz_rc = self.ui_design.stage_outer_size.clone();
+                            let outer_bounds_rc = self.ui_design.stage_outer_bounds.clone();
+                            let (outer_w, outer_h) = outer_sz_rc.get();
+                            let max_stage_w = (outer_w - 36.0).max(120.0);
+                            let max_stage_h = (outer_h - 46.0).max(120.0);
+                            let effective_w: Option<f32> = custom_w
+                                .or(if is_mobile { Some(390.0) } else { None })
+                                .map(|w| if outer_w > 80.0 { w.min(max_stage_w) } else { w });
+                            let effective_h: Option<f32> = custom_h
+                                .map(|h| if outer_h > 80.0 { h.min(max_stage_h) } else { h });
+                            let (cur_w, cur_h) = last_sz_rc.get();
+                            let disp_w = effective_w.unwrap_or(cur_w).round() as i32;
+                            let disp_h = effective_h.unwrap_or(cur_h).round() as i32;
+                            let has_custom_size = custom_w.is_some() || custom_h.is_some();
+
+                            let start_resize = |edge: StageResizeEdge| {
+                                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    let (iw, ih) = this.ui_design.stage_last_size.get();
+                                    let (ow, oh) = this.ui_design.stage_outer_size.get();
+                                    let mw = (ow - 36.0).max(120.0);
+                                    let mh = (oh - 46.0).max(120.0);
+                                    let init_w = this
+                                        .ui_design
+                                        .stage_custom_width
+                                        .or(if this.ui_design.viewport_preset == "mobile" {
+                                            Some(390.0)
+                                        } else {
+                                            None
+                                        })
+                                        .map(|w| if ow > 80.0 { w.min(mw) } else { w })
+                                        .unwrap_or(iw.max(120.0));
+                                    let init_h = this
+                                        .ui_design
+                                        .stage_custom_height
+                                        .map(|h| if oh > 80.0 { h.min(mh) } else { h })
+                                        .unwrap_or(ih.max(120.0));
+                                    this.ui_design.stage_resizing = Some(StageResizeDrag {
+                                        edge,
+                                        start_x: ev.position.x.into(),
+                                        start_y: ev.position.y.into(),
+                                        init_w,
+                                        init_h,
+                                    });
+                                    cx.notify();
+                                })
+                            };
+
+                            let preview_box = div()
+                                .when_some(effective_w, |d, w| d.w(px(w)).flex_none())
+                                .when(effective_w.is_none(), |d| d.flex_1().min_w_0())
+                                .when_some(effective_h, |d, h| d.h(px(h)))
+                                .when(effective_h.is_none(), |d| d.h_full())
+                                .rounded(px(8.))
+                                .overflow_hidden()
+                                .border_1()
+                                .border_color(if is_resizing {
+                                    Theme::accent_blue()
+                                } else {
+                                    Theme::border()
+                                })
+                                .bg(gpui::rgb(0xffffff))
+                                .child(if is_resizing {
+                                    wv_rc.borrow_mut().hide();
+                                    div()
+                                        .size_full()
+                                        .bg(Theme::bg_panel())
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .justify_center()
+                                        .gap(px(6.))
+                                        .child(
+                                            div()
+                                                .text_size(px(20.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(Theme::accent_blue())
+                                                .child(format!("{disp_w} × {disp_h} px")),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.5))
+                                                .text_color(Theme::text_muted())
+                                                .child("松开鼠标应用尺寸"),
+                                        )
+                                        .into_any_element()
+                                } else {
+                                    let last_sz_c = last_sz_rc.clone();
+                                    let outer_b_c = outer_bounds_rc.clone();
+                                    canvas(
+                                        move |bounds, window, _| {
+                                            let clamped = if let Some(ob) = outer_b_c.get() {
+                                                let ox1: f32 = ob.origin.x.into();
+                                                let oy1: f32 = ob.origin.y.into();
+                                                let ox2 = ox1 + f32::from(ob.size.width);
+                                                let oy2 = oy1 + f32::from(ob.size.height);
+                                                let bx1 = f32::from(bounds.origin.x).max(ox1 + 8.0);
+                                                let by1 = f32::from(bounds.origin.y).max(oy1 + 4.0);
+                                                let bx2 = (f32::from(bounds.origin.x)
+                                                    + f32::from(bounds.size.width))
+                                                .min(ox2 - 8.0);
+                                                let by2 = (f32::from(bounds.origin.y)
+                                                    + f32::from(bounds.size.height))
+                                                .min(oy2 - 4.0);
+                                                gpui::Bounds {
+                                                    origin: gpui::point(px(bx1), px(by1)),
+                                                    size: gpui::size(
+                                                        px((bx2 - bx1).max(0.0)),
+                                                        px((by2 - by1).max(0.0)),
+                                                    ),
+                                                }
+                                            } else {
+                                                bounds
+                                            };
+                                            last_sz_c.set((
+                                                clamped.size.width.into(),
+                                                clamped.size.height.into(),
+                                            ));
+                                            if blocked {
+                                                wv_rc.borrow_mut().hide();
+                                            } else {
+                                                wv_rc
+                                                    .borrow_mut()
+                                                    .sync(window, &target_url, clamped);
+                                            }
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .size_full()
+                                    .into_any_element()
+                                });
+
+                            let left_handle = div()
+                                .id("design-stage-resize-left")
+                                .w(px(10.))
+                                .flex_none()
+                                .cursor_col_resize()
                                 .flex()
                                 .items_center()
                                 .justify_center()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    start_resize(StageResizeEdge::Left),
+                                )
                                 .child(
                                     div()
-                                        .when(mobile, |d| d.w(px(390.)).h_full())
-                                        .when(!mobile, |d| d.size_full())
-                                        .rounded(px(8.))
-                                        .overflow_hidden()
-                                        .border_1()
-                                        .border_color(Theme::border())
-                                        .bg(gpui::rgb(0xffffff))
-                                        .child(
-                                            canvas(
-                                                move |bounds, window, _| {
-                                                    if blocked {
-                                                        wv_rc.borrow_mut().hide();
-                                                    } else {
-                                                        wv_rc
-                                                            .borrow_mut()
-                                                            .sync(window, &target_url, bounds);
-                                                    }
-                                                },
-                                                |_, _, _, _| {},
-                                            )
-                                            .size_full(),
+                                        .w(px(3.))
+                                        .h(px(36.))
+                                        .rounded(px(2.))
+                                        .bg(Theme::border()),
+                                );
+
+                            let right_handle = div()
+                                .id("design-stage-resize-right")
+                                .w(px(10.))
+                                .flex_none()
+                                .cursor_col_resize()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    start_resize(StageResizeEdge::Right),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(3.))
+                                        .h(px(36.))
+                                        .rounded(px(2.))
+                                        .bg(Theme::border()),
+                                );
+
+                            let bottom_handle_row = div()
+                                .h(px(10.))
+                                .w_full()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .id("design-stage-resize-bl")
+                                        .w(px(14.))
+                                        .h_full()
+                                        .cursor_nesw_resize()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            start_resize(StageResizeEdge::BottomLeft),
                                         ),
+                                )
+                                .child(
+                                    div()
+                                        .id("design-stage-resize-bottom")
+                                        .flex_1()
+                                        .h_full()
+                                        .cursor_row_resize()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            start_resize(StageResizeEdge::Bottom),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(40.))
+                                                .h(px(3.))
+                                                .rounded(px(2.))
+                                                .bg(Theme::border()),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("design-stage-resize-br")
+                                        .w(px(14.))
+                                        .h_full()
+                                        .cursor_nwse_resize()
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            start_resize(StageResizeEdge::BottomRight),
+                                        ),
+                                );
+
+                            let stage_header = div()
+                                .flex_none()
+                                .w_full()
+                                .pb(px(5.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .id("design-stage-device-toggle")
+                                        .px(px(6.))
+                                        .py(px(3.))
+                                        .rounded(px(4.))
+                                        .border_1()
+                                        .border_color(if is_mobile {
+                                            Theme::accent_blue()
+                                        } else {
+                                            Theme::border()
+                                        })
+                                        .bg(if is_mobile {
+                                            Theme::bg_selected()
+                                        } else {
+                                            Theme::bg_panel()
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(Theme::bg_hover()))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if this.ui_design.viewport_preset == "mobile" {
+                                                this.ui_design.viewport_preset = "desktop";
+                                                this.ui_design.mobile_preview = false;
+                                            } else {
+                                                this.ui_design.viewport_preset = "mobile";
+                                                this.ui_design.mobile_preview = true;
+                                            }
+                                            this.ui_design.stage_custom_width = None;
+                                            this.ui_design.stage_custom_height = None;
+                                            cx.notify();
+                                        }))
+                                        .child(device_toggle_icon(is_mobile)),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(10.5))
+                                        .text_color(Theme::text_secondary())
+                                        .child(format!(
+                                            "{} · {disp_w} × {disp_h} px",
+                                            if is_mobile { "Mobile" } else { "Desktop" }
+                                        )),
+                                )
+                                .when(has_custom_size, |d| {
+                                    d.child(
+                                        div()
+                                            .id("design-stage-size-reset")
+                                            .px(px(5.))
+                                            .py(px(1.))
+                                            .rounded(px(3.))
+                                            .border_1()
+                                            .border_color(Theme::border())
+                                            .text_size(px(10.))
+                                            .text_color(Theme::text_secondary())
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(Theme::bg_hover()))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.ui_design.stage_custom_width = None;
+                                                this.ui_design.stage_custom_height = None;
+                                                cx.notify();
+                                            }))
+                                            .child("↺ 重置尺寸"),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .text_size(px(10.))
+                                        .text_color(Theme::text_muted())
+                                        .child("· 右键元素可批注 / 改文案 / 拾取 · 拖拽边缘调尺寸"),
+                                );
+
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_h_0()
+                                .w_full()
+                                .overflow_hidden()
+                                .px(px(8.))
+                                .pt(px(6.))
+                                .pb(px(4.))
+                                .bg(Theme::bg_canvas())
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_start()
+                                .child(
+                                    canvas(
+                                        move |bounds, _, _| {
+                                            outer_bounds_rc.set(Some(bounds));
+                                            outer_sz_rc.set((
+                                                bounds.size.width.into(),
+                                                bounds.size.height.into(),
+                                            ));
+                                        },
+                                        |_, _, _, _| {},
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                )
+                                .child(stage_header)
+                                .child(
+                                    div()
+                                        .when_some(effective_w, |d, w| d.w(px(w + 20.0)))
+                                        .when(effective_w.is_none(), |d| d.w_full())
+                                        .when_some(effective_h, |d, h| d.h(px(h + 10.0)))
+                                        .when(effective_h.is_none(), |d| d.flex_1().min_h_0())
+                                        .flex()
+                                        .flex_col()
+                                        .items_center()
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .when_some(effective_h, |d, h| d.h(px(h)))
+                                                .when(effective_h.is_none(), |d| {
+                                                    d.flex_1().min_h_0()
+                                                })
+                                                .flex()
+                                                .items_stretch()
+                                                .justify_center()
+                                                .child(left_handle)
+                                                .child(preview_box)
+                                                .child(right_handle),
+                                        )
+                                        .child(bottom_handle_row),
                                 )
                                 .into_any_element()
                         }
@@ -2273,7 +3893,9 @@ impl CodialApp {
             .overflow_hidden()
             .bg(Theme::bg_panel())
             .child(toolbar)
+            .when_some(more_bar, |d, bar| d.child(bar))
             .when_some(props_drawer, |d, drawer| d.child(drawer))
+            .when_some(snapshot_drawer, |d, drawer| d.child(drawer))
             .child(main_stage)
             .child(bottom_strip)
             .into_any_element()

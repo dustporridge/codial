@@ -8,6 +8,13 @@ pub(super) enum ToolChip {
     SpecCreate,
     SpecRun { spec_id: String, title: String },
     SpecCheck { spec_id: String, title: String },
+    UiDesign {
+        snapshot_id: String,
+        component_name: String,
+        title: String,
+        selected_count: usize,
+        total_count: usize,
+    },
     Native { name: String },
 }
 
@@ -16,6 +23,7 @@ impl ToolChip {
         match self {
             Self::CodialWorkspace | Self::CodialProject { .. } => "✦",
             Self::SpecCreate | Self::SpecRun { .. } | Self::SpecCheck { .. } => "✦",
+            Self::UiDesign { .. } => "◈",
             Self::Native { name } => native_cmd_icon(name),
         }
     }
@@ -27,6 +35,13 @@ impl ToolChip {
             Self::SpecCreate => "spec-create".into(),
             Self::SpecRun { title, .. } => format!("spec-run · {title}"),
             Self::SpecCheck { title, .. } => format!("spec-check · {title}"),
+            Self::UiDesign {
+                component_name,
+                title,
+                selected_count,
+                total_count,
+                ..
+            } => format!("ui-design · {component_name} · {title} ({selected_count}/{total_count}项)"),
             Self::Native { name } => name.clone(),
         }
     }
@@ -57,6 +72,7 @@ pub(super) enum SlashStage {
     CodialTarget,
     SpecRunTarget,
     SpecCheckTarget,
+    UiDesignTarget,
 }
 
 #[derive(Clone, Debug)]
@@ -174,6 +190,15 @@ impl CodialApp {
                         is_platform: true,
                         action: SlashOptionAction::EnterStage(SlashStage::SpecCheckTarget),
                     },
+                    SlashOption {
+                        icon: "◈",
+                        name: "ui-design".into(),
+                        description: "选择 UI 设计变更快照（批注/拾取/临时修改）参照修改源码".into(),
+                        badge: (!self.ui_design.snapshots.is_empty())
+                            .then(|| format!("{}", self.ui_design.snapshots.len())),
+                        is_platform: true,
+                        action: SlashOptionAction::EnterStage(SlashStage::UiDesignTarget),
+                    },
                 ];
                 for p in platform {
                     if q_lc.is_empty()
@@ -199,7 +224,7 @@ impl CodialApp {
                         action: SlashOptionAction::AttachChip(ToolChip::Native { name: cmd.name }),
                     });
                 }
-                let total = 4 + native_all.len();
+                let total = 5 + native_all.len();
                 Some((stage, query, opts, total))
             }
             SlashStage::CodialTarget => {
@@ -275,6 +300,34 @@ impl CodialApp {
                 let total = opts.len();
                 Some((stage, query, opts, total))
             }
+            SlashStage::UiDesignTarget => {
+                let mut opts = Vec::new();
+                for snap in &self.ui_design.snapshots {
+                    let selected_count = snap.items.iter().filter(|it| it.selected).count();
+                    let total_count = snap.items.len();
+                    let status_badge = match snap.status.as_str() {
+                        "applied" => format!("{selected_count}/{total_count} · 已应用"),
+                        "submitted" => format!("{selected_count}/{total_count} · 已提交"),
+                        _ => format!("{selected_count}/{total_count} · 草稿"),
+                    };
+                    opts.push(SlashOption {
+                        icon: "◈",
+                        name: format!("{} · {}", snap.component_name, snap.title),
+                        description: format!("{} ({})", snap.file, snap.viewport),
+                        badge: Some(status_badge),
+                        is_platform: true,
+                        action: SlashOptionAction::AttachChip(ToolChip::UiDesign {
+                            snapshot_id: snap.id.clone(),
+                            component_name: snap.component_name.clone(),
+                            title: snap.title.clone(),
+                            selected_count,
+                            total_count,
+                        }),
+                    });
+                }
+                let total = opts.len();
+                Some((stage, query, opts, total))
+            }
         }
     }
 
@@ -295,6 +348,9 @@ impl CodialApp {
                 ) && self.specs.entries().is_empty()
                 {
                     self.spec_request("index", String::new(), Value::Null);
+                }
+                if *next_stage == SlashStage::UiDesignTarget {
+                    self.refresh_ui_snapshots();
                 }
                 return;
             }
@@ -424,6 +480,16 @@ impl CodialApp {
                     action_project_id: None,
                     action_spec_id: Some(spec_id.clone()),
                 }),
+                ToolChip::UiDesign { snapshot_id, .. } => {
+                    let compiled = self.compile_ui_snapshot_prompt(snapshot_id, &trimmed);
+                    Some(QueuedTurn {
+                        display,
+                        content: compiled,
+                        action: None,
+                        action_project_id: None,
+                        action_spec_id: None,
+                    })
+                }
                 ToolChip::Native { .. } => None,
             };
         }

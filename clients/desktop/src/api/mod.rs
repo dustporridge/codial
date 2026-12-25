@@ -14,7 +14,9 @@ use std::{
     time::Duration,
 };
 use types::{
-    FactsSnapshot, HealthResponse, RelationView, UnitDetail, WorkspaceInfo, WorkspaceRecord,
+    FactsSnapshot, HealthResponse, RelationView, UiComponentPreset, UiComponentPresetListResponse,
+    UiProjectMockConfig, UiSnapshot, UiSnapshotListResponse, UnitDetail, WorkspaceInfo,
+    WorkspaceRecord,
 };
 
 pub const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:3780";
@@ -472,6 +474,100 @@ impl CodialClient {
             encode_path_segment(file)
         );
         self.delete_json(&path)
+    }
+
+    pub fn get_ui_project_mock(&self, project_id: &str) -> Result<UiProjectMockConfig> {
+        let path = format!(
+            "/api/ui/mocks/project?projectId={}",
+            encode_path_segment(project_id)
+        );
+        self.get_json(&path)
+    }
+
+    #[allow(dead_code)]
+    pub fn save_ui_project_mock(
+        &self,
+        cfg: &UiProjectMockConfig,
+    ) -> Result<UiProjectMockConfig> {
+        let body = serde_json::json!({
+            "projectId": cfg.project_id,
+            "routeParams": cfg.route_params,
+            "routeQuery": cfg.route_query,
+            "storePatch": cfg.store_patch,
+            "apiMocks": cfg.api_mocks,
+        });
+        let raw = serde_json::to_string(&body).context("serialize project mock")?;
+        let url = format!("{}/api/ui/mocks/project", self.base_url);
+        let resp = self
+            .agent
+            .put(&url)
+            .set("Content-Type", "application/json")
+            .send_string(&raw)
+            .context("PUT /api/ui/mocks/project")?;
+        let text = resp.into_string().context("read project mock response")?;
+        serde_json::from_str(&text).context("decode project mock response")
+    }
+
+    pub fn list_ui_presets(
+        &self,
+        project_id: &str,
+        file: &str,
+    ) -> Result<Vec<UiComponentPreset>> {
+        let path = format!(
+            "/api/ui/presets?projectId={}&file={}",
+            encode_path_segment(project_id),
+            encode_path_segment(file)
+        );
+        let resp: UiComponentPresetListResponse = self.get_json(&path)?;
+        Ok(resp.presets)
+    }
+
+    pub fn save_ui_preset(&self, body: &serde_json::Value) -> Result<UiComponentPreset> {
+        self.post_json("/api/ui/presets", body)
+    }
+
+    pub fn delete_ui_preset(&self, id: &str) -> Result<()> {
+        let path = format!("/api/ui/presets/{}", encode_path_segment(id));
+        let _: serde_json::Value = self.delete_json(&path)?;
+        Ok(())
+    }
+
+    pub fn list_ui_snapshots(
+        &self,
+        project_id: Option<&str>,
+        file: Option<&str>,
+    ) -> Result<Vec<UiSnapshot>> {
+        let mut qs = Vec::new();
+        if let Some(pid) = project_id {
+            qs.push(format!("projectId={}", encode_path_segment(pid)));
+        }
+        if let Some(f) = file {
+            qs.push(format!("file={}", encode_path_segment(f)));
+        }
+        let path = if qs.is_empty() {
+            "/api/ui/snapshots".to_string()
+        } else {
+            format!("/api/ui/snapshots?{}", qs.join("&"))
+        };
+        let resp: UiSnapshotListResponse = self.get_json(&path)?;
+        Ok(resp.snapshots)
+    }
+
+    pub fn save_ui_snapshot(&self, body: &serde_json::Value) -> Result<UiSnapshot> {
+        self.post_json("/api/ui/snapshots", body)
+    }
+
+    #[allow(dead_code)]
+    pub fn update_ui_snapshot(&self, id: &str, body: &serde_json::Value) -> Result<UiSnapshot> {
+        let path = format!("/api/ui/snapshots/{}", encode_path_segment(id));
+        self.patch_json(&path, body)
+    }
+
+    #[allow(dead_code)]
+    pub fn delete_ui_snapshot(&self, id: &str) -> Result<()> {
+        let path = format!("/api/ui/snapshots/{}", encode_path_segment(id));
+        let _: serde_json::Value = self.delete_json(&path)?;
+        Ok(())
     }
 
     pub fn workspace(&self) -> Result<WorkspaceInfo> {

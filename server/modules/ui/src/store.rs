@@ -62,6 +62,39 @@ CREATE TABLE IF NOT EXISTS ui_component_props (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (project_id, file)
 );
+
+CREATE TABLE IF NOT EXISTS ui_project_mocks (
+    project_id TEXT PRIMARY KEY,
+    config_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ui_component_presets (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    file TEXT NOT NULL,
+    name TEXT NOT NULL,
+    preset_json TEXT NOT NULL,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ui_presets_comp ON ui_component_presets(project_id, file);
+
+CREATE TABLE IF NOT EXISTS ui_snapshots (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    file TEXT NOT NULL,
+    component_name TEXT NOT NULL,
+    title TEXT NOT NULL,
+    preset_id TEXT,
+    preset_name TEXT,
+    viewport TEXT NOT NULL DEFAULT 'desktop',
+    items_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'draft',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ui_snapshots_comp ON ui_snapshots(project_id, file);
 ";
 
 #[derive(Debug, Clone)]
@@ -534,6 +567,431 @@ impl UiDesignStore {
             bump_workspace_revision(tx)?;
             Ok(())
         })
+    }
+
+    // ── Project Shared Mock Config ─────────────────────────────────────────
+
+    pub fn get_project_mock(&self, project_id: &str) -> Result<UiProjectMockConfig> {
+        let default_cfg = || UiProjectMockConfig {
+            project_id: project_id.to_string(),
+            route_params: serde_json::json!({}),
+            route_query: serde_json::json!({}),
+            store_patch: serde_json::json!({}),
+            api_mocks: Vec::new(),
+            updated_at: String::new(),
+        };
+        let Some(conn) = self.open_ro_optional()? else {
+            return Ok(default_cfg());
+        };
+        if !table_exists(&conn, "ui_project_mocks")? {
+            return Ok(default_cfg());
+        }
+        match conn.query_row(
+            "SELECT config_json, updated_at FROM ui_project_mocks WHERE project_id = ?1",
+            [project_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        ) {
+            Ok((raw, updated_at)) => {
+                let mut cfg: UiProjectMockConfig =
+                    serde_json::from_str(&raw).unwrap_or_else(|_| default_cfg());
+                cfg.project_id = project_id.to_string();
+                cfg.updated_at = updated_at;
+                Ok(cfg)
+            }
+            Err(codial_shared::sqlite::rusqlite::Error::QueryReturnedNoRows) => Ok(default_cfg()),
+            Err(e) => Err(CodialError::internal(format!("load ui_project_mocks: {e}"))),
+        }
+    }
+
+    pub fn save_project_mock(&self, input: SaveProjectMockInput) -> Result<UiProjectMockConfig> {
+        let pid = input.project_id.trim();
+        if pid.is_empty() {
+            return Err(CodialError::invalid_input("projectId 不能为空"));
+        }
+        let mut conn = self.open_rw_ready()?;
+        let now = Utc::now().to_rfc3339();
+        let cfg = UiProjectMockConfig {
+            project_id: pid.to_string(),
+            route_params: normalize_obj_value(input.route_params),
+            route_query: normalize_obj_value(input.route_query),
+            store_patch: normalize_obj_value(input.store_patch),
+            api_mocks: input.api_mocks,
+            updated_at: now.clone(),
+        };
+        let raw = serde_json::to_string(&cfg)
+            .map_err(|e| CodialError::internal(format!("serialize project mock: {e}")))?;
+        in_tx(&mut conn, |tx| {
+            tx.execute(
+                "INSERT INTO ui_project_mocks (project_id, config_json, updated_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(project_id) DO UPDATE SET
+                   config_json = excluded.config_json,
+                   updated_at = excluded.updated_at",
+                params![pid, &raw, &now],
+            )
+            .map_err(|e| CodialError::internal(format!("save ui_project_mocks: {e}")))?;
+            bump_workspace_revision(tx)?;
+            Ok(())
+        })?;
+        Ok(cfg)
+    }
+
+    // ── Component Scenario Presets ─────────────────────────────────────────
+
+    pub fn list_presets(
+        &self,
+        project_id: &str,
+        file: &str,
+    ) -> Result<Vec<UiComponentPreset>> {
+        let Some(conn) = self.open_ro_optional()? else {
+            return Ok(Vec::new());
+        };
+        if !table_exists(&conn, "ui_component_presets")? {
+            return Ok(Vec::new());
+        }
+        let norm = normalize_file_key(file);
+        let mut stmt = conn
+            .prepare(
+                "SELECT preset_json, is_default, updated_at
+                 FROM ui_component_presets
+                 WHERE project_id = ?1 AND file = ?2
+                 ORDER BY is_default DESC, updated_at DESC, id ASC",
+            )
+            .map_err(|e| CodialError::internal(format!("prepare list presets: {e}")))?;
+        let rows = stmt
+            .query_map(params![project_id, &norm], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)? != 0,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| CodialError::internal(format!("query list presets: {e}")))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (raw, is_default, updated_at) =
+                row.map_err(|e| CodialError::internal(format!("read preset row: {e}")))?;
+            if let Ok(mut preset) = serde_json::from_str::<UiComponentPreset>(&raw) {
+                preset.is_default = is_default;
+                preset.updated_at = updated_at;
+                out.push(preset);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn save_preset(&self, input: SaveComponentPresetInput) -> Result<UiComponentPreset> {
+        let pid = input.project_id.trim();
+        let name = input.name.trim();
+        if pid.is_empty() || input.file.trim().is_empty() || name.is_empty() {
+            return Err(CodialError::invalid_input("场景预设的工程、文件和名称不能为空"));
+        }
+        let norm = normalize_file_key(&input.file);
+        let mut conn = self.open_rw_ready()?;
+        let now = Utc::now().to_rfc3339();
+        let preset = in_tx(&mut conn, |tx| {
+            let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => sanitize_id(raw)?,
+                None => next_seq_id(tx, "ui_component_presets", "preset-", 4)?,
+            };
+            if input.is_default {
+                tx.execute(
+                    "UPDATE ui_component_presets SET is_default = 0 WHERE project_id = ?1 AND file = ?2",
+                    params![pid, &norm],
+                )
+                .map_err(|e| CodialError::internal(format!("clear default preset: {e}")))?;
+            }
+            let preset = UiComponentPreset {
+                id: id.clone(),
+                project_id: pid.to_string(),
+                file: norm.clone(),
+                name: name.to_string(),
+                props: normalize_obj_value(input.props),
+                route_params: normalize_obj_value(input.route_params),
+                route_query: normalize_obj_value(input.route_query),
+                store_patch: normalize_obj_value(input.store_patch),
+                api_mocks: input.api_mocks,
+                viewport_width: input.viewport_width,
+                viewport_height: input.viewport_height,
+                is_default: input.is_default,
+                updated_at: now.clone(),
+            };
+            let raw = serde_json::to_string(&preset)
+                .map_err(|e| CodialError::internal(format!("serialize preset: {e}")))?;
+            tx.execute(
+                "INSERT INTO ui_component_presets (id, project_id, file, name, preset_json, is_default, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT(id) DO UPDATE SET
+                   name = excluded.name,
+                   preset_json = excluded.preset_json,
+                   is_default = excluded.is_default,
+                   updated_at = excluded.updated_at",
+                params![&id, pid, &norm, name, &raw, i64::from(input.is_default), &now],
+            )
+            .map_err(|e| CodialError::internal(format!("save preset: {e}")))?;
+            bump_workspace_revision(tx)?;
+            Ok(preset)
+        })?;
+        Ok(preset)
+    }
+
+    pub fn delete_preset(&self, id: &str) -> Result<()> {
+        let mut conn = self.open_rw_ready()?;
+        in_tx(&mut conn, |tx| {
+            let changed = tx
+                .execute("DELETE FROM ui_component_presets WHERE id = ?1", [id])
+                .map_err(|e| CodialError::internal(format!("delete preset: {e}")))?;
+            if changed == 0 {
+                return Err(CodialError::not_found(format!("场景预设不存在：{id}")));
+            }
+            bump_workspace_revision(tx)?;
+            Ok(())
+        })
+    }
+
+    // ── Design Change Snapshots ────────────────────────────────────────────
+
+    pub fn list_snapshots(
+        &self,
+        project_id: Option<&str>,
+        file: Option<&str>,
+    ) -> Result<Vec<UiSnapshot>> {
+        let Some(conn) = self.open_ro_optional()? else {
+            return Ok(Vec::new());
+        };
+        if !table_exists(&conn, "ui_snapshots")? {
+            return Ok(Vec::new());
+        }
+        let norm_file = file.map(normalize_file_key);
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, project_id, file, component_name, title, preset_id, preset_name,
+                        viewport, items_json, status, created_at, updated_at
+                 FROM ui_snapshots
+                 WHERE (?1 IS NULL OR project_id = ?1)
+                   AND (?2 IS NULL OR file = ?2)
+                 ORDER BY updated_at DESC, id DESC",
+            )
+            .map_err(|e| CodialError::internal(format!("prepare list snapshots: {e}")))?;
+        let rows = stmt
+            .query_map(params![project_id, norm_file.as_deref()], map_snapshot_row)
+            .map_err(|e| CodialError::internal(format!("query list snapshots: {e}")))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| CodialError::internal(format!("read snapshot row: {e}")))?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_snapshot(&self, id: &str) -> Result<UiSnapshot> {
+        let Some(conn) = self.open_ro_optional()? else {
+            return Err(CodialError::not_found(format!("设计快照不存在：{id}")));
+        };
+        if !table_exists(&conn, "ui_snapshots")? {
+            return Err(CodialError::not_found(format!("设计快照不存在：{id}")));
+        }
+        load_snapshot(&conn, id)
+    }
+
+    pub fn save_snapshot(&self, input: SaveUiSnapshotInput) -> Result<UiSnapshot> {
+        let pid = input.project_id.trim();
+        let norm = normalize_file_key(&input.file);
+        if pid.is_empty() || norm.is_empty() {
+            return Err(CodialError::invalid_input("快照的工程和组件文件路径不能为空"));
+        }
+        let title = if input.title.trim().is_empty() {
+            format!(
+                "{} 快照",
+                if input.component_name.trim().is_empty() {
+                    norm.rsplit('/').next().unwrap_or(&norm)
+                } else {
+                    input.component_name.trim()
+                }
+            )
+        } else {
+            input.title.trim().to_string()
+        };
+        let comp_name = if input.component_name.trim().is_empty() {
+            norm.rsplit('/').next().unwrap_or(&norm).to_string()
+        } else {
+            input.component_name.trim().to_string()
+        };
+        let viewport = input
+            .viewport
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("desktop")
+            .to_string();
+        let status = match input.status.as_deref().map(str::trim) {
+            Some("submitted") => "submitted".to_string(),
+            Some("applied") => "applied".to_string(),
+            _ => "draft".to_string(),
+        };
+        let items_json = serde_json::to_string(&input.items)
+            .map_err(|e| CodialError::internal(format!("serialize snapshot items: {e}")))?;
+
+        let mut conn = self.open_rw_ready()?;
+        let now = Utc::now().to_rfc3339();
+        let id = in_tx(&mut conn, |tx| {
+            let id = match input.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw) => sanitize_id(raw)?,
+                None => next_seq_id(tx, "ui_snapshots", "snap-", 4)?,
+            };
+            tx.execute(
+                "INSERT INTO ui_snapshots (
+                    id, project_id, file, component_name, title, preset_id, preset_name,
+                    viewport, items_json, status, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+                 ON CONFLICT(id) DO UPDATE SET
+                    title = excluded.title,
+                    preset_id = excluded.preset_id,
+                    preset_name = excluded.preset_name,
+                    viewport = excluded.viewport,
+                    items_json = excluded.items_json,
+                    status = excluded.status,
+                    updated_at = excluded.updated_at",
+                params![
+                    &id,
+                    pid,
+                    &norm,
+                    &comp_name,
+                    &title,
+                    clean_opt(input.preset_id),
+                    clean_opt(input.preset_name),
+                    &viewport,
+                    &items_json,
+                    &status,
+                    &now,
+                    &now,
+                ],
+            )
+            .map_err(|e| CodialError::internal(format!("save ui_snapshot: {e}")))?;
+            bump_workspace_revision(tx)?;
+            Ok(id)
+        })?;
+        self.get_snapshot(&id)
+    }
+
+    pub fn update_snapshot(&self, id: &str, input: UpdateUiSnapshotInput) -> Result<UiSnapshot> {
+        let mut conn = self.open_rw_ready()?;
+        let now = Utc::now().to_rfc3339();
+        in_tx(&mut conn, |tx| {
+            let mut cur = load_snapshot(tx, id)?;
+            if let Some(title) = input.title {
+                let t = title.trim();
+                if !t.is_empty() {
+                    cur.title = t.to_string();
+                }
+            }
+            if let Some(items) = input.items {
+                cur.items = items;
+            }
+            if let Some(status) = input.status {
+                cur.status = match status.trim() {
+                    "submitted" => "submitted".to_string(),
+                    "applied" => "applied".to_string(),
+                    _ => "draft".to_string(),
+                };
+            }
+            let items_json = serde_json::to_string(&cur.items)
+                .map_err(|e| CodialError::internal(format!("serialize snapshot items: {e}")))?;
+            tx.execute(
+                "UPDATE ui_snapshots SET title = ?2, items_json = ?3, status = ?4, updated_at = ?5 WHERE id = ?1",
+                params![id, &cur.title, &items_json, &cur.status, &now],
+            )
+            .map_err(|e| CodialError::internal(format!("update ui_snapshot: {e}")))?;
+            bump_workspace_revision(tx)?;
+            Ok(())
+        })?;
+        self.get_snapshot(id)
+    }
+
+    pub fn delete_snapshot(&self, id: &str) -> Result<()> {
+        let mut conn = self.open_rw_ready()?;
+        in_tx(&mut conn, |tx| {
+            let changed = tx
+                .execute("DELETE FROM ui_snapshots WHERE id = ?1", [id])
+                .map_err(|e| CodialError::internal(format!("delete ui_snapshot: {e}")))?;
+            if changed == 0 {
+                return Err(CodialError::not_found(format!("设计快照不存在：{id}")));
+            }
+            bump_workspace_revision(tx)?;
+            Ok(())
+        })
+    }
+}
+
+fn table_exists(conn: &Connection, table: &str) -> Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        [table],
+        |r| r.get(0),
+    )
+    .map_err(|e| CodialError::internal(format!("probe table {table}: {e}")))
+}
+
+fn normalize_obj_value(v: serde_json::Value) -> serde_json::Value {
+    if v.is_object() {
+        v
+    } else {
+        serde_json::json!({})
+    }
+}
+
+fn next_seq_id(conn: &Connection, table: &str, prefix: &str, width: usize) -> Result<String> {
+    let mut seq = 1u64;
+    let like = format!("{prefix}%");
+    let sql = format!("SELECT id FROM {table} WHERE id LIKE ?1");
+    let mut stmt = conn
+        .prepare(&sql)
+        .map_err(|e| CodialError::internal(format!("prepare next id for {table}: {e}")))?;
+    let rows = stmt
+        .query_map([like], |r| r.get::<_, String>(0))
+        .map_err(|e| CodialError::internal(format!("query next id for {table}: {e}")))?;
+    for id in rows.flatten() {
+        if let Some(n) = id.strip_prefix(prefix).and_then(|s| s.parse::<u64>().ok()) {
+            seq = seq.max(n + 1);
+        }
+    }
+    Ok(format!("{prefix}{seq:0width$}"))
+}
+
+fn map_snapshot_row(
+    r: &codial_shared::sqlite::rusqlite::Row<'_>,
+) -> codial_shared::sqlite::rusqlite::Result<UiSnapshot> {
+    let items_raw: String = r.get(8)?;
+    let items: Vec<UiSnapshotItem> = serde_json::from_str(&items_raw).unwrap_or_default();
+    Ok(UiSnapshot {
+        id: r.get(0)?,
+        project_id: r.get(1)?,
+        file: r.get(2)?,
+        component_name: r.get(3)?,
+        title: r.get(4)?,
+        preset_id: r.get(5)?,
+        preset_name: r.get(6)?,
+        viewport: r.get(7)?,
+        items,
+        status: r.get(9)?,
+        created_at: r.get(10)?,
+        updated_at: r.get(11)?,
+    })
+}
+
+fn load_snapshot(conn: &Connection, id: &str) -> Result<UiSnapshot> {
+    match conn.query_row(
+        "SELECT id, project_id, file, component_name, title, preset_id, preset_name,
+                viewport, items_json, status, created_at, updated_at
+         FROM ui_snapshots
+         WHERE id = ?1",
+        [id],
+        map_snapshot_row,
+    ) {
+        Ok(item) => Ok(item),
+        Err(codial_shared::sqlite::rusqlite::Error::QueryReturnedNoRows) => {
+            Err(CodialError::not_found(format!("设计快照不存在：{id}")))
+        }
+        Err(e) => Err(CodialError::internal(format!("load ui_snapshot {id}: {e}"))),
     }
 }
 

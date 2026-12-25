@@ -1,4 +1,5 @@
 use gpui::{Bounds, Pixels, Window};
+use std::sync::mpsc::Sender;
 use wry::{
     Rect, WebContext, WebView, WebViewBuilder,
     dpi::{LogicalPosition, LogicalSize},
@@ -13,6 +14,7 @@ pub struct DesignWebView {
     visible: bool,
     last_bounds: (i32, i32, u32, u32),
     init_error: Option<String>,
+    ipc_tx: Option<Sender<String>>,
 }
 
 impl Default for DesignWebView {
@@ -24,11 +26,16 @@ impl Default for DesignWebView {
             visible: false,
             last_bounds: (0, 0, 0, 0),
             init_error: None,
+            ipc_tx: None,
         }
     }
 }
 
 impl DesignWebView {
+    pub fn set_ipc_sender(&mut self, tx: Sender<String>) {
+        self.ipc_tx = Some(tx);
+    }
+
     pub fn error(&self) -> Option<&str> {
         self.init_error.as_deref()
     }
@@ -50,9 +57,28 @@ impl DesignWebView {
         }
     }
 
+    pub fn eval(&self, script: &str) {
+        if let Some(wv) = &self.webview {
+            let _ = wv.evaluate_script(script);
+        }
+    }
+
     pub fn open_devtools(&self) {
         if let Some(wv) = &self.webview {
             wv.open_devtools();
+        }
+    }
+
+    /// Return native OS keyboard focus from the embedded WebView2 child HWND back
+    /// to the host GPUI window so typing in Agent / Composer inputs works reliably.
+    pub fn focus_parent(&self) {
+        if self.visible {
+            if let Some(wv) = &self.webview {
+                let _ = wv.focus_parent();
+                let _ = wv.evaluate_script(
+                    "if (document.activeElement && document.activeElement.blur) { document.activeElement.blur(); }",
+                );
+            }
         }
     }
 
@@ -81,11 +107,17 @@ impl DesignWebView {
             let ctx = self
                 .context
                 .get_or_insert_with(|| WebContext::new(Some(data_dir)));
-            let builder = WebViewBuilder::with_web_context(ctx)
+            let mut builder = WebViewBuilder::with_web_context(ctx)
                 .with_url(url)
                 .with_bounds(rect)
                 .with_devtools(true)
+                .with_focused(false)
                 .with_visible(true);
+            if let Some(ipc_tx) = self.ipc_tx.clone() {
+                builder = builder.with_ipc_handler(move |req| {
+                    let _ = ipc_tx.send(req.into_body());
+                });
+            }
             match builder.build_as_child(window) {
                 Ok(wv) => {
                     self.webview = Some(wv);

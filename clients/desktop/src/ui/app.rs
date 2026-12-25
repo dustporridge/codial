@@ -108,10 +108,23 @@ fn split_ratio_mut<'a>(mut node: &'a mut PaneNode, path: &[bool]) -> Option<&'a 
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum BottomPanelTab {
-    #[default]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CanvasSidePane {
+    Inspector,
+    Design,
     Spec,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ModePickerMenu {
+    Spec,
+    Design,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct SpecModeState {
+    pub(super) project_ids: Vec<String>,
+    pub(super) prev_left_collapsed: bool,
 }
 
 pub struct CodialApp {
@@ -142,11 +155,15 @@ pub struct CodialApp {
     left_sidebar_width: f32,
     left_sidebar_collapsed: bool,
     left_resizing: Option<(f32, f32)>,
-    bottom_panel_open: bool,
-    bottom_panel_maximized: bool,
-    bottom_panel_height: f32,
-    bottom_panel_tab: BottomPanelTab,
-    bottom_resizing: Option<(f32, f32)>,
+    mode_picker_menu: Option<ModePickerMenu>,
+    spec_picker_selection: Vec<String>,
+    spec_mode: Option<SpecModeState>,
+    canvas_side_pane: Option<CanvasSidePane>,
+    canvas_inspector_width: f32,
+    canvas_design_ratio: f32,
+    canvas_spec_ratio: f32,
+    canvas_side_resizing: Option<(f32, f32, bool)>,
+    canvas_center_width: std::rc::Rc<std::cell::Cell<f32>>,
     sidebar_width: f32,
     sidebar_collapsed: bool,
     pane_add_menu: Option<u64>,
@@ -419,11 +436,15 @@ impl CodialApp {
             left_sidebar_width: 260.,
             left_sidebar_collapsed: false,
             left_resizing: None,
-            bottom_panel_open: false,
-            bottom_panel_maximized: false,
-            bottom_panel_height: 280.,
-            bottom_panel_tab: BottomPanelTab::Spec,
-            bottom_resizing: None,
+            mode_picker_menu: None,
+            spec_picker_selection: Vec::new(),
+            spec_mode: None,
+            canvas_side_pane: None,
+            canvas_inspector_width: 340.,
+            canvas_design_ratio: 0.70,
+            canvas_spec_ratio: 0.70,
+            canvas_side_resizing: None,
+            canvas_center_width: std::rc::Rc::new(std::cell::Cell::new(960.)),
             sidebar_width: 340.,
             sidebar_collapsed: false,
             pane_add_menu: None,
@@ -692,7 +713,96 @@ impl CodialApp {
             .map(|f| f.anchor_unit_id.clone())
             .unwrap_or(node_id);
         self.inspected = Some(detail_id.clone());
+        self.open_canvas_inspector();
         self.fetch_detail_if_needed(&detail_id);
+    }
+
+    pub(super) fn open_canvas_inspector(&mut self) {
+        if !matches!(
+            self.canvas_side_pane,
+            Some(CanvasSidePane::Design | CanvasSidePane::Spec)
+        ) {
+            self.canvas_side_pane = Some(CanvasSidePane::Inspector);
+        }
+    }
+
+    pub(super) fn close_canvas_side_pane(&mut self) {
+        match self.canvas_side_pane {
+            Some(CanvasSidePane::Design) => self.exit_design_mode(),
+            Some(CanvasSidePane::Spec) => self.exit_spec_mode(),
+            _ => self.canvas_side_pane = None,
+        }
+    }
+
+    pub(super) fn toggle_mode_picker(&mut self, menu: ModePickerMenu) {
+        if self.mode_picker_menu == Some(menu) {
+            self.mode_picker_menu = None;
+            return;
+        }
+        if menu == ModePickerMenu::Spec {
+            let all_ids: Vec<String> = self.tree.iter().map(|p| p.project_id.clone()).collect();
+            if let Some(sm) = &self.spec_mode {
+                self.spec_picker_selection = sm
+                    .project_ids
+                    .iter()
+                    .filter(|id| all_ids.contains(id))
+                    .cloned()
+                    .collect();
+            } else {
+                self.spec_picker_selection.retain(|id| all_ids.contains(id));
+            }
+            if self.spec_picker_selection.is_empty() {
+                self.spec_picker_selection = all_ids;
+            }
+        }
+        self.mode_picker_menu = Some(menu);
+    }
+
+    pub(super) fn enter_spec_mode(&mut self, project_ids: Vec<String>) {
+        self.mode_picker_menu = None;
+        let prev_left = if let Some(existing) = &self.spec_mode {
+            existing.prev_left_collapsed
+        } else if let Some(dm) = self.ui_design.design_mode.take() {
+            self.ui_design.webview.borrow_mut().hide();
+            self.ui_design.lane_context_menu = None;
+            self.ui_design.props_editor_open = false;
+            dm.prev_left_collapsed
+        } else {
+            self.left_sidebar_collapsed
+        };
+        let ids = if project_ids.is_empty() {
+            self.tree.iter().map(|p| p.project_id.clone()).collect()
+        } else {
+            project_ids
+        };
+        self.spec_picker_selection = ids.clone();
+        self.spec_mode = Some(SpecModeState {
+            project_ids: ids,
+            prev_left_collapsed: prev_left,
+        });
+        self.left_sidebar_collapsed = true;
+        self.canvas_side_pane = Some(CanvasSidePane::Spec);
+    }
+
+    pub(super) fn open_spec_mode_default(&mut self) {
+        if self.canvas_side_pane == Some(CanvasSidePane::Spec) && self.spec_mode.is_some() {
+            return;
+        }
+        let ids = if !self.spec_picker_selection.is_empty() {
+            self.spec_picker_selection.clone()
+        } else {
+            self.tree.iter().map(|p| p.project_id.clone()).collect()
+        };
+        self.enter_spec_mode(ids);
+    }
+
+    pub(super) fn exit_spec_mode(&mut self) {
+        if let Some(sm) = self.spec_mode.take() {
+            self.left_sidebar_collapsed = sm.prev_left_collapsed;
+        }
+        if self.canvas_side_pane == Some(CanvasSidePane::Spec) {
+            self.canvas_side_pane = None;
+        }
     }
 
     fn handle_async_msg(&mut self, msg: AsyncMsg, cx: &mut Context<Self>) {
@@ -1451,23 +1561,6 @@ impl CodialApp {
                     .gap(px(2.0))
                     .child(
                         div()
-                            .id(("pane-add-inspector", pane_id))
-                            .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .text_size(px(11.5))
-                            .text_color(Theme::text_primary())
-                            .hover(|s| s.bg(Theme::bg_hover()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pane_add_menu = None;
-                                this.layout.add_tab(pane_id, TabKind::Inspector);
-                                cx.notify();
-                            }))
-                            .child("节点详情"),
-                    )
-                    .child(
-                        div()
                             .id(("pane-add-agent", pane_id))
                             .px(px(8.0))
                             .py(px(5.0))
@@ -1522,12 +1615,6 @@ impl CodialApp {
                 TabKind::Canvas { center_id, .. } => self
                     .render_canvas_tab(tab.id, center_id.as_deref(), false, cx)
                     .into_any_element(),
-                TabKind::Inspector => div()
-                    .id(("inspector", tab.id))
-                    .size_full()
-                    .child(self.render_inspector_panel(tab.id, cx))
-                    .into_any_element(),
-                TabKind::Design => self.render_design_pane(cx),
             },
             None => div().size_full().bg(Theme::bg_panel()).into_any_element(),
         };
@@ -1572,6 +1659,7 @@ impl CodialApp {
     }
     pub(super) fn has_webview_occluding_overlay(&self) -> bool {
         self.workspace_menu_open
+            || self.mode_picker_menu.is_some()
             || self.pane_add_menu.is_some()
             || self.project_context_menu.is_some()
             || self.ui_design.lane_context_menu.is_some()
@@ -1585,8 +1673,7 @@ impl Render for CodialApp {
         self.follow_inspector();
         self.follow_note();
         self.follow_inspector_note();
-        if self.sidebar_collapsed
-            || !self.layout.design_visible()
+        if self.canvas_side_pane != Some(CanvasSidePane::Design)
             || self.ui_design.design_mode.is_none()
             || self.has_webview_occluding_overlay()
         {
@@ -1607,16 +1694,7 @@ impl Render for CodialApp {
         } = &mut self.layout.root
             && matches!(second.as_ref(),PaneNode::Leaf(g) if g.tabs.iter().any(|t|!matches!(t.kind,TabKind::Canvas{..})))
         {
-            let design_active = matches!(
-                second.as_ref(),
-                PaneNode::Leaf(g) if g.active().is_some_and(|t| t.kind == TabKind::Design)
-            );
-            if design_active {
-                let target_w = self.sidebar_width.max(main_width * 0.68);
-                *ratio = (1. - (target_w + 4.) / main_width).clamp(0.22, 0.55);
-            } else {
-                *ratio = (1. - (self.sidebar_width + 4.) / main_width).clamp(0.28, 0.9);
-            }
+            *ratio = (1. - (self.sidebar_width + 4.) / main_width).clamp(0.28, 0.9);
         }
         div()
             .flex()
@@ -1636,16 +1714,68 @@ impl Render for CodialApp {
                     crate::ui::devtools::handle_f12(window, cx);
                 },
             ))
+            .capture_any_mouse_down(cx.listener(|this, _, _, _| {
+                this.ui_design.webview.borrow().focus_parent();
+            }))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                if let Some((start_x, init_w)) = this.left_resizing {
-                    let cur: f32 = ev.position.x.into();
-                    this.left_sidebar_width = (init_w + (cur - start_x)).clamp(180.0, 440.0);
+                if let Some(drag) = this.ui_design.stage_resizing {
+                    let cur_x: f32 = ev.position.x.into();
+                    let cur_y: f32 = ev.position.y.into();
+                    let (outer_w, outer_h) = this.ui_design.stage_outer_size.get();
+                    let max_w = (outer_w - 40.0).max(360.0);
+                    let max_h = (outer_h - 46.0).max(260.0);
+                    use ui_design::StageResizeEdge;
+                    match drag.edge {
+                        StageResizeEdge::Left => {
+                            let w = (drag.init_w + (drag.start_x - cur_x) * 2.0).clamp(320.0, max_w);
+                            this.ui_design.stage_custom_width = Some(w);
+                        }
+                        StageResizeEdge::Right => {
+                            let w = (drag.init_w + (cur_x - drag.start_x) * 2.0).clamp(320.0, max_w);
+                            this.ui_design.stage_custom_width = Some(w);
+                        }
+                        StageResizeEdge::Bottom => {
+                            let h = (drag.init_h + (cur_y - drag.start_y)).clamp(240.0, max_h);
+                            this.ui_design.stage_custom_height = Some(h);
+                        }
+                        StageResizeEdge::BottomLeft => {
+                            let w = (drag.init_w + (drag.start_x - cur_x) * 2.0).clamp(320.0, max_w);
+                            let h = (drag.init_h + (cur_y - drag.start_y)).clamp(240.0, max_h);
+                            this.ui_design.stage_custom_width = Some(w);
+                            this.ui_design.stage_custom_height = Some(h);
+                        }
+                        StageResizeEdge::BottomRight => {
+                            let w = (drag.init_w + (cur_x - drag.start_x) * 2.0).clamp(320.0, max_w);
+                            let h = (drag.init_h + (cur_y - drag.start_y)).clamp(240.0, max_h);
+                            this.ui_design.stage_custom_width = Some(w);
+                            this.ui_design.stage_custom_height = Some(h);
+                        }
+                    }
                     cx.notify();
                     return;
                 }
-                if let Some((start_y, init_h)) = this.bottom_resizing {
-                    let cur: f32 = ev.position.y.into();
-                    this.bottom_panel_height = (init_h + (start_y - cur)).clamp(150.0, 640.0);
+                if let Some((start_x, init_val, is_ratio)) = this.canvas_side_resizing {
+                    let cur: f32 = ev.position.x.into();
+                    let center_w = this.canvas_center_width.get().max(400.0);
+                    if is_ratio {
+                        let next_ratio =
+                            (init_val + (start_x - cur) / center_w).clamp(0.40, 0.84);
+                        if this.canvas_side_pane == Some(CanvasSidePane::Spec) {
+                            this.canvas_spec_ratio = next_ratio;
+                        } else {
+                            this.canvas_design_ratio = next_ratio;
+                        }
+                    } else {
+                        let max_w = (center_w - 220.0).max(260.0).min(640.0);
+                        this.canvas_inspector_width =
+                            (init_val + (start_x - cur)).clamp(240.0, max_w);
+                    }
+                    cx.notify();
+                    return;
+                }
+                if let Some((start_x, init_w)) = this.left_resizing {
+                    let cur: f32 = ev.position.x.into();
+                    this.left_sidebar_width = (init_w + (cur - start_x)).clamp(180.0, 440.0);
                     cx.notify();
                     return;
                 }
@@ -1679,10 +1809,13 @@ impl Render for CodialApp {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, _| {
+                cx.listener(|this, _, _, cx| {
+                    if this.ui_design.stage_resizing.take().is_some() {
+                        cx.notify();
+                    }
                     this.resizing = None;
                     this.left_resizing = None;
-                    this.bottom_resizing = None;
+                    this.canvas_side_resizing = None;
                 }),
             )
             .child(self.render_topbar(cx))
@@ -1960,6 +2093,9 @@ impl Render for CodialApp {
             })
             .when_some(self.render_settings_confirm_modal(cx), |d, modal| {
                 d.child(gpui::deferred(modal).with_priority(11))
+            })
+            .when_some(self.render_mode_picker_popover(cx), |d, pop| {
+                d.child(gpui::deferred(pop).with_priority(12))
             })
             .when_some(self.ui_design.lane_context_menu.clone(), |d, (lpid, lpname, pos)| {
                 let in_design = self

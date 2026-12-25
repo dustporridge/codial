@@ -30,7 +30,7 @@ pub(super) struct Notes {
 }
 impl CodialApp {
     pub(super) fn show_note(&mut self, scope: Value) {
-        self.open_bottom_panel(BottomPanelTab::Spec);
+        self.open_spec_mode_default();
         self.specs.pane_mode = "nodes";
         self.specs.dropdown = "";
         let n = &mut self.notes;
@@ -57,8 +57,7 @@ impl CodialApp {
     }
     pub(super) fn follow_note(&mut self) {
         if !self.connected
-            || !self.bottom_panel_open
-            || self.bottom_panel_tab != BottomPanelTab::Spec
+            || self.canvas_side_pane != Some(CanvasSidePane::Spec)
             || self.specs.pane_mode != "nodes"
             || self.specs.workspace().is_empty()
         {
