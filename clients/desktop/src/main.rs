@@ -1,5 +1,6 @@
 mod api;
 mod domain;
+mod i18n;
 mod layout;
 mod theme;
 mod ui;
@@ -26,7 +27,7 @@ fn main() {
         let bounds = Bounds::centered(None, initial, cx);
         let options = WindowOptions {
             titlebar: Some(gpui::TitlebarOptions {
-                title: Some("Codial · 工作台".into()),
+                title: Some(tr!("app-title").into()),
                 ..Default::default()
             }),
             window_bounds: Some(WindowBounds::Windowed(bounds)),

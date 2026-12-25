@@ -19,12 +19,12 @@ const strict = process.argv.includes('--strict');
 
 const TARGET_ALLOWED_DEPS = {
   'codial-shared': [],
-  'codial-engine': ['codial-shared'],
   'codial-found': ['codial-shared'],
-  'codial-classifier': ['codial-shared', 'codial-engine'],
+  'codial-classifier': ['codial-shared'],
   'codial-agent': ['codial-shared'],
   'codial-spec': ['codial-shared'],
-  'codial-app': ['codial-shared', 'codial-found', 'codial-classifier', 'codial-agent', 'codial-spec'],
+  'codial-ui': ['codial-shared'],
+  'codial-app': ['codial-shared', 'codial-found', 'codial-classifier', 'codial-agent', 'codial-spec', 'codial-ui'],
 };
 
 const LEGACY_CRATES = new Set(['codial-domain', 'codial-application', 'codial-infra']);

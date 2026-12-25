@@ -5,8 +5,13 @@ edition = "2021"
 publish = false
 
 [dependencies]
-codial-shared = { path = "../../shared", features = ["sqlite"] }
-codial-engine = { path = "engine" }
+regex = "1"
+walkdir = "2"
+tree-sitter = "0.25"
+tree-sitter-java = "0.23"
+tree-sitter-typescript = "0.23"
+tree-sitter-python = "0.23"
+codial-shared = { workspace = true, features = ["sqlite"] }
 anyhow.workspace = true
 blake3 = "1"
 chrono.workspace = true
@@ -14,6 +19,7 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+syn = { version = "2", features = ["full", "visit"] }
 tempfile.workspace = true
 
 [lints]

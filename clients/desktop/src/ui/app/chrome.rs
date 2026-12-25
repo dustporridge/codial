@@ -51,10 +51,12 @@ impl CodialApp {
                             .text_size(px(11.0))
                             .text_color(Theme::text_secondary())
                             .child(div().size(px(7.0)).rounded(px(99.0)).bg(dot_color))
-                            .child(if self.connected {
-                                "已连接"
+                            .child(if !self.connected {
+                                crate::tr!("topbar-disconnected")
+                            } else if self.loading {
+                                crate::tr!("topbar-syncing")
                             } else {
-                                "未连接"
+                                crate::tr!("topbar-connected")
                             }),
                     )
                     .when(!self.connected, |row| {
@@ -72,97 +74,265 @@ impl CodialApp {
                                     this.trigger_launch_server();
                                     cx.notify();
                                 }))
-                                .child("启动本机服务端"),
+                                .child(crate::tr!("topbar-launch-server")),
                         )
                     })
-                    .when(
-                        self.connected && !self.health.as_ref().is_some_and(|h| h.read_only),
-                        |r| {
-                            r.child(
-                                div()
-                                    .id("scan")
-                                    .px(px(9.))
-                                    .py(px(4.))
-                                    .rounded(px(5.))
-                                    .cursor_pointer()
-                                    .bg(Theme::bg_selected())
-                                    .text_color(Theme::accent_blue())
-                                    .text_size(px(12.))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.scanning || this.loading {
-                                            return;
-                                        }
-                                        this.scanning = true;
-                                        this.status_message = "正在扫描当前工作区…".into();
-                                        let client = this.client.clone();
-                                        let tx = this.tx.clone();
-                                        std::thread::spawn(move || {
-                                            let _ = tx.send(AsyncMsg::Scanned(
-                                                client
-                                                    .scan()
-                                                    .map(|_| ())
-                                                    .map_err(|e| e.to_string()),
-                                            ));
-                                        });
-                                        cx.notify();
-                                    }))
-                                    .child(if self.scanning {
-                                        "扫描中…"
-                                    } else {
-                                        "重新扫描"
-                                    }),
-                            )
-                        },
-                    )
-                    .child(agent::button(
-                        "theme",
-                        if Theme::dark() {
-                            "☀ 日间"
-                        } else {
-                            "☾ 夜间"
-                        },
-                        false,
-                        cx,
-                        |_, _| Theme::toggle(),
-                    ))
                     .child(
                         div()
-                            .id("devtools-btn")
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .text_color(Theme::text_secondary())
-                            .hover(|s| s.text_color(Theme::accent_blue()))
-                            .child("调试")
-                            .on_click(cx.listener(|_, _, window, cx| {
-                                crate::ui::devtools::toggle(window, cx);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("refresh-btn")
-                            .px(px(8.0))
-                            .py(px(3.0))
+                            .id("locale-dropdown-btn")
+                            .h(px(24.0))
+                            .px(px(7.0))
                             .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .bg(if self.locale_menu_open {
+                                Theme::bg_selected()
+                            } else {
+                                Theme::bg_card()
+                            })
+                            .border_1()
+                            .border_color(if self.locale_menu_open {
+                                Theme::accent_blue()
+                            } else {
+                                Theme::border()
+                            })
+                            .text_size(px(11.0))
+                            .text_color(if self.locale_menu_open {
+                                Theme::accent_blue()
+                            } else {
+                                Theme::text_primary()
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .tooltip(tree::tooltip(crate::tr!("topbar-locale-tooltip")))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.locale_menu_open = !this.locale_menu_open;
+                                cx.notify();
+                            }))
+                            .child(crate::i18n::topbar_badge()),
+                    )
+                    .child(
+                        div()
+                            .id("theme-toggle-btn")
+                            .w(px(26.0))
+                            .h(px(24.0))
+                            .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
                             .bg(Theme::bg_card())
                             .border_1()
                             .border_color(Theme::border())
-                            .text_size(px(11.0))
-                            .text_color(Theme::text_primary())
                             .cursor_pointer()
                             .hover(|s| s.bg(Theme::bg_hover()))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.trigger_refresh();
+                            .tooltip(tree::tooltip(if Theme::dark() {
+                                crate::tr!("topbar-theme-light")
+                            } else {
+                                crate::tr!("topbar-theme-dark")
+                            }))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                Theme::toggle();
                                 cx.notify();
                             }))
-                            .child(if self.loading {
-                                "同步中…"
-                            } else {
-                                "刷新"
-                            }),
+                            .child(Self::theme_toggle_icon(Theme::dark(), Theme::text_primary())),
                     ),
             );
 
         bar
+    }
+
+    /// Crisp 14x14 vector sun (shown in dark mode to switch to light) or crescent moon (shown in light mode).
+    fn theme_toggle_icon(is_dark: bool, color: gpui::Rgba) -> gpui::Canvas<()> {
+        gpui::canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                let x = f32::from(bounds.origin.x);
+                let y = f32::from(bounds.origin.y);
+                let w = f32::from(bounds.size.width);
+                let h = f32::from(bounds.size.height);
+                let cx = x + w * 0.5;
+                let cy = y + h * 0.5;
+                let mut pb = gpui::PathBuilder::stroke(px(1.25));
+                if is_dark {
+                    // Sun: center circle (12-segment polygon) + 8 short rays.
+                    let r = w * 0.21;
+                    for i in 0..=12 {
+                        let a = (i as f32) * std::f32::consts::TAU / 12.0;
+                        let pt = gpui::point(px(cx + r * a.cos()), px(cy + r * a.sin()));
+                        if i == 0 {
+                            pb.move_to(pt);
+                        } else {
+                            pb.line_to(pt);
+                        }
+                    }
+                    let r_in = w * 0.33;
+                    let r_out = w * 0.44;
+                    for i in 0..8 {
+                        let a = (i as f32) * std::f32::consts::TAU / 8.0;
+                        pb.move_to(gpui::point(
+                            px(cx + r_in * a.cos()),
+                            px(cy + r_in * a.sin()),
+                        ));
+                        pb.line_to(gpui::point(
+                            px(cx + r_out * a.cos()),
+                            px(cy + r_out * a.sin()),
+                        ));
+                    }
+                } else {
+                    // Crescent moon: outer arc + inner cutout arc.
+                    let r = w * 0.38;
+                    let start = -0.35 * std::f32::consts::PI;
+                    let end = 0.85 * std::f32::consts::PI;
+                    let steps = 14;
+                    for i in 0..=steps {
+                        let t = i as f32 / steps as f32;
+                        let a = start + (end - start) * t;
+                        let pt = gpui::point(px(cx + r * a.cos()), px(cy + r * a.sin()));
+                        if i == 0 {
+                            pb.move_to(pt);
+                        } else {
+                            pb.line_to(pt);
+                        }
+                    }
+                    let icx = cx + w * 0.16;
+                    let icy = cy - h * 0.12;
+                    let ir = w * 0.30;
+                    let istart = 0.72 * std::f32::consts::PI;
+                    let iend = -0.22 * std::f32::consts::PI;
+                    for i in 0..=steps {
+                        let t = i as f32 / steps as f32;
+                        let a = istart + (iend - istart) * t;
+                        pb.line_to(gpui::point(px(icx + ir * a.cos()), px(icy + ir * a.sin())));
+                    }
+                    pb.close();
+                }
+                if let Ok(path) = pb.build() {
+                    window.paint_path(path, color);
+                }
+            },
+        )
+        .w(px(14.0))
+        .h(px(14.0))
+    }
+
+    pub(super) fn append_locale_dropdown(
+        &self,
+        parent: gpui::Div,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        use crate::i18n::{ActiveLocale, LocalePref};
+        let current = crate::i18n::pref();
+        let sys_label = match crate::i18n::locale::detect_system_locale() {
+            ActiveLocale::ZhCn => crate::tr!("locale-name-system-zh"),
+            ActiveLocale::EnUs => crate::tr!("locale-name-system-en"),
+        };
+        let options = [
+            ("locale-opt-sys", LocalePref::System, sys_label),
+            ("locale-opt-zh", LocalePref::ZhCn, crate::tr!("locale-name-zh")),
+            ("locale-opt-en", LocalePref::EnUs, crate::tr!("locale-name-en")),
+        ];
+
+        let mut menu = div()
+            .id("locale-dropdown-menu")
+            .occlude()
+            .absolute()
+            .top(px(38.0))
+            .right(px(42.0))
+            .min_w(px(164.0))
+            .p(px(4.0))
+            .rounded(px(6.0))
+            .bg(Theme::bg_popover())
+            .border_1()
+            .border_color(Theme::border_strong())
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
+        for (id, pref_opt, label) in options {
+            let selected = current == pref_opt;
+            menu = menu.child(
+                div()
+                    .id(id)
+                    .px(px(8.0))
+                    .py(px(5.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .bg(if selected {
+                        Theme::bg_selected()
+                    } else {
+                        gpui::rgba(0x00000000)
+                    })
+                    .hover(|s| s.bg(Theme::bg_hover()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(10.0))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        crate::i18n::set_pref(pref_opt);
+                        let chosen = crate::i18n::pref_display_name();
+                        this.status_message =
+                            crate::tr!("statusbar-locale-switched", label = chosen);
+                        this.locale_menu_open = false;
+                        window.set_window_title(&crate::tr!("app-title"));
+                        this.sync_ui_design_locale();
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(if selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(if selected {
+                                Theme::accent_blue()
+                            } else {
+                                Theme::text_primary()
+                            })
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .w(px(12.0))
+                            .text_size(px(11.0))
+                            .text_color(Theme::accent_blue())
+                            .child(if selected { "✓" } else { "" }),
+                    ),
+            );
+        }
+
+        parent
+            .child(
+                gpui::deferred(
+                    div()
+                        .id("locale-dropdown-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.locale_menu_open = false;
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.locale_menu_open = false;
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .with_priority(8),
+            )
+            .child(gpui::deferred(menu).with_priority(9))
     }
 
     pub(super) fn render_statusbar(&self) -> impl IntoElement {
@@ -181,7 +351,7 @@ impl CodialApp {
             .child(SharedString::from(
                 self.selected_node_id
                     .clone()
-                    .unwrap_or_else(|| "拖拽画布平移 · 点击节点切换中心".into()),
+                    .unwrap_or_else(|| crate::tr!("statusbar-default-hint")),
             ))
     }
     /// Unified sidebar collapse/expand icon for both left explorer and right tool pane.
@@ -360,286 +530,844 @@ impl CodialApp {
             })
     }
 
-    pub(super) fn open_bottom_panel(&mut self, tab: BottomPanelTab) {
-        self.bottom_panel_open = true;
-        self.bottom_panel_tab = tab;
-    }
-
     pub(super) fn render_center_with_bottom_panel(
         &self,
         center_node: &PaneNode,
         center_path: Vec<bool>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let mut col = div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .min_w_0()
-            .min_h_0()
-            .overflow_hidden();
+        let center_w_rc = self.canvas_center_width.clone();
+        let tr_vals = self.mode_transition_values();
+        let effective_pane = self
+            .canvas_side_pane
+            .or_else(|| tr_vals.and_then(|(_, _, ex)| ex));
 
-        if !(self.bottom_panel_open && self.bottom_panel_maximized) {
-            col = col.child(
+        match effective_pane {
+            None => div()
+                .size_full()
+                .min_w_0()
+                .min_h_0()
+                .overflow_hidden()
+                .child(self.render_pane_node(center_node, center_path, cx))
+                .into_any_element(),
+            Some(CanvasSidePane::Design) => {
+                let animating = tr_vals.is_some();
+                let ratio = tr_vals
+                    .map(|(_, sr, _)| sr.clamp(0.01, 0.84))
+                    .unwrap_or_else(|| self.canvas_design_ratio.clamp(0.40, 0.84));
+                let left_flex = (1.0 - ratio).max(0.16);
                 div()
-                    .flex_1()
+                    .relative()
+                    .size_full()
                     .min_w_0()
                     .min_h_0()
+                    .flex()
+                    .flex_row()
                     .overflow_hidden()
-                    .child(self.render_pane_node(center_node, center_path, cx)),
-            );
-        }
-
-        if self.bottom_panel_open && !self.bottom_panel_maximized {
-            let init_h = self.bottom_panel_height;
-            col = col.child(
+                    .child(
+                        canvas(
+                            move |b, _, _| center_w_rc.set(b.size.width.into()),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(
+                        div()
+                            .flex_grow(left_flex)
+                            .flex_shrink(1.0)
+                            .flex_basis(px(0.0))
+                            .when(!animating, |d| d.min_w(px(200.0)))
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(self.render_mode_project_directory(false, cx)),
+                    )
+                    .child(
+                        div()
+                            .id("canvas-design-divider")
+                            .w(px(5.0))
+                            .h_full()
+                            .flex_none()
+                            .flex()
+                            .justify_center()
+                            .cursor_col_resize()
+                            .group("design-div")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.canvas_side_resizing =
+                                        Some((ev.position.x.into(), ratio, true));
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(1.0))
+                                    .h_full()
+                                    .bg(Theme::border())
+                                    .group_hover("design-div", |s| s.bg(Theme::accent_blue())),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_grow(ratio)
+                            .flex_shrink(1.0)
+                            .flex_basis(px(0.0))
+                            .when(!animating, |d| d.min_w(px(320.0)))
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(if animating {
+                                div()
+                                    .size_full()
+                                    .bg(Theme::bg_stage())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(12.0))
+                                    .text_color(Theme::text_muted())
+                                    .child("✦ UI 设计模式")
+                                    .into_any_element()
+                            } else {
+                                self.render_design_pane(cx)
+                            }),
+                    )
+                    .into_any_element()
+            }
+            Some(CanvasSidePane::Spec) => {
+                let animating = tr_vals.is_some();
+                let ratio = tr_vals
+                    .map(|(_, sr, _)| sr.clamp(0.01, 0.84))
+                    .unwrap_or_else(|| self.canvas_spec_ratio.clamp(0.40, 0.84));
+                let left_flex = (1.0 - ratio).max(0.16);
+                let spec_summary = self.bottom_panel_spec_summary();
                 div()
-                    .id("bottom-panel-divider")
-                    .h(px(4.0))
-                    .w_full()
-                    .flex_none()
-                    .cursor_row_resize()
-                    .bg(Theme::border())
-                    .hover(|s| s.bg(Theme::accent_blue()))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.bottom_resizing = Some((ev.position.y.into(), init_h));
-                        }),
-                    ),
-            );
+                    .relative()
+                    .size_full()
+                    .min_w_0()
+                    .min_h_0()
+                    .flex()
+                    .flex_row()
+                    .overflow_hidden()
+                    .child(
+                        canvas(
+                            move |b, _, _| center_w_rc.set(b.size.width.into()),
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    )
+                    .child(
+                        div()
+                            .flex_grow(left_flex)
+                            .flex_shrink(1.0)
+                            .flex_basis(px(0.0))
+                            .when(!animating, |d| d.min_w(px(200.0)))
+                            .min_h_0()
+                            .overflow_hidden()
+                            .child(self.render_mode_project_directory(true, cx)),
+                    )
+                    .child(
+                        div()
+                            .id("canvas-spec-divider")
+                            .w(px(5.0))
+                            .h_full()
+                            .flex_none()
+                            .flex()
+                            .justify_center()
+                            .cursor_col_resize()
+                            .group("spec-div")
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.canvas_side_resizing =
+                                        Some((ev.position.x.into(), ratio, true));
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .w(px(1.0))
+                                    .h_full()
+                                    .bg(Theme::border())
+                                    .group_hover("spec-div", |s| s.bg(Theme::accent_blue())),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_grow(ratio)
+                            .flex_shrink(1.0)
+                            .flex_basis(px(0.0))
+                            .when(!animating, |d| d.min_w(px(360.0)))
+                            .min_h_0()
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .bg(Theme::bg_stage())
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .h(px(36.0))
+                                    .px(px(12.0))
+                                    .border_b_1()
+                                    .border_color(Theme::border())
+                                    .bg(Theme::bg_stage())
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(8.0))
+                                            .min_w_0()
+                                            .child(
+                                                div()
+                                                    .px(px(7.0))
+                                                    .py(px(2.0))
+                                                    .rounded(px(4.0))
+                                                    .bg(Theme::bg_selected())
+                                                    .text_color(Theme::accent_blue())
+                                                    .text_size(px(11.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .child("📐 Spec 模式"),
+                                            )
+                                            .when(!spec_summary.is_empty(), |d| {
+                                                d.child(
+                                                    div()
+                                                        .text_size(px(11.5))
+                                                        .text_color(Theme::text_secondary())
+                                                        .truncate()
+                                                        .child(spec_summary),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("spec-pane-exit-btn")
+                                            .px(px(8.0))
+                                            .py(px(3.0))
+                                            .rounded(px(4.0))
+                                            .border_1()
+                                            .border_color(Theme::border())
+                                            .text_size(px(11.0))
+                                            .text_color(Theme::text_secondary())
+                                            .cursor_pointer()
+                                            .hover(|s| {
+                                                s.bg(Theme::bg_hover())
+                                                    .text_color(Theme::text_primary())
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.exit_spec_mode();
+                                                cx.notify();
+                                            }))
+                                            .child("退出 Spec"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .overflow_hidden()
+                                    .child(self.render_spec_bottom_panel(cx)),
+                            ),
+                    )
+                    .into_any_element()
+            }
         }
-
-        col.child(self.render_bottom_panel(cx)).into_any_element()
     }
 
-    pub(super) fn render_bottom_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let spec_summary = self.bottom_panel_spec_summary();
-        if !self.bottom_panel_open {
-            return div()
-                .id("bottom-panel-collapsed")
-                .h(px(26.0))
-                .w_full()
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_between()
-                .px(px(10.0))
-                .bg(Theme::bg_panel_header())
-                .border_t_1()
-                .border_color(Theme::border())
-                .text_size(px(11.5))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(10.0))
-                        .min_w_0()
-                        .child(
-                            div()
-                                .id("bottom-bar-open-spec")
-                                .flex()
-                                .items_center()
-                                .gap(px(5.0))
-                                .px(px(6.0))
-                                .py(px(2.0))
-                                .rounded(px(4.0))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(Theme::bg_hover()))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_bottom_panel(BottomPanelTab::Spec);
-                                    cx.notify();
-                                }))
-                                .child(
-                                    div()
-                                        .text_size(px(10.0))
-                                        .text_color(Theme::text_muted())
-                                        .child("▴"),
-                                )
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(Theme::text_primary())
-                                        .child("Spec"),
-                                )
-                                .when(!spec_summary.is_empty(), |d| {
-                                    d.child(
-                                        div()
-                                            .text_size(px(11.0))
-                                            .text_color(Theme::text_muted())
-                                            .child(spec_summary.clone()),
-                                    )
-                                }),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("bottom-bar-expand-hint")
-                        .px(px(6.0))
-                        .py(px(1.0))
-                        .rounded(px(4.0))
-                        .cursor_pointer()
-                        .text_size(px(11.0))
-                        .text_color(Theme::text_muted())
-                        .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.bottom_panel_open = true;
-                            cx.notify();
-                        }))
-                        .child("展开"),
-                )
-                .into_any_element();
-        }
-
-        let is_spec = self.bottom_panel_tab == BottomPanelTab::Spec;
-        let maximized = self.bottom_panel_maximized;
-
-        let tab_btn = |id: &'static str,
-                       label: &'static str,
-                       badge: Option<String>,
-                       active: bool,
-                       tab: BottomPanelTab,
-                       cx: &mut Context<Self>| {
-            div()
-                .id(id)
-                .h_full()
-                .flex()
-                .items_center()
-                .gap(px(5.0))
-                .px(px(8.0))
-                .cursor_pointer()
-                .border_b_2()
-                .border_color(if active {
-                    Theme::accent_blue()
-                } else {
-                    gpui::rgba(0x00000000)
-                })
-                .text_size(px(11.5))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if active {
-                    Theme::text_primary()
-                } else {
-                    Theme::text_secondary()
-                })
-                .hover(|s| s.text_color(Theme::text_primary()))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.bottom_panel_tab = tab;
-                    cx.notify();
-                }))
-                .child(label)
-                .when_some(badge, |d, text| {
-                    d.child(
-                        div()
-                            .text_size(px(10.5))
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(Theme::text_muted())
-                            .child(text),
-                    )
-                })
+    /// Unified left project canvas directory for Spec / UI Design modes:
+    /// Top bar holds the Exit Mode button + project scope selector;
+    /// Below lists selected projects top-to-bottom with their module cards.
+    fn render_mode_project_directory(
+        &self,
+        is_spec: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let selected_pids: Vec<String> = if is_spec {
+            self.spec_mode
+                .as_ref()
+                .map(|sm| sm.project_ids.clone())
+                .unwrap_or_default()
+        } else {
+            self.ui_design
+                .design_mode
+                .as_ref()
+                .map(|dm| dm.project_ids.clone())
+                .unwrap_or_default()
         };
 
-        let header = div()
-            .h(px(30.0))
-            .w_full()
+        let active_design_mod = self
+            .ui_design
+            .design_mode
+            .as_ref()
+            .and_then(|dm| dm.selected_module_id.as_deref());
+        let selected_node = self.selected_node_id.as_deref();
+
+        let top_exit_bar = div()
             .flex_none()
+            .h(px(36.0))
+            .px(px(10.0))
+            .border_b_1()
+            .border_color(Theme::border())
+            .bg(Theme::bg_panel_header())
             .flex()
             .items_center()
             .justify_between()
-            .px(px(8.0))
-            .bg(Theme::bg_panel_header())
-            .border_b_1()
-            .border_color(Theme::border())
+            .gap(px(6.0))
             .child(
                 div()
-                    .h_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .min_w_0()
-                    .child(tab_btn(
-                        "bottom-tab-spec",
-                        "Spec",
-                        (!spec_summary.is_empty()).then_some(spec_summary),
-                        is_spec,
-                        BottomPanelTab::Spec,
-                        cx,
-                    )),
+                    .id("mode-dir-exit-btn")
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(4.0))
+                    .border_1()
+                    .border_color(Theme::border())
+                    .bg(Theme::bg_card())
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(Theme::text_primary())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(Theme::bg_hover()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if is_spec {
+                            this.exit_spec_mode();
+                        } else {
+                            this.exit_design_mode();
+                        }
+                        cx.notify();
+                    }))
+                    .child(if is_spec {
+                        "← 退出 Spec"
+                    } else {
+                        "← 退出设计"
+                    }),
             )
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.0))
-                    .child(
-                        div()
-                            .id("bottom-panel-maximize")
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .text_size(px(11.0))
-                            .text_color(Theme::text_secondary())
-                            .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.bottom_panel_maximized = !this.bottom_panel_maximized;
-                                cx.notify();
-                            }))
-                            .child(if maximized { "还原" } else { "最大化" }),
-                    )
-                    .child(
-                        div()
-                            .id("bottom-panel-close")
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .text_size(px(11.0))
-                            .text_color(Theme::text_secondary())
-                            .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.bottom_panel_open = false;
-                                this.bottom_panel_maximized = false;
-                                cx.notify();
-                            }))
-                            .child("收起"),
-                    ),
+                    .id("mode-dir-change-projects")
+                    .px(px(6.0))
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .text_size(px(10.5))
+                    .text_color(Theme::text_secondary())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::accent_blue()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_mode_picker(if is_spec {
+                            ModePickerMenu::Spec
+                        } else {
+                            ModePickerMenu::Design
+                        });
+                        cx.notify();
+                    }))
+                    .child(format!("{} 工程 ▾", selected_pids.len())),
             );
 
-        let body = match self.bottom_panel_tab {
-            BottomPanelTab::Spec => self.render_spec_bottom_panel(cx),
-        };
+        let mut list = div()
+            .id("mode-project-dir-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(px(10.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0));
 
-        let mut panel = div()
-            .id("center-bottom-panel")
-            .w_full()
-            .min_w_0()
+        if selected_pids.is_empty() {
+            list = list.child(
+                div()
+                    .p(px(12.0))
+                    .text_size(px(11.5))
+                    .text_color(Theme::text_muted())
+                    .child("尚未选择工程，请点击右上角选择工程。"),
+            );
+        } else {
+            for pid in &selected_pids {
+                let pname = self
+                    .tree
+                    .iter()
+                    .find(|p| &p.project_id == pid)
+                    .map(|p| p.project_name.clone())
+                    .unwrap_or_else(|| pid.clone());
+                let modules: Vec<_> = self
+                    .facts
+                    .domains
+                    .domains
+                    .iter()
+                    .filter(|m| &m.project_id == pid)
+                    .collect();
+                let proj_selected =
+                    is_spec && selected_node == Some(format!("project:{pid}").as_str());
+                let expanded = self.mode_dir_expanded_projects.contains(pid);
+                let pid_hdr = pid.clone();
+
+                let mut proj_card = div()
+                    .rounded(px(8.0))
+                    .border_1()
+                    .border_color(if proj_selected {
+                        Theme::accent_blue()
+                    } else {
+                        Theme::border()
+                    })
+                    .bg(Theme::bg_panel())
+                    .flex()
+                    .flex_col()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("mode-dir-proj-{pid}")))
+                            .px(px(10.0))
+                            .py(px(7.0))
+                            .when(expanded, |d| d.border_b_1().border_color(Theme::border()))
+                            .bg(if proj_selected {
+                                Theme::bg_selected()
+                            } else {
+                                Theme::bg_panel_header()
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.mode_dir_expanded_projects.remove(&pid_hdr) {
+                                    this.mode_dir_expanded_projects.insert(pid_hdr.clone());
+                                }
+                                if is_spec {
+                                    this.selected_node_id = Some(format!("project:{pid_hdr}"));
+                                    this.specs.pane_mode = "docs";
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(Theme::text_muted())
+                                            .child(if expanded { "▾" } else { "▸" }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if proj_selected {
+                                                Theme::accent_blue()
+                                            } else {
+                                                Theme::text_primary()
+                                            })
+                                            .truncate()
+                                            .child(pname),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(Theme::text_muted())
+                                    .child(format!("{} 模块", modules.len())),
+                            ),
+                    );
+
+                if expanded {
+                    let mut mods_col = div().p(px(6.0)).flex().flex_col().gap(px(5.0));
+                    if modules.is_empty() {
+                        mods_col = mods_col.child(
+                            div()
+                                .px(px(6.0))
+                                .py(px(4.0))
+                                .text_size(px(11.0))
+                                .text_color(Theme::text_muted())
+                                .child("暂无模块"),
+                        );
+                    } else {
+                        for m in modules {
+                            let mid = m.id.clone();
+                            let mname = m.name.clone();
+                            let badge_text = if is_spec {
+                                format!("{} 链", m.chain_ids.len())
+                            } else {
+                                let c = self.ui_components_for_scope(pid, Some(&mid)).len();
+                                format!("{c} 组件")
+                            };
+                            let is_sel = if is_spec {
+                                selected_node == Some(format!("module:{mid}").as_str())
+                            } else {
+                                active_design_mod == Some(mid.as_str())
+                            };
+                            let pid_c = pid.clone();
+                            let mid_c = mid.clone();
+                            mods_col = mods_col.child(
+                                div()
+                                    .id(SharedString::from(format!("mode-dir-mod-{pid}-{mid}")))
+                                    .px(px(8.0))
+                                    .py(px(6.0))
+                                    .rounded(px(5.0))
+                                    .border_1()
+                                    .border_color(if is_sel {
+                                        if is_spec {
+                                            Theme::accent_blue()
+                                        } else {
+                                            Theme::accent_purple()
+                                        }
+                                    } else {
+                                        Theme::border()
+                                    })
+                                    .bg(if is_sel {
+                                        if is_spec {
+                                            Theme::bg_selected()
+                                        } else {
+                                            Theme::accent_purple_dim()
+                                        }
+                                    } else {
+                                        Theme::bg_card()
+                                    })
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(Theme::bg_hover()))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap(px(6.0))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if is_spec {
+                                            this.selected_node_id = Some(format!("module:{mid_c}"));
+                                        } else {
+                                            this.select_design_module(&pid_c, &mid_c);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .font_weight(if is_sel {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if is_sel {
+                                                if is_spec {
+                                                    Theme::accent_blue()
+                                                } else {
+                                                    Theme::accent_purple()
+                                                }
+                                            } else {
+                                                Theme::text_primary()
+                                            })
+                                            .truncate()
+                                            .child(mname),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(10.0))
+                                            .text_color(Theme::text_muted())
+                                            .child(badge_text),
+                                    ),
+                            );
+                        }
+                    }
+                    proj_card = proj_card.child(mods_col);
+                }
+                list = list.child(proj_card);
+            }
+        }
+
+        div()
+            .size_full()
             .min_h_0()
             .flex()
             .flex_col()
-            .bg(Theme::bg_panel())
-            .overflow_hidden();
+            .bg(Theme::bg_canvas())
+            .overflow_hidden()
+            .child(top_exit_bar)
+            .child(list)
+            .into_any_element()
+    }
 
-        if maximized {
-            panel = panel.flex_1();
+    pub(super) fn render_mode_picker_popover(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::AnyElement> {
+        let menu = self.mode_picker_menu?;
+        let is_spec = menu == ModePickerMenu::Spec;
+        let in_current_mode = match menu {
+            ModePickerMenu::Spec => self.canvas_side_pane == Some(CanvasSidePane::Spec),
+            ModePickerMenu::Design => self.canvas_side_pane == Some(CanvasSidePane::Design),
+        };
+        let all_projects: Vec<(String, String, usize)> = self
+            .tree
+            .iter()
+            .map(|p| {
+                let mcnt = self
+                    .facts
+                    .domains
+                    .domains
+                    .iter()
+                    .filter(|m| m.project_id == p.project_id)
+                    .count();
+                (p.project_id.clone(), p.project_name.clone(), mcnt)
+            })
+            .collect();
+
+        let mut rows = div()
+            .id("mode-picker-proj-list")
+            .max_h(px(260.0))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(3.0));
+
+        let current_sel: &[String] = if is_spec {
+            &self.spec_picker_selection
         } else {
-            panel = panel.flex_none().h(px(self.bottom_panel_height));
+            &self.design_picker_selection
+        };
+        let sel_count = current_sel.len();
+        let accent = if is_spec {
+            Theme::accent_blue()
+        } else {
+            Theme::accent_purple()
+        };
+        let accent_bg = if is_spec {
+            Theme::bg_selected()
+        } else {
+            Theme::accent_purple_dim()
+        };
+
+        if all_projects.is_empty() {
+            rows = rows.child(
+                div()
+                    .px(px(8.0))
+                    .py(px(10.0))
+                    .text_size(px(11.5))
+                    .text_color(Theme::text_muted())
+                    .child("当前工作区暂无工程，请先导入工程。"),
+            );
+        } else {
+            for (pid, pname, mcnt) in &all_projects {
+                let pid_c = pid.clone();
+                let checked = current_sel.contains(pid);
+                rows = rows.child(
+                    div()
+                        .id(SharedString::from(format!("mode-pick-item-{pid}")))
+                        .px(px(8.0))
+                        .py(px(6.0))
+                        .rounded(px(5.0))
+                        .bg(if checked { accent_bg } else { Theme::bg_panel() })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Theme::bg_hover()))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let target = if is_spec {
+                                &mut this.spec_picker_selection
+                            } else {
+                                &mut this.design_picker_selection
+                            };
+                            if let Some(pos) = target.iter().position(|x| x == &pid_c) {
+                                target.remove(pos);
+                            } else {
+                                target.push(pid_c.clone());
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(7.0))
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(if checked {
+                                            accent
+                                        } else {
+                                            Theme::text_muted()
+                                        })
+                                        .child(if checked { "☑" } else { "☐" }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(Theme::text_primary())
+                                        .truncate()
+                                        .child(pname.clone()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(Theme::text_muted())
+                                .child(format!("{mcnt} 模块")),
+                        ),
+                );
+            }
         }
 
-        panel
-            .child(header)
+        let all_ids_btn: Vec<String> = all_projects.iter().map(|(id, _, _)| id.clone()).collect();
+
+        let card = div()
+            .id("mode-picker-card")
+            .w(px(290.0))
+            .p(px(10.0))
+            .rounded(px(8.0))
+            .bg(Theme::bg_popover())
+            .border_1()
+            .border_color(Theme::border_strong())
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(8.0))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_hidden()
-                    .child(body),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::text_primary())
+                            .child(if is_spec {
+                                "📐 Spec 模式 · 选择工程"
+                            } else {
+                                "✦ UI 设计模式 · 选择工程"
+                            }),
+                    )
+                    .when(!all_projects.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .id("mode-pick-toggle-all")
+                                .text_size(px(10.5))
+                                .text_color(accent)
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let target = if is_spec {
+                                        &mut this.spec_picker_selection
+                                    } else {
+                                        &mut this.design_picker_selection
+                                    };
+                                    if target.len() == all_ids_btn.len() {
+                                        target.clear();
+                                    } else {
+                                        *target = all_ids_btn.clone();
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(if sel_count == all_projects.len() {
+                                    "清空"
+                                } else {
+                                    "全选"
+                                }),
+                        )
+                    }),
             )
-            .into_any_element()
+            .child(rows)
+            .child(
+                div()
+                    .id("mode-pick-confirm-enter")
+                    .w_full()
+                    .py(px(6.0))
+                    .rounded(px(5.0))
+                    .bg(accent)
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(gpui::rgb(0xffffff))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if is_spec {
+                            let ids = this.spec_picker_selection.clone();
+                            this.enter_spec_mode(ids);
+                        } else {
+                            let ids = this.design_picker_selection.clone();
+                            this.enter_design_mode_projects(ids);
+                        }
+                        cx.notify();
+                    }))
+                    .child(if is_spec {
+                        if sel_count > 0 {
+                            format!("确认进入 Spec 模式 ({sel_count} 个工程)")
+                        } else {
+                            "确认进入 Spec 模式 (全部工程)".to_string()
+                        }
+                    } else if sel_count > 0 {
+                        format!("确认进入 UI 设计模式 ({sel_count} 个工程)")
+                    } else {
+                        "确认进入 UI 设计模式 (全部工程)".to_string()
+                    }),
+            )
+            .when(in_current_mode, |d| {
+                d.child(
+                    div()
+                        .id("mode-pick-exit-current")
+                        .w_full()
+                        .py(px(5.0))
+                        .rounded(px(5.0))
+                        .border_1()
+                        .border_color(Theme::border())
+                        .text_size(px(11.0))
+                        .text_color(Theme::text_secondary())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.mode_picker_menu = None;
+                            if is_spec {
+                                this.exit_spec_mode();
+                            } else {
+                                this.exit_design_mode();
+                            }
+                            cx.notify();
+                        }))
+                        .child(if is_spec {
+                            "退出 Spec 模式"
+                        } else {
+                            "退出 UI 设计模式"
+                        }),
+                )
+            });
+
+        let left_offset = if self.left_sidebar_collapsed {
+            40.0
+        } else {
+            self.left_sidebar_width + 16.0
+        };
+        Some(
+            div()
+                .id("mode-picker-backdrop")
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_start()
+                .justify_start()
+                .pt(px(110.0))
+                .pl(px(left_offset))
+                .occlude()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.mode_picker_menu = None;
+                        cx.notify();
+                    }),
+                )
+                .child(card)
+                .into_any_element(),
+        )
     }
 }

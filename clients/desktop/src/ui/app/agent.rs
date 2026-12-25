@@ -428,12 +428,15 @@ impl Agent {
         self.next_tab_id = id + 1;
         self.ensure_prefs_loaded();
         let default_agent = self.preferred_agent();
+        let pref = self.prefs.get(&default_agent);
         let snap = ChatTabSnapshot {
             id,
             title,
             agent: default_agent,
             scope,
             binding_key,
+            session_configs: pref.map(|p| p.selected.clone()).unwrap_or_default(),
+            permission_mode: pref.and_then(|p| p.permission_mode.clone()),
             ..Default::default()
         };
         self.tabs.push(snap.clone());
@@ -959,6 +962,10 @@ impl CodialApp {
 
     pub(super) fn init_agent(&mut self) {
         self.agent.ensure_prefs_loaded();
+        if self.agent.agent.is_empty() && !self.agent.session_store.last_agent.is_empty() {
+            self.agent.agent = self.agent.session_store.last_agent.clone();
+            self.agent.restore_defaults();
+        }
         if self.agent.scope.is_null() {
             self.agent.scope = json!({"scope":"workspace"});
             if let Some(id) = self.selected_node_id.as_deref() {
@@ -1388,6 +1395,25 @@ impl CodialApp {
         } else {
             self.agent.set_local_pref(&key, &val);
         }
+    }
+
+    pub(super) fn attach_ui_design_chip(
+        &mut self,
+        snapshot_id: String,
+        component_name: String,
+        title: String,
+        selected_count: usize,
+        total_count: usize,
+    ) {
+        let chip = slash::ToolChip::UiDesign {
+            snapshot_id,
+            component_name,
+            title,
+            selected_count,
+            total_count,
+        };
+        self.agent.active_tools.retain(|t| !t.is_platform());
+        self.agent.active_tools.insert(0, chip);
     }
 
     fn dispatch_turn(&mut self, turn: QueuedTurn) {
@@ -2485,7 +2511,7 @@ impl CodialApp {
                 .px(px(8.))
                 .pt(px(6.))
                 .pb(px(5.))
-                .bg(Theme::bg_card())
+                .bg(Theme::bg_input())
                 .flex()
                 .flex_col()
                 .gap(px(3.0))
@@ -2565,6 +2591,7 @@ impl CodialApp {
                         SlashStage::CodialTarget => "← 选择同步目标（Esc 返回）",
                         SlashStage::SpecRunTarget => "← 选择要执行的 Spec（Esc 返回）",
                         SlashStage::SpecCheckTarget => "← 选择要核对的 Spec（Esc 返回）",
+                        SlashStage::UiDesignTarget => "← 选择 UI 设计变更快照（Esc 返回）",
                         SlashStage::Root => "",
                     };
                     menu = menu.child(
@@ -2592,6 +2619,9 @@ impl CodialApp {
                     let empty_msg = match stage {
                         SlashStage::SpecRunTarget | SlashStage::SpecCheckTarget => {
                             "当前工作区暂无 Spec，可先使用 /spec-create 新建".to_owned()
+                        }
+                        SlashStage::UiDesignTarget => {
+                            "当前暂无 UI 设计快照，请在设计模式中拾取/批注/修改后保存快照".to_owned()
                         }
                         _ => format!("无匹配 \"/{query}\"，按 Enter 仍会原样发送"),
                     };

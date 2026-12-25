@@ -9,6 +9,9 @@ impl CodialApp {
         _tab: u64,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        if self.ui_design.is_inspector_active() {
+            return self.render_ui_design_inspector(cx);
+        }
         div()
             .size_full()
             .min_h_0()
@@ -32,14 +35,50 @@ impl CodialApp {
                 .map(|u| u.display_name().to_string())
                 .unwrap_or_else(|| base_id.rsplit(':').next().unwrap_or(base_id).to_owned());
             let crumb = self.unit_breadcrumb(base_id, &unit_label, cx);
+            let source_target = detail
+                .and_then(|d| d.unit.as_ref())
+                .filter(|u| !u.file.is_empty() && !u.project_id.is_empty())
+                .map(|u| (u.project_id.clone(), u.file.clone()));
             return div()
                 .id(SharedString::from(format!("inspector-unit-{base_id}")))
                 .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .size_full()
-                .bg(Theme::bg_panel())
+                .bg(Theme::bg_stage())
                 .child(div().px(px(12.)).pt(px(10.)).child(crumb))
+                .when_some(source_target, |d, (pid, file)| {
+                    d.child(
+                        div()
+                            .px(px(12.))
+                            .pt(px(6.))
+                            .flex()
+                            .items_center()
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("inspector-open-src-{base_id}")))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.))
+                                    .px(px(8.))
+                                    .py(px(4.))
+                                    .rounded(px(5.))
+                                    .bg(Theme::bg_card())
+                                    .border_1()
+                                    .border_color(Theme::border())
+                                    .text_size(px(11.))
+                                    .text_color(Theme::accent_blue())
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(Theme::bg_selected()))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_source_file(pid.clone(), file.clone(), false);
+                                        cx.notify();
+                                    }))
+                                    .child(code_view::code_toggle_icon(Theme::accent_blue()))
+                                    .child("查看源码"),
+                            ),
+                    )
+                })
                 .child(render_inspector_body(Some(inspected_id), detail))
                 .into_any_element();
         }
@@ -616,8 +655,6 @@ impl CodialApp {
     }
 
     pub(super) fn open_module(&mut self, id: &str, title: &str, feature: Option<String>) {
-        self.sidebar_collapsed = false;
-        self.layout.show_inspector();
         let center = format!("module:{id}");
         self.interface_popover = None;
         self.inspected = None;

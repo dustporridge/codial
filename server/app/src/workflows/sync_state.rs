@@ -303,7 +303,7 @@ pub(crate) fn summarize_graph(
         }
         let has_outdated = items(facts, "units").iter().any(|u| {
             u["projectId"] == pid.as_str()
-                && !codial_classifier::engine_facade::scan::cache_current(
+                && !codial_classifier::scan::cache_current(
                     u["stack"].as_str().unwrap_or_default(),
                     u["sourceHash"].as_str().unwrap_or_default(),
                 )
@@ -315,8 +315,8 @@ pub(crate) fn summarize_graph(
 
     json!({
         "revision": wb["revision"],
-        "parserVersion": codial_classifier::engine_facade::scan::PARSER_VERSION,
-        "graphVersion":codial_classifier::engine_facade::scan::GRAPH_REVISION,
+        "parserVersion": codial_classifier::scan::PARSER_VERSION,
+        "graphVersion":codial_classifier::scan::GRAPH_REVISION,
         "parserOutdated": !outdated_projects.is_empty(),
         "parserOutdatedProjects": outdated_projects,
         "needsAgent": sum_l1_pending > 0 || sum_l3_pending > 0 || l5_pending > 0,

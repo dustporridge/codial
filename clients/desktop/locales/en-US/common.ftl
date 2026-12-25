@@ -1,0 +1,39 @@
+# Common strings & core domain terminology
+app-title = Codial · Workbench
+
+role-entry = Entry
+role-core = Core
+role-exit = Exit
+role-support = Support
+role-data = Data Model
+role-unclassified = Unclassified
+
+common-confirm = Confirm
+common-cancel = Cancel
+common-close = Close
+common-save = Save
+common-delete = Delete
+common-refresh = Refresh
+common-reload = Reload
+common-copy = Copy
+common-copied = Copied
+common-loading = Loading…
+common-retry = Retry
+common-empty = Empty
+common-search = Search
+common-all = All
+common-none = None
+common-open = Open
+common-back = Back
+common-exit = Exit
+common-edit = Edit
+common-add = Add
+common-create = New
+common-reset = Reset
+common-apply = Apply
+common-clear = Clear
+common-expand = Expand
+common-collapse = Collapse
+common-settings = Settings
+common-detail = Details
+common-unknown = Unknown

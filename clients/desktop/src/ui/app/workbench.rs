@@ -7,7 +7,7 @@ const CARD: f32 = 264.;
 const HEAD: f32 = 60.;
 const ROW: f32 = 28.;
 type Pt = (f32, f32);
-type WireKey = (String, String, bool);
+type WireKey = (String, String);
 
 /// Both gestures light up the same scene. Only a card click changes the inspector.
 struct Focus {
@@ -58,9 +58,7 @@ pub(super) struct State {
     overrides: HashSet<String>,
     focus: Option<Focus>,
     focus_domain: Option<String>,
-    only_related: bool,
     show_internal: bool,
-    hide_candidates: bool,
     hover_wire: Option<WireKey>,
     selected_wire: Option<WireKey>,
 }
@@ -71,9 +69,7 @@ impl Default for State {
             overrides: HashSet::new(),
             focus: None,
             focus_domain: None,
-            only_related: false,
             show_internal: false,
-            hide_candidates: false,
             hover_wire: None,
             selected_wire: None,
         }
@@ -153,7 +149,7 @@ impl State {
         });
     }
 
-    fn focus_card(&mut self, project: &str, module: &str, feature: Option<String>) {
+    pub(super) fn focus_card(&mut self, project: &str, module: &str, feature: Option<String>) {
         self.focus_domain = None;
         self.selected_wire = None;
         self.focus = Some(Focus {
@@ -220,7 +216,7 @@ impl State {
             self.focus_domain = None;
         }
         self.hover_wire = None;
-        if let Some((a, b, _)) = &self.selected_wire {
+        if let Some((a, b)) = &self.selected_wire {
             if !ids.contains(a.as_str()) || !ids.contains(b.as_str()) {
                 self.selected_wire = None;
             }
@@ -231,7 +227,6 @@ impl State {
 struct Wire {
     key: WireKey,
     points: Vec<Pt>,
-    candidate: bool,
     internal: bool,
     active: bool,
     hovered: bool,
@@ -447,14 +442,11 @@ fn layout(g: &Workbench, state: &State, multi_col_modules: bool) -> Scene {
         .flat_map(|(mi, m)| m.features.iter().map(move |f| (f.id.as_str(), mi)))
         .collect();
 
-    // 1. Pre-filter edges (candidates + cross-project vs internal).
+    // 1. Pre-filter edges (cross-project vs internal).
     let active_edges: Vec<&crate::api::types::BoardEdge> = g
         .edges
         .iter()
         .filter(|e| {
-            if state.hide_candidates && e.candidate {
-                return false;
-            }
             let (Some(&ma), Some(&mb)) =
                 (feat_to_mod.get(e.from.as_str()), feat_to_mod.get(e.to.as_str()))
             else {
@@ -631,8 +623,8 @@ fn layout(g: &Workbench, state: &State, multi_col_modules: bool) -> Scene {
         }
     }
 
-    // 7. Group edges between `(a, r, b, t, candidate, internal)`.
-    let mut groups: BTreeMap<(usize, usize, usize, usize, bool, bool), (bool, bool, bool, Vec<String>)> =
+    // 7. Group edges between `(a, r, b, t, internal)`.
+    let mut groups: BTreeMap<(usize, usize, usize, usize, bool), (bool, bool, bool, Vec<String>)> =
         BTreeMap::new();
     for edge in &active_edges {
         let (Some(&(a, r, from)), Some(&(b, t, to))) =
@@ -644,11 +636,7 @@ fn layout(g: &Workbench, state: &State, multi_col_modules: bool) -> Scene {
             continue;
         }
         let internal = g.modules[a].project_id == g.modules[b].project_id;
-        let wire_key = (
-            g.modules[a].id.clone(),
-            g.modules[b].id.clone(),
-            edge.candidate,
-        );
+        let wire_key = (g.modules[a].id.clone(), g.modules[b].id.clone());
         let wire_selected = state.selected_wire.as_ref() == Some(&wire_key);
         let wire_hovered = state.hover_wire.as_ref() == Some(&wire_key);
         let active = wire_selected
@@ -665,15 +653,9 @@ fn layout(g: &Workbench, state: &State, multi_col_modules: bool) -> Scene {
         if active || wire_hovered {
             lit.extend([a, b]);
             features.extend([edge.from.clone(), edge.to.clone()]);
-        } else if state.only_related
-            && (state.focus.is_some()
-                || state.focus_domain.is_some()
-                || state.selected_wire.is_some())
-        {
-            continue;
         }
         let item = groups
-            .entry((a, r, b, t, edge.candidate, internal))
+            .entry((a, r, b, t, internal))
             .or_insert((false, false, false, Vec::new()));
         item.0 |= active;
         item.1 |= wire_hovered;
@@ -693,7 +675,7 @@ fn layout(g: &Workbench, state: &State, multi_col_modules: bool) -> Scene {
     let entries: Vec<_> = groups.into_iter().collect();
     let mut out_slots: HashMap<(usize, i8), Vec<(f32, usize)>> = HashMap::new();
     let mut in_slots: HashMap<(usize, i8), Vec<(f32, usize)>> = HashMap::new();
-    for (idx, ((a, r, b, t, _, _), _)) in entries.iter().enumerate() {
+    for (idx, ((a, r, b, t, _), _)) in entries.iter().enumerate() {
         let xa = cards[*a].0;
         let xb = cards[*b].0;
         let out_side: i8 = if xa <= xb { 1 } else { -1 };
@@ -732,7 +714,7 @@ fn layout(g: &Workbench, state: &State, multi_col_modules: bool) -> Scene {
     // 9. Route wires using smooth cubic Bezier curves.
     let mut wires = Vec::with_capacity(entries.len());
     let mut long_tracks = 0usize;
-    for (idx, ((a, r, b, t, candidate, internal), (active, hovered, selected, labels))) in
+    for (idx, ((a, r, b, t, internal), (active, hovered, selected, labels))) in
         entries.into_iter().enumerate()
     {
         let (xa, _) = cards[a];
@@ -788,9 +770,8 @@ fn layout(g: &Workbench, state: &State, multi_col_modules: bool) -> Scene {
         };
 
         wires.push(Wire {
-            key: (g.modules[a].id.clone(), g.modules[b].id.clone(), candidate),
+            key: (g.modules[a].id.clone(), g.modules[b].id.clone()),
             points,
-            candidate,
             internal,
             active,
             hovered,
@@ -812,9 +793,10 @@ fn layout(g: &Workbench, state: &State, multi_col_modules: bool) -> Scene {
     }
 }
 
-fn button(label: &'static str, on: bool) -> gpui::Stateful<gpui::Div> {
+fn button(label: impl Into<SharedString>, on: bool) -> gpui::Stateful<gpui::Div> {
+    let label: SharedString = label.into();
     div()
-        .id(label)
+        .id(ElementId::Name(label.clone()))
         .px(px(6.))
         .py(px(2.))
         .rounded(px(4.))
@@ -887,6 +869,7 @@ impl CodialApp {
                     this.selected_node_id = Some(format!("module:{id}"));
                     this.selected_feature = feature.clone();
                     this.inspected = None;
+                    this.select_design_module(&project, &id);
                 }
                 cx.notify();
             }))
@@ -1006,6 +989,23 @@ impl CodialApp {
             );
         }
         let source = g;
+        if let Some(dm) = self.ui_design.design_mode.as_ref() {
+            if let Some(single) = self.project_board_view(&dm.project_id) {
+                let board_key = Some(format!("workbench:design:{}", dm.project_id));
+                return self.render_board_scene(
+                    &single,
+                    &single,
+                    None,
+                    board_key,
+                    None,
+                    surface,
+                    tab,
+                    vp,
+                    bounds,
+                    cx,
+                );
+            }
+        }
         let domain = self.domains.selected(g);
         let filtered = self.domains.project(g);
         let view = filtered.as_ref().unwrap_or(g);
@@ -1092,8 +1092,18 @@ impl CodialApp {
         for (col, &orig_idx) in scene.lane_order.iter().enumerate() {
             let p = &g.projects[orig_idx];
             let n = scene.counts[col];
+            let lane_pid = p.id.clone();
+            let lane_pname = p.name.clone();
+            let lane_pid_btn = p.id.clone();
+            let lane_pname_btn = p.name.clone();
+            let in_design = self
+                .ui_design
+                .design_mode
+                .as_ref()
+                .is_some_and(|dm| dm.project_id == p.id);
             surface = surface.child(
                 div()
+                    .id(SharedString::from(format!("wb-lane-{}", p.id)))
                     .absolute()
                     .left(x(col as f32 * LANE + 6.))
                     .top(y(0.))
@@ -1101,8 +1111,25 @@ impl CodialApp {
                     .h(px(scene.h * z))
                     .rounded(px(9. * z))
                     .border_1()
-                    .border_color(Theme::border())
+                    .border_color(if in_design {
+                        Theme::accent_purple()
+                    } else {
+                        Theme::border()
+                    })
                     .bg(Theme::bg_app())
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.project_context_menu = None;
+                            this.ui_design.lane_context_menu = Some((
+                                lane_pid.clone(),
+                                lane_pname.clone(),
+                                ev.position,
+                            ));
+                            cx.notify();
+                        }),
+                    )
                     .child(
                         div()
                             .flex()
@@ -1112,8 +1139,12 @@ impl CodialApp {
                             .h(px(39. * z))
                             .bg(Theme::bg_panel_header())
                             .text_size(px(13. * z))
-                            .text_color(Theme::accent_blue())
-                            .child("◇")
+                            .text_color(if in_design {
+                                Theme::accent_purple()
+                            } else {
+                                Theme::accent_blue()
+                            })
+                            .child(if in_design { "✦" } else { "◇" })
                             .child(
                                 div()
                                     .flex_1()
@@ -1127,6 +1158,42 @@ impl CodialApp {
                                     .text_size(px(11. * z))
                                     .text_color(Theme::text_muted())
                                     .child(format!("{n} 个模块")),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("wb-lane-design-{}", p.id)))
+                                    .px(px(6. * z))
+                                    .py(px(2. * z))
+                                    .rounded(px(4. * z))
+                                    .cursor_pointer()
+                                    .text_size(px(10.5 * z))
+                                    .when(in_design, |d| {
+                                        d.bg(Theme::accent_purple_dim())
+                                            .text_color(Theme::accent_purple())
+                                    })
+                                    .when(!in_design, |d| {
+                                        d.text_color(Theme::text_secondary())
+                                            .hover(|s| {
+                                                s.bg(Theme::bg_hover())
+                                                    .text_color(Theme::accent_purple())
+                                            })
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        if in_design {
+                                            this.exit_design_mode();
+                                        } else {
+                                            this.enter_design_mode(
+                                                lane_pid_btn.clone(),
+                                                lane_pname_btn.clone(),
+                                            );
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(if in_design { "退出设计" } else { "✦ 设计" }),
                             ),
                     )
                     .when(n == 0, |d| {
@@ -1151,9 +1218,7 @@ impl CodialApp {
                     let pos = |(x, y): Pt| b.origin + point(px(dx + x * z), px(dy + y * z));
                     for w in lines.iter() {
                         let emphasized = w.selected || w.hovered || w.active;
-                        let mut color = if w.candidate {
-                            Theme::accent_amber()
-                        } else if emphasized {
+                        let mut color = if emphasized {
                             Theme::accent_blue()
                         } else if w.internal {
                             Theme::text_muted()
@@ -1163,13 +1228,7 @@ impl CodialApp {
                         if focus && !emphasized {
                             color.a = 0.09;
                         } else if !emphasized {
-                            color.a = if w.candidate {
-                                0.45
-                            } else if w.internal {
-                                0.28
-                            } else {
-                                0.34
-                            };
+                            color.a = if w.internal { 0.28 } else { 0.34 };
                         }
                         if w.hovered || w.selected {
                             let mut halo_color = color;
@@ -1193,7 +1252,7 @@ impl CodialApp {
                             1.5
                         };
                         let mut path = PathBuilder::stroke(px(stroke_w));
-                        let dashed = w.candidate || w.internal;
+                        let dashed = w.internal;
                         for pair in w.points.windows(2) {
                             let [(x, y), (a, b)] = [pair[0], pair[1]];
                             let len = (x - a).hypot(y - b);
@@ -1389,8 +1448,6 @@ impl CodialApp {
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     cx.stop_propagation();
                                     s.selected_node_id = Some(format!("module:{docs_id}"));
-                                    s.sidebar_collapsed = false;
-                                    s.layout.show_inspector();
                                     cx.notify();
                                 })),
                         )
@@ -1497,7 +1554,7 @@ impl CodialApp {
                                             s.selected_node_id = Some(format!("module:{id}"));
                                             s.specs.tab = "spec";
                                             s.specs.pane_mode = "docs";
-                                            s.open_bottom_panel(BottomPanelTab::Spec);
+                                            s.open_spec_mode_default();
                                             cx.notify();
                                         })),
                                 )
@@ -1511,7 +1568,7 @@ impl CodialApp {
                                             s.selected_node_id = Some(format!("module:{dev}"));
                                             s.specs.tab = "execution";
                                             s.specs.pane_mode = "docs";
-                                            s.open_bottom_panel(BottomPanelTab::Spec);
+                                            s.open_spec_mode_default();
                                             cx.notify();
                                         })),
                                 ),
@@ -1614,32 +1671,6 @@ impl CodialApp {
                 }),
             );
         let cur_board_mode = state.mode;
-        let board_mode_btn = |id: &'static str, label: &'static str, target_mode: CanvasNodeMode| {
-            let active = cur_board_mode == target_mode;
-            div()
-                .id((id, tab))
-                .flex_none()
-                .px(px(6.0))
-                .py(px(2.0))
-                .rounded(px(4.0))
-                .cursor_pointer()
-                .text_size(px(11.0))
-                .when(active, |d| {
-                    d.bg(Theme::bg_selected())
-                        .text_color(Theme::accent_blue())
-                        .font_weight(FontWeight::SEMIBOLD)
-                })
-                .when(!active, |d| {
-                    d.text_color(Theme::text_secondary())
-                        .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
-                })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.set_workbench_mode(target_mode, tab);
-                    cx.notify();
-                }))
-                .child(label)
-        };
         let project_hud_title = project_view.map(|pid| {
             g.projects
                 .first()
@@ -1683,16 +1714,6 @@ impl CodialApp {
                         .child(format!("工程 · {pname}")),
                 )
             })
-            .when(project_view.is_none() && domain.is_none(), |v| {
-                v.child(
-                    div()
-                        .max_w(px(160.))
-                        .truncate()
-                        .text_size(px(11.5))
-                        .text_color(Theme::text_primary())
-                        .child(self.current_workspace_name()),
-                )
-            })
             .when_some(domain, |v, d| {
                 v.child(
                     div()
@@ -1703,18 +1724,77 @@ impl CodialApp {
                         .child(d.name.clone()),
                 )
             })
-            .child(
-                div()
-                    .flex_none()
-                    .px(px(4.))
-                    .text_size(px(11.))
-                    .text_color(Theme::text_secondary())
-                    .child(if project_view.is_some() {
-                        format!("{} 模块", g.modules.len())
-                    } else {
-                        format!("{} 工程 · {} 模块", g.projects.len(), g.modules.len())
-                    }),
-            );
+            .when(project_view.is_some(), |v| {
+                v.child(
+                    div()
+                        .flex_none()
+                        .px(px(4.))
+                        .text_size(px(11.))
+                        .text_color(Theme::text_secondary())
+                        .child(format!("{} 模块", g.modules.len())),
+                )
+            })
+            .when(project_view.is_none(), |v| {
+                let spec_open = self.mode_picker_menu == Some(ModePickerMenu::Spec);
+                let design_open = self.mode_picker_menu == Some(ModePickerMenu::Design);
+                v.when(domain.is_some(), |d| {
+                    d.child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
+                })
+                .child(
+                    div()
+                        .id("wb-hud-mode-spec")
+                            .flex_none()
+                            .px(px(7.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .bg(if spec_open {
+                                Theme::bg_selected()
+                            } else {
+                                gpui::rgba(0x00000000)
+                            })
+                            .text_size(px(11.))
+                            .text_color(if spec_open {
+                                Theme::accent_blue()
+                            } else {
+                                Theme::text_secondary()
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_mode_picker(ModePickerMenu::Spec);
+                                cx.notify();
+                            }))
+                            .child(crate::tr!("workbench-enter-spec")),
+                    )
+                    .child(
+                        div()
+                            .id("wb-hud-mode-design")
+                            .flex_none()
+                            .px(px(7.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .bg(if design_open {
+                                Theme::accent_purple_dim()
+                            } else {
+                                gpui::rgba(0x00000000)
+                            })
+                            .text_size(px(11.))
+                            .text_color(if design_open {
+                                Theme::accent_purple()
+                            } else {
+                                Theme::text_secondary()
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_mode_picker(ModePickerMenu::Design);
+                                cx.notify();
+                            }))
+                            .child(crate::tr!("workbench-enter-ui-design")),
+                    )
+            });
 
         let ic = Theme::text_secondary();
         let zoom_out_bounds = bounds.clone();
@@ -1737,13 +1817,9 @@ impl CodialApp {
             .bg(Theme::bg_popover())
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(board_mode_btn("board-mode-min", "精简", CanvasNodeMode::Minimal))
-            .child(board_mode_btn("board-mode-std", "标准", CanvasNodeMode::Standard))
-            .child(board_mode_btn("board-mode-full", "完整", CanvasNodeMode::Full))
-            .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
             .when(domain.is_some(), |d| {
                 d.child(
-                    button("域外关联", self.domains.outside)
+                    button(crate::tr!("canvas-filter-external"), self.domains.outside)
                         .flex_none()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.domains.outside ^= true;
@@ -1757,17 +1833,9 @@ impl CodialApp {
                         })),
                 )
             })
-            .child(
-                button("仅关联", state.only_related)
-                    .flex_none()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.board.only_related ^= true;
-                        cx.notify();
-                    })),
-            )
             .when(project_view.is_none(), |d| {
                 d.child(
-                    button("同工程", state.show_internal)
+                    button(crate::tr!("canvas-filter-intra"), state.show_internal)
                         .flex_none()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.board.show_internal ^= true;
@@ -1775,50 +1843,9 @@ impl CodialApp {
                         })),
                 )
             })
-            .child(
-                button("候选", !state.hide_candidates)
-                    .flex_none()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.board.hide_candidates ^= true;
-                        cx.notify();
-                    })),
-            )
-            .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
-            .child(
-                div()
-                    .id(("board-fit", tab))
-                    .w(px(22.0))
-                    .h(px(22.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.0))
-                    .cursor_pointer()
-                    .when(vp.auto_fit, |d| d.bg(Theme::bg_selected()))
-                    .hover(|d| d.bg(Theme::bg_hover()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        let size = fit_bounds.get().size;
-                        let v = this.viewport_mut(tab);
-                        v.auto_fit = !v.auto_fit;
-                        if v.auto_fit {
-                            let w: f32 = size.width.into();
-                            let h: f32 = size.height.into();
-                            v.fit(w, h, width, height);
-                            v.pan_y = v.pan_y.max(54.);
-                            v.initialized = true;
-                            v.last_bounds = (w, h);
-                            v.last_content = (width, height);
-                        }
-                        cx.notify();
-                    }))
-                    .child(super::canvas_icon_fit(if vp.auto_fit {
-                        Theme::accent_blue()
-                    } else {
-                        ic
-                    })),
-            )
-            .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
+            .when(domain.is_some() || project_view.is_none(), |d| {
+                d.child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
+            })
             .child(
                 div()
                     .id(("board-zoom-out", tab))
@@ -1876,9 +1903,56 @@ impl CodialApp {
                         cx.notify();
                     }))
                     .child(super::canvas_icon_plus(ic)),
-            );
+            )
+            .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
+            .child(
+                div()
+                    .id(("board-fit", tab))
+                    .w(px(22.0))
+                    .h(px(22.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .when(vp.auto_fit, |d| d.bg(Theme::bg_selected()))
+                    .hover(|d| d.bg(Theme::bg_hover()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        let size = fit_bounds.get().size;
+                        let v = this.viewport_mut(tab);
+                        v.auto_fit = !v.auto_fit;
+                        if v.auto_fit {
+                            let w: f32 = size.width.into();
+                            let h: f32 = size.height.into();
+                            v.fit(w, h, width, height);
+                            v.pan_y = v.pan_y.max(54.);
+                            v.initialized = true;
+                            v.last_bounds = (w, h);
+                            v.last_content = (width, height);
+                        }
+                        cx.notify();
+                    }))
+                    .child(super::canvas_icon_fit(if vp.auto_fit {
+                        Theme::accent_blue()
+                    } else {
+                        ic
+                    })),
+            )
+            .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
+            .child(self.render_node_mode_picker_btn(tab, cur_board_mode, cx))
+            .when(!self.canvas_inspector_open, |d| {
+                d.child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
+                    .child(self.render_canvas_inspector_toggle_btn(tab, cx))
+            });
 
-        surface.child(left_hud).child(right_hud)
+        surface
+            .child(left_hud)
+            .child(right_hud)
+            .when_some(
+                self.render_node_mode_dropdown_menu(tab, cur_board_mode, cx),
+                |s, menu| s.child(menu),
+            )
     }
 }
 
@@ -1890,7 +1964,7 @@ mod tests {
  "projects":[{"id":"web","name":"frontend"},{"id":"api","name":"backend"}],
  "modules":[{"projectId":"web","id":"a","name":"登录","entries":1,"exits":2,"features":[{"id":"f","name":"login"},{"id":"g","name":"logout"}]},
  {"projectId":"api","id":"b","name":"认证","entries":1,"exits":0,"features":[{"id":"h","name":"auth"}]}],
- "edges":[{"from":"f","to":"h","label":"login","candidate":false},{"from":"g","to":"h","label":"logout","candidate":false},{"from":"f","to":"g","label":"maybe","candidate":true}]
+ "edges":[{"from":"f","to":"h","label":"login"},{"from":"g","to":"h","label":"logout"},{"from":"f","to":"g","label":"internal"}]
  })).unwrap()
     }
     #[test]
@@ -1905,7 +1979,7 @@ mod tests {
         );
         let mut state = State::default();
         let before = layout(&g, &state, false);
-        state.selected_wire = Some(("a".into(), "b".into(), false));
+        state.selected_wire = Some(("a".into(), "b".into()));
         state.toggle_member("login", "web", "a");
         state.sync(Some(&g));
         assert!(state.selected_wire.is_none());
@@ -1977,13 +2051,11 @@ mod tests {
         assert_ne!(open.wires[0].points[0], open.wires[2].points[0]);
 
         s.focus_card("web", "a", Some("f".into()));
-        s.only_related = true;
-        s.hide_candidates = true;
-        let filtered = layout(&g, &s, false);
-        assert_eq!(open.cards, filtered.cards);
-        assert_eq!(filtered.wires.len(), 1);
-        assert!(filtered.wires[0].active);
-        assert!(filtered.features.contains("h") && !filtered.features.contains("g"));
+        let focused = layout(&g, &s, false);
+        assert_eq!(open.cards, focused.cards);
+        assert_eq!(focused.wires.len(), 3);
+        assert_eq!(focused.wires.iter().filter(|w| w.active).count(), 2);
+        assert!(focused.features.contains("h") && focused.features.contains("g"));
 
         s.set_mode(CanvasNodeMode::Full);
         assert!(s.is_open("a") && s.is_open("b"));
@@ -2001,7 +2073,7 @@ mod tests {
                 {"projectId":"web","id":"b","name":"会话","entries":1,"exits":0,"features":[{"id":"g","name":"session"}]},
                 {"projectId":"web","id":"c","name":"设置","entries":1,"exits":0,"features":[{"id":"h","name":"settings"}]}
             ],
-            "edges":[{"from":"f","to":"g","label":"calls","candidate":false}]
+            "edges":[{"from":"f","to":"g","label":"calls"}]
         }))
         .unwrap();
         let mut state = State::default();

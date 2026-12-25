@@ -448,6 +448,7 @@ dependencies = [
  "codial-found",
  "codial-shared",
  "codial-spec",
+ "codial-ui",
  "serde",
  "serde_json",
  "tempfile",
@@ -466,23 +467,11 @@ dependencies = [
  "anyhow",
  "blake3",
  "chrono",
- "codial-engine",
- "codial-shared",
- "serde",
- "serde_json",
- "tempfile",
-]
-
-[[package]]
-name = "codial-engine"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "blake3",
  "codial-shared",
  "regex",
  "serde",
  "serde_json",
+ "syn 2.0.119",
  "tempfile",
  "tree-sitter",
  "tree-sitter-java",
@@ -524,6 +513,18 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "codial-ui"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "codial-shared",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
 ]
 
 [[package]]

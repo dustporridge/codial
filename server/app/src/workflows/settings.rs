@@ -3,7 +3,7 @@ use super::{
     Workspace,
 };
 use anyhow::{bail, ensure, Context, Result};
-use codial_classifier::engine_facade::ProfileSelection;
+use codial_classifier::model::ProfileSelection;
 use serde_json::{json, Value};
 
 impl Workspace {
@@ -18,10 +18,10 @@ impl Workspace {
     }
     pub fn inspect(&self, op: &str, q: &Filters, facts: &Value) -> Result<Value> {
         Ok(match op{
-            "project-profile"|"exit-points"|"contract-matches"=>codial_classifier::workbench::boundaries::query(facts,op,q)?,
-            "view/tree"=>codial_classifier::workbench::navigation::tree(facts,q.get("projectId").map(String::as_str))?,
-            "plan"=>codial_classifier::workbench::navigation::plan(facts),
-            "requirements"=>Value::Array(codial_classifier::review::sqlite_store::load(&self.root)?.notes.values().flat_map(|n|items(n,"docs")).filter(|d|d["kind"]=="req").cloned().collect()),
+            "project-profile"|"exit-points"|"contract-matches"=>codial_classifier::planning::boundaries::query(facts,op,q)?,
+            "view/tree"=>codial_classifier::planning::navigation::tree(facts,q.get("projectId").map(String::as_str))?,
+            "plan"=>codial_classifier::planning::navigation::plan(facts),
+            "requirements"=>Value::Array(codial_classifier::storage::reviews::load(&self.root)?.notes.values().flat_map(|n|items(n,"docs")).filter(|d|d["kind"]=="req").cloned().collect()),
             "profiles"=>json!({"active":self.profiles()?,"available":[
                 {"id":"generic","label":"通用分类","stacks":["java","vue","react","typescript","python"],"generic":true,"priority":0},
                 {"id":"spring","label":"Spring / MyBatis","stacks":["java"],"generic":false,"priority":10},
@@ -84,7 +84,7 @@ impl Workspace {
                     selection.enabled.keys().all(|k| matches!(
                         k.as_str(),
                         "spring" | "vue3" | "react-router" | "python-web" | "generic" | "web"
-                    ) || codial_classifier::supports_plugin(k)),
+                    ) || codial_classifier::supports_framework(k)),
                     "未知规则包"
                 );
                 cfg.extra.insert("profiles".into(), json!(selection));

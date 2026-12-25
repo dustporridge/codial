@@ -138,11 +138,15 @@ impl Profile {
                 "annotations_list",
                 "skill_list",
                 "skill_get",
+                "ui_list",
+                "ui_get",
             ],
             Self::All => &[
                 "spec_targets",
                 "spec_get",
                 "spec_context",
+                "ui_list",
+                "ui_get",
                 "layer_status",
                 "sync_state",
                 "skill_list",
@@ -220,9 +224,13 @@ impl Profile {
                 "skill_create",
                 "annotation_set",
                 "layer_feedback",
+                "ui_save_revision",
+                "ui_update",
             ],
             Self::All => &[
                 "spec_create",
+                "ui_save_revision",
+                "ui_update",
                 "scan",
                 "review_responsibility",
                 "classify_units",
@@ -244,6 +252,112 @@ impl Profile {
 }
 
 fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
+    if matches!(name, "ui_list" | "ui_get" | "ui_save_revision" | "ui_update") {
+        let store = codial_ui::UiDesignStore::for_workspace(&ws.root);
+        return match name {
+            "ui_list" => {
+                let items = store.list(args["projectId"].as_str())?;
+                Ok(json!({ "designs": items }))
+            }
+            "ui_get" => {
+                let id = args["designId"]
+                    .as_str()
+                    .or_else(|| args["id"].as_str())
+                    .unwrap_or_default();
+                let version = args["version"].as_i64();
+                let detail = store.get(id, version)?;
+                Ok(json!(detail))
+            }
+            "ui_save_revision" => {
+                let id_opt = args["designId"]
+                    .as_str()
+                    .or_else(|| args["id"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(id) = id_opt {
+                    let detail = store.save_revision(
+                        id,
+                        codial_ui::SaveUiRevisionInput {
+                            source_type: args["sourceType"]
+                                .as_str()
+                                .map(codial_ui::UiSourceType::parse),
+                            html: args["html"].as_str().unwrap_or_default().to_string(),
+                            image_data_url: args["imageDataUrl"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_string(),
+                            external_url: args["externalUrl"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_string(),
+                            note: args["note"].as_str().unwrap_or_default().to_string(),
+                            created_by: Some("agent".to_string()),
+                        },
+                    )?;
+                    Ok(json!(detail))
+                } else {
+                    let detail = store.create(codial_ui::CreateUiDesignInput {
+                        id: None,
+                        title: args["title"].as_str().unwrap_or_default().to_string(),
+                        kind: args["kind"]
+                            .as_str()
+                            .map(codial_ui::UiDesignKind::parse)
+                            .unwrap_or_default(),
+                        source_type: args["sourceType"]
+                            .as_str()
+                            .map(codial_ui::UiSourceType::parse)
+                            .unwrap_or_default(),
+                        project_id: args["projectId"].as_str().map(str::to_string),
+                        target_unit_id: args["targetUnitId"].as_str().map(str::to_string),
+                        target_unit_name: args["targetUnitName"].as_str().map(str::to_string),
+                        external_url: args["externalUrl"].as_str().map(str::to_string),
+                        spec_id: args["specId"].as_str().map(str::to_string),
+                        description: args["description"].as_str().unwrap_or_default().to_string(),
+                        initial_html: args["html"].as_str().map(str::to_string),
+                        initial_image_data_url: args["imageDataUrl"].as_str().map(str::to_string),
+                        initial_note: args["note"].as_str().map(str::to_string),
+                        created_by: Some("agent".to_string()),
+                    })?;
+                    Ok(json!(detail))
+                }
+            }
+            "ui_update" => {
+                let id = args["designId"]
+                    .as_str()
+                    .or_else(|| args["id"].as_str())
+                    .unwrap_or_default();
+                let detail = store.update(
+                    id,
+                    codial_ui::UpdateUiDesignInput {
+                        title: args["title"].as_str().map(str::to_string),
+                        kind: args["kind"].as_str().map(codial_ui::UiDesignKind::parse),
+                        source_type: args["sourceType"]
+                            .as_str()
+                            .map(codial_ui::UiSourceType::parse),
+                        project_id: args
+                            .get("projectId")
+                            .map(|v| v.as_str().map(str::to_string)),
+                        target_unit_id: args
+                            .get("targetUnitId")
+                            .map(|v| v.as_str().map(str::to_string)),
+                        target_unit_name: args
+                            .get("targetUnitName")
+                            .map(|v| v.as_str().map(str::to_string)),
+                        external_url: args
+                            .get("externalUrl")
+                            .map(|v| v.as_str().map(str::to_string)),
+                        status: args["status"]
+                            .as_str()
+                            .map(codial_ui::UiDesignStatus::parse),
+                        spec_id: args.get("specId").map(|v| v.as_str().map(str::to_string)),
+                        description: args["description"].as_str().map(str::to_string),
+                    },
+                )?;
+                Ok(json!(detail))
+            }
+            _ => unreachable!(),
+        };
+    }
     if matches!(name, "spec_get" | "spec_context") {
         let r = codial_app::workflows::spec_bridge::current(
             &ws.root,

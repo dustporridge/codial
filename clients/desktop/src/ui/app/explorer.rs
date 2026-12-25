@@ -104,7 +104,7 @@ impl CodialApp {
                             Theme::text_primary()
                         })
                         .cursor_pointer()
-                        .child("项目工作台")
+                        .child(crate::tr!("explorer-workbench"))
                         .on_click(cx.listener(|s, _, _, cx| {
                             s.enter_workbench_domain(None);
                             cx.notify();
@@ -127,24 +127,7 @@ impl CodialApp {
                             )))
                             .child(format!("{wb_pending}")),
                     )
-                })
-                .child(
-                    div()
-                        .id("workbench-detail")
-                        .px(px(5.))
-                        .py(px(2.))
-                        .rounded(px(3.))
-                        .text_color(Theme::accent_blue())
-                        .text_size(px(10.5))
-                        .hover(|s| s.bg(Theme::bg_selected()))
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child("详情")
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.enter_workbench_domain(None);
-                            cx.notify();
-                        })),
-                ),
+                }),
         );
         if expanded {
             for d in self

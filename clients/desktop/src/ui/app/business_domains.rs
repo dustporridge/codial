@@ -101,8 +101,6 @@ impl CodialApp {
         self.board = Default::default();
         self.board.mode = self.canvas_prefs.canvas_mode;
         self.layout.show_workbench();
-        self.sidebar_collapsed = false;
-        self.layout.show_inspector();
         let tab = self.layout.active_canvas().map(|(id, _)| id).unwrap_or(0);
         self.enter_domain(id, tab);
         self.inspected = None;
@@ -135,9 +133,9 @@ fn filtering_keeps_lanes_and_one_hop_without_mutating_members() {
             {"id":"c","projectId":"api","name":"Order","entries":0,"exits":0,"features":[{"id":"list","name":"List"}]}
         ],
         "edges":[
-            {"from":"open","to":"get","label":"http","candidate":false},
-            {"from":"get","to":"list","label":"call","candidate":false},
-            {"from":"list","to":"edit","label":"call","candidate":false}
+            {"from":"open","to":"get","label":"http"},
+            {"from":"get","to":"list","label":"call"},
+            {"from":"list","to":"edit","label":"call"}
         ],
         "businessDomains":[{"id":"identity","members":[{"projectId":"web","moduleId":"a","scope":"all"},{"projectId":"api","moduleId":"b","scope":"selected","chainIds":["get"]}]}]
     }))

@@ -71,7 +71,10 @@ impl CodialApp {
             )
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, ev: &MouseDownEvent, _, _cx| {
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    if this.node_mode_dropdown_tab.take().is_some() {
+                        cx.notify();
+                    }
                     let cur = this.viewport_mut(tab_id).clone();
                     this.dragging_canvas = Some((tab_id, ev.position, cur.pan_x, cur.pan_y));
                 }),
@@ -638,32 +641,6 @@ impl CodialApp {
             let show_data = vp.filter.show_data;
             let show_support = vp.filter.show_support;
 
-            let mode_btn = |id: &'static str, label: &'static str, target_mode: CanvasNodeMode| {
-                let active = cur_mode == target_mode;
-                div()
-                    .id((id, tab_id))
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .rounded(px(4.0))
-                    .cursor_pointer()
-                    .text_size(px(11.0))
-                    .when(active, |d| {
-                        d.bg(Theme::bg_selected())
-                            .text_color(Theme::accent_blue())
-                            .font_weight(FontWeight::SEMIBOLD)
-                    })
-                    .when(!active, |d| {
-                        d.text_color(Theme::text_secondary())
-                            .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.set_workbench_mode(target_mode, tab_id);
-                        cx.notify();
-                    }))
-                    .child(label)
-            };
-
             let right_toolbar = div()
                 .absolute()
                 .right(px(12.))
@@ -679,10 +656,6 @@ impl CodialApp {
                 .rounded(px(6.))
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(mode_btn("mode-min", "精简", CanvasNodeMode::Minimal))
-                .child(mode_btn("mode-std", "标准", CanvasNodeMode::Standard))
-                .child(mode_btn("mode-full", "完整", CanvasNodeMode::Full))
-                .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(Theme::border()))
                 .child(
                     div()
                         .id(("toggle-data", tab_id))
@@ -724,7 +697,7 @@ impl CodialApp {
                                     Theme::border_strong()
                                 }),
                         )
-                        .child("数据体"),
+                        .child(crate::tr!("canvas-filter-data")),
                 )
                 .child(
                     div()
@@ -767,56 +740,7 @@ impl CodialApp {
                                     Theme::border_strong()
                                 }),
                         )
-                        .child("支撑层"),
-                )
-                .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(Theme::border()))
-                .child(
-                    div()
-                        .id(("direction", tab_id))
-                        .w(px(22.0))
-                        .h(px(22.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.0))
-                        .cursor_pointer()
-                        .hover(|d| d.bg(Theme::bg_hover()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            let v = this.viewport_mut(tab_id);
-                            v.vertical = !v.vertical;
-                            v.initialized = false;
-                            cx.notify();
-                        }))
-                        .child(icon_dir),
-                )
-                .child(
-                    div()
-                        .id(("fit", tab_id))
-                        .w(px(22.0))
-                        .h(px(22.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.0))
-                        .cursor_pointer()
-                        .when(vp.auto_fit, |d| d.bg(Theme::bg_selected()))
-                        .hover(|d| d.bg(Theme::bg_hover()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            let size = fit_bounds.get().size;
-                            let v = this.viewport_mut(tab_id);
-                            v.auto_fit = !v.auto_fit;
-                            if v.auto_fit {
-                                let w: f32 = size.width.into();
-                                let h: f32 = size.height.into();
-                                v.fit(w, h, gw, gh);
-                                v.last_bounds = (w, h);
-                                v.last_content = (gw, gh);
-                            }
-                            cx.notify();
-                        }))
-                        .child(icon_fit),
+                        .child(crate::tr!("canvas-filter-support")),
                 )
                 .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(Theme::border()))
                 .child(
@@ -871,7 +795,62 @@ impl CodialApp {
                             cx.notify();
                         }))
                         .child(icon_plus_zoom),
-                );
+                )
+                .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(Theme::border()))
+                .child(
+                    div()
+                        .id(("direction", tab_id))
+                        .w(px(22.0))
+                        .h(px(22.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .hover(|d| d.bg(Theme::bg_hover()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let v = this.viewport_mut(tab_id);
+                            v.vertical = !v.vertical;
+                            v.initialized = false;
+                            cx.notify();
+                        }))
+                        .child(icon_dir),
+                )
+                .child(
+                    div()
+                        .id(("fit", tab_id))
+                        .w(px(22.0))
+                        .h(px(22.0))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .when(vp.auto_fit, |d| d.bg(Theme::bg_selected()))
+                        .hover(|d| d.bg(Theme::bg_hover()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let size = fit_bounds.get().size;
+                            let v = this.viewport_mut(tab_id);
+                            v.auto_fit = !v.auto_fit;
+                            if v.auto_fit {
+                                let w: f32 = size.width.into();
+                                let h: f32 = size.height.into();
+                                v.fit(w, h, gw, gh);
+                                v.last_bounds = (w, h);
+                                v.last_content = (gw, gh);
+                            }
+                            cx.notify();
+                        }))
+                        .child(icon_fit),
+                )
+                .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(Theme::border()))
+                .child(self.render_node_mode_picker_btn(tab_id, cur_mode, cx))
+                .when(!self.canvas_inspector_open, |d| {
+                    d.child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(Theme::border()))
+                        .child(self.render_canvas_inspector_toggle_btn(tab_id, cx))
+                });
             let positioned = diagram.nodes;
             // UML Class / Interface cards layer
             for item in positioned {
@@ -1197,7 +1176,10 @@ impl CodialApp {
 
                 surface = surface.child(card);
             }
-            surface = surface.child(left_info).child(right_toolbar);
+            surface = surface.child(left_info).child(right_toolbar).when_some(
+                self.render_node_mode_dropdown_menu(tab_id, cur_mode, cx),
+                |s, menu| s.child(menu),
+            );
         } else {
             surface = surface
                 .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {

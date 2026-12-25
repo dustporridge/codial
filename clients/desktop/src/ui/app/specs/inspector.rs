@@ -95,8 +95,7 @@ impl Selection {
 
 impl CodialApp {
     pub(in crate::ui::app) fn inspect_project(&mut self, project: String) {
-        self.sidebar_collapsed = false;
-        self.layout.show_inspector();
+        self.open_canvas_inspector();
         self.inspected = None;
         self.selected_feature = None;
         let center = format!("project:{project}");

@@ -1,0 +1,39 @@
+# 通用词条与核心领域术语
+app-title = Codial · 工作台
+
+role-entry = 入口层
+role-core = 核心层
+role-exit = 出口层
+role-support = 支撑层
+role-data = 数据体
+role-unclassified = 未分类
+
+common-confirm = 确认
+common-cancel = 取消
+common-close = 关闭
+common-save = 保存
+common-delete = 删除
+common-refresh = 刷新
+common-reload = 重新加载
+common-copy = 复制
+common-copied = 已复制
+common-loading = 加载中…
+common-retry = 重试
+common-empty = 暂无内容
+common-search = 搜索
+common-all = 全部
+common-none = 无
+common-open = 打开
+common-back = 返回
+common-exit = 退出
+common-edit = 编辑
+common-add = 添加
+common-create = 新建
+common-reset = 重置
+common-apply = 应用
+common-clear = 清空
+common-expand = 展开
+common-collapse = 折叠
+common-settings = 设置
+common-detail = 详情
+common-unknown = 未知

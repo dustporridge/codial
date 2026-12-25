@@ -1,6 +1,6 @@
 use gpui::{Rgba, rgb};
 use std::cell::Cell;
-thread_local! {static DARK: Cell<bool> = const {Cell::new(false)};}
+thread_local! {static DARK: Cell<bool> = const {Cell::new(true)};}
 fn tone(light: u32, dark: u32) -> Rgba {
     rgb(if DARK.get() { dark } else { light })
 }
@@ -12,35 +12,45 @@ impl Theme {
     pub fn toggle() {
         DARK.set(!DARK.get());
     }
+    /// L0: Unified outer shell (app frame, topbar, statusbar, left explorer, right Agent pane).
     pub fn bg_app() -> Rgba {
-        tone(0xf4f7fc, 0x0f1420)
+        tone(0xedf1f7, 0x0e131e)
     }
     pub fn bg_topbar() -> Rgba {
-        tone(0xffffff, 0x171e2d)
+        tone(0xedf1f7, 0x0e131e)
     }
     pub fn bg_panel() -> Rgba {
-        tone(0xffffff, 0x171e2d)
+        tone(0xedf1f7, 0x0e131e)
     }
     pub fn bg_panel_header() -> Rgba {
-        tone(0xf8fafd, 0x1d2638)
+        tone(0xe5eaf2, 0x111725)
     }
+    /// L1: Core canvas & left mode project directory (one step brighter than L0 shell).
     pub fn bg_canvas() -> Rgba {
-        tone(0xf6f8fc, 0x121826)
+        tone(0xf7f9fc, 0x151c2c)
+    }
+    /// L2: Focused mode stage (UI Design stage, Spec stage, inline Inspector — one step brighter than L1).
+    pub fn bg_stage() -> Rgba {
+        tone(0xffffff, 0x1c2538)
+    }
+    /// L3: Highlighted input boxes (e.g. Agent composer dock) that stand out cleanly on L0 shell.
+    pub fn bg_input() -> Rgba {
+        tone(0xffffff, 0x1b2436)
     }
     pub fn bg_card() -> Rgba {
-        tone(0xffffff, 0x1d2638)
+        tone(0xffffff, 0x1c2538)
     }
     pub fn bg_card_header() -> Rgba {
-        tone(0xf8fafd, 0x1d263a)
+        tone(0xf4f7fb, 0x202b40)
     }
     pub fn bg_hover() -> Rgba {
-        tone(0xeff4ff, 0x273147)
+        tone(0xe5ecf8, 0x26324a)
     }
     pub fn bg_selected() -> Rgba {
-        tone(0xe9f0ff, 0x233455)
+        tone(0xe2ecff, 0x233455)
     }
     pub fn bg_popover() -> Rgba {
-        tone(0xffffff, 0x171e2d)
+        tone(0xffffff, 0x182132)
     }
     pub fn border() -> Rgba {
         tone(0xdce3ef, 0x2b3550)
@@ -110,14 +120,15 @@ impl Theme {
         c.a = if DARK.get() { 0.48 } else { 0.36 };
         c
     }
-    pub fn layer_label(layer: &str) -> &'static str {
-        match layer {
-            "entry" => "入口层",
-            "function" => "核心层",
-            "foundation" | "table" => "出口层",
-            "support" => "支撑层",
-            "data" => "数据体",
-            _ => "未分类",
-        }
+    pub fn layer_label(layer: &str) -> String {
+        let role = match layer {
+            "entry" => "entry",
+            "function" | "core" => "core",
+            "foundation" | "table" | "exit" => "exit",
+            "support" => "support",
+            "data" => "data",
+            _ => "unclassified",
+        };
+        crate::i18n::role_label(role)
     }
 }

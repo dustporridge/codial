@@ -1,0 +1,23 @@
+# UI 设计模式
+uidesign-title = 设计模式 · { $project }
+uidesign-exit = 退出设计
+uidesign-viewport-toggle = 切换桌面 / 移动视口
+uidesign-viewport-desktop = 桌面视口
+uidesign-viewport-mobile = 移动视口
+uidesign-reset-size = 重置尺寸
+uidesign-stage-hint = 右键元素可批注 / 改文案 / 拾取 · 拖拽边缘调尺寸
+uidesign-mock-panel = 场景/Mock
+uidesign-snapshots = 快照 ({ $count })
+uidesign-send-to-agent = ✦ 快照发给 Agent ({ $count })
+uidesign-undo = 撤回
+uidesign-reload = 刷新预览
+uidesign-open-browser = 在浏览器打开
+uidesign-devtools = 开发者工具
+uidesign-no-components = 当前工程暂未检测到可预览的前端组件
+uidesign-loading-preview = 正在启动组件沙箱预览…
+uidesign-select-component = 请在下方选择要预览的组件
+uidesign-props-title = Props 调试
+uidesign-props-apply = 应用 Props
+uidesign-props-save = 保存默认 Mock
+uidesign-annotations-title = 批注与修改 ({ $count })
+uidesign-annotations-empty = 在预览画面中右键任意元素，即可添加批注、修改文案或拾取源码

@@ -12,19 +12,24 @@ pub enum TabKind {
         center_id: Option<String>,
         title: String,
     },
-    Inspector,
+    Code {
+        project_id: String,
+        rel_path: String,
+        title: String,
+        preview: bool,
+    },
     Agent,
     AgentSettings,
 }
 
 impl TabKind {
-    pub fn label(&self) -> &str {
+    pub fn label(&self) -> String {
         match self {
-            TabKind::Workbench => "项目工作台",
-            TabKind::Canvas { title, .. } => title.as_str(),
-            TabKind::Agent => "Agent 对话",
-            TabKind::AgentSettings => "Agent 设置",
-            TabKind::Inspector => "节点详情",
+            TabKind::Workbench => crate::tr!("tab-workbench"),
+            TabKind::Canvas { title, .. } => title.clone(),
+            TabKind::Code { title, .. } => title.clone(),
+            TabKind::Agent => crate::tr!("tab-agent"),
+            TabKind::AgentSettings => crate::tr!("tab-agent-settings"),
         }
     }
 }
@@ -50,6 +55,27 @@ impl PaneGroup {
     pub fn active_mut(&mut self) -> Option<&mut PaneTab> {
         self.tabs.get_mut(self.active_tab)
     }
+
+    /// Primary canvas tabs (Workbench + the first project/module Canvas in the same pane)
+    /// stay pinned at the front and cannot be closed.
+    pub fn is_tab_pinned(&self, idx: usize) -> bool {
+        let Some(tab) = self.tabs.get(idx) else {
+            return false;
+        };
+        match tab.kind {
+            TabKind::Workbench => true,
+            TabKind::Canvas { .. } => {
+                let has_workbench = self.tabs.iter().any(|t| t.kind == TabKind::Workbench);
+                has_workbench
+                    && self
+                        .tabs
+                        .iter()
+                        .position(|t| matches!(t.kind, TabKind::Canvas { .. }))
+                        == Some(idx)
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -72,9 +98,9 @@ pub struct PaneLayout {
 }
 
 impl PaneLayout {
-    /// Default Codial workbench layout (center + right tool panes;
-    /// the ProjectTree directory lives in the dedicated fixed left sidebar):
-    /// Center (72%): Workspace overview | Right (28%): Inspector + Agent + AgentSettings tabs.
+    /// Default Codial workbench layout:
+    /// Center (72%): Workspace canvas (+ contextual right sub-pane for Inspector / UI Design)
+    /// Right (28%): Dedicated Agent pane (Agent Chat + Agent Settings).
     pub fn default_workbench() -> Self {
         let mut next_id = 1u64;
         let mut alloc = || {
@@ -86,7 +112,6 @@ impl PaneLayout {
         let canvas_pane_id = alloc();
         let canvas_tab_id = alloc();
         let right_pane_id = alloc();
-        let inspector_tab_id = alloc();
 
         let root = PaneNode::Split {
             axis: SplitAxis::Horizontal,
@@ -102,10 +127,6 @@ impl PaneLayout {
             second: Box::new(PaneNode::Leaf(PaneGroup {
                 id: right_pane_id,
                 tabs: vec![
-                    PaneTab {
-                        id: inspector_tab_id,
-                        kind: TabKind::Inspector,
-                    },
                     PaneTab {
                         id: alloc(),
                         kind: TabKind::Agent,
@@ -216,6 +237,9 @@ impl PaneLayout {
         let mut remove_pane = false;
         if let Some(group) = find_pane_mut(&mut self.root, pane_id) {
             if tab_index < group.tabs.len() {
+                if group.is_tab_pinned(tab_index) {
+                    return;
+                }
                 group.tabs.remove(tab_index);
                 if group.tabs.is_empty() {
                     remove_pane = true;
@@ -256,9 +280,16 @@ impl PaneLayout {
             return Some(id);
         }
         let kind = TabKind::Canvas { center_id: Some(center_id), title };
-        // Reuse the overview pane for the first detail tab. Keep split panes intact.
-        if let Some((pane, _)) = locate_canvas_tab(&self.root, true) {
-            self.add_tab(pane, kind);
+        // Keep primary Canvas right after Workbench (before any Code tabs).
+        if let Some((pane, wb_idx)) = locate_canvas_tab(&self.root, true) {
+            let tab_id = self.alloc_id();
+            if let Some(group) = find_pane_mut(&mut self.root, pane) {
+                let insert_at = (wb_idx + 1).min(group.tabs.len());
+                group.tabs.insert(insert_at, PaneTab { id: tab_id, kind });
+                group.active_tab = insert_at;
+                self.active_pane_id = pane;
+                return Some(tab_id);
+            }
         } else {
             self.split_pane(self.active_pane_id, SplitAxis::Horizontal, kind);
         }
@@ -286,28 +317,93 @@ impl PaneLayout {
             )
         }
     }
-    #[cfg(test)]
-    pub fn inspector_visible(&self, tab: Option<u64>) -> bool {
-        fn visible(n: &PaneNode, tab: Option<u64>) -> bool {
+
+    pub fn open_code_tab(
+        &mut self,
+        project_id: String,
+        rel_path: String,
+        title: String,
+        pin: bool,
+    ) -> Option<u64> {
+        fn find_existing(
+            n: &mut PaneNode,
+            project_id: &str,
+            rel_path: &str,
+            pin: bool,
+        ) -> Option<(u64, usize, u64)> {
             match n {
                 PaneNode::Split { first, second, .. } => {
-                    visible(first, tab) || visible(second, tab)
+                    find_existing(first, project_id, rel_path, pin)
+                        .or_else(|| find_existing(second, project_id, rel_path, pin))
                 }
-                PaneNode::Leaf(g) => g.active().is_some_and(|t| {
-                    t.kind == TabKind::Inspector && tab.is_none_or(|id| t.id == id)
+                PaneNode::Leaf(g) => g.tabs.iter_mut().enumerate().find_map(|(i, t)| match &mut t.kind {
+                    TabKind::Code {
+                        project_id: pid,
+                        rel_path: rp,
+                        preview,
+                        ..
+                    } if pid == project_id && rp == rel_path => {
+                        if pin {
+                            *preview = false;
+                        }
+                        Some((g.id, i, t.id))
+                    }
+                    _ => None,
                 }),
             }
         }
-        visible(&self.root, tab)
+        if let Some((pane_id, idx, tab_id)) =
+            find_existing(&mut self.root, &project_id, &rel_path, pin)
+        {
+            self.select_tab(pane_id, idx);
+            return Some(tab_id);
+        }
+        let target_pane = locate_canvas_tab(&self.root, true)
+            .or_else(|| locate_canvas_tab(&self.root, false))
+            .map(|(p, _)| p)
+            .unwrap_or(self.active_pane_id);
+        if !pin
+            && let Some(group) = find_pane_mut(&mut self.root, target_pane)
+            && let Some((idx, tab)) = group.tabs.iter_mut().enumerate().find(|(_, t)| {
+                matches!(t.kind, TabKind::Code { preview: true, .. })
+            })
+        {
+            tab.kind = TabKind::Code {
+                project_id,
+                rel_path,
+                title,
+                preview: true,
+            };
+            let tab_id = tab.id;
+            group.active_tab = idx;
+            self.active_pane_id = target_pane;
+            return Some(tab_id);
+        }
+        let kind = TabKind::Code {
+            project_id,
+            rel_path,
+            title,
+            preview: !pin,
+        };
+        self.add_tab(target_pane, kind);
+        find_pane(&self.root, target_pane)
+            .and_then(PaneGroup::active)
+            .map(|t| t.id)
+    }
+
+    pub fn pin_code_tab(&mut self, pane_id: u64, tab_index: usize) {
+        if let Some(group) = find_pane_mut(&mut self.root, pane_id)
+            && let Some(tab) = group.tabs.get_mut(tab_index)
+            && let TabKind::Code { preview, .. } = &mut tab.kind
+        {
+            *preview = false;
+        }
     }
     pub fn show_settings(&mut self) {
         self.show_panel(TabKind::AgentSettings);
     }
     pub fn show_agent(&mut self) {
         self.show_panel(TabKind::Agent);
-    }
-    pub fn show_inspector(&mut self) {
-        self.show_panel(TabKind::Inspector);
     }
     fn show_panel(&mut self, kind: TabKind) {
         fn show(n: &mut PaneNode, kind: &TabKind) -> bool {
@@ -332,7 +428,14 @@ impl PaneLayout {
                     PaneNode::Leaf(g) => g
                         .tabs
                         .iter()
-                        .any(|t| !matches!(t.kind, TabKind::Canvas { .. } | TabKind::Workbench))
+                        .any(|t| {
+                            !matches!(
+                                t.kind,
+                                TabKind::Canvas { .. }
+                                    | TabKind::Workbench
+                                    | TabKind::Code { .. }
+                            )
+                        })
                         .then_some(g.id),
                 }
             }
@@ -567,14 +670,7 @@ mod tests {
             panic!("expected tabs")
         };
         let tabs = sidebar.tabs.iter().map(|t| &t.kind).collect::<Vec<_>>();
-        assert_eq!(
-            tabs,
-            [
-                &TabKind::Inspector,
-                &TabKind::Agent,
-                &TabKind::AgentSettings
-            ]
-        );
+        assert_eq!(tabs, [&TabKind::Agent, &TabKind::AgentSettings]);
         layout.split_pane(
             initial_active,
             SplitAxis::Vertical,
@@ -640,38 +736,14 @@ fn workbench_is_reused_and_can_return_from_module() {
 }
 
 #[test]
-fn inspector_and_agent_remain_independent() {
+fn agent_and_settings_switch_cleanly_in_right_pane() {
     let mut layout = PaneLayout::default_workbench();
     let count = count_tabs(&layout.root);
-    assert!(layout.inspector_visible(None));
+    layout.show_settings();
     layout.show_agent();
-    assert!(!layout.inspector_visible(None));
-    layout.show_inspector();
-    assert!(layout.inspector_visible(None));
     assert_eq!(count_tabs(&layout.root), count);
     layout.split_pane(layout.active_pane_id, SplitAxis::Horizontal, TabKind::Agent);
-    assert!(layout.inspector_visible(None));
     assert_eq!(count_tabs(&layout.root), count + 1);
-}
-
-#[test]
-fn split_inspectors_keep_distinct_tab_ids() {
-    let mut layout = PaneLayout::default_workbench();
-    layout.split_pane(
-        layout.active_pane_id,
-        SplitAxis::Horizontal,
-        TabKind::Inspector,
-    );
-    let pane = layout.active_pane_id;
-    let host = find_pane(&layout.root, pane).unwrap().active().unwrap().id;
-    assert!(layout.inspector_visible(Some(host)));
-    layout.add_tab(pane, TabKind::Agent);
-    assert!(layout.inspector_visible(None));
-    assert!(!layout.inspector_visible(Some(host)));
-    layout.select_tab(pane, 0);
-    assert!(layout.inspector_visible(Some(host)));
-    layout.close_tab(pane, 0);
-    assert!(!layout.inspector_visible(Some(host)));
 }
 
 #[test]
@@ -681,8 +753,8 @@ fn split_active_tab_moves_active_tab_and_keeps_siblings() {
         PaneNode::Split { second, .. } => first_pane_id(second).unwrap(),
         _ => unreachable!(),
     };
-    // Default right pane has Inspector (0), Agent (1), AgentSettings (2)
-    layout.select_tab(right_pane_id, 1); // Activate Agent
+    // Default right pane has Agent (0), AgentSettings (1)
+    layout.select_tab(right_pane_id, 0); // Activate Agent
     let agent_tab_id = find_pane(&layout.root, right_pane_id)
         .unwrap()
         .active()
@@ -690,9 +762,9 @@ fn split_active_tab_moves_active_tab_and_keeps_siblings() {
         .id;
     layout.split_active_tab(right_pane_id, SplitAxis::Horizontal);
 
-    // Original pane keeps Inspector + AgentSettings (2 tabs)
+    // Original pane keeps AgentSettings (1 tab)
     let orig = find_pane(&layout.root, right_pane_id).unwrap();
-    assert_eq!(orig.tabs.len(), 2);
+    assert_eq!(orig.tabs.len(), 1);
     assert!(orig.tabs.iter().all(|t| t.kind != TabKind::Agent));
 
     // New active pane holds the exact moved Agent tab

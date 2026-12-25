@@ -1,6 +1,6 @@
 use codial_classifier::{
+    planning::{projection::derive_all, ProjectDescriptor, WorkbenchInput},
     query::items,
-    workbench::{projection::derive_all, ProjectDescriptor, WorkbenchInput},
 };
 use codial_shared::ProjectId;
 use serde_json::{json, Value};
@@ -9,7 +9,7 @@ use std::path::PathBuf;
 
 #[test]
 fn removal_marks_affected_domains_dirty() {
-    use codial_classifier::workbench::domains::prune_projects;
+    use codial_classifier::planning::domains::prune_projects;
     let mut extra = BTreeMap::from([(
         "businessDomains".into(),
         json!([{"id":"catalog","members":[{"projectId":"a","moduleId":"a1"},{"projectId":"b","moduleId":"b1"}]}]),
@@ -42,7 +42,8 @@ fn four_projects_workbench_matches_m1_baseline() {
     let mut data = json!({"units":[],"entries":[],"chains":[],"methodEdges":[],"links":[]});
     for p in &input.projects {
         let result =
-            codial_engine::scan::project(p.id.as_str(), &root.join(p.id.as_str()), &[]).unwrap();
+            codial_classifier::scan::project(p.id.as_str(), &root.join(p.id.as_str()), &[])
+                .unwrap();
         for (k, rows) in [
             ("units", json!(result.units)),
             ("chains", json!(result.chains)),
@@ -110,6 +111,6 @@ fn four_projects_workbench_matches_m1_baseline() {
         serde_json::from_slice(&std::fs::read(baseline.join("workbench.json")).unwrap()).unwrap();
     assert_eq!(
         expected, current,
-        "new codial-classifier::workbench diverged from M1 baseline"
+        "new codial-classifier::planning diverged from M1 baseline"
     );
 }

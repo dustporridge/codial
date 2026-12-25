@@ -3,6 +3,7 @@ pub(crate) mod incremental;
 mod projects;
 mod review;
 mod spec;
+mod ui;
 mod workspace;
 
 use crate::{
@@ -39,6 +40,8 @@ pub(crate) use projects::{
 pub(crate) struct ApiError {
     status: StatusCode,
     message: String,
+    code: Option<&'static str>,
+    args: Vec<(String, String)>,
 }
 
 impl ApiError {
@@ -46,6 +49,8 @@ impl ApiError {
         Self {
             status,
             message: message.into(),
+            code: None,
+            args: Vec::new(),
         }
     }
 
@@ -59,20 +64,39 @@ impl ApiError {
 
 impl From<CodialError> for ApiError {
     fn from(err: CodialError) -> Self {
-        let status = match err {
-            CodialError::NotFound(_) => StatusCode::NOT_FOUND,
-            CodialError::InvalidInput(_) => StatusCode::BAD_REQUEST,
-            CodialError::Conflict(_) => StatusCode::CONFLICT,
-            CodialError::ReadOnly(_) => StatusCode::FORBIDDEN,
-            CodialError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        let status = match err.kind() {
+            codial_shared::ErrorKind::NotFound => StatusCode::NOT_FOUND,
+            codial_shared::ErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
+            codial_shared::ErrorKind::Conflict => StatusCode::CONFLICT,
+            codial_shared::ErrorKind::ReadOnly => StatusCode::FORBIDDEN,
+            codial_shared::ErrorKind::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };
-        Self::new(status, err.message())
+        Self {
+            status,
+            code: err.code(),
+            args: err.args().to_vec(),
+            message: err.message().to_string(),
+        }
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> AxumResponse {
-        (self.status, Json(json!({ "error": self.message }))).into_response()
+        let body = if let Some(code) = self.code {
+            let args_map: serde_json::Map<String, Value> = self
+                .args
+                .into_iter()
+                .map(|(k, v)| (k, Value::String(v)))
+                .collect();
+            json!({
+                "error": self.message,
+                "code": code,
+                "args": Value::Object(args_map),
+            })
+        } else {
+            json!({ "error": self.message })
+        };
+        (self.status, Json(body)).into_response()
     }
 }
 
@@ -85,6 +109,7 @@ pub(crate) struct Service {
     pub(crate) changes: tokio::sync::watch::Sender<()>,
     pub(crate) scanning: Arc<Mutex<()>>,
     pub(crate) acp: Arc<crate::acp::AcpManager>,
+    pub(crate) ui_sandboxes: codial_ui::SandboxManager,
 }
 
 impl Service {
@@ -95,6 +120,7 @@ impl Service {
             scanning: Arc::default(),
             changes: tokio::sync::watch::channel(()).0,
             acp: Arc::default(),
+            ui_sandboxes: codial_ui::SandboxManager::new(),
         })
     }
 }
@@ -224,6 +250,7 @@ pub(crate) fn build_router(state: App, web: Option<PathBuf>) -> anyhow::Result<R
         .merge(review::router())
         .merge(analysis::router())
         .merge(spec::router())
+        .merge(ui::router())
         .merge(crate::acp::http::router())
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -254,7 +281,7 @@ pub(super) fn spawn_parser_upgrade_scan(app: App, projects: Vec<String>) {
         let res = tokio::task::spawn_blocking(move || {
             let _guard = guard;
             let (ws, prev) = app_bg.current.blocking_read().clone();
-            let options = codial_classifier::engine_facade::ScanOptions {
+            let options = codial_classifier::ScanOptions {
                 projects,
                 ..Default::default()
             };

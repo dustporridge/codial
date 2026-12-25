@@ -1,5 +1,5 @@
 use anyhow::{ensure, Result};
-use codial_classifier::engine_facade::scan;
+use codial_classifier::scan;
 use codial_found::config::{ProjectStatusSummary, ProjectSummary, WorkspaceConfig};
 use serde_json::{json, Value};
 use std::{
@@ -121,14 +121,14 @@ impl Workspace {
         }
         super::snapshot::StaticSnapshot::new(self.raw()?).project(
             self,
-            &codial_classifier::review::sqlite_store::load(&self.root)?,
+            &codial_classifier::storage::reviews::load(&self.root)?,
         )
     }
     pub(crate) fn raw(&self) -> Result<Value> {
         if self.root.as_os_str().is_empty() {
             return Ok(self.empty());
         }
-        let mut data = codial_classifier::scans::load(&self.root, self.empty())?;
+        let mut data = codial_classifier::storage::load(&self.root, self.empty())?;
         {
             let cfg = serde_json::to_value(&self.config)?;
             if let Some(saved) = data
@@ -173,7 +173,7 @@ impl Workspace {
         Ok(data)
     }
     pub fn sync_state(&self, data: &Value, project_id: Option<&str>) -> Result<Value> {
-        let reviews = codial_classifier::review::sqlite_store::load(&self.root)?;
+        let reviews = codial_classifier::storage::reviews::load(&self.root)?;
         Ok(super::sync_state::summarize(
             data,
             &self.config,
@@ -251,4 +251,4 @@ impl Workspace {
 }
 
 /// A lightweight poll detects creates, renames and deletes without reading every source.
-pub use codial_classifier::engine_facade::source_stamp;
+pub use codial_classifier::source_stamp;

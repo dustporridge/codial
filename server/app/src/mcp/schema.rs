@@ -32,6 +32,43 @@ pub(super) fn schema(name: &str) -> Value {
             fields["specId"] = string.clone();
             required.push("specId");
         }
+        "ui_list" => {
+            fields["projectId"] = string.clone();
+        }
+        "ui_get" => {
+            fields["designId"] = string.clone();
+            fields["version"] = json!({"type":"integer","minimum":1});
+            required.push("designId");
+        }
+        "ui_save_revision" => {
+            fields["designId"] = json!({"type":"string","description":"已有 UI 设计 ID；留空时将按 title 新建一个 UI 设计节点"});
+            fields["title"] = string.clone();
+            fields["kind"] = json!({"type":"string","enum":["page","component"]});
+            fields["sourceType"] = json!({"type":"string","enum":["prototype","external_link","image"]});
+            fields["projectId"] = string.clone();
+            fields["targetUnitId"] = string.clone();
+            fields["targetUnitName"] = string.clone();
+            fields["html"] = json!({"type":"string","description":"完整可预览的自包含 HTML/CSS/JS 原型代码"});
+            fields["externalUrl"] = string.clone();
+            fields["imageDataUrl"] = string.clone();
+            fields["note"] = string.clone();
+            fields["description"] = string.clone();
+            fields["specId"] = string.clone();
+        }
+        "ui_update" => {
+            fields["designId"] = string.clone();
+            fields["title"] = string.clone();
+            fields["kind"] = json!({"type":"string","enum":["page","component"]});
+            fields["sourceType"] = json!({"type":"string","enum":["prototype","external_link","image"]});
+            fields["projectId"] = string.clone();
+            fields["targetUnitId"] = string.clone();
+            fields["targetUnitName"] = string.clone();
+            fields["externalUrl"] = string.clone();
+            fields["status"] = json!({"type":"string","enum":["draft","approved","synced"]});
+            fields["specId"] = string.clone();
+            fields["description"] = string.clone();
+            required.push("designId");
+        }
         "layer_status" | "sync_state" => {
             fields["projectId"] = string.clone();
         }
@@ -206,7 +243,7 @@ pub(super) fn schema(name: &str) -> Value {
             let mut evidence_arr = evidence_arr;
             evidence_arr["description"]=json!("每项裁决独立提供非空数组。可将队列或摘要的 evidenceRef 放入数组，reason 说明该证据如何支持判断。");
             evidence_arr["items"]["properties"]["kind"] =
-                json!({"type":"string","enum":codial_classifier::review::CLASSIFY_EVIDENCE_KINDS});
+                json!({"type":"string","enum":codial_classifier::CLASSIFY_EVIDENCE_KINDS});
             evidence_arr["items"]["properties"]["id"] = json!({"type":"string","minLength":1,"description":"unit 用目标自身或直接相邻的同工程 unitId，method 用 unitId#完整方法键（methods[].key），table 用目标单元的表键。"});
             fields["decisions"] = json!({
                 "type":"array","minItems":1,

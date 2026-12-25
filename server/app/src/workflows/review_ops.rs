@@ -12,11 +12,11 @@ use std::collections::HashSet;
 
 pub use codial_classifier::review::ReviewIssue;
 
-pub use codial_classifier::enhancement::CLASSIFY_EVIDENCE_KINDS;
+pub use codial_classifier::CLASSIFY_EVIDENCE_KINDS;
 
 impl Workspace {
     pub fn review_read(&self, op: &str, q: &Filters, data: &Value) -> Result<Value> {
-        let store = codial_classifier::review::sqlite_store::load(&self.root)?;
+        let store = codial_classifier::storage::reviews::load(&self.root)?;
         match op {
             "classify/queue" => {
                 let feedback_units: HashSet<String> = self
@@ -112,7 +112,7 @@ impl Workspace {
     fn record(&self, op: &str, mut body: Value, agent: bool) -> Result<(Value, Value)> {
         ensure!(!self.root.as_os_str().is_empty(), "请先打开工作区");
         let data = self.raw()?;
-        let mut store = codial_classifier::review::sqlite_store::load(&self.root)?;
+        let mut store = codial_classifier::storage::reviews::load(&self.root)?;
         let mut created = None;
         let op = if matches!(op, "annotations/doc" | "annotations/skill") {
             let target = &body["target"];
@@ -192,7 +192,7 @@ impl Workspace {
             return Ok((response, data));
         }
         if store.history.len() != history {
-            codial_classifier::review::sqlite_store::save(&self.root, &store)?;
+            codial_classifier::storage::reviews::save(&self.root, &store)?;
         }
         let data = super::snapshot::StaticSnapshot::new(data).project(self, &store)?;
         if let Some((key, item, path)) = created {

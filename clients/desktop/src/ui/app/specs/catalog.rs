@@ -157,7 +157,7 @@ impl CodialApp {
         m.picker = "nodes";
     }
     fn focus_details(&mut self) {
-        self.open_bottom_panel(BottomPanelTab::Spec);
+        self.open_spec_mode_default();
     }
     pub(in crate::ui::app) fn select_spec(&mut self, id: &str, directory: bool) {
         self.focus_details();

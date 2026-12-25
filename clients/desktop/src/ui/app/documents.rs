@@ -111,7 +111,7 @@ pub(super) fn difference(before: &str, after: &str) -> gpui::Div {
 }
 impl CodialApp {
     pub(super) fn preview_doc(&mut self, record: Value, key: &'static str, cx: &mut Context<Self>) {
-        self.open_bottom_panel(BottomPanelTab::Spec);
+        self.open_spec_mode_default();
         if self.specs.editing() || self.specs.busy {
             return;
         }

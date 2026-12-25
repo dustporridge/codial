@@ -1,4 +1,4 @@
-use codial_classifier::workbench::domains;
+use codial_classifier::planning::domains;
 use codial_found::config::WorkspaceConfig;
 pub use domains::context;
 use serde_json::Value;

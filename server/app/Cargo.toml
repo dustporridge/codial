@@ -13,6 +13,7 @@ codial-found = { path = "../modules/found" }
 codial-classifier = { path = "../modules/classifier" }
 codial-agent = { path = "../modules/agent" }
 codial-spec = { path = "../modules/spec" }
+codial-ui = { path = "../modules/ui" }
 anyhow.workspace = true
 serde_json.workspace = true
 serde.workspace = true

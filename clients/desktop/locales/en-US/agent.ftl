@@ -1,0 +1,20 @@
+# Agent pane, conversation, and settings
+agent-new-session = New Chat
+agent-settings = Agent Settings
+agent-send = Send
+agent-stop = Stop
+agent-input-placeholder = Type a message or / for commands…
+agent-empty-title = Ask About Your Code
+agent-empty-hint = Click a node in Explorer or type a question to collaborate
+agent-model = Model
+agent-permission = Permission
+agent-thinking = Thinking…
+agent-tool-call = Tool Call
+agent-status-ready = Ready
+agent-status-running = Running
+agent-status-error = Error
+agent-no-providers = No available Agent providers configured
+agent-install = Install
+agent-installed = Installed
+agent-not-installed = Not Installed
+agent-refresh-status = Refresh Status

@@ -1,0 +1,20 @@
+# Agent 面板、对话与设置
+agent-new-session = 新会话
+agent-settings = Agent 设置
+agent-send = 发送
+agent-stop = 停止
+agent-input-placeholder = 输入消息或 / 调用指令…
+agent-empty-title = 围绕代码提问
+agent-empty-hint = 在左侧工程目录点击节点，或直接输入问题开始协作
+agent-model = 模型
+agent-permission = 权限
+agent-thinking = 思考中…
+agent-tool-call = 工具调用
+agent-status-ready = 就绪
+agent-status-running = 运行中
+agent-status-error = 异常
+agent-no-providers = 尚未配置可用的 Agent 提供商
+agent-install = 安装
+agent-installed = 已安装
+agent-not-installed = 未安装
+agent-refresh-status = 刷新状态
