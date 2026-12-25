@@ -89,6 +89,14 @@ _tmp_*
 
 /server/modules/**/target/
 /server/target/
+/clients/desktop/target/
+/clients/desktop/dist/
 /clients/web/dist-rust/
-
 /server/artifacts/
+
+# ===== 桌面端打包与发布产物 ===== #
+*.dmg
+*.app/
+*.sha256
+Codial-v*.zip
+Codial-v*.exe

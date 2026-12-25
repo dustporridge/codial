@@ -4,14 +4,15 @@ pub mod types;
 use anyhow::{Context, Result, anyhow};
 use std::{
     io::{BufRead, BufReader},
+    net::{SocketAddr, TcpStream},
     path::PathBuf,
-    process::{Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use types::{
     FactsSnapshot, HealthResponse, ProjectFileContent, ProjectFilesResponse, RelationView,
@@ -752,35 +753,135 @@ pub fn encode_path_segment(input: &str) -> String {
     out
 }
 
-/// Best-effort launcher for an existing local `codial` server binary without modifying server code.
-pub fn try_launch_local_server() -> Result<String> {
+static MANAGED_SERVER: OnceLock<Mutex<Option<Child>>> = OnceLock::new();
+
+fn managed_server_slot() -> &'static Mutex<Option<Child>> {
+    MANAGED_SERVER.get_or_init(|| Mutex::new(None))
+}
+
+fn resolve_local_server_binary() -> PathBuf {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join("server/target/debug/codial.exe"));
-        candidates.push(cwd.join("server/target/release/codial.exe"));
-        candidates.push(cwd.join("server/target/debug/codial"));
-        candidates.push(cwd.join("server/target/release/codial"));
-        if let Some(parent) = cwd.parent().and_then(|p| p.parent()) {
-            candidates.push(parent.join("server/target/debug/codial.exe"));
-            candidates.push(parent.join("server/target/release/codial.exe"));
-            candidates.push(parent.join("server/target/debug/codial"));
-            candidates.push(parent.join("server/target/release/codial"));
+
+    // 1. Packaged sidecar next to the desktop executable (`bin/codial(.exe)` or sibling `codial(.exe)`).
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(exe_dir) = exe.parent()
+    {
+        #[cfg(windows)]
+        {
+            candidates.push(exe_dir.join("bin").join("codial.exe"));
+            candidates.push(exe_dir.join("codial.exe"));
+        }
+        #[cfg(not(windows))]
+        {
+            candidates.push(exe_dir.join("bin").join("codial"));
+            candidates.push(exe_dir.join("codial"));
         }
     }
 
-    let bin = candidates
+    // 2. Local development builds inside the repository.
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("server/target/release/codial.exe"));
+        candidates.push(cwd.join("server/target/debug/codial.exe"));
+        candidates.push(cwd.join("server/target/release/codial"));
+        candidates.push(cwd.join("server/target/debug/codial"));
+        if let Some(parent) = cwd.parent().and_then(|p| p.parent()) {
+            candidates.push(parent.join("server/target/release/codial.exe"));
+            candidates.push(parent.join("server/target/debug/codial.exe"));
+            candidates.push(parent.join("server/target/release/codial"));
+            candidates.push(parent.join("server/target/debug/codial"));
+        }
+    }
+
+    candidates
         .into_iter()
         .find(|p| p.is_file())
-        .unwrap_or_else(|| PathBuf::from("codial"));
+        .unwrap_or_else(|| PathBuf::from("codial"))
+}
 
+fn local_server_socket_addr() -> Option<SocketAddr> {
+    let url = std::env::var("CODIAL_SERVER_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_SERVER_URL.to_string());
+    let rest = url
+        .trim()
+        .strip_prefix("http://")
+        .or_else(|| url.trim().strip_prefix("https://"))?;
+    let host_port = rest.split('/').next()?;
+    let (host, port_str) = host_port.rsplit_once(':')?;
+    let port: u16 = port_str.parse().ok()?;
+    match host {
+        "127.0.0.1" | "localhost" => Some(SocketAddr::from(([127, 0, 0, 1], port))),
+        _ => None,
+    }
+}
+
+fn is_port_listening(addr: SocketAddr) -> bool {
+    TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
+}
+
+/// Best-effort launcher for an existing local `codial` server binary without modifying server code.
+pub fn try_launch_local_server() -> Result<String> {
+    let mut guard = managed_server_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(child) = guard.as_mut() {
+        if matches!(child.try_wait(), Ok(None)) {
+            return Ok("codial (already running)".to_string());
+        }
+        *guard = None;
+    }
+
+    let bin = resolve_local_server_binary();
     let display = bin.display().to_string();
-    Command::new(&bin)
-        .stdin(Stdio::null())
+    let mut cmd = Command::new(&bin);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let child = cmd
         .spawn()
         .with_context(|| format!("failed to start local codial server ({display})"))?;
+    *guard = Some(child);
     Ok(display)
+}
+
+/// Ensures the local `codial` sidecar server is running on startup when targeting localhost.
+pub fn ensure_local_server_running() {
+    let Some(addr) = local_server_socket_addr() else {
+        return;
+    };
+    if is_port_listening(addr) {
+        return;
+    }
+    if try_launch_local_server().is_err() {
+        return;
+    }
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if is_port_listening(addr) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(80));
+    }
+}
+
+/// Terminates the local `codial` sidecar process if it was launched by this desktop instance.
+pub fn shutdown_managed_server() {
+    let mut guard = managed_server_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(mut child) = guard.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 #[test]

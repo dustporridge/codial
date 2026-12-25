@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod api;
 mod domain;
 mod i18n;
@@ -8,12 +10,24 @@ mod ui;
 use gpui::{App, AppContext, Bounds, WindowBounds, WindowOptions, px, size};
 use ui::app::CodialApp;
 
+struct ManagedServerGuard;
+
+impl Drop for ManagedServerGuard {
+    fn drop(&mut self) {
+        api::shutdown_managed_server();
+    }
+}
+
 fn main() {
+    let _server_guard = ManagedServerGuard;
+    api::ensure_local_server_running();
+
     gpui_platform::application().run(|cx: &mut App| {
         ui::devtools::install(cx);
         ui::selectable::install(cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
+                api::shutdown_managed_server();
                 cx.quit();
             }
         })
