@@ -22,15 +22,22 @@ pub(super) static RULES: &[&dyn ClassifyRule] = &[
     &Rule(
         "java.exception",
         Priority::Language,
-        60,
+        86,
         Role::Support,
-        |c| {
-            c.unit().signals.super_types.iter().any(|s| {
-                matches!(
-                    s.as_str(),
-                    "Exception" | "RuntimeException" | "Throwable" | "Error"
-                )
-            }) && !c.enhanced
-        },
+        |c| c.has("java.throwable"),
     ),
+    &Rule(
+        "java.annotation",
+        Priority::Language,
+        85,
+        Role::Support,
+        |c| c.unit().declaration_kind == "annotation",
+    ),
+    &Rule("java.http.adapter", Priority::Language, 75, EXIT, |c| {
+        c.unit()
+            .exit_points
+            .iter()
+            .any(|p| p.via.starts_with("java.net."))
+            && super::resources::adapter(c, crate::model::ExitKind::Http)
+    }),
 ];

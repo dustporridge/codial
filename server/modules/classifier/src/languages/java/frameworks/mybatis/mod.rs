@@ -173,6 +173,7 @@ pub(crate) fn bind_generic_crud(units: &mut [CodeUnit]) {
                 })
                 .collect();
             u.methods.push(crate::model::Method {
+                origin: Some(crate::model::MethodOrigin::Inherited),
                 name: method_name.clone(),
                 key: None,
                 params: Vec::new(),

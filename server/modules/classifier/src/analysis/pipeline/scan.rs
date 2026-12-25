@@ -102,10 +102,8 @@ fn scan_inner(
             let (keep, scan) = previous
                 .into_iter()
                 .partition::<std::collections::BTreeMap<_, _>, _>(|(_, facts)| {
-                    facts.declarations.first().is_some_and(|u| {
-                        !selected.contains(&u.stack)
-                            && (stacks.is_empty() || stacks.contains(&u.stack))
-                    })
+                    !selected.contains(&facts.stack)
+                        && (stacks.is_empty() || stacks.contains(&facts.stack))
                 });
             for facts in keep.values() {
                 result.parse_issues.extend(facts.diagnostics.clone());
@@ -212,7 +210,9 @@ fn scan_inner(
         };
         let mut parsed = Vec::new();
         if let Some(hit) = raw.filter(|f| {
-            valid(&f.declarations)
+            f.stack == stack
+                && f.source_hash == hash
+                && (f.declarations.is_empty() || valid(&f.declarations))
                 && f.diagnostics
                     .iter()
                     .all(|d| d.file == file && d.project_id.0 == id && d.language == stack)
@@ -234,7 +234,7 @@ fn scan_inner(
                 id: format!("{id}:{stack}:{fqn}"),
                 project_id: ProjectId(id.into()),
                 language: language.into(),
-                file,
+                file: file.clone(),
                 fqn,
                 symbol: name.into_owned(),
                 stack: stack.into(),
@@ -248,7 +248,7 @@ fn scan_inner(
                 fields: vec![],
                 signals: Signals::default(),
                 exit_points: vec![],
-                source_hash: hash,
+                source_hash: hash.clone(),
                 referenced_symbols: vec![],
                 requests: vec![],
                 tables: vec![],
@@ -275,7 +275,10 @@ fn scan_inner(
                     continue;
                 }
             }
-            parsed.insert(0, unit);
+            if driver.emits_unit(&unit) {
+                parsed.insert(0, unit);
+            }
+
             let count = parsed.len();
             for unit in &mut parsed {
                 unit.signals.file_unit_count = (count > 1).then_some(count);
@@ -283,8 +286,10 @@ fn scan_inner(
         }
         if let Some(cache) = index.as_deref_mut() {
             cache.files.insert(
-                parsed[0].file.clone(),
+                file,
                 FileFacts {
+                    stack: stack.into(),
+                    source_hash: hash,
                     declarations: parsed.clone(),
                     diagnostics: result.parse_issues[issue_start..].to_vec(),
                 },

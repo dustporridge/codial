@@ -44,6 +44,9 @@ pub fn method_compact(m: &Value) -> Value {
         "signature": format_signature(m),
         "helper": m["helper"] == true,
     });
+    if let Some(origin) = m["origin"].as_str() {
+        obj["origin"] = json!(origin);
+    }
     if let Some(doc) = m["doc"].as_str().filter(|s| !s.is_empty()) {
         obj["doc"] = json!(doc);
     }

@@ -10,7 +10,8 @@ use std::sync::LazyLock;
 use tree_sitter::Node;
 
 pub(crate) fn enrich(decl: Node, source: &str, u: &mut CodeUnit) {
-    let annotations = annotations(decl, source);
+    let mut annotations = annotations(decl, source);
+    annotations.retain(|(name, _)| annotation_source_imports(&u.signals.imports, name));
     for &(name, args) in &annotations {
         if matches!(
             name,
@@ -68,9 +69,9 @@ pub(crate) fn enrich(decl: Node, source: &str, u: &mut CodeUnit) {
             }
         }
     }
-    let methods: Vec<_> = children(body)
+    let methods: Vec<_> = crate::languages::java::syntax::members(body)
         .into_iter()
-        .filter(|c| matches!(c.kind(), "method_declaration" | "constructor_declaration"))
+        .filter(crate::languages::java::syntax::is_method)
         .collect();
     for &member in &methods {
         if member.kind() == "constructor_declaration" {
@@ -84,7 +85,8 @@ pub(crate) fn enrich(decl: Node, source: &str, u: &mut CodeUnit) {
     }
 
     for (member, parsed) in methods.into_iter().zip(&mut u.methods) {
-        let ann = crate::analysis::syntax::annotations(member, source);
+        let mut ann = crate::analysis::syntax::annotations(member, source);
+        ann.retain(|(name, _)| annotation_source_imports(&u.signals.imports, name));
         let is_exchange_method = ann.iter().any(|(tag, _)| {
             matches!(
                 *tag,
@@ -134,7 +136,14 @@ pub(crate) fn enrich(decl: Node, source: &str, u: &mut CodeUnit) {
             u.routes.extend(routes);
             u.routes
                 .extend(spring::other_triggers(&ann, parsed.key(), &u.fqn));
-            spring::calls(member, source, &u.fields, parsed, &mut u.exit_points);
+            spring::calls(
+                member,
+                source,
+                &u.fields,
+                &u.signals.imports,
+                parsed,
+                &mut u.exit_points,
+            );
         }
         u.requests.extend(parsed.requests.iter().cloned());
     }
@@ -206,4 +215,38 @@ pub(crate) fn enrich(decl: Node, source: &str, u: &mut CodeUnit) {
         "support"
     };
     u.kind = kind.into();
+}
+
+/// Reject an explicit foreign import. Unqualified snippets still participate in
+/// project-level framework detection, including wildcard imports.
+pub(super) fn annotation_source_imports(imports: &[Import], name: &str) -> bool {
+    let Some(i) = imports.iter().find(|i| i.local == name) else {
+        return true;
+    };
+    match name {
+        "Controller"
+        | "RestController"
+        | "Service"
+        | "Repository"
+        | "Component"
+        | "Configuration"
+        | "SpringBootApplication"
+        | "ControllerAdvice"
+        | "RestControllerAdvice"
+        | "ConfigurationProperties"
+        | "Scheduled"
+        | "KafkaListener"
+        | "RabbitListener"
+        | "JmsListener"
+        | "FeignClient"
+        | "HttpExchange"
+        | "RequestMapping"
+        | "GetMapping"
+        | "PostMapping"
+        | "PutMapping"
+        | "PatchMapping"
+        | "DeleteMapping" => i.source.starts_with("org.springframework."),
+        "Data" | "Value" => i.source.starts_with("lombok."),
+        _ => true,
+    }
 }

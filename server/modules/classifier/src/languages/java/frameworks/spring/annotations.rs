@@ -53,6 +53,25 @@ pub(crate) fn spring_routes(prefixes: &[&str], ann: &[(&str, &str)], handler: &s
                 );
                 for method in &verbs {
                     result.push(Route {
+                        raw_path: {
+                            let raw = if part.is_empty() {
+                                prefix.to_string()
+                            } else if prefix.is_empty() {
+                                part.to_string()
+                            } else {
+                                format!(
+                                    "{}/{}",
+                                    prefix.trim_end_matches('/'),
+                                    part.trim_start_matches('/')
+                                )
+                            };
+                            let raw = if raw.starts_with('/') {
+                                raw
+                            } else {
+                                format!("/{raw}")
+                            };
+                            (raw != path).then_some(raw)
+                        },
                         method: method.clone(),
                         path: path.clone(),
                         handler: handler.to_owned(),

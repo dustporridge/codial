@@ -1,6 +1,21 @@
 use crate::analysis::classify::rule::*;
 use crate::model::Role;
 pub(super) static RULES: &[&dyn ClassifyRule] = &[
+    &Rule("spring.bootstrap", Priority::Framework, 95, ENTRY, |c| {
+        c.unit()
+            .routes
+            .iter()
+            .any(|r| r.method == "STARTUP" && r.handler == "main")
+    }),
+    &Rule("spring.redis.adapter", Priority::Framework, 75, EXIT, |c| {
+        c.unit().exit_points.iter().any(|p| {
+            crate::languages::java::contracts::known(
+                &c.unit().signals.imports,
+                &p.via,
+                &format!("org.springframework.data.redis.core.{}", p.via),
+            )
+        }) && crate::languages::java::resources::adapter(c, crate::model::ExitKind::Cache)
+    }),
     &Rule(
         "spring.contract.client",
         Priority::Framework,

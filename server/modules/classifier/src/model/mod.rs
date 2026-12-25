@@ -45,6 +45,10 @@ pub struct ScanDiagnostics {
     pub candidates: usize,
     pub unresolved: usize,
     pub unclassified: usize,
+    pub test_units: usize,
+    pub generated_units: usize,
+    pub unclassified_contracts: usize,
+    pub unclassified_production: usize,
     pub conflicts: usize,
     pub parse_issues: usize,
 }
@@ -57,6 +61,15 @@ impl Analysis {
             ..Default::default()
         };
         for unit in &self.units {
+            match unit.signals.scope {
+                Some(SourceScope::Test) => d.test_units += 1,
+                Some(SourceScope::Generated) => d.generated_units += 1,
+                None if unit.role == Role::Unclassified && unit.signals.contract => {
+                    d.unclassified_contracts += 1
+                }
+                None if unit.role == Role::Unclassified => d.unclassified_production += 1,
+                _ => {}
+            }
             d.unclassified += usize::from(unit.role == Role::Unclassified);
             d.conflicts += usize::from(
                 unit.signals

@@ -105,6 +105,7 @@ pub(crate) fn frontend_route(u: &mut CodeUnit, path: String, name: &str) {
         // Route records are the router's endpoints, like a
         // controller's @GetMapping methods.
         u.methods.push(Method {
+            origin: None,
             name: path.clone(),
             key: None,
             params: vec![],
@@ -123,6 +124,7 @@ pub(crate) fn frontend_route(u: &mut CodeUnit, path: String, name: &str) {
         });
     }
     u.routes.push(Route {
+        raw_path: None,
         method: "GET".into(),
         path,
         handler: symbol.into(),

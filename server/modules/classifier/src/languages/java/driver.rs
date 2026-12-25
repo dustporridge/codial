@@ -6,6 +6,22 @@ use crate::{
 use tree_sitter::{Language, Node};
 pub(crate) struct Driver;
 impl LanguageDriver for Driver {
+    fn binding_revision(&self) -> u16 {
+        2
+    }
+    fn syntax_revision(&self) -> u16 {
+        2
+    }
+    fn emits_unit(&self, u: &CodeUnit) -> bool {
+        !u.symbol.is_empty()
+    }
+    fn bind_declarations(
+        &self,
+        units: &mut [CodeUnit],
+        obs: &mut [crate::analysis::facts::Observations],
+    ) {
+        super::contracts::bind(units, obs);
+    }
     fn baseline_rules(&self) -> &'static [&'static dyn crate::analysis::classify::ClassifyRule] {
         super::rules::RULES
     }
@@ -96,5 +112,6 @@ impl LanguageDriver for Driver {
     fn reset_projection(&self, u: &mut CodeUnit) {
         u.id = format!("{}:java:{}", u.project_id.0, u.fqn);
         u.signals.function_method = None;
+        u.signals.implementations.clear();
     }
 }

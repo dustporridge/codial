@@ -77,6 +77,9 @@ pub(crate) fn project_chains(
     let mut ids = HashSet::new();
     let layer = |(i, m): Position| crate::analysis::responsibility::layer(&units[i], m, overrides);
     for (i, unit) in units.iter().enumerate() {
+        if unit.signals.scope == Some(SourceScope::Test) {
+            continue;
+        }
         let policy = crate::analysis::registry::language(&unit.stack)
             .map_or(&Direct as &dyn ChainPolicy, |d| d.chain_policy());
         for (r, route) in unit.routes.iter().enumerate() {
@@ -91,6 +94,8 @@ pub(crate) fn project_chains(
                 }
             };
             let kind = match route.method.as_str() {
+                "STARTUP" => "startup",
+                "EVENT" => "event",
                 "SCRIPT" => "script",
                 "SCHEDULE" => "scheduled",
                 "MESSAGE" => "message",

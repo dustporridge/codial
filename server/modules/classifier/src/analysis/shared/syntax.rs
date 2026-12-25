@@ -433,6 +433,7 @@ pub(crate) fn method(n: Node<'_>, name: &str, source: &str, fields: &[FieldFact]
     let doc = doc_first_sentence(n, source);
     let (span, size, throws, literals) = extract_method_meta(n, source);
     Method {
+        origin: None,
         key: None,
         requests,
         tables: vec![],

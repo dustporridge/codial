@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct FileFacts {
+    // Empty or comment-only files have no declaration to carry the cache key.
+    pub stack: String,
+    pub source_hash: String,
     pub declarations: Vec<CodeUnit>,
     pub diagnostics: Vec<ParseIssue>,
 }

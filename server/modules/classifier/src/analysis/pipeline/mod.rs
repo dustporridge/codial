@@ -38,6 +38,15 @@ pub(crate) fn analyze(
     let mut observations = (0..result.units.len())
         .map(|_| crate::analysis::facts::Observations::default())
         .collect::<Vec<_>>();
+    for d in crate::analysis::registry::LANGUAGES.iter() {
+        if result
+            .units
+            .iter()
+            .any(|u| d.hosts().contains(&u.stack.as_str()))
+        {
+            d.bind_declarations(&mut result.units, &mut observations);
+        }
+    }
     for framework in frameworks {
         framework.derive(&facts, result, &mut observations)
     }

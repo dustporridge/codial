@@ -58,8 +58,19 @@ impl From<Parameter> for FieldFact {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MethodOrigin {
+    Declared,
+    Inherited,
+    FrameworkGenerated,
+    CompilerGenerated,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Method {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<MethodOrigin>,
     pub name: String,
     /// Only overloaded methods need a signature to identify the declaration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,6 +114,8 @@ pub struct Parameter {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Route {
+    #[serde(rename = "rawPath", default, skip_serializing_if = "Option::is_none")]
+    pub raw_path: Option<String>,
     pub method: String,
     pub path: String,
     pub handler: String,
@@ -241,9 +254,24 @@ pub struct RouterMount {
     pub prefix: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceScope {
+    Test,
+    Generated,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Signals {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<SourceScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_fqn: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub contract: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub implementations: Vec<String>,
     /// Derived explanation only. Never enters source fingerprints or symbol resolution.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub classification: Option<ClassificationTrace>,

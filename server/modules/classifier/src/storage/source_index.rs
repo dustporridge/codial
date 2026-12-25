@@ -60,14 +60,11 @@ pub(super) fn save(tx: &Transaction, id: &str, index: &ProjectIndex) -> Result<(
     let mut upsert =
         tx.prepare("INSERT OR REPLACE INTO file_facts(project_id,file,hash,body) VALUES(?,?,?,?)")?;
     for (file, raw) in &index.files {
-        let Some(first) = raw.declarations.first() else {
-            continue;
-        };
-        if old.remove(file).as_ref() != Some(&first.source_hash) || index.reparsed.contains(file) {
+        if old.remove(file).as_ref() != Some(&raw.source_hash) || index.reparsed.contains(file) {
             upsert.execute(params![
                 id,
                 file,
-                first.source_hash,
+                raw.source_hash,
                 serde_json::to_string(raw)?
             ])?;
         }

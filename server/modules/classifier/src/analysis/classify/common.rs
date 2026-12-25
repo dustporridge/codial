@@ -21,10 +21,10 @@ pub(crate) static RULES: &[&dyn ClassifyRule] = &[
         ENTRY,
         |c| {
             !c.unit().routes.is_empty()
-                && c.unit()
-                    .routes
-                    .iter()
-                    .any(|r| r.component.is_none() && r.method != "SCRIPT")
+                && c.unit().routes.iter().any(|r| {
+                    r.component.is_none()
+                        && !matches!(r.method.as_str(), "SCRIPT" | "EVENT" | "STARTUP")
+                })
         },
     ),
 ];

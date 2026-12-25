@@ -287,6 +287,7 @@ pub(crate) fn record(
                 .map_or("", |(obj, _)| obj);
             let prefix = prefixes.get(receiver).map_or("", String::as_str);
             u.routes.push(Route {
+                raw_path: None,
                 path: format!("{}{}", prefix.trim_end_matches('/'), literal(path)),
                 component: None,
                 handler: name.into(),

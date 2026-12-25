@@ -1,5 +1,7 @@
+mod contracts;
 mod driver;
 mod implementations;
+mod resources;
 
 const POLICY: implementations::ImplementationPolicy = implementations::ImplementationPolicy {
     matches: frameworks::spring::beans::bean_name_matches,

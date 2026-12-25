@@ -10,6 +10,16 @@ pub fn unit<'a>(data: &'a Value, id: &str) -> Result<&'a Value> {
         .find(|u| u["id"] == id)
         .context("未找到代码单元")
 }
+fn excluded_reason(unit: &Value) -> Option<&'static str> {
+    match unit["signals"]["scope"].as_str() {
+        Some("test") => Some("test-code"),
+        Some("generated") => Some("generated-code"),
+        _ if unit["signals"]["contract"] == true && unit["role"]["category"] == "unclassified" => {
+            Some("abstract-contract")
+        }
+        _ => None,
+    }
+}
 pub fn overlay(data: &mut Value, store: &Reviews) -> Result<()> {
     let reviews: Vec<_> = store
         .notes
@@ -132,6 +142,9 @@ pub fn explain(raw: &Value, store: &Reviews, id: &str) -> Result<Value> {
     for req in items(u, "requests") {
         evidence.push(json!({"kind":"io","value":format!("{} {}",req["method"].as_str().unwrap_or_default(),req["path"].as_str().unwrap_or_default()),"file":u["file"]}));
     }
+    for exit in items(u, "exitPoints") {
+        evidence.push(json!({"kind":"io","value":format!("{} {}",exit["via"].as_str().unwrap_or(""),exit["operation"].as_str().unwrap_or("")),"file":u["file"],"line":exit["line"],"method":exit["method"]}));
+    }
     for table in items(u, "tables") {
         evidence.push(json!({"kind":"io","value":table["key"],"file":u["file"]}));
     }
@@ -183,8 +196,17 @@ pub fn explain(raw: &Value, store: &Reviews, id: &str) -> Result<Value> {
             row
         })
         .collect();
+    let reason = if role["category"] == "unclassified" {
+        Some(if u["signals"]["classification"]["conflict"] == true {
+            "rule-conflict"
+        } else {
+            excluded_reason(u).unwrap_or("insufficient-evidence")
+        })
+    } else {
+        None
+    };
     Ok(
-        json!({"unitId":id,"fingerprint":fp,"decisions":decisions,"methodDecisions":method_decisions,"staleOverride":stale,"finalRole":role,"component":component}),
+        json!({"unitId":id,"unclassifiedReason":reason,"fingerprint":fp,"decisions":decisions,"methodDecisions":method_decisions,"staleOverride":stale,"finalRole":role,"component":component}),
     )
 }
 
@@ -261,6 +283,11 @@ pub fn queue(
             && u["role"]["category"] == "unclassified"
         {
             (2u8, "rule-conflict")
+        } else if let Some(reason) = excluded_reason(u) {
+            if mode != "all" && q.get("reasonTag").is_none() {
+                continue;
+            }
+            (5u8, reason)
         } else if u["role"]["category"] == "unclassified" {
             (2u8, "unclassified")
         } else if (u["signals"]["component"]["review"] == true
@@ -344,6 +371,9 @@ pub fn queue(
             "currentRole": u["role"],
             "ruleTrace":crate::diagnostics::trace(u),
             "reasonTag": reason,
+            "scope":u["signals"]["scope"],
+            "implementations":items(&u["signals"],"implementations"),
+            "declarationKind":u["declarationKind"],
             "fingerprint": fingerprint(u),
             "humanLocked":locks.contains(&None),
             "lockedMethods":locks.into_iter().flatten().collect::<Vec<_>>(),

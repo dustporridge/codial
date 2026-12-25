@@ -31,6 +31,7 @@ pub(crate) fn other_triggers(ann: &[(&str, &str)], handler: &str, owner: &str) -
                 .map(|c| c[1].to_string())
                 .unwrap_or_else(|| format!("{owner}#{handler}"));
             Some(Route {
+                raw_path: None,
                 path,
                 method: kind.into(),
                 handler: handler.into(),
@@ -81,6 +82,7 @@ pub(crate) fn calls(
     member: Node<'_>,
     src: &str,
     fields: &[FieldFact],
+    imports: &[Import],
     method: &mut Method,
     points: &mut Vec<ExitPoint>,
 ) {
@@ -108,6 +110,25 @@ pub(crate) fn calls(
             .next()
             .unwrap_or("");
         let action = field(n, "name", src);
+        if matches!(
+            ty,
+            "RedisTemplate"
+                | "StringRedisTemplate"
+                | "ReactiveRedisTemplate"
+                | "ValueOperations"
+                | "HashOperations"
+                | "ListOperations"
+                | "SetOperations"
+                | "ZSetOperations"
+        ) && (imports.iter().any(|i| {
+            i.local == ty && !i.source.starts_with("org.springframework.data.redis.core.")
+        }) || (ty_raw.contains('.')
+            && ty_raw.split('<').next().is_some_and(|name| {
+                name.contains('.') && !name.starts_with("org.springframework.data.redis.core.")
+            })))
+        {
+            continue;
+        }
         if matches!(ty, "WebClient") && action == "uri" {
             if let Some(op) = webclient_verb(n, src) {
                 let target = first_string_arg(n, src);
@@ -166,6 +187,7 @@ pub(crate) fn calls(
                 "set" | "setIfAbsent" | "setIfPresent" | "put" | "putAll" | "add" | "leftPush"
                 | "rightPush" | "delete" | "remove" | "expire" | "increment" | "decrement",
             ) => (ExitKind::Cache, "WRITE"),
+            ("StringRedisTemplate" | "RedisTemplate", "execute") => (ExitKind::Cache, "EXECUTE"),
             _ => continue,
         };
         let target = first_string_arg(n, src);
@@ -262,7 +284,8 @@ impl crate::analysis::core::traits::FrameworkAnalyzer for Spring {
         }
     }
     fn declaration(&self, n: Node, s: &str, u: &mut CodeUnit) {
-        extract::enrich(n, s, u)
+        extract::enrich(n, s, u);
+        triggers::register(n, s, u);
     }
     fn derive(
         &self,
@@ -311,6 +334,7 @@ impl ProjectInputs for Ports {
 }
 
 mod rules;
+mod triggers;
 
 fn project_input(root: &Path, path: &Path) -> bool {
     matches!(

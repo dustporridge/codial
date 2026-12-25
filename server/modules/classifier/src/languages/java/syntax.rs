@@ -9,7 +9,14 @@ use crate::model::*;
 use std::collections::HashMap;
 use tree_sitter::Node;
 fn declaration(root: Node<'_>, decl: Node<'_>, source: &str, u: &mut CodeUnit) {
-    for ty in nodes(decl).filter(|c| matches!(c.kind(), "type_identifier" | "identifier")) {
+    for ty in nodes(decl)
+        .filter(|n| {
+            std::iter::successors(n.parent(), |p| p.parent())
+                .take_while(|p| *p != decl)
+                .all(|p| !is_type(&p))
+        })
+        .filter(|c| matches!(c.kind(), "type_identifier" | "identifier"))
+    {
         let name = text(ty, source);
         if name.starts_with(char::is_uppercase) {
             u.referenced_symbols.push(name.to_owned());
@@ -22,6 +29,9 @@ fn declaration(root: Node<'_>, decl: Node<'_>, source: &str, u: &mut CodeUnit) {
         end_line: decl.end_position().row + 1,
     });
     u.signals.interface = decl.kind() == "interface_declaration";
+    if u.signals.interface {
+        u.kind = "interface".into();
+    }
     u.declaration_kind = match decl.kind() {
         "interface_declaration" => "interface",
         "enum_declaration" => "enum",
@@ -88,7 +98,7 @@ fn declaration(root: Node<'_>, decl: Node<'_>, source: &str, u: &mut CodeUnit) {
             .map(FieldFact::from)
             .collect();
     }
-    for member in children(body)
+    for member in members(body)
         .into_iter()
         .filter(|c| c.kind() == "field_declaration")
     {
@@ -111,10 +121,7 @@ fn declaration(root: Node<'_>, decl: Node<'_>, source: &str, u: &mut CodeUnit) {
             });
         }
     }
-    let methods: Vec<_> = children(body)
-        .into_iter()
-        .filter(|c| matches!(c.kind(), "method_declaration" | "constructor_declaration"))
-        .collect();
+    let methods: Vec<_> = members(body).into_iter().filter(|c| is_method(c)).collect();
     let mut counts = HashMap::new();
     for &member in &methods {
         *counts.entry(field(member, "name", source)).or_insert(0) += 1;
@@ -122,6 +129,40 @@ fn declaration(root: Node<'_>, decl: Node<'_>, source: &str, u: &mut CodeUnit) {
     for member in methods {
         let name = field(member, "name", source);
         let mut parsed = method(member, name, source, &u.fields);
+        parsed.origin = Some(MethodOrigin::Declared);
+        parsed.visibility = java_modifiers(member, source).0.unwrap_or_else(|| {
+            match decl.kind() {
+                "interface_declaration" | "annotation_type_declaration" => "public",
+                "enum_declaration" if member.kind() == "constructor_declaration" => "private",
+                _ => "package",
+            }
+            .into()
+        });
+        if member.kind() == "compact_constructor_declaration" {
+            parsed.params = parameters(decl, source);
+        }
+        if let Some(params) = member.child_by_field_name("parameters") {
+            for (param, node) in parsed
+                .params
+                .iter_mut()
+                .zip(children(params).into_iter().filter(|n| !n.is_extra()))
+            {
+                if node.kind() == "spread_parameter" {
+                    if let Some(ty) = children(node)
+                        .into_iter()
+                        .find(|n| !matches!(n.kind(), "modifiers" | "variable_declarator"))
+                    {
+                        param.ty = format!("{}[]", text(ty, source));
+                    }
+                    if let Some(var) = children(node)
+                        .into_iter()
+                        .find(|n| n.kind() == "variable_declarator")
+                    {
+                        param.name = field(var, "name", source).into();
+                    }
+                }
+            }
+        }
         if counts[name] > 1 {
             let params = parsed
                 .params
@@ -134,6 +175,37 @@ fn declaration(root: Node<'_>, decl: Node<'_>, source: &str, u: &mut CodeUnit) {
     }
 }
 
+fn is_type(n: &Node) -> bool {
+    matches!(
+        n.kind(),
+        "class_declaration"
+            | "interface_declaration"
+            | "enum_declaration"
+            | "record_declaration"
+            | "annotation_type_declaration"
+    )
+}
+pub(super) fn members(body: Node<'_>) -> Vec<Node<'_>> {
+    children(body)
+        .into_iter()
+        .flat_map(|n| {
+            if n.kind() == "enum_body_declarations" {
+                children(n)
+            } else {
+                vec![n]
+            }
+        })
+        .collect()
+}
+pub(super) fn is_method(c: &Node) -> bool {
+    matches!(
+        c.kind(),
+        "method_declaration"
+            | "constructor_declaration"
+            | "compact_constructor_declaration"
+            | "annotation_type_element_declaration"
+    )
+}
 pub(crate) fn java(
     root: Node<'_>,
     source: &str,
@@ -141,33 +213,59 @@ pub(crate) fn java(
     siblings: &mut Vec<CodeUnit>,
     enhance: impl Fn(Node, &str, &mut CodeUnit),
 ) {
-    let declarations: Vec<_> = children(root)
+    let mut types: Vec<_> = children(root)
         .into_iter()
-        .filter(|n| {
-            matches!(
-                n.kind(),
-                "class_declaration"
-                    | "interface_declaration"
-                    | "record_declaration"
-                    | "enum_declaration"
-            )
-        })
+        .filter(is_type)
+        .map(|n| (n, None::<String>, None))
         .collect();
-    let Some(&decl) = declarations
+    if let Some(i) = types
         .iter()
-        .find(|c| field(**c, "name", source) == u.symbol)
-        .or_else(|| declarations.first())
-    else {
-        return;
-    };
-    for &other in declarations.iter().filter(|&&n| n != decl) {
+        .position(|(n, _, _)| field(*n, "name", source) == u.symbol)
+    {
+        types.swap(0, i);
+    }
+    let mut i = 0;
+    while i < types.len() {
+        let (decl, owner, scope) = types[i].clone();
+        i += 1;
+        if field(decl, "name", source).is_empty() {
+            continue;
+        }
         let mut ty = u.clone();
-        declaration(root, other, source, &mut ty);
-        enhance(other, source, &mut ty);
+        declaration(root, decl, source, &mut ty);
+        if let Some(parent) = owner {
+            ty.fqn = format!("{parent}.{}", ty.symbol);
+            ty.signals.owner_fqn = Some(parent);
+        }
+        ty.signals.scope = scope.or_else(|| super::contracts::scope(&ty));
+        super::resources::extract(&mut ty);
+        enhance(decl, source, &mut ty);
+        ty.signals.contract = ty.signals.interface
+            && ty.kind == "interface"
+            && ty.routes.is_empty()
+            && ty.exit_points.is_empty()
+            && !ty.methods.is_empty()
+            && decl.child_by_field_name("body").is_some_and(|body| {
+                members(body)
+                    .iter()
+                    .filter(|n| is_method(n))
+                    .all(|n| n.child_by_field_name("body").is_none())
+            });
+        if let Some(body) = decl.child_by_field_name("body") {
+            types.extend(
+                members(body)
+                    .into_iter()
+                    .filter(is_type)
+                    .map(|n| (n, Some(ty.fqn.clone()), ty.signals.scope)),
+            );
+        }
         siblings.push(ty);
     }
-    declaration(root, decl, source, u);
-    enhance(decl, source, u);
+    if siblings.is_empty() {
+        u.symbol.clear()
+    } else {
+        *u = siblings.remove(0);
+    }
 }
 
 fn java_modifiers(n: Node<'_>, source: &str) -> (Option<String>, Vec<String>) {

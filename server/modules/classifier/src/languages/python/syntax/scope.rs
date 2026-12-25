@@ -109,6 +109,7 @@ pub(super) fn observe(root: Node, src: &str, u: &mut CodeUnit) {
         facts.script_line = Some(n.start_position().row + 1);
         for handler in handlers {
             let route = Route {
+                raw_path: None,
                 method: "SCRIPT".into(),
                 path: u.fqn.clone(),
                 handler: handler.into(),

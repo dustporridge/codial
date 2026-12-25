@@ -12,6 +12,21 @@ impl Resolver<'_> {
         if name.contains('.') {
             return full(name);
         }
+        let mut scope = Some(u.fqn.as_str());
+        while let Some(owner) = scope {
+            let key = format!("{owner}.{name}");
+            if self.qualified.contains_key(&("java", key.as_str())) {
+                return full(&key);
+            }
+            scope = if u.signals.owner_fqn.is_some() {
+                owner
+                    .rsplit_once('.')
+                    .map(|(parent, _)| parent)
+                    .filter(|p| self.qualified.contains_key(&("java", *p)))
+            } else {
+                None
+            };
+        }
         if let Some(import) = u.signals.imports.iter().find(|v| v.local == name) {
             return full(&import.source);
         }
@@ -32,6 +47,7 @@ impl Resolver<'_> {
             return hits.next().is_none().then_some(first);
         }
         unique(self.symbols.get(&("java", name)))
+            .filter(|&i| self.units[i].signals.owner_fqn.is_none())
     }
 }
 use crate::model::Method;

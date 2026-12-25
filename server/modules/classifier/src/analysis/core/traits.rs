@@ -11,6 +11,15 @@ use tree_sitter::{Language, Node, Parser};
 pub(crate) type ActiveFrameworks = Vec<&'static dyn FrameworkAnalyzer>;
 pub(crate) trait LanguageDriver: Sync {
     fn id(&self) -> &'static str;
+    fn emits_unit(&self, _unit: &CodeUnit) -> bool {
+        true
+    }
+    fn bind_declarations(
+        &self,
+        _units: &mut [CodeUnit],
+        _obs: &mut [crate::analysis::facts::Observations],
+    ) {
+    }
     fn skip_file(&self, _file: &str) -> bool {
         false
     }
