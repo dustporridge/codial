@@ -174,8 +174,22 @@ fn review_reprojects_dependencies_without_reclassifying() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     fs::write(tmp.path().join("provider.py"), "def supply(): return 7")?;
     fs::write(tmp.path().join("api.py"),"from fastapi import APIRouter, Depends\nfrom provider import supply\nrouter=APIRouter()\n@router.get('/x')\ndef route(v=Depends(supply)): return v")?;
-    let a = scan::project("p", tmp.path(), &[])?;
+    let mut index = ProjectIndex::default();
+    let a = run(tmp.path(), &ProfileSelection::default(), &mut index)?;
     assert!(a.links.iter().any(|l| l.via == "dependency"));
+    let generic = ProfileSelection {
+        generic_only: true,
+        ..Default::default()
+    };
+    let off = run(tmp.path(), &generic, &mut index)?;
+    assert!(!index.reparsed.is_empty());
+    let off_replay = scan::rebuild(off.units, &Default::default());
+    assert!(!off_replay.links.iter().any(|l| l.via == "dependency"));
+    let restored = run(tmp.path(), &ProfileSelection::default(), &mut index)?;
+    assert_eq!(
+        serde_json::to_value(&a.links)?,
+        serde_json::to_value(&restored.links)?
+    );
     let mut units = a.units;
     let provider = units.iter_mut().find(|u| u.symbol == "provider").unwrap();
     provider.role = Role::Data;

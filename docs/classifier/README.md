@@ -26,17 +26,17 @@
 | [model](../../server/modules/classifier/src/model) | 单元、方法、索引、规划和复核模型 | 增加可序列化的事实字段 |
 | [languages](../../server/modules/classifier/src/languages) | 语言驱动、语法、解析、框架与规则 | 修复重载、注入、路由或组件关联 |
 | [analysis](../../server/modules/classifier/src/analysis) | 通用扫描、图、职责、仲裁与链路投影 | 修复跨语言共有的边去重、循环或可达性问题 |
-| [planning](../../server/modules/classifier/src/planning) | 模块、契约、业务域和工作台投影 | 已匹配接口没有出现在模块连线上 |
+| [planning](../../server/modules/classifier/src/planning) | 功能视图、模块、契约、业务域和工作台投影 | 已匹配接口没有出现在模块连线上 |
 | [enhancement](../../server/modules/classifier/src/enhancement) | 证据校验、诊断、人工和 Agent 裁决 | 解释冲突、撤回单个方法的误判 |
 | [storage](../../server/modules/classifier/src/storage) | SQLite 快照、增量索引、复核记录 | 重启后缓存丢失或历史读取异常 |
-| [service](../../server/modules/classifier/src/service) | 监听、扫描编排、查询、摘要和有效视图 | 修复 MCP 返回的事实或桌面功能列表 |
+| [service](../../server/modules/classifier/src/service) | 监听、扫描编排、查询和摘要 | 修复 MCP 返回的事实或桌面功能列表 |
 
 ## 一次扫描如何变成画布
 
 1. [扫描服务](../../server/modules/classifier/src/service/scans.rs) 读取快照和索引，按工程调度。[文件管道](../../server/modules/classifier/src/analysis/pipeline/scan.rs) 探测语言、解析文件并复用未变的声明。
 2. [分析管道](../../server/modules/classifier/src/analysis/pipeline/mod.rs) 完成框架绑定，构造类引用和方法调用图。规则基于同一批事实投票，[仲裁器](../../server/modules/classifier/src/analysis/classify/arbiter.rs) 统一选择职责并保留冲突证据。
 3. [链路投影](../../server/modules/classifier/src/analysis/chains/mod.rs) 追踪入口和可达出口。[复核叠加](../../server/modules/classifier/src/enhancement/review/overlay.rs) 应用有效裁决。人工修改角色不能补出一条缺失的方法调用。
-4. [有效视图](../../server/modules/classifier/src/service/views/mod.rs) 生成可浏览的功能。[契约匹配](../../server/modules/classifier/src/planning/boundaries.rs) 和[工作台投影](../../server/modules/classifier/src/planning/projection.rs) 将工程间调用归到具体模块。
+4. [有效视图](../../server/modules/classifier/src/planning/views/mod.rs) 生成可浏览的功能。[契约匹配](../../server/modules/classifier/src/planning/boundaries.rs) 和[工作台投影](../../server/modules/classifier/src/planning/projection.rs) 将工程间调用归到具体模块。
 
 ## 如何处理异常
 
@@ -46,3 +46,9 @@
 - **重扫才恢复正常**对比冷扫与复扫结果，优先检查语法版本、绑定指纹和外部配置文件是否被监听。
 
 [对外入口](../../server/modules/classifier/src/lib.rs)保持简洁。通用分析不访问工作区数据库、Agent 或业务规划。新增能力后在 `server` 运行 `cargo test --locked -p codial-classifier`。
+
+## 维护约束
+
+源码声明、调用证据与可修订的职责分开维护。名称和路径不能单独证明业务职责。缺证保留未解析，多个候选保留歧义。复核只改变有效角色和派生视图，不能补造调用。查询和编排由 service 负责，planning 与 enhancement 只依赖下层数据契约，禁止反向调用 service。
+
+[records.rs](../../server/modules/classifier/src/model/records.rs) 集中读取快照记录，供查询、复核和规划共用。链路投影只借用单元切片，返回入口与链路。对外从 crate 根使用 `scan`、`review`、`views` 和 `CLASSIFY_EVIDENCE_KINDS`。内部分析与增强模块不作为外部调用入口。

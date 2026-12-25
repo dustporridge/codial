@@ -122,6 +122,10 @@ pub(crate) trait ProjectInputs {
     fn observe(&mut self, root: &Path, path: &Path) -> anyhow::Result<()>;
     fn bind(self: Box<Self>, units: &mut [CodeUnit]);
 }
+/// File hooks run before caching. restore/prepare_project/bind_project operate on
+/// fresh working copies before graph resolution. derive observes that graph and
+/// supplies classification evidence. Review may restore links only for frameworks
+/// present in this snapshot, never rerun extraction or role inference.
 pub(crate) trait FrameworkAnalyzer: Sync {
     fn id(&self) -> &'static str;
     fn language(&self) -> &'static str;

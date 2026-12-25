@@ -1,7 +1,7 @@
 //! One evidence gate for classification proposals. Only review owns writes and locks.
 use crate::review::{fingerprint, Decision};
 use crate::{
-    query::{items, method_key},
+    model::records::{items, method_key},
     review::ReviewIssue,
 };
 use anyhow::{bail, ensure, Context, Result};

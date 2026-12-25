@@ -142,6 +142,44 @@ fn verify(scan: &Analysis, language: &str) {
             &format!("run@1->{other}#read"),
         ],
     );
+    let stats = scan.diagnostics();
+    assert_eq!(
+        (stats.resolved, stats.candidates, stats.unresolved),
+        // Vue also binds the template event to run().
+        if language == "vue" {
+            (3, 0, 1)
+        } else {
+            (2, 0, 1)
+        }
+    );
+    let declared = scan.units.iter().map(|u| u.file.clone()).collect();
+    check_metrics(
+        &format!("{language} units"),
+        &declared,
+        &[source, target, other],
+        &[],
+    );
+    let calls = scan
+        .method_edges
+        .iter()
+        .map(|edge| {
+            let file = |id: &str| {
+                &scan
+                    .units
+                    .iter()
+                    .find(|u| id.rsplit_once('#').unwrap().0 == u.id)
+                    .unwrap()
+                    .file
+            };
+            format!("{}->{}", file(&edge.from), file(&edge.to))
+        })
+        .collect();
+    check_metrics(
+        &format!("{language} method edges"),
+        &calls,
+        &[&format!("{source}->{target}")],
+        &[&format!("{source}->{other}")],
+    );
     assert_eq!(unresolved, ["unknown"]);
     assert_eq!(scan.method_edges.len(), 1);
 }
@@ -208,6 +246,12 @@ async def run():
         )?;
         assert_eq!(warm.reused, count);
         verify(&warm, lang);
+        let replay=scan::rebuild(warm.units.clone(),&Default::default());
+        verify(&replay,lang);
+        let mut missing=warm.units;
+        missing.retain(|u|!u.file.to_lowercase().starts_with("b."));
+        let stale=scan::rebuild(missing,&Default::default());
+        assert!(stale.method_edges.is_empty(),"{lang} must not redirect a missing target to the same-named decoy");
     }
     Ok(())
 }
@@ -694,5 +738,47 @@ fn scan_timing() -> Result<()> {
         warm.reused
     );
     assert_eq!((warm.reused, warm.method_edges.len()), (300, 300));
+    Ok(())
+}
+
+#[test]
+fn entry_roles_follow_registration_not_names() -> Result<()> {
+    use codial_classifier::model::Layer;
+    for (language, entry, source, decoy, other) in [
+        (
+            "spring",
+            "X.java",
+            "@RestController class X { @GetMapping(\"/x\") public String go(){return \"ok\";} }",
+            "OrderController.java",
+            "class OrderController { String go(){return \"ok\";} }",
+        ),
+        (
+            "fastapi",
+            "x.py",
+            "from fastapi import FastAPI\napp=FastAPI()\n@app.get('/x')\ndef go(): return 1",
+            "controller.py",
+            "def go(): return 1",
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        fs::write(dir.path().join(entry), source)?;
+        fs::write(dir.path().join(decoy), other)?;
+        let a = scan::project("p", dir.path(), &[])?;
+        assert!(a.parse_issues.is_empty());
+        let entries = a
+            .units
+            .iter()
+            .filter(|u| u.role.layer() == Some(Layer::Entry))
+            .map(|u| u.file.clone())
+            .collect();
+        check_metrics(
+            &format!("{language} entry roles"),
+            &entries,
+            &[entry],
+            &[decoy],
+        );
+        let paths = a.chains.iter().map(|c| c.path.clone()).collect();
+        check_metrics(&format!("{language} paths"), &paths, &["/x"], &[]);
+    }
     Ok(())
 }

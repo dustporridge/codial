@@ -84,6 +84,7 @@ fn scan_inner(
         "Project directory unavailable: {}",
         root.display()
     );
+    let clock = std::time::Instant::now();
     let mut result = Analysis::default();
     let mut files = HashMap::<String, Vec<CodeUnit>>::new();
     for unit in cached
@@ -130,6 +131,16 @@ fn scan_inner(
         .iter()
         .map(|h| (h.as_str(), manifest.active(h, profiles)))
         .collect::<HashMap<_, _>>();
+    // The active rule set stays fixed for the whole scan. Sort and encode it once per stack.
+    let prefixes: HashMap<_, _> = plans
+        .iter()
+        .map(|(&stack, active)| {
+            (
+                stack,
+                super::cache::prefix(stack, profiles.enhanced(stack), active),
+            )
+        })
+        .collect();
     let frameworks = crate::analysis::registry::FRAMEWORKS
         .iter()
         .copied()
@@ -186,8 +197,7 @@ fn scan_inner(
             }
         };
         // 解析规则升级时同步增加版本，避免复用旧结构。
-        let enhanced = profiles.enhanced(stack);
-        let hash = crate::analysis::pipeline::cache::key(stack, enhanced, active, &source);
+        let hash = super::cache::source_key(&prefixes[stack], &source);
         let issue_start = result.parse_issues.len();
         let raw = previous.remove(&file);
         let valid = |group: &Vec<CodeUnit>| {
@@ -306,6 +316,7 @@ fn scan_inner(
         }
     }
     sort_units(&mut result.units);
+    result.timings.files_us = clock.elapsed().as_micros() as u64;
     crate::analysis::pipeline::analyze(&mut result, index, &frameworks, profiles);
     Ok(result)
 }

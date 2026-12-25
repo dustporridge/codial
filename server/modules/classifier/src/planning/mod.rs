@@ -12,3 +12,5 @@ pub use crate::model::planning::{
 pub mod domains;
 pub mod lineage;
 pub mod modules;
+
+pub mod views;

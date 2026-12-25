@@ -2,7 +2,7 @@ pub mod digest;
 pub mod facts;
 pub mod query;
 pub mod scans;
-pub mod views;
+
 use crate::{model::ProfileSelection, scan};
 use anyhow::Result;
 use serde::Deserialize;

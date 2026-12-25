@@ -34,6 +34,12 @@ impl Boundary<'_> {
         }
         let source = self.file.split('/').collect::<Vec<_>>();
         let forbidden = match scope.as_slice() {
+            ["service" | "digest" | "facts" | "query" | "scans" | "views" | "source_stamp"
+            | "ScanOptions", ..]
+                if matches!(layer, "planning" | "enhancement" | "storage") =>
+            {
+                true
+            }
             ["languages", ..] if source[0] != "languages" => {
                 self.file != "analysis/core/registry.rs"
                     || scope.get(1).is_some_and(|name| *name != "BUILTINS")
@@ -157,6 +163,18 @@ fn classifier_boundaries() {
 }
 #[test]
 fn rejects_layer_leaks() {
+    for path in [
+        "planning/modules.rs",
+        "enhancement/review/overlay.rs",
+        "storage/mod.rs",
+    ] {
+        for bad in [
+            "use crate::service::query;",
+            "use crate::{query::items, digest::unit_neighbors};",
+        ] {
+            assert!(!violations(path, bad).is_empty());
+        }
+    }
     for (file, src) in [
         (
             "analysis/graph/mod.rs",

@@ -18,7 +18,7 @@ fn resolve(
         &result.units,
         &mut result.links,
         &mut result.method_edges,
-        index,
+        graph::BindingSource::Scan(index),
     )
 }
 pub(crate) fn analyze(
@@ -27,11 +27,14 @@ pub(crate) fn analyze(
     frameworks: &crate::analysis::core::traits::ActiveFrameworks,
     profiles: &crate::model::ProfileSelection,
 ) {
+    let clock = std::time::Instant::now();
     for framework in frameworks {
         framework.prepare_project(&mut result.units)
     }
     let facts = resolve(result, index, frameworks);
     graph::annotate_sites(&facts, &mut result.units);
+    result.timings.binding_us = clock.elapsed().as_micros() as u64;
+    let clock = std::time::Instant::now();
     let mut observations = (0..result.units.len())
         .map(|_| crate::analysis::facts::Observations::default())
         .collect::<Vec<_>>();
@@ -42,7 +45,11 @@ pub(crate) fn analyze(
     for u in &mut result.units {
         crate::analysis::exits::identify(u);
     }
-    crate::analysis::chains::project_chains(result, &HashMap::new(), &facts);
+    result.timings.classification_us = clock.elapsed().as_micros() as u64;
+    let clock = std::time::Instant::now();
+    (result.entries, result.chains) =
+        crate::analysis::chains::project_chains(&result.units, &HashMap::new(), &facts);
+    result.timings.chains_us = clock.elapsed().as_micros() as u64;
 }
 /// Review overrides only reproject; do not rerun role inference.
 pub(crate) fn project(result: &mut Analysis, overrides: &HashMap<String, Layer>) {
@@ -50,11 +57,17 @@ pub(crate) fn project(result: &mut Analysis, overrides: &HashMap<String, Layer>)
         &result.units,
         &mut result.links,
         &mut result.method_edges,
-        None,
+        graph::BindingSource::Snapshot,
     );
-    for framework in crate::analysis::registry::FRAMEWORKS.iter() {
+    for framework in crate::analysis::registry::FRAMEWORKS.iter().filter(|f| {
+        result
+            .units
+            .iter()
+            .any(|u| cache::activated(u, f.id(), f.language()))
+    }) {
         framework.restore_links(&result.units, &mut result.links);
     }
-    crate::analysis::chains::project_chains(result, overrides, &facts);
+    (result.entries, result.chains) =
+        crate::analysis::chains::project_chains(&result.units, overrides, &facts);
 }
 pub(crate) mod signature;

@@ -1,5 +1,5 @@
 //! Derive diagnostics outside persisted units, preserving review fingerprints.
-use crate::query::items;
+use crate::model::records::items;
 use serde_json::{json, Value};
 
 pub fn trace(u: &Value) -> Vec<Value> {

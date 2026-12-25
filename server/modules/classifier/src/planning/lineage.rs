@@ -1,5 +1,5 @@
 use super::{HierarchyLineage, LineageDomainRef, LineageFeatureRef, LineageModuleRef};
-use crate::query::items;
+use crate::model::records::items;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {

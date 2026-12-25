@@ -64,13 +64,52 @@ pub(crate) struct Graph {
     pub(crate) unresolved_reasons: HashMap<(Position, usize), &'static str>,
     pub(crate) client_matches: HashMap<(usize, usize), Option<String>>,
 }
+pub(crate) enum BindingSource<'a> {
+    Scan(Option<&'a mut ProjectIndex>),
+    Snapshot,
+}
+
+/// Only a review of the same immutable snapshot can replay call-site annotations.
+/// Preserve duplicate sites. Ambiguous, missing or stale keys go through normal resolution.
+#[derive(Default)]
+struct ConfirmedTargets(HashMap<String, Option<(usize, usize)>>);
+impl ConfirmedTargets {
+    fn new(units: &[CodeUnit]) -> Self {
+        let mut targets = Self::default();
+        for (i, u) in units.iter().enumerate() {
+            for (j, m) in u.methods.iter().enumerate() {
+                targets
+                    .0
+                    .entry(name(u, m.key()))
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some((i, j)));
+            }
+        }
+        targets
+    }
+    fn lookup(&self, call: &Call) -> Option<resolve::CallResolution> {
+        if call.resolution.as_deref() != Some("resolved") {
+            return None;
+        }
+        let (unit, method) = (*self.0.get(call.resolved_method_id.as_ref()?)?)?;
+        Some(resolve::CallResolution::Resolved {
+            unit,
+            method: Some(method),
+        })
+    }
+}
 pub(crate) fn graph(
     units: &[CodeUnit],
     links: &mut Vec<Link>,
     method_edges: &mut Vec<MethodEdge>,
-    index: Option<&mut ProjectIndex>,
+    source: BindingSource,
 ) -> Graph {
     let resolver = crate::analysis::resolve::Resolver::new(units);
+    let (index, confirmed) = match source {
+        BindingSource::Scan(index) => (index, None),
+        BindingSource::Snapshot => (None, Some(ConfirmedTargets::new(units))),
+    };
+    let replay = |call: &Call| confirmed.as_ref().and_then(|c| c.lookup(call));
     let mut memo = index.map(|index| crate::analysis::pipeline::bindings::Memo::new(units, index));
     let mut edges = Edges::new();
     let mut pages = HashMap::new();
@@ -127,7 +166,7 @@ pub(crate) fn graph(
             });
         }
         for (site, call) in u.signals.setup_calls.iter().enumerate() {
-            match resolver.call_resolution(i, call) {
+            match replay(call).unwrap_or_else(|| resolver.call_resolution(i, call)) {
                 crate::analysis::resolve::CallResolution::Resolved { unit, method } => {
                     let end = (unit, method);
                     if let Some(j) = method {
@@ -158,7 +197,7 @@ pub(crate) fn graph(
                 let compute = || resolver.method_call(i, &method.name, site, call);
                 let resolution = match &mut memo {
                     Some(cache) => cache.resolve(i, m, site, call, compute),
-                    None => compute(),
+                    None => replay(call).unwrap_or_else(compute),
                 };
                 let end = match resolution {
                     crate::analysis::resolve::CallResolution::Resolved { unit, method } => {

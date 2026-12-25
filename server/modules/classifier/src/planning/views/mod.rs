@@ -1,4 +1,4 @@
-use crate::query::{items, method_key};
+use crate::model::records::{items, method_key};
 use codial_shared::{CodialError, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};

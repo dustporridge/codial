@@ -68,11 +68,12 @@ impl Graph {
     }
 }
 pub(crate) fn project_chains(
-    result: &mut Analysis,
+    units: &[CodeUnit],
     overrides: &HashMap<String, Layer>,
     graph: &Graph,
-) {
-    let units = &result.units;
+) -> (Vec<Entry>, Vec<Chain>) {
+    let mut entries = Vec::new();
+    let mut chains = Vec::new();
     let mut ids = HashSet::new();
     let layer = |(i, m): Position| crate::analysis::responsibility::layer(&units[i], m, overrides);
     for (i, unit) in units.iter().enumerate() {
@@ -209,7 +210,7 @@ pub(crate) fn project_chains(
                 }
             }
             let exit_sources = trace.sources(units);
-            result.chains.push(Chain {
+            chains.push(Chain {
                 trigger_paths: if policy.whole_unit() {
                     trace.triggers(units, graph)
                 } else {
@@ -230,7 +231,8 @@ pub(crate) fn project_chains(
                 entry_method: handler.map(|n| reference(unit, n)),
                 method_edges,
             });
-            result.entries.push(entry);
+            entries.push(entry);
         }
     }
+    (entries, chains)
 }

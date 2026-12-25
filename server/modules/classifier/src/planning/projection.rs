@@ -4,8 +4,8 @@ use crate::planning::{
     WorkbenchModuleCard, WorkbenchProjectLane,
 };
 use crate::{
-    query::items,
-    views::{derive_features, spring_module_name},
+    model::records::items,
+    planning::views::{derive_features, spring_module_name},
 };
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

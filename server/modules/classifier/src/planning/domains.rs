@@ -1,8 +1,8 @@
 //! Cross-project business domains reference existing modules without changing L3 ownership.
 
+use crate::model::records::items;
 pub use crate::planning::EvidenceRef;
 use crate::planning::{BusinessDomain as Domain, DomainMember as Member};
-use crate::query::items;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;

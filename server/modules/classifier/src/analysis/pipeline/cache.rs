@@ -1,7 +1,7 @@
 //! Syntax and activated framework revisions are independent of classification.
 use crate::{analysis::core::traits::ActiveFrameworks, analysis::registry};
 pub const PARSER_VERSION: &str = "v23";
-fn prefix(stack: &str, enhanced: bool, active: &ActiveFrameworks) -> String {
+pub(super) fn prefix(stack: &str, enhanced: bool, active: &ActiveFrameworks) -> String {
     let syntax = registry::language(stack).map_or(0, |d| d.syntax_revision());
     let mut frameworks = active
         .iter()
@@ -13,13 +13,22 @@ fn prefix(stack: &str, enhanced: bool, active: &ActiveFrameworks) -> String {
         frameworks.join(",")
     )
 }
-pub(crate) fn key(stack: &str, enhanced: bool, active: &ActiveFrameworks, src: &str) -> String {
-    format!(
-        "{}{}",
-        prefix(stack, enhanced, active),
-        blake3::hash(src.as_bytes()).to_hex()
-    )
+pub(super) fn source_key(prefix: &str, src: &str) -> String {
+    format!("{prefix}{}", blake3::hash(src.as_bytes()).to_hex())
 }
+#[cfg(test)]
+fn key(stack: &str, enhanced: bool, active: &ActiveFrameworks, src: &str) -> String {
+    source_key(&prefix(stack, enhanced, active), src)
+}
+/// Read the recorded activation set, never enable extra plugins during review.
+pub(super) fn activated(unit: &crate::model::CodeUnit, id: &str, language: &str) -> bool {
+    registry::family(&unit.stack) == language
+        && unit.source_hash.split(':').nth(3).is_some_and(|ids| {
+            ids.split(',')
+                .any(|tag| tag.split_once('@').is_some_and(|(name, _)| name == id))
+        })
+}
+
 pub fn current(stack: &str, hash: &str) -> bool {
     let mut parts = hash.split(':');
     if parts.next() != Some(PARSER_VERSION) {

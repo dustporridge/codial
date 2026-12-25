@@ -75,6 +75,7 @@ fn four_projects() -> Result<()> {
             a.units.iter().map(|u| u.exit_points.len()).sum::<usize>(),
             a.parse_issues.len()
         );
+        eprintln!("{p} {:?} {:?}", a.timings, a.diagnostics());
         let rows = snapshot(&a);
         let classification_rows: BTreeMap<String, Value> = a
             .units
@@ -98,6 +99,20 @@ fn four_projects() -> Result<()> {
                 json!(k.signals.classification),
                 json!(v.signals.classification)
             );
+        }
+        let started = Instant::now();
+        let projected = scan::rebuild(warm.units, &Default::default());
+        eprintln!("{p} replay {:?}", started.elapsed());
+        for (label, expected, got) in [
+            ("entries", json!(a.entries), json!(projected.entries)),
+            ("chains", json!(a.chains), json!(projected.chains)),
+            (
+                "method edges",
+                json!(a.method_edges),
+                json!(projected.method_edges),
+            ),
+        ] {
+            assert!(expected == got, "{p} {label} drifted on replay");
         }
         let path = out.join(format!("{p}.json"));
         let cls_path = out.join(format!("{p}.classification.json"));

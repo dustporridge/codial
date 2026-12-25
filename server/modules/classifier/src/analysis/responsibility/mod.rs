@@ -48,6 +48,9 @@ pub(crate) fn layer(
     method: Option<usize>,
     overrides: &std::collections::HashMap<String, crate::model::Layer>,
 ) -> Option<crate::model::Layer> {
+    if overrides.is_empty() {
+        return unit.role.layer();
+    }
     method
         .and_then(|m| {
             overrides

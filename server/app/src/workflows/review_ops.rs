@@ -12,7 +12,7 @@ use std::collections::HashSet;
 
 pub use codial_classifier::review::ReviewIssue;
 
-pub use codial_classifier::enhancement::CLASSIFY_EVIDENCE_KINDS;
+pub use codial_classifier::CLASSIFY_EVIDENCE_KINDS;
 
 impl Workspace {
     pub fn review_read(&self, op: &str, q: &Filters, data: &Value) -> Result<Value> {

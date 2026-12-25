@@ -85,7 +85,7 @@ pub(super) fn assign(
                 if let Some((uid, _)) = id.rsplit_once('#') {
                     let fp = fingerprints
                         .entry(uid.to_owned())
-                        .or_insert_with(|| crate::review::fingerprint(units[uid]));
+                        .or_insert_with(|| crate::model::review::fingerprint(units[uid]));
                     if review["fingerprint"] == fp.as_str()
                         && !matches!(reason, "feature_anchor" | "other_feature_anchor")
                     {

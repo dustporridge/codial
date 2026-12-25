@@ -1,4 +1,4 @@
-use crate::query::items;
+use crate::model::records::items;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -69,7 +69,7 @@ pub fn tree(data: &Value, project: Option<&str>) -> Result<Value> {
             }
             if category == "function" || u["methodRoles"].is_object() {
                 for m in items(u, "methods") {
-                    let name = crate::query::method_key(m);
+                    let name = crate::model::records::method_key(m);
                     let decision = &u["methodRoles"][name];
                     if decision["layer"].as_str().or(base) != Some(category) {
                         continue;

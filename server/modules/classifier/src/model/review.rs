@@ -45,10 +45,14 @@ pub struct Decision {
 
 impl Decision {
     pub fn valid(&self) -> bool {
-        serde_json::from_value::<Role>(self.role.clone()).is_ok()
-            && (self.role["category"] == "component" || self.role.get("layer").is_none())
+        self.validated_role().is_some()
+    }
+    pub(crate) fn validated_role(&self) -> Option<Role> {
+        let role = Role::deserialize(&self.role).ok()?;
+        ((role.layer().is_some() || self.role.get("layer").is_none())
             && (0.0..=1.0).contains(&self.confidence)
-            && !self.step.trim().is_empty()
+            && !self.step.trim().is_empty())
+        .then_some(role)
     }
     pub fn replaces(&self, old: &Self) -> bool {
         self.source == Author::Human || old.source != Author::Human

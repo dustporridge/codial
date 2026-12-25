@@ -2,7 +2,7 @@
 use super::{fingerprint, note_key, Author, Decision, ReviewIssue, Reviews, Target};
 use crate::{
     enhancement::agent::{Producer, ProposalIndex},
-    query::items,
+    model::records::items,
 };
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};

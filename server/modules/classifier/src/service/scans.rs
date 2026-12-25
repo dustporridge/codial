@@ -34,6 +34,7 @@ pub fn analyze(
     data: &mut Value,
 ) -> Result<ScanOutput> {
     let mut analysis = Analysis::default();
+    let mut reports = BTreeMap::new();
     let mut signatures = std::collections::BTreeMap::new();
     let mut indexes = std::collections::BTreeMap::new();
     let analyze = |p: &ScanProject| -> Result<_> {
@@ -74,6 +75,7 @@ pub fn analyze(
         })?;
         for (pid, digest, result, index) in results {
             if let Some(index) = index {
+                reports.insert(pid.clone(),json!({"timings":result.timings,"diagnostics":result.diagnostics(),"reparsedFiles":index.reparsed.len(),"reusedCallTargets":index.hits}));
                 indexes.insert(pid.clone(), index);
             }
             signatures.insert(pid, digest);
@@ -86,8 +88,7 @@ pub fn analyze(
             analysis.parse_issues.extend(result.parse_issues);
         }
     }
-    data["scanStats"] =
-        json!({"reused":analysis.reused,"parsed":analysis.units.len()-analysis.reused});
+    data["scanStats"] = json!({"projects":reports,"reused":analysis.reused,"parsed":analysis.units.len()-analysis.reused});
     data["analysisCache"] =
         json!({"reusedCallTargets":indexes.values().map(|v|v.hits).sum::<usize>()});
     data["methodEdges"] = serde_json::to_value(analysis.method_edges)?;

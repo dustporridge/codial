@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::query::items as list;
+use crate::model::records::items as list;
 
 const MAX_FRONTEND_ASSEMBLY_DEPTH: usize = 3;
 fn is_assembly_member(u: &Value) -> bool {
@@ -433,7 +433,7 @@ fn build_method_focus(
 
     let mut focus = serde_json::Map::new();
     for m in center_methods {
-        let mkey = crate::query::method_key(m);
+        let mkey = crate::model::records::method_key(m);
         let seed = format!("{uid}#{mkey}");
         let mut f_nodes: BTreeSet<String> = BTreeSet::from([uid.to_owned()]);
         let mut f_methods: BTreeSet<String> = BTreeSet::from([seed.clone()]);
@@ -606,7 +606,7 @@ fn make_node(
 ) -> Value {
     let unit = u["id"].as_str().unwrap_or_default();
     let methods:Vec<_> = list(u,"methods").iter().enumerate().map(|(order,m)|{
-            let name = crate::query::method_key(m);
+            let name = crate::model::records::method_key(m);
             let arity = list(m,"params").len();
             json!({"id":format!("{unit}#{name}@{arity}"),"unitId":unit,"name":name,"order":order,
                 "onChain":visible.contains(format!("{unit}#{name}").as_str()),"active":resolved.get(unit).copied()==Some(name),"helper":!is_contract(u) && m["helper"]==true})

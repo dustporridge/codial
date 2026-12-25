@@ -1,6 +1,7 @@
 use super::{fingerprint, Decision, Reviews, Target};
-use crate::query::{items, Filters};
+use crate::model::records::{items, Filters};
 use anyhow::{Context, Result};
+use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 pub fn unit<'a>(data: &'a Value, id: &str) -> Result<&'a Value> {
@@ -25,7 +26,7 @@ pub fn overlay(data: &mut Value, store: &Reviews) -> Result<()> {
     for d in store.decisions.values() {
         decisions.entry(&d.target.unit_id).or_default().push(d);
     }
-    let mut projects = HashSet::new();
+    let mut affected = HashSet::new();
     let mut overrides = HashMap::new();
     for u in data["units"].as_array_mut().into_iter().flatten() {
         let Some(list) = u["id"].as_str().and_then(|s| decisions.get(s)) else {
@@ -33,40 +34,39 @@ pub fn overlay(data: &mut Value, store: &Reviews) -> Result<()> {
         };
         let fp = fingerprint(u);
         for d in list {
-            if !d.valid() || d.stale(&fp) {
+            let Some(role) = d.validated_role().filter(|_| !d.stale(&fp)) else {
                 continue;
-            }
+            };
             if let Some(m) = &d.target.method {
-                let Some(layer) = d.role.get("layer") else {
+                let Some(layer) = role.layer() else {
                     continue;
                 };
-                overrides.insert(
-                    format!("{}#{m}", d.target.unit_id),
-                    serde_json::from_value(layer.clone())?,
-                );
+                overrides.insert(format!("{}#{m}", d.target.unit_id), layer);
                 u["methodRoles"][m] = json!({"layer":layer,"state":"resolved","roleSource":d.source,"evidence":[d.step]});
             } else {
+                // Evidence/source-only changes have no effect on reachability.
+                let unchanged = crate::model::Role::deserialize(&u["role"]).ok() == Some(role);
                 u["role"] = d.effective_role();
+                if unchanged {
+                    continue;
+                }
             }
-            projects.insert(d.target.unit_id.as_str());
+            if let Some(pid) = u["projectId"].as_str() {
+                affected.insert(pid.to_owned());
+            }
         }
     }
-    if projects.is_empty() {
+    if affected.is_empty() {
         return Ok(());
     }
     // 复核后重建受影响工程的链路，保证详情、列表和刷新结果一致。
-    let affected: HashSet<String> = items(data, "units")
-        .iter()
-        .filter(|u| projects.contains(u["id"].as_str().unwrap_or_default()))
-        .filter_map(|u| u["projectId"].as_str().map(str::to_owned))
-        .collect();
     let mut grouped = std::collections::BTreeMap::<String, Vec<crate::model::CodeUnit>>::new();
     for u in items(data, "units") {
         if let Some(pid) = u["projectId"].as_str().filter(|p| affected.contains(*p)) {
             grouped
                 .entry(pid.to_owned())
                 .or_default()
-                .push(serde_json::from_value(u.clone())?);
+                .push(crate::model::CodeUnit::deserialize(u)?);
         }
     }
     for section in ["entries", "chains"] {
@@ -306,7 +306,7 @@ pub fn queue(
     let end = (start + limit).min(total);
     let next_cursor =
         (cursor.is_some() && end < total).then(|| json!([scope, ranked[end - 1].1]).to_string());
-    let (mut incoming, mut outgoing) = crate::digest::unit_neighbors(data);
+    let (mut incoming, mut outgoing) = crate::model::records::unit_neighbors(data);
     let mut page = Vec::with_capacity(end - start);
     for (_, id, u, reason, stale_methods) in ranked.into_iter().skip(start).take(end - start) {
         let locks: Vec<_> = decisions
@@ -319,7 +319,7 @@ pub fn queue(
         let methods: Vec<Value> = items(u, "methods")
             .iter()
             .take(16)
-            .map(crate::digest::method_compact)
+            .map(crate::model::records::method_compact)
             .collect();
         let routes: Vec<String> = items(u, "routes")
             .iter()
@@ -440,4 +440,21 @@ mod tests {
         data["generatedAt"] = json!("scan2");
         assert!(read(&data, cursor).is_err());
     }
+}
+
+#[cfg(test)]
+#[test]
+fn provenance_only_review_preserves_projection() {
+    let mut data = json!({"units":[{"id":"u","projectId":"p","role":{"category":"data"}}],
+        "chains":[{"projectId":"p","id":"original"}],"entries":[]});
+    let decision: Decision = serde_json::from_value(json!({
+        "target":{"unitId":"u"},"role":{"category":"data"},"source":"human",
+        "step":"confirmed","confidence":1.0
+    }))
+    .unwrap();
+    let mut reviews = Reviews::default();
+    reviews.decisions.insert(decision.target.key(), decision);
+    overlay(&mut data, &reviews).unwrap();
+    assert_eq!(data["units"][0]["role"]["roleSource"], "human");
+    assert_eq!(data["chains"][0]["id"], "original");
 }

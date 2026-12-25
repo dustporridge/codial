@@ -1,7 +1,7 @@
 use crate::planning::BusinessModule as Module;
 use crate::{
-    digest::method_compact,
-    query::{items, method_key},
+    model::records::method_compact,
+    model::records::{items, method_key},
 };
 use anyhow::{ensure, Context, Result};
 use serde_json::{json, Value};
