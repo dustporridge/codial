@@ -2,6 +2,13 @@ use super::*;
 use crate::api::types::{ProjectFileContent, ProjectFileEntry};
 use gpui::{ClipboardItem, ScrollHandle};
 
+#[cfg(target_os = "macos")]
+const MONO_FONT: &str = "Menlo";
+#[cfg(target_os = "windows")]
+const MONO_FONT: &str = "Consolas";
+#[cfg(all(not(target_os = "macos"), not(target_os = "windows")))]
+const MONO_FONT: &str = "monospace";
+
 #[derive(Default)]
 pub(super) struct CodeViewState {
     /// Projects toggled into source-code directory mode inside the left explorer.
@@ -653,7 +660,7 @@ impl CodialApp {
                         .whitespace_nowrap()
                         .pl(px(12.0))
                         .pr(px(24.0))
-                        .font_family("Consolas")
+                        .font_family(MONO_FONT)
                         .text_size(px(12.5))
                         .line_height(px(19.5));
 
@@ -676,7 +683,7 @@ impl CodialApp {
                                     .w(px(48.0))
                                     .pr(px(10.0))
                                     .text_right()
-                                    .font_family("Consolas")
+                                    .font_family(MONO_FONT)
                                     .text_size(px(11.5))
                                     .line_height(px(19.5))
                                     .text_color(Theme::text_muted())

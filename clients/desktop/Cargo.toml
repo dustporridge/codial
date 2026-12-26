@@ -7,7 +7,7 @@ description = "Native GPUI desktop client for Codial"
 [dependencies]
 anyhow = "1"
 gpui = { version = "0.3.0", features = ["inspector"] }
-gpui_platform = "0.3.0"
+gpui_platform = { version = "0.3.0", features = ["font-kit"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = "2"

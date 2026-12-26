@@ -1,6 +1,7 @@
 //! ACP protocol & local subprocess runtime adapter implementing `crate::AgentRuntime`.
 pub mod adapter;
 pub mod client;
+#[cfg(windows)]
 pub mod process_tree;
 pub mod protocol;
 pub mod runtime;
