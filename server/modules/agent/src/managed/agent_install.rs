@@ -85,8 +85,9 @@ fn npm_command() -> Result<Command> {
     #[cfg(windows)]
     {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let executable = find_npm(std::env::split_paths(&path))
-            .context("未检测到 Node.js / npm，请先安装 Node.js（推荐 v20+）后点击刷新或重启 Codial")?;
+        let executable = find_npm(std::env::split_paths(&path)).context(
+            "未检测到 Node.js / npm，请先安装 Node.js（推荐 v20+）后点击刷新或重启 Codial",
+        )?;
         Ok(Command::new(executable))
     }
     #[cfg(not(windows))]
@@ -94,8 +95,9 @@ fn npm_command() -> Result<Command> {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
         dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-        let executable = find_npm_unix(dirs)
-            .context("未检测到 Node.js / npm，请先安装 Node.js（推荐 v20+）后点击刷新或重启 Codial")?;
+        let executable = find_npm_unix(dirs).context(
+            "未检测到 Node.js / npm，请先安装 Node.js（推荐 v20+）后点击刷新或重启 Codial",
+        )?;
         Ok(Command::new(executable))
     }
 }
@@ -163,7 +165,74 @@ fn sanitize_stderr_line(raw: &str) -> Option<String> {
     Some(short)
 }
 
-fn run(cmd: &mut Command, monitor: &dyn Monitor, archive: Option<&Path>) -> Result<()> {
+fn parse_download_total(headers_path: &Path, resume_offset: u64) -> Option<u64> {
+    let raw = fs::read_to_string(headers_path).ok()?;
+    // Prefer Content-Range: bytes start-end/total (accurate for 206 Partial Content).
+    if let Some(total) = raw.lines().rev().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        if k.eq_ignore_ascii_case("content-range") {
+            v.trim().rsplit_once('/')?.1.trim().parse::<u64>().ok()
+        } else {
+            None
+        }
+    }) {
+        return Some(total);
+    }
+    let is_partial = raw
+        .lines()
+        .rev()
+        .find(|l| l.starts_with("HTTP/"))
+        .is_some_and(|l| l.contains(" 206"));
+    let content_len = raw.lines().rev().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        if k.eq_ignore_ascii_case("content-length") {
+            v.trim().parse::<u64>().ok()
+        } else {
+            None
+        }
+    })?;
+    Some(if is_partial {
+        resume_offset.saturating_add(content_len)
+    } else {
+        content_len
+    })
+}
+
+fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<bool> {
+    let digest = if cfg!(windows) {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "(Get-FileHash -LiteralPath $env:CODIAL_DOWNLOAD -Algorithm SHA256).Hash",
+            ])
+            .env("CODIAL_DOWNLOAD", path)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()?
+    } else if cfg!(target_os = "macos") {
+        Command::new("shasum")
+            .args(["-a", "256"])
+            .arg(path)
+            .output()?
+    } else {
+        Command::new("sha256sum").arg(path).output()?
+    };
+    let hash = String::from_utf8(digest.stdout)?;
+    Ok(digest.status.success()
+        && hash
+            .split_whitespace()
+            .next()
+            .is_some_and(|s| s.eq_ignore_ascii_case(expected_hex)))
+}
+
+fn run(
+    cmd: &mut Command,
+    monitor: &dyn Monitor,
+    archive: Option<(&Path, &Path, u64)>,
+) -> Result<()> {
     ensure!(!monitor.cancelled(), "已取消");
     #[cfg(unix)]
     {
@@ -242,20 +311,9 @@ fn run(cmd: &mut Command, monitor: &dyn Monitor, archive: Option<&Path>) -> Resu
             }
             return Ok(());
         }
-        if let Some(path) = archive {
+        if let Some((path, headers_path, resume_offset)) = archive {
             let size = path.metadata().map(|m| m.len()).unwrap_or(0);
-            let total = fs::read_to_string(path.with_extension("headers"))
-                .ok()
-                .and_then(|h| {
-                    h.lines().rev().find_map(|l| {
-                        let (k, v) = l.split_once(':')?;
-                        if k.eq_ignore_ascii_case("content-length") {
-                            v.trim().parse().ok()
-                        } else {
-                            None
-                        }
-                    })
-                });
+            let total = parse_download_total(headers_path, resume_offset);
             let pct = total.filter(|&t| t > 0).map(|t| {
                 let ratio = (size as f64 / t as f64).clamp(0.0, 1.0);
                 (5.0 + ratio * 75.0).round() as u8
@@ -409,7 +467,12 @@ fn apply_configured_proxy(cmd: &mut Command) -> &'static str {
     label
 }
 
-fn install_agy(dir: &Path, monitor: &dyn Monitor, platforms: &serde_json::Value) -> Result<()> {
+fn install_agy(
+    dir: &Path,
+    cache_dir: &Path,
+    monitor: &dyn Monitor,
+    platforms: &serde_json::Value,
+) -> Result<()> {
     let os = if cfg!(target_os = "macos") {
         "darwin"
     } else {
@@ -420,97 +483,153 @@ fn install_agy(dir: &Path, monitor: &dyn Monitor, platforms: &serde_json::Value)
     let url = spec["archive"]
         .as_str()
         .context("当前平台没有 Antigravity 安装包")?;
+    let expected_sha = spec["sha256"].as_str().unwrap_or("");
     ensure!(
         url.starts_with("https://storage.googleapis.com/antigravity-public/antigravity-cli/")
             && !url.contains("..")
             && !url.contains(['%', '?', '#', '{', '[', '\\'])
-            && spec["sha256"]
-                .as_str()
-                .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())),
+            && expected_sha.len() == 64
+            && expected_sha.bytes().all(|b| b.is_ascii_hexdigit()),
         "安装包来源或摘要不符合要求"
     );
-    let archive = dir.join("download");
-    let mut curl = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
-    curl.args([
-        "-q",
-        "-sS",
-        "--fail",
-        "--connect-timeout",
-        "30",
-        "--speed-limit",
-        "1024",
-        "--speed-time",
-        "60",
-        "--output",
-    ])
-    .arg(&archive)
-    .arg("--dump-header")
-    .arg(archive.with_extension("headers"))
-    .arg(url);
-    let proxy_label = apply_configured_proxy(&mut curl);
-    monitor.report_percent(
-        "download",
-        &format!("开始下载 Antigravity ({platform_key} · {proxy_label})"),
-        0,
-        None,
-        Some(5),
-    );
-    run(&mut curl, monitor, Some(&archive))?;
-    let downloaded_bytes = archive.metadata().map(|m| m.len()).unwrap_or(0);
-    monitor.report_percent(
-        "verify",
-        &format!("下载完成 ({downloaded_bytes} bytes)，校验 SHA-256"),
-        downloaded_bytes,
-        Some(downloaded_bytes),
-        Some(85),
-    );
-    fs::remove_file(archive.with_extension("headers"))?;
-    let digest = if cfg!(windows) {
-        Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "(Get-FileHash -LiteralPath $env:CODIAL_DOWNLOAD -Algorithm SHA256).Hash",
-            ])
-            .env("CODIAL_DOWNLOAD", &archive)
-            .output()?
-    } else if cfg!(target_os = "macos") {
-        Command::new("shasum")
-            .args(["-a", "256"])
-            .arg(&archive)
-            .output()?
-    } else {
-        Command::new("sha256sum").arg(&archive).output()?
-    };
-    let hash = String::from_utf8(digest.stdout)?;
-    ensure!(
-        digest.status.success()
-            && hash
-                .split_whitespace()
-                .next()
-                .is_some_and(|s| s.eq_ignore_ascii_case(spec["sha256"].as_str().unwrap_or(""))),
-        "Antigravity 文件校验失败"
-    );
-    monitor.report_percent(
-        "verify",
-        "SHA-256 校验通过，正在解压并落盘",
-        downloaded_bytes,
-        Some(downloaded_bytes),
-        Some(92),
-    );
-    if cfg!(windows) {
-        fs::rename(archive, dir.join("agy.exe"))?;
-    } else {
-        run(
-            Command::new("tar")
-                .current_dir(dir)
-                .args(["-xzf", "download"]),
-            monitor,
+
+    fs::create_dir_all(cache_dir)?;
+    let verified_path = cache_dir.join("verified.pkg");
+    let part_path = cache_dir.join("download.part");
+    let headers_path = cache_dir.join("download.headers");
+
+    // 1. Reuse already-verified local download cache (e.g. previous download succeeded but install failed)
+    let mut cache_hit = false;
+    if verified_path.is_file() {
+        monitor.report_percent(
+            "verify",
+            "检测到本地安装包缓存，正在核验 SHA-256",
+            0,
             None,
-        )?;
+            Some(80),
+        );
+        if verify_file_sha256(&verified_path, expected_sha).unwrap_or(false) {
+            let sz = verified_path.metadata().map(|m| m.len()).unwrap_or(0);
+            monitor.report_percent(
+                "verify",
+                &format!(
+                    "命中已校验缓存 ({:.1} MB)，跳过下载直接安装",
+                    sz as f64 / (1024.0 * 1024.0)
+                ),
+                sz,
+                Some(sz),
+                Some(88),
+            );
+            cache_hit = true;
+        } else {
+            let _ = fs::remove_file(&verified_path);
+        }
+    }
+
+    // 2. Download with HTTP Range resume (`curl -C -`) into persistent `download.part`
+    if !cache_hit {
+        let mut attempt_resume =
+            part_path.is_file() && part_path.metadata().map(|m| m.len()).unwrap_or(0) > 0;
+        loop {
+            let _ = fs::remove_file(&headers_path);
+            let existing = if attempt_resume {
+                part_path.metadata().map(|m| m.len()).unwrap_or(0)
+            } else {
+                let _ = fs::remove_file(&part_path);
+                0
+            };
+            let mut curl = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
+            curl.args([
+                "-q",
+                "-sS",
+                "--fail",
+                "--connect-timeout",
+                "30",
+                "--speed-limit",
+                "1024",
+                "--speed-time",
+                "60",
+            ]);
+            if existing > 0 {
+                curl.args(["-C", "-"]);
+            }
+            curl.arg("--output")
+                .arg(&part_path)
+                .arg("--dump-header")
+                .arg(&headers_path)
+                .arg(url);
+            let proxy_label = apply_configured_proxy(&mut curl);
+            let start_msg = if existing > 0 {
+                format!(
+                    "从 {:.1} MB 处断点续传 Antigravity ({platform_key} · {proxy_label})",
+                    existing as f64 / (1024.0 * 1024.0)
+                )
+            } else {
+                format!("开始下载 Antigravity ({platform_key} · {proxy_label})")
+            };
+            monitor.report_percent("download", &start_msg, existing, None, Some(5));
+            match run(
+                &mut curl,
+                monitor,
+                Some((&part_path, &headers_path, existing)),
+            ) {
+                Ok(()) => break,
+                Err(err) if attempt_resume && !monitor.cancelled() => {
+                    let text = err.to_string().to_ascii_lowercase();
+                    if text.contains("416")
+                        || text.contains("range")
+                        || text.contains("exit code: 33")
+                    {
+                        monitor.report_percent(
+                            "download",
+                            "续传偏移失效，清理分片并从头重新下载",
+                            0,
+                            None,
+                            Some(5),
+                        );
+                        attempt_resume = false;
+                        continue;
+                    }
+                    return Err(err);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        let downloaded_bytes = part_path.metadata().map(|m| m.len()).unwrap_or(0);
+        let _ = fs::remove_file(&headers_path);
+        monitor.report_percent(
+            "verify",
+            &format!("下载完成 ({downloaded_bytes} bytes)，校验 SHA-256"),
+            downloaded_bytes,
+            Some(downloaded_bytes),
+            Some(85),
+        );
+        if !verify_file_sha256(&part_path, expected_sha)? {
+            let _ = fs::remove_file(&part_path);
+            anyhow::bail!("Antigravity 文件校验失败，已清理损坏分片，请重试下载");
+        }
+        // Persist verified package so any subsequent extraction/rename failure won't require re-downloading.
+        if verified_path.exists() {
+            let _ = fs::remove_file(&verified_path);
+        }
+        fs::rename(&part_path, &verified_path)?;
+        monitor.report_percent(
+            "verify",
+            "SHA-256 校验通过，正在解压并落盘",
+            downloaded_bytes,
+            Some(downloaded_bytes),
+            Some(92),
+        );
+    }
+
+    // 3. Extract / copy from verified cache into staging dir (keep verified.pkg intact until final rename succeeds)
+    if cfg!(windows) {
+        fs::copy(&verified_path, dir.join("agy.exe"))?;
+    } else {
+        let mut tar = Command::new("tar");
+        tar.current_dir(dir).arg("-xzf").arg(&verified_path);
+        run(&mut tar, monitor, None)?;
         fs::rename(dir.join("antigravity"), dir.join("agy"))?;
-        fs::remove_file(archive)?;
     }
     Ok(())
 }
@@ -683,7 +802,14 @@ impl Package {
         Ok(self.executable(&self.root()?.join(self.version)))
     }
     pub fn install(&self, monitor: &dyn Monitor) -> Result<PathBuf> {
-        self.install_version(self.version, monitor)
+        if let Some(v) = self.installed().first() {
+            return self.installed_path(v);
+        }
+        let _ = super::agent_versions::refresh(false);
+        self.install_version(
+            self.newest(super::agent_versions::cached().as_ref()),
+            monitor,
+        )
     }
     pub fn install_version(&self, target: &str, monitor: &dyn Monitor) -> Result<PathBuf> {
         use crate::managed::agent_versions::{cached, version};
@@ -702,7 +828,12 @@ impl Package {
             let exe = self.executable(&dest);
             monitor.report(
                 "install",
-                &format!("检测到已安装版本 {}@{}，直接复用 ({})", self.id, target, exe.display()),
+                &format!(
+                    "检测到已安装版本 {}@{}，直接复用 ({})",
+                    self.id,
+                    target,
+                    exe.display()
+                ),
                 0,
                 None,
             );
@@ -763,7 +894,12 @@ impl Package {
                     .context("无有效的版本信息")?["distribution"]["binary"]
                     .clone()
             };
-            install_agy(stage.path(), monitor, &data)?;
+            let cache_dir = registry::home()?
+                .join("agents")
+                .join(".cache")
+                .join(self.id)
+                .join(target);
+            install_agy(stage.path(), &cache_dir, monitor, &data)?;
         }
         ensure!(
             self.executable(stage.path()).is_file(),
@@ -783,6 +919,16 @@ impl Package {
             format!("{}@{target}", self.id),
         )?;
         fs::rename(stage.path(), &dest)?;
+        if self.npm.is_none() {
+            if let Ok(home) = registry::home() {
+                let _ = fs::remove_dir_all(
+                    home.join("agents")
+                        .join(".cache")
+                        .join(self.id)
+                        .join(target),
+                );
+            }
+        }
         let exe = self.executable(&dest);
         monitor.report_percent(
             "verify",

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 
 const exe = process.platform === 'win32' ? 'codial.exe' : 'codial';
 const binary = process.env.CODIAL_TEST_BINARY ??
-  fileURLToPath(new URL(`../../clients/web/dist/server/${process.platform}-${process.arch}/${exe}`, import.meta.url));
+  fileURLToPath(new URL(`../../server/target/release/${exe}`, import.meta.url));
 
 function initialize(dir, projects) {
   const { run } = createClient(dir);

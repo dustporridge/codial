@@ -1,4 +1,7 @@
-use crate::acp::{acp_config, agent_install::Monitor};
+use crate::acp::{
+    acp_config,
+    agent_install::{Monitor, Package},
+};
 use crate::acp::{client, discover, AcpManager};
 use anyhow::{ensure, Context, Result};
 use serde::Serialize;
@@ -132,22 +135,25 @@ impl Job {
     async fn uninstall(
         &self,
         manager: Arc<AcpManager>,
-        version: String,
+        clear_data: bool,
+        roots: Vec<std::path::PathBuf>,
     ) -> Result<Option<client::HandshakeInfo>> {
-        self.report_percent(
-            "uninstall",
-            &format!("准备卸载 {} 托管版本 {version}", self.agent),
-            0,
-            None,
-            Some(15),
-        );
+        self.report_percent("uninstall", "准备卸载托管程序", 0, None, Some(15));
         let _guard = manager.setup.lock().await;
         let package = crate::acp::agent_install::PACKAGES
             .iter()
             .find(|p| p.id == self.agent)
             .context("未知托管程序")?;
+        let registry = acp_config::load()?;
+        let saved = registry.agents.iter().find(|a| a.id == self.agent);
+        let version = match saved {
+            Some(cfg) => package
+                .managed_version(std::path::Path::new(&cfg.command))
+                .context("不能卸载外部程序")?,
+            None => package.installed().into_iter().next().context("未安装")?,
+        };
         let dir = package.version_dir(&version)?.canonicalize()?;
-        let exe = package.installed_path(&version).ok();
+
         let pretty_dir = display_path(&dir);
         self.report_percent(
             "uninstall",
@@ -180,16 +186,18 @@ impl Job {
             t.status = "saving".into();
             t.stage = "uninstall".into();
             t.percent = Some(55);
-            let msg = format!("正在清理 {} 的登录信息", self.agent);
+            let msg = format!("正在卸载 {}", self.agent);
             push_task_log(t, msg.clone());
             t.message = msg;
             true
         }) {
             return Ok(None);
         }
-        let _ = acp_config::remove(&self.agent);
-        let _ = acp_config::clear_isolated_auth_dir(&self.agent);
-        let _ = crate::acp::auth::clear_host_cli_auth(&self.agent, exe.as_deref()).await;
+        if !clear_data {
+            if let Some(cfg) = saved {
+                acp_config::retain_settings(cfg)?;
+            }
+        }
         self.report_percent(
             "uninstall",
             &format!("正在删除托管目录：{pretty_dir}"),
@@ -197,10 +205,29 @@ impl Job {
             None,
             Some(80),
         );
-        tokio::task::spawn_blocking(move || package.uninstall_version(&version)).await??;
+        tokio::task::spawn_blocking(move || {
+            prune_versions(package, &version)?;
+            package.uninstall_version(&version)
+        })
+        .await??;
+        if saved.is_some() {
+            acp_config::remove(&self.agent)?;
+        }
+        acp_config::clear_cached_agent(&self.agent)?;
+        if clear_data {
+            acp_config::clear_retained(&self.agent)?;
+            for root in roots {
+                crate::managed::acp_chats::clear_agent(&root, &self.agent)
+                    .context("程序已卸载，但部分工作区的会话清理失败")?;
+            }
+        }
         self.report_percent(
             "uninstalled",
-            "已卸载托管版本并清理登录信息",
+            if clear_data {
+                "已卸载并清理 Codial 数据"
+            } else {
+                "已卸载，保留登录、配置和会话"
+            },
             0,
             None,
             Some(100),
@@ -225,8 +252,28 @@ impl Job {
         );
         let target = self.tasks.borrow()[&self.agent].target_version.clone();
         let switching = target.is_some();
+        let mut pending = None;
+        let fresh = if install && !migrate {
+            crate::acp::agent_install::PACKAGES
+                .iter()
+                .find(|p| p.id == self.agent && p.installed().is_empty())
+        } else {
+            None
+        };
         let mut cfg = if let Some(version) = target {
-            let mut cfg = existing.clone().context("请先接入 Agent")?;
+            ensure!(
+                !manager
+                    .sessions
+                    .read()
+                    .await
+                    .values()
+                    .any(|s| s.agent_id == self.agent),
+                "请先关闭活动会话"
+            );
+            let mut cfg = match existing.clone() {
+                Some(cfg) => cfg,
+                None => discover::prepare(&self.agent, false)?,
+            };
             let p = crate::acp::agent_install::PACKAGES
                 .iter()
                 .find(|p| p.id == self.agent)
@@ -243,6 +290,28 @@ impl Job {
                 None,
             );
             let job = self.clone();
+            let current = p
+                .managed_version(std::path::Path::new(&cfg.command))
+                .context("非托管版本")?;
+            let dir = p.version_dir(&current)?.canonicalize()?;
+            ensure!(
+                !acp_config::load()?.agents.iter().any(|a| a.id != self.agent
+                    && std::path::Path::new(&a.command)
+                        .canonicalize()
+                        .is_ok_and(|c| c.starts_with(&dir))),
+                "其他接入仍引用当前版本"
+            );
+            ensure!(
+                crate::managed::agent_versions::version(&version)
+                    > crate::managed::agent_versions::version(&current),
+                "已是最新版本"
+            );
+            let newly_installed = !p.installed().contains(&version);
+            pending = Some(Pending {
+                package: p,
+                version: version.clone(),
+                rollback: newly_installed,
+            });
             let path =
                 tokio::task::spawn_blocking(move || p.install_version(&version, job.as_ref()))
                     .await??;
@@ -267,6 +336,15 @@ impl Job {
             })
             .await??
         };
+        if let Some(p) = fresh {
+            if let Some(version) = p.managed_version(std::path::Path::new(&cfg.command)) {
+                pending = Some(Pending {
+                    package: p,
+                    version,
+                    rollback: true,
+                });
+            }
+        }
         // Explicit direct login uses a Codial-isolated auth directory so users can sign in
         // with a different account without touching their host CLI/desktop credentials.
         let scope_changed = if method.is_some() {
@@ -280,6 +358,34 @@ impl Job {
             return Ok(None);
         }
         if install && !migrate {
+            let verified = client::probe_with(&cfg, None, Some(self.clone()), true).await;
+            ensure!(
+                verified.protocol_version.is_some(),
+                "安装验证失败：{}",
+                verified.error.as_deref().unwrap_or("无法建立 ACP 连接")
+            );
+            if self.cancelled() {
+                return Ok(None);
+            }
+            let _guard = manager.setup.lock().await;
+            if acp_config::load()?
+                .agents
+                .iter()
+                .all(|a| a.id != self.agent)
+            {
+                acp_config::restore_settings(&self.agent, &cfg.command)?;
+            }
+            if let Some(p) = crate::acp::agent_install::PACKAGES
+                .iter()
+                .find(|p| p.id == self.agent)
+            {
+                if let Some(v) = p.managed_version(std::path::Path::new(&cfg.command)) {
+                    prune_versions(p, &v)?;
+                }
+            }
+            if let Some(candidate) = pending.as_mut() {
+                candidate.rollback = false;
+            }
             self.report("installed", "已安装，等待登录", 0, None);
             return Ok(None);
         }
@@ -303,6 +409,28 @@ impl Job {
             result=client::probe_with(&cfg,method,Some(self.clone()),methods_only)=>result,
             _=cancelled=>return Ok(None)
         };
+        if switching && existing.is_none() && info.protocol_version.is_some() && info.auth_required
+        {
+            let _guard = manager.setup.lock().await;
+            if self.cancelled() {
+                return Ok(None);
+            }
+            ensure!(
+                !acp_config::load()?
+                    .agents
+                    .iter()
+                    .any(|a| a.id == self.agent),
+                "配置已变更"
+            );
+            if let Some(candidate) = pending.as_ref() {
+                prune_versions(candidate.package, &candidate.version)?;
+            }
+            if let Some(candidate) = pending.as_mut() {
+                candidate.rollback = false;
+            }
+            self.report("installed", "已更新，等待登录", 0, None);
+            return Ok(None);
+        }
         if info.ok {
             let snapshot = AcpManager::snapshot_from_handshake(&info);
             if existing.is_none() || migrate || switching || scope_changed {
@@ -315,6 +443,17 @@ impl Job {
                         == existing,
                     "配置已变更，请重新验证"
                 );
+                if switching {
+                    ensure!(
+                        !manager
+                            .sessions
+                            .read()
+                            .await
+                            .values()
+                            .any(|s| s.agent_id == self.agent),
+                        "请先关闭活动会话"
+                    );
+                }
                 let mut save = false;
                 self.tasks.send_modify(|map| {
                     let t = map.get_mut(&self.agent).unwrap();
@@ -327,16 +466,84 @@ impl Job {
                     return Ok(None);
                 }
                 cfg.last_verified = Some(snapshot);
+                let command = cfg.command.clone();
                 acp_config::upsert(cfg)?;
+                if let Some(candidate) = pending.as_mut() {
+                    candidate.rollback = false;
+                }
+                if let Some(p) = crate::acp::agent_install::PACKAGES
+                    .iter()
+                    .find(|p| p.id == self.agent)
+                {
+                    if let Some(v) = p.managed_version(std::path::Path::new(&command)) {
+                        prune_versions(p, &v)?;
+                    }
+                }
             } else {
-                let _ = acp_config::record_verification(&self.agent, snapshot);
+                acp_config::record_verification(&self.agent, snapshot)?;
+                // Migrate legacy multi-version installs only after the selected binary works.
+                if let Some(p) = crate::acp::agent_install::PACKAGES
+                    .iter()
+                    .find(|p| p.id == self.agent)
+                {
+                    if let Some(v) = p.managed_version(std::path::Path::new(&cfg.command)) {
+                        prune_versions(p, &v)?;
+                    }
+                }
             }
         }
         Ok(Some(info))
     }
 }
+// Remove a newly downloaded candidate on failed verification or cancellation.
+struct Pending {
+    package: &'static Package,
+    version: String,
+    rollback: bool,
+}
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if self.rollback
+            && acp_config::load().is_ok_and(|r| {
+                r.agents.iter().all(|a| {
+                    self.package
+                        .managed_version(std::path::Path::new(&a.command))
+                        .as_ref()
+                        != Some(&self.version)
+                })
+            })
+        {
+            let _ = self.package.uninstall_version(&self.version);
+        }
+    }
+}
+fn prune_versions(p: &Package, keep: &str) -> Result<()> {
+    let registry = acp_config::load()?;
+    for v in p.installed() {
+        if v == keep {
+            continue;
+        }
+        let dir = p.version_dir(&v)?.canonicalize()?;
+        ensure!(
+            !registry
+                .agents
+                .iter()
+                .any(|a| std::path::Path::new(&a.command)
+                    .canonicalize()
+                    .is_ok_and(|c| c.starts_with(&dir))),
+            "旧版本仍被引用"
+        );
+        p.uninstall_version(&v)?;
+    }
+    Ok(())
+}
 static SEQ: AtomicU64 = AtomicU64::new(1);
-pub fn start(manager: Arc<AcpManager>, id: String, action: TaskAction) -> Result<u64> {
+pub fn start(
+    manager: Arc<AcpManager>,
+    id: String,
+    action: TaskAction,
+    roots: Vec<std::path::PathBuf>,
+) -> Result<u64> {
     ensure!(
         acp_config::load()?.agents.iter().any(|a| a.id == id)
             || crate::acp::agent_install::PACKAGES
@@ -344,7 +551,18 @@ pub fn start(manager: Arc<AcpManager>, id: String, action: TaskAction) -> Result
                 .any(|p| p.id == id),
         "未知 Agent"
     );
-    let target_version = action.target_version();
+    let target_version = if matches!(action, TaskAction::Update) {
+        let p = crate::acp::agent_install::PACKAGES
+            .iter()
+            .find(|p| p.id == id)
+            .context("仅托管程序可更新")?;
+        Some(
+            p.newest(crate::managed::agent_versions::cached().as_ref())
+                .to_owned(),
+        )
+    } else {
+        None
+    };
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let job = Arc::new(Job {
         tasks: manager.tasks.0.clone(),
@@ -385,9 +603,7 @@ pub fn start(manager: Arc<AcpManager>, id: String, action: TaskAction) -> Result
     let methods_only = matches!(action, TaskAction::ListAuthMethods);
     tokio::spawn(async move {
         let result = match action {
-            TaskAction::UninstallVersion { uninstall_version } => {
-                job.uninstall(manager, uninstall_version).await
-            }
+            TaskAction::Uninstall { clear_data } => job.uninstall(manager, clear_data, roots).await,
             TaskAction::Install => job.clone().run(manager, true, false, None).await,
             TaskAction::ListAuthMethods => job.clone().run(manager, false, true, None).await,
             TaskAction::Authenticate { method_id, .. } => {
@@ -395,7 +611,8 @@ pub fn start(manager: Arc<AcpManager>, id: String, action: TaskAction) -> Result
                     .run(manager, false, false, Some(method_id))
                     .await
             }
-            TaskAction::Verify | TaskAction::SwitchVersion { .. } => {
+
+            TaskAction::Verify | TaskAction::Update => {
                 job.clone().run(manager, false, false, None).await
             }
         };

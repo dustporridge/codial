@@ -19,7 +19,6 @@ pub struct DiscoveredAgent {
     upgrade_available: bool,
     active_version: Option<String>,
     latest_version: String,
-    installed_versions: Vec<String>,
     installed_at: Option<u64>,
     adapter: bool,
     managed: bool,
@@ -274,11 +273,7 @@ fn desktop_detected(id: &str) -> bool {
 }
 
 fn locate(p: &Package, dirs: &[PathBuf]) -> (Option<PathBuf>, &'static str) {
-    let managed = p
-        .managed()
-        .ok()
-        .filter(|p| p.is_file())
-        .or_else(|| p.installed().first().and_then(|v| p.installed_path(v).ok()));
+    let managed = p.installed().first().and_then(|v| p.installed_path(v).ok());
     if managed.is_none() && !matches!(p.id, "codex" | "claude-code") {
         if let Some(path) = find_executable_in(dirs, p.bin) {
             return (Some(path), "system");
@@ -294,7 +289,6 @@ pub fn discover_local_agents(reg: &AcpRegistry) -> Vec<DiscoveredAgent> {
         .map(|p| {
             let (path, source) = locate(p, &dirs);
             let saved = reg.agents.iter().find(|a| a.id == p.id);
-            let installed_versions = p.installed();
             let adapter = matches!(p.id, "codex" | "claude-code");
             let path = saved.map(|a| PathBuf::from(&a.command)).or(path);
             let active_version = path.as_deref().and_then(|path| p.managed_version(path));
@@ -337,11 +331,14 @@ pub fn discover_local_agents(reg: &AcpRegistry) -> Vec<DiscoveredAgent> {
                 status: if path.is_some() { "ready" } else { "missing" },
                 executable_path: path,
                 configured: saved.is_some(),
-                upgrade_available: saved.is_some_and(legacy_codex),
+                upgrade_available: saved.is_some_and(legacy_codex)
+                    || active_version.as_deref().is_some_and(|v| {
+                        super::agent_versions::version(p.newest(catalog.as_ref()))
+                            > super::agent_versions::version(v)
+                    }),
                 active_version,
                 managed,
                 adapter,
-                installed_versions,
                 installed_at,
                 latest_version: p.newest(catalog.as_ref()).to_owned(),
             }

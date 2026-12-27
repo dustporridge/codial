@@ -72,6 +72,17 @@ impl Workspace {
         }
         let mut cfg = self.config.clone();
         let response = match op {
+            "module_plan_propose" | "module_plan_apply" | "module_plan_discard" => {
+                let project = body["projectId"].as_str().context("请指定 projectId")?;
+                ensure!(cfg.projects.iter().any(|p| p.id.0 == project), "未知工程");
+                codial_classifier::planning::modules::plan(
+                    project,
+                    facts,
+                    &mut cfg.extra,
+                    op,
+                    &body,
+                )?
+            }
             op if op.starts_with("business-domains/") => super::business_domains::update(
                 &mut cfg,
                 facts,

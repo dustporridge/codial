@@ -113,70 +113,12 @@ pub enum TaskAction {
     Authenticate {
         #[serde(rename = "methodId")]
         method_id: String,
-        #[serde(default, rename = "targetVersion")]
-        target_version: Option<String>,
     },
-    SwitchVersion {
-        #[serde(rename = "targetVersion")]
-        target_version: String,
+    Update,
+    Uninstall {
+        #[serde(default, rename = "clearData")]
+        clear_data: bool,
     },
-    UninstallVersion {
-        #[serde(rename = "uninstallVersion")]
-        uninstall_version: String,
-    },
-}
-
-impl TaskAction {
-    pub fn from_legacy(
-        install: bool,
-        method_id: Option<String>,
-        target_version: Option<String>,
-        methods_only: bool,
-        uninstall_version: Option<String>,
-    ) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            uninstall_version.is_none()
-                || (!methods_only && !install && method_id.is_none() && target_version.is_none()),
-            "卸载不能与其他操作组合"
-        );
-        anyhow::ensure!(
-            !methods_only || (!install && method_id.is_none() && target_version.is_none()),
-            "登录方式查询不能同时安装或授权"
-        );
-        anyhow::ensure!(
-            !install || (method_id.is_none() && target_version.is_none()),
-            "安装不能同时授权或切换版本"
-        );
-        if let Some(version) = uninstall_version {
-            return Ok(Self::UninstallVersion {
-                uninstall_version: version,
-            });
-        }
-        if methods_only {
-            return Ok(Self::ListAuthMethods);
-        }
-        if install {
-            return Ok(Self::Install);
-        }
-        if let Some(method_id) = method_id {
-            return Ok(Self::Authenticate {
-                method_id,
-                target_version,
-            });
-        }
-        if let Some(target_version) = target_version {
-            return Ok(Self::SwitchVersion { target_version });
-        }
-        Ok(Self::Verify)
-    }
-
-    pub fn target_version(&self) -> Option<String> {
-        match self {
-            Self::Authenticate { target_version, .. } => target_version.clone(),
-            Self::SwitchVersion { target_version } => Some(target_version.clone()),
-            _ => None,
-        }
-    }
 }
 
 /// Platform-configured external MCP / Skill entry (distinct from Agent private tools & Codial MCP).
@@ -297,33 +239,52 @@ pub struct SetupBody {
     #[serde(default)]
     pub methods_only: bool,
     pub method_id: Option<String>,
-    pub target_version: Option<String>,
-    pub uninstall_version: Option<String>,
+    #[serde(default)]
+    pub clear_data: bool,
 }
 
 impl SetupBody {
     pub fn into_task(self) -> anyhow::Result<TaskAction> {
-        let Some(action) = self.action else {
-            return TaskAction::from_legacy(
-                self.install,
-                self.method_id,
-                self.target_version,
-                self.methods_only,
-                self.uninstall_version,
-            );
+        use anyhow::ensure;
+        ensure!(
+            !self.clear_data || self.action.as_deref() == Some("uninstall"),
+            "清理数据仅适用于卸载"
+        );
+        ensure!(!(self.install && self.methods_only), "操作冲突");
+        let legacy = if self.install {
+            "install"
+        } else if self.methods_only {
+            "list-auth-methods"
+        } else if self.method_id.is_some() {
+            "authenticate"
+        } else {
+            "verify"
         };
-        let mut input = serde_json::json!({"action":action});
-        for (key, value) in [
-            ("methodId", self.method_id),
-            ("targetVersion", self.target_version),
-            ("uninstallVersion", self.uninstall_version),
-        ] {
-            if let Some(value) = value {
-                anyhow::ensure!(!value.trim().is_empty(), "{key} 不能为空");
-                input[key] = value.into();
-            }
-        }
-        Ok(serde_json::from_value(input)?)
+        let action = self.action.as_deref().unwrap_or(legacy);
+        ensure!(
+            (!self.install && !self.methods_only) || action == legacy,
+            "操作冲突"
+        );
+        ensure!(
+            self.method_id.is_none() || action == "authenticate",
+            "登录方式仅适用于授权"
+        );
+        Ok(match action {
+            "install" => TaskAction::Install,
+            "verify" => TaskAction::Verify,
+            "list-auth-methods" => TaskAction::ListAuthMethods,
+            "authenticate" => TaskAction::Authenticate {
+                method_id: self
+                    .method_id
+                    .filter(|v| !v.trim().is_empty())
+                    .ok_or_else(|| anyhow::anyhow!("缺少登录方式"))?,
+            },
+            "update" => TaskAction::Update,
+            "uninstall" => TaskAction::Uninstall {
+                clear_data: self.clear_data,
+            },
+            _ => anyhow::bail!("不支持的操作"),
+        })
     }
 }
 

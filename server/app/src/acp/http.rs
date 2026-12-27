@@ -249,7 +249,10 @@ async fn set_session_permission_mode(
         .await
         .map_err(|e| error(StatusCode::NOT_FOUND, &e.to_string()))?;
     if matches!(session.profile, "spec-plan" | "spec") && session.permission_mode() != body.mode {
-        return Err(error(StatusCode::BAD_REQUEST, "Spec 会话权限由当前任务固定"));
+        return Err(error(
+            StatusCode::BAD_REQUEST,
+            "Spec 会话权限由当前任务固定",
+        ));
     }
     session.set_permission_mode(body.mode);
     Ok(Json(
@@ -363,8 +366,8 @@ async fn setup_agent(
         .agents
         .into_iter()
         .find(|a| a.id == id);
-    if body.methods_only || body.target_version.is_some() || body.uninstall_version.is_some() {
-        return Err(error(StatusCode::BAD_REQUEST, "版本切换请使用任务接口"));
+    if body.action.is_some() || body.clear_data || body.methods_only {
+        return Err(error(StatusCode::BAD_REQUEST, "请使用任务接口"));
     }
     if body.install {
         if existing.is_some() || body.method_id.is_some() {
@@ -748,7 +751,23 @@ async fn start_task(
     let action = body
         .into_task()
         .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
-    let task = super::tasks::start(app.acp.clone(), id, action)
+    let mut roots = vec![];
+    if matches!(
+        action,
+        codial_agent::TaskAction::Uninstall { clear_data: true }
+    ) {
+        roots.push(app.current.read().await.0.root.clone());
+        roots.extend(
+            codial_found::user_registry::load()
+                .map_err(bad_request)?
+                .workspaces
+                .into_iter()
+                .map(|r| r.path),
+        );
+        roots.sort();
+        roots.dedup();
+    }
+    let task = super::tasks::start(app.acp.clone(), id, action, roots)
         .map_err(|e| error(StatusCode::CONFLICT, &e.to_string()))?;
     Ok(Json(json!({"id":task})))
 }

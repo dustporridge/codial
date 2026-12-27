@@ -453,6 +453,15 @@ pub fn plan(
                 })
             }
         }
+        "module_plan_discard" => {
+            let draft = drafts.get(project).context("没有待确认提案")?;
+            ensure!(
+                args["proposalId"] == draft["proposalId"],
+                "提案已替换，请刷新"
+            );
+            drafts.remove(project);
+            json!({"discarded":true})
+        }
         "module_plan_apply" => {
             let draft = pending.context("当前工程没有待应用的提案")?;
             ensure!(

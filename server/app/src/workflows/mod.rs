@@ -148,7 +148,18 @@ pub fn derive_views(data: &mut Value, config: &WorkspaceConfig) {
         &input,
         config.extra.get("modules"),
     );
-    if let Some(proposals) = config.extra.get("domainProposals") {
-        data["domains"]["proposals"] = proposals.clone();
+    let mut proposals = vec![];
+    if let Some(drafts) = config.extra.get("moduleDrafts").and_then(Value::as_object) {
+        for (project, draft) in drafts {
+            for module in draft["modules"].as_array().into_iter().flatten() {
+                let mut row = module.clone();
+                row["projectId"] = Value::String(project.clone());
+                row["proposalId"] = draft["proposalId"].clone();
+                row["members"] = serde_json::json!([]);
+                row["status"] = serde_json::json!("proposed");
+                proposals.push(row);
+            }
+        }
     }
+    data["domains"]["proposals"] = Value::Array(proposals);
 }

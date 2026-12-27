@@ -341,6 +341,42 @@ pub fn record_verification(id: &str, snapshot: VerifiedSnapshot) -> Result<()> {
     Ok(())
 }
 
+fn retained_path(id: &str) -> Result<std::path::PathBuf> {
+    isolated_auth_dir(id)?;
+    Ok(registry::home()?
+        .join("retained")
+        .join(format!("{id}.json")))
+}
+
+pub fn retain_settings(cfg: &AcpAgentConfig) -> Result<()> {
+    save_at(
+        &retained_path(&cfg.id)?,
+        &AcpRegistry {
+            agents: vec![cfg.clone()],
+            ..Default::default()
+        },
+    )
+}
+
+pub fn restore_settings(id: &str, command: &str) -> Result<()> {
+    let path = retained_path(id)?;
+    if let Some(mut cfg) = read_at(&path)?.agents.into_iter().find(|a| a.id == id) {
+        cfg.command = command.into();
+        cfg.last_verified = None;
+        upsert(cfg)?;
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+pub fn clear_retained(id: &str) -> Result<()> {
+    let path = retained_path(id)?;
+    if path.try_exists()? {
+        fs::remove_file(path)?;
+    }
+    clear_isolated_auth_dir(id)
+}
+
 pub fn remove(id: &str) -> Result<AcpRegistry> {
     let path = config_path()?;
     let mut reg = read_at(&path)?;
@@ -432,6 +468,18 @@ fn save_agent_capabilities_full(
         entry.available_commands = Some(cmds);
     }
     entry.updated_at = crate::managed::acp_chats::now_millis();
+    write_cache(&path, &map)
+}
+
+pub fn clear_cached_agent(id: &str) -> Result<()> {
+    let mut map = load_capabilities_cache();
+    if map.remove(id).is_some() {
+        write_cache(&capabilities_cache_path()?, &map)?;
+    }
+    Ok(())
+}
+
+fn write_cache(path: &Path, map: &BTreeMap<String, CachedAgentCapabilities>) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }

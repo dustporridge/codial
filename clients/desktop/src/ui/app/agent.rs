@@ -713,7 +713,9 @@ impl Agent {
                     self.notice = "已保存".into();
                     self.settings.close();
                 } else if matches!(r, Request::Discover) {
-                    self.notice = "已完成环境探测与更新检查".into();
+                    self.notice = self.catalog["updateError"].as_str()
+                        .map(|e| format!("检查更新失败，保留本地版本信息：{e}"))
+                        .unwrap_or_else(|| "已完成环境探测与更新检查".into());
                 }
             }
             Request::CapSave => {
@@ -1075,7 +1077,7 @@ impl CodialApp {
         std::thread::spawn(move || {
             let result = if matches!(kind, Request::Discover) {
                 let update_err = client
-                    .acp("POST", "updates", json!({"force": true}))
+                    .acp("POST", "updates", body)
                     .err()
                     .map(|e| e.to_string());
                 client

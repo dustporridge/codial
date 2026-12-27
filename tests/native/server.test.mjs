@@ -7,17 +7,25 @@ import { mkdtemp, mkdir, writeFile, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CodialClient } from '../../clients/web/dist/http/client.js';
+import {createRequire} from 'node:module';
+import {host,inputs,verify} from '../../tooling/client-kit/artifacts.mjs';
 
-const out = fileURLToPath(new URL('../../clients/web/dist/',import.meta.url));
-const binary = process.env.CODIAL_TEST_BINARY ?? join(out,'server',process.platform+'-'+process.arch,process.platform === 'win32' ? 'codial.exe' : 'codial');
+const requireClient = createRequire(new URL('../../clients/package.json',import.meta.url));
+const sdk = new URL('../../clients/sdk/',import.meta.url);
+requireClient('esbuild').buildSync({
+  entryPoints:[fileURLToPath(new URL('src/sdk/index.ts',sdk))],
+  outfile:fileURLToPath(new URL('dist/native-test.mjs',sdk)),
+  bundle:true,format:'esm',platform:'node',
+});
+const {CodialClient}=await import(new URL('dist/native-test.mjs',sdk));
+const binary=process.env.CODIAL_TEST_BINARY ?? verify(inputs(),'release',host,requireClient('./sdk/src/generated/compat.json')).binary;
 
 function start(dir,...args) {
     return startWithEnv(dir,{...process.env,CODIAL_HOME:join(dir,'home')}, ...args);
 }
 
 function startWithEnv(dir,env,...args) {
-    const child = spawn(binary,['serve','--root',dir,'--port','0','--static',join(out,'web'),...args],{stdio:['ignore','ignore','pipe'],env});
+    const child = spawn(binary,['serve','--root',dir,'--port','0','--no-static',...args],{stdio:['ignore','ignore','pipe'],env});
     const ready = new Promise((resolve,reject) => {
       let log = '';
       const timeout = setTimeout(() => reject(new Error(log || 'no listening address')),10000);
@@ -125,29 +133,90 @@ test('ACP managed setup saves only verified agents and reuses installations', {t
     }));
     const updates=await fetch(base+'updates',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"force":false}'});
     assert.equal((await updates.json()).discovered.find(d=>d.id==='codex').latestVersion,'99.0.1');
-    const switchVersion=async(targetVersion,status)=>{
-      const t=await runSetupTask({targetVersion});
-      assert.equal(t.status,status,t.message);
-    };
-    await switchVersion('99.0.1','completed');
-    assert.equal((await discover()).activeVersion,'99.0.1');
-    await switchVersion('99.0.8','failed');
-    assert.equal((await discover()).activeVersion,'99.0.1');
-    await switchVersion(original,'completed');
-    const {lastVerified:_c,...actualAfterSwitch}=(await agents()).agents[0];
-    assert.deepEqual(actualAfterSwitch,expectedAgent);
-    assert.equal((await runSetupTask({uninstallVersion:original})).status,'failed');
-    assert.ok((await fetch(base+'agents/codex',{method:'DELETE'})).ok);
+    const managed = join(env.CODIAL_HOME,'agents','codex');
+    const missing = path => assert.rejects(readFile(path), {code:'ENOENT'});
+    const marker = v => join(managed,v,'.codial-install');
     const external=join(fakeBin,win?'codex-acp.cmd':'codex-acp');
     await writeFile(external,shim,{mode:0o755});
-    assert.equal((await discover()).managed,true);
-    assert.equal((await runSetupTask({uninstallVersion:'../executables'})).status,'failed');
     const credential=await readFile(join(dir,'auth'),'utf8');
-    for(const v of [original,'99.0.1']){
-      const removed=await runSetupTask({uninstallVersion:v});
-      assert.equal(removed.status,'completed',removed.message);
-      assert.equal((await discover()).installedVersions.includes(v),false);
+    assert.equal((await discover()).upgradeAvailable,true);
+    // A failed npm process must leave the working command and credentials alone.
+    const installer=join(dir,'install.cjs');
+    const installScript=await readFile(installer,'utf8');
+    await writeFile(installer,'process.exit(17)');
+    assert.equal((await runSetupTask({action:'update'})).status,'failed');
+    assert.equal((await discover()).activeVersion,original);
+    assert.equal((await agents()).agents[0].command,expectedAgent.command);
+    await missing(marker('99.0.1'));
+    // A package may install successfully but fail to speak ACP.
+    await writeFile(installer, installScript.replace(JSON.stringify(shim),JSON.stringify(win?'@exit /b 1':'#!/bin/sh\nexit 1')));
+    assert.equal((await runSetupTask({action:'update'})).status,'failed');
+    assert.equal((await discover()).activeVersion,original);
+    await missing(marker('99.0.1'));
+    await writeFile(installer,installScript);
+    // Simulate a legacy installation. Only verified, owned versions may be pruned.
+    const legacyBin=join(managed,'0.0.1','node_modules','.bin');
+    await mkdir(legacyBin,{recursive:true});
+    await writeFile(join(legacyBin,win?'codex-acp.cmd':'codex-acp'),shim,{mode:0o755});
+    await writeFile(marker('0.0.1'),'codex@0.0.1');
+    const updated=await runSetupTask({action:'update'});
+    assert.equal(updated.status,'completed',updated.message);
+    assert.equal((await discover()).activeVersion,'99.0.1');
+    await missing(marker(original));
+    await missing(marker('0.0.1'));
+    assert.equal((await runSetupTask({action:'update'})).status,'failed');
+    const auth=join(env.CODIAL_HOME,'auth','codex');
+    await mkdir(auth,{recursive:true});
+    await writeFile(join(auth,'session'),'test');
+    const other=join(env.CODIAL_HOME,'auth','other');
+    await mkdir(other,{recursive:true});
+    await writeFile(join(other,'session'),'other');
+    const post=async (route,body)=>{
+      const res=await fetch(base+route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      assert.ok(res.ok,await res.clone().text());
+      return res.json();
+    };
+    const {sessionId}=await post('sessions',{agentId:'codex',scope:'workspace'});
+    const route='sessions/'+sessionId;
+    assert.equal((await runSetupTask({action:'uninstall',clearData:true})).status,'failed');
+    assert.equal(await readFile(join(auth,'session'),'utf8'),'test');
+    const response=await fetch(base+route+'/events',{signal:AbortSignal.timeout(8000)});
+    const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
+    await post(route+'/prompt',{content:'say-hello'});
+    let output='';
+    while(!output.includes('"done"')) {
+      const message=await reader.read();
+      assert.ok(!message.done);
+      output+=message.value;
     }
+    await reader.cancel();
+    assert.ok((await fetch(base+route,{method:'DELETE'})).ok);
+    const chatIds=()=>{
+      const db=new Database(join(dir,'.codial','state.sqlite3'),{readOnly:true});
+      try {return db.prepare('SELECT chat_id FROM agent_chats WHERE agent_id=?').all('codex').map(row=>row.chat_id);}
+      finally {db.close();}
+    };
+    const before=chatIds();
+    assert.equal(before.length,1);
+    const uninstall=await runSetupTask({action:'uninstall'});
+    assert.equal(uninstall.status,'completed',uninstall.message);
+    await missing(marker('99.0.1'));
+    assert.deepEqual(chatIds(),before);
+    assert.equal((await agents()).agents.length,0);
+    assert.equal(await readFile(join(auth,'session'),'utf8'),'test');
+    const reinstall=await runSetupTask({action:'install'});
+    assert.equal(reinstall.status,'completed',reinstall.message);
+    assert.equal((await agents()).agents[0].id,'codex');
+    assert.equal((await agents()).agents[0].name,'My Codex');
+    assert.equal((await discover()).activeVersion,'99.0.1');
+    const purge=await runSetupTask({action:'uninstall',clearData:true});
+    assert.equal(purge.status,'completed',purge.message);
+    await missing(marker('99.0.1'));
+    assert.deepEqual(chatIds(),[]);
+    await missing(join(auth,'session'));
+    await missing(join(env.CODIAL_HOME,'retained','codex.json'));
+    assert.equal(await readFile(join(other,'session'),'utf8'),'other');
+    assert.equal((await agents()).agents.length,0);
     assert.equal((await discover()).status,'missing');
     assert.equal(await readFile(external,'utf8'),shim);
     assert.equal(await readFile(join(dir,'auth'),'utf8'),credential);
@@ -334,15 +403,19 @@ test('method-level Spring, Vue and review decisions survive scoped rescans', { t
       const back = await api.functionalChains('backend');
       const ui = await api.functionalChains('web');
       const {contracts} = await api.domains();
-      assert.equal(back.length, 2);
+      assert.equal(back.length, 4);
       assert.equal(ui.length, 2);
       assert.equal(contracts.length, 2);
       for (const [action, table] of Object.entries(names)) {
-        const feature = back.find(f => f.entries[0].path === '/' + action);
+        const related=back.filter(f=>f.entries[0].path==='/'+action);
+        assert.equal(related.length,2);
+        const entry=related.find(f=>f.id.includes('Controller#load'));
+        const feature=related.find(f=>f.id.includes('QueryService#find'));
+        assert.ok(entry && feature);
         const page = ui.find(f => f.entries[0].path === '/pages/' + action);
         assert.deepEqual(feature.tables, [table]);
         assert.deepEqual(page.requests, [{method:'GET',path:'/' + action}]);
-        assert.equal(contracts.find(c => c.fromChainId === page.id).toChainId, feature.id);
+        assert.equal(contracts.find(c => c.fromChainId === page.id).toChainId, entry.id);
         const graph = await api.relations('entry:' + page.entries[0].id);
         assert.equal(graph.relatedChains.length, 1);
         const fromPageMethod = await api.relations(page.anchorUnitId + '#open');
@@ -447,7 +520,7 @@ test('frontend component roles reach the tree, page canvas, chains and review ev
   }
 });
 
-test('native CLI, isolated scan, HTTP, Web SDK, SQLite and MCP', { timeout: 40000 }, async () => {
+test('native CLI, isolated scan, HTTP, SDK, SQLite and MCP', { timeout: 40000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(),'codial-rust-'));
   const cli = (args,input) => execFileSync(binary,[...args,'--root',dir],{encoding:'utf8',input,timeout:10000});
   let child,ready;
@@ -472,10 +545,14 @@ test('native CLI, isolated scan, HTTP, Web SDK, SQLite and MCP', { timeout: 4000
     const url = await ready;
     let api = new CodialClient({url});
     assert.equal((await fetch(url + '/api/health').then(r=>r.json())).runtime,'rust');
-    assert.match(await fetch(url).then(r=>r.text()),/<script/);
+    assert.equal((await fetch(url)).status,404);
     assert.equal((await api.units()).length,0);
-    assert.deepEqual((await api.scan()).scanStats,{parsed:2,reused:0});
-    assert.deepEqual((await api.scan()).scanStats,{parsed:0,reused:2});
+    const stats = ({parsed,reused,projects})=>{
+      assert.equal(projects['project-1'].reparsedFiles,parsed);
+      return {parsed,reused};
+    };
+    assert.deepEqual(stats((await api.scan()).scanStats),{parsed:2,reused:0});
+    assert.deepEqual(stats((await api.scan()).scanStats),{parsed:0,reused:2});
     assert.equal((await api.projectUnits('project-1',{layer:'function'})).total,1);
     const first = await api.projectUnits('project-1',{page:1,pageSize:1});
     const second = await api.projectUnits('project-1',{page:2,pageSize:1});
@@ -554,7 +631,7 @@ test('native CLI, isolated scan, HTTP, Web SDK, SQLite and MCP', { timeout: 4000
     assert.equal((await api.annotations()).length,0);
     await writeFile(join(app,'OrderService.java'),'@Service class OrderService {public String list(){return "ok";} public void cancel(){}}');
     const changed = await api.scan();
-    assert.deepEqual(changed.scanStats,{parsed:1,reused:1});
+    assert.deepEqual(stats(changed.scanStats),{parsed:1,reused:1});
     assert.equal(changed.units.find(u=>u.id===service.id).role.layer,'function');
     assert.equal((await api.explainClassification(service.id)).staleOverride,true);
     assert.equal((await api.chains())[0].layers.length,2);
@@ -657,5 +734,60 @@ test('Spring + MyBatis XML and Vue contract, partial scans and project isolation
   } finally {
     await stop(child);
     await rm(dir,{recursive:true,force:true});
+  }
+});
+
+test('SDK module draft is scoped, revision checked and durable', {timeout:30000}, async()=>{
+  const dir=await mkdtemp(join(tmpdir(),'codial-plan-'));
+  const env={...process.env,CODIAL_HOME:join(dir,'home')};
+  const cli=(...args)=>execFileSync(binary,[...args,'--root',dir],{env,timeout:10000});
+  let child;
+  try {
+    const app=join(dir,'sample');
+    await mkdir(app);
+    await writeFile(join(app,'Orders.java'),'@RestController class Orders { @GetMapping("/orders") void list() {} }');
+    cli('init');
+    cli('project','add',app,'--id','orders','--stacks','java');
+    cli('scan');
+    const open=async()=>{
+      const server=start(dir);
+      child=server.child;
+      return new CodialClient({url:await server.ready});
+    };
+    let api=await open();
+    const {revision,chains}=await api.planContext('orders');
+    const {chainId}=chains[0];
+    const modules=[{id:'mall-order',name:'订单业务',summary:'查询订单',rationale:'按入口归类',
+      evidence:[{kind:'chain',id:chainId}],chainIds:[{chainId,name:'查看订单'}]}];
+    await assert.rejects(api.proposePlan('orders','stale',modules));
+    const draft=await api.proposePlan('orders',revision,modules);
+    assert.equal(draft.applied,false);
+    assert.equal((await api.domains()).proposals[0].proposalId,draft.proposalId);
+    await assert.rejects(api.applyPlan('orders','stale'));
+    await assert.rejects(api.discardPlan('orders','stale'));
+    await api.discardPlan('orders',draft.proposalId);
+    assert.deepEqual((await api.domains()).proposals,[]);
+    const next=await api.proposePlan('orders',revision,modules);
+    await stop(child); child=null;
+    api=await open();
+    assert.equal((await api.applyPlan('orders',next.proposalId)).applied,true);
+    await stop(child); child=null;
+    api=await open();
+    assert.ok((await api.domains()).domains.some(d=>d.id==='mall-order'));
+    const board=await api.workbench();
+    const domain={id:'bd-orders',name:'订单履约',summary:'查询订单',rationale:'订单模块',
+      evidence:[{kind:'module',id:'mall-order'}],
+      members:[{projectId:'orders',moduleId:'mall-order',scope:'all',role:'core'}]};
+    await assert.rejects(api.saveBusinessDomain('stale',domain));
+    assert.equal((await api.saveBusinessDomain(board.revision,domain)).applied,true);
+    await stop(child); child=null;
+    api=await open();
+    const restored=await api.workbench();
+    assert.ok(restored.businessDomains.some(d=>d.id===domain.id));
+    assert.equal((await api.deleteBusinessDomain(restored.revision,domain.id)).deleted,true);
+    assert.ok(!(await api.workbench()).businessDomains.some(d=>d.id===domain.id));
+  } finally {
+    if(child)await stop(child);
+    await rm(dir,{recursive:true,force:true,maxRetries:5});
   }
 });

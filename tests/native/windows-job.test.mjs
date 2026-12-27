@@ -10,8 +10,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 test('Windows HTTP exit releases nested MCP processes even on forced shutdown',
   {skip: process.platform !== 'win32', timeout: 20000}, async () => {
-    const binary = process.env.CODIAL_TEST_EXE || fileURLToPath(
-      new URL('../../clients/web/dist/server/win32-' + process.arch + '/codial.exe', import.meta.url));
+    const binary = process.env.CODIAL_TEST_EXE || process.env.CODIAL_TEST_BINARY || fileURLToPath(
+      new URL('../../server/target/release/codial.exe', import.meta.url));
     const root = await mkdtemp(join(tmpdir(), 'codial-job-'));
     const env = {...process.env, CODIAL_HOME: join(root, 'home')};
     const fixture = join(root, 'agent.cjs');

@@ -97,6 +97,7 @@ pub fn describe() -> Value {
         "workspaces",
         "status",
         "units",
+        "module-plan-context",
         "workbench",
         "facts",
         "entries",
@@ -134,6 +135,7 @@ pub fn describe() -> Value {
             | "graph"
             | "workspace"
             | "status"
+            | "module-plan-context"
             | "workbench"
             | "facts"
             | "exit-points"
@@ -180,6 +182,9 @@ pub fn describe() -> Value {
         ("createAnnotationSkill", "annotations/skill"),
         ("saveProfiles", "profiles"),
         ("saveIntent", "intent"),
+        ("proposePlan", "plan/propose"),
+        ("applyPlan", "plan/apply"),
+        ("discardPlan", "plan/discard"),
         ("saveBusinessDomain", "business-domains/save"),
         ("deleteBusinessDomain", "business-domains/delete"),
         ("approveBusinessDomains", "business-domains/approve"),

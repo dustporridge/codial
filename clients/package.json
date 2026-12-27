@@ -18,6 +18,7 @@
     "sdk:check": "node ../tooling/codegen/sdk.mjs --check",
     "test": "npm test -w @dustporridge/codial",
     "test:tooling": "node --test ../tests/tooling/*.test.mjs",
+    "test:native": "cargo build --manifest-path ../server/Cargo.toml --release --locked && npm run sdk:check && node --test ../tests/native/*.test.mjs",
     "test:integration": "node --test ../tests/native/*.test.mjs ../tests/integration/*.test.mjs",
     "test:pack": "node ../tests/pack/smoke.mjs",
     "typecheck": "npm run typecheck -w @dustporridge/codial-sdk && npm run typecheck -w @dustporridge/codial"

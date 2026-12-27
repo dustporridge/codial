@@ -21,6 +21,7 @@ pub(super) fn router() -> Router<App> {
         .route("/api/context/{id}", get(context_view))
         .route("/api/view/tree", get(view_tree))
         .route("/api/plan", get(get_plan))
+        .route("/api/plan/{action}", post(change_plan))
         .route("/api/requirements", get(requirements))
         .route("/api/profiles", get(get_profiles).post(save_profiles))
         .route("/api/intent", get(get_intent).post(save_intent))
@@ -48,6 +49,22 @@ async fn resource(
 ) -> Response {
     let (ws, data) = app.current.read().await.clone();
     Ok(Json(match key.as_str() {
+        "module-plan-context" => {
+            let project = q
+                .get("projectId")
+                .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "请指定 projectId"))?;
+            if !ws.config.projects.iter().any(|p| &p.id.0 == project) {
+                return Err(ApiError::new(StatusCode::BAD_REQUEST, "未知工程"));
+            }
+            codial_classifier::planning::modules::plan(
+                project,
+                &data,
+                &mut ws.config.extra.clone(),
+                "module_plan_context",
+                &json!({"projectId":project}),
+            )
+            .map_err(|e| ApiError::from_anyhow(StatusCode::BAD_REQUEST, e))?
+        }
         "workbench" if q.contains_key("businessDomainId") => {
             let graph = codial_app::workflows::workbench_view::project(&data, &ws.config);
             codial_app::workflows::business_domains::context(
@@ -204,7 +221,7 @@ async fn configure_key(app: App, key: &'static str, body: Value) -> Response {
         let (next, response) = ws
             .configure(key, body, &facts)
             .map_err(|e| ApiError::from_anyhow(StatusCode::BAD_REQUEST, e))?;
-        if key.starts_with("domains") || key.starts_with("plan/") {
+        if key.starts_with("business-domains/") || key.starts_with("module_plan_") {
             codial_app::workflows::derive_views(Arc::make_mut(&mut facts), &next.config);
         }
         *app.current.blocking_write() = (Arc::new(next), facts);
@@ -212,6 +229,20 @@ async fn configure_key(app: App, key: &'static str, body: Value) -> Response {
         Ok(Json(response))
     })
     .await
+}
+
+async fn change_plan(
+    State(app): State<App>,
+    Path(action): Path<String>,
+    Json(body): Json<Value>,
+) -> Response {
+    let op = match action.as_str() {
+        "propose" => "module_plan_propose",
+        "apply" => "module_plan_apply",
+        "discard" => "module_plan_discard",
+        _ => return Err(ApiError::new(StatusCode::NOT_FOUND, "未知规划操作")),
+    };
+    configure_key(app, op, body).await
 }
 
 async fn change_business_domain(

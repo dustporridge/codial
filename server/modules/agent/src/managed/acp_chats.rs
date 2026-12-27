@@ -109,6 +109,32 @@ pub fn rename(root: &Path, id: &str, title: &str) -> Result<ChatSummary> {
         Ok(record.summary)
     })?)
 }
+/// Delete only chat records belonging to this agent, with their session bindings.
+pub fn clear_agent(root: &Path, agent: &str) -> Result<()> {
+    let Some(reader) = reader(root)? else {
+        return Ok(());
+    };
+    let exists: bool = reader.query_row(
+        "SELECT EXISTS(SELECT 1 FROM agent_chats WHERE workspace_id=?1 AND agent_id=?2)",
+        [local().as_str(), agent],
+        |r| r.get(0),
+    )?;
+    if !exists {
+        return Ok(());
+    }
+    drop(reader);
+    let mut db = writer(root)?;
+    in_tx(&mut db, |tx| {
+        for summary in storage::list_chats(tx, &local())? {
+            if summary.agent_id == agent {
+                storage::delete_chat_tx(tx, &local(), &summary.id)?;
+            }
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
 pub fn delete(root: &Path, id: &str) -> Result<bool> {
     validate_chat_id(id)?;
     if reader(root)?.is_none() {
@@ -180,6 +206,18 @@ mod tests {
         let after = list(root).unwrap();
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].id, "chat-1");
+    }
+
+    #[test]
+    fn purge_only_selected_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut other = sample_record("chat_other", "other", 2);
+        other.summary.agent_id = "other".into();
+        save(root, &sample_record("chat_selected", "test", 1)).unwrap();
+        save(root, &other).unwrap();
+        clear_agent(root, "codex").unwrap();
+        assert_eq!(list(root).unwrap(), vec![other.summary]);
     }
 
     #[test]

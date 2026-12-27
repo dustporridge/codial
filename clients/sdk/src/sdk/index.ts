@@ -10,7 +10,6 @@ import type {
   CodeUnit,
   DirListing,
   DiscoveredInstance,
-  Domain,
   DomainIndex,
   DomainView,
   FchainUnitPreviewRow,
@@ -26,7 +25,6 @@ import type {
   PickAnchor,
   PickResult,
   PlanFile,
-  PlanModule,
   ProfileMeta,
   ProfileSelection,
   ProjectTree,
@@ -203,7 +201,12 @@ export class CodialClient {
   checkAgentUpdates(force = false): Promise<{discovered:unknown[]}> {
     return this.post('/api/acp/updates',{force});
   }
-  startAcpSetup(id: string, options: {install?: boolean; methodId?: string; targetVersion?:string; methodsOnly?:boolean; uninstallVersion?:string} = {}): Promise<{id:number}> {
+  startAcpSetup(id: string, options:
+    | {action: 'install' | 'verify' | 'update' | 'list-auth-methods'}
+    | {action: 'authenticate'; methodId: string}
+    | {action: 'uninstall'; clearData?: boolean}
+    | {action?: never; install?: boolean; methodId?: string; methodsOnly?: boolean}
+    = {}): Promise<{id:number}> {
     return this.post(`/api/acp/agents/${encodeURIComponent(id)}/tasks`,options);
   }
   acpSetupTasks(): Promise<Record<string,{id:number;agentId:string;status:string;stage:string;message:string;log:string[]}>> {
@@ -549,12 +552,24 @@ export class CodialClient {
     return this.get(`/api/projects/${encodeURIComponent(projectId)}/units${q ? `?${q}` : ''}`);
   }
 
-  async proposeDomains(domains: Domain[]): Promise<{ applied: boolean }> {
-    return this.post('/api/domains', { domains });
+  async workbench() {
+    return this.get<{revision:string; businessDomains:{id:string}[]; pending?:{proposalId:string}}>('/api/workbench');
   }
 
-  async applyDomains(confirmedBy: 'human' | 'agent' = 'human'): Promise<{ applied: boolean }> {
-    return this.post('/api/domains/apply', { confirmedBy });
+  async deleteBusinessDomain(revision: string, id: string) {
+    return this.post<{deleted:boolean}>('/api/business-domains/delete', {revision, id});
+  }
+
+  async saveBusinessDomain(revision: string, domain: Record<string, unknown>) {
+    return this.post<{applied:boolean}>('/api/business-domains/save', {revision, domain});
+  }
+
+  async approveBusinessDomains(proposalId: string) {
+    return this.post('/api/business-domains/approve', {proposalId});
+  }
+
+  async discardBusinessDomains(proposalId: string) {
+    return this.post('/api/business-domains/discard', {proposalId});
   }
 
   async search(query: string): Promise<unknown[]> {
@@ -650,12 +665,24 @@ export class CodialClient {
     return this.get('/api/plan');
   }
 
-  async proposePlan(modules: PlanModule[]): Promise<PlanFile> {
-    return this.post('/api/plan/propose', { modules });
+  async planContext(projectId: string) {
+    return this.get<{revision:string; chains:{chainId:string}[]}>(`/api/module-plan-context?projectId=${encodeURIComponent(projectId)}`);
   }
 
-  async applyPlan(confirmedBy: 'agent' | 'human' = 'agent'): Promise<PlanFile> {
-    return this.post('/api/plan/apply', { confirmedBy });
+  async proposePlan(projectId: string, revision: string, modules: {
+    id:string; name:string; summary:string; rationale:string;
+    evidence:{kind:string;id:string}[];
+    chainIds:{chainId:string; name:string}[];
+  }[]) {
+    return this.post<{proposalId:string; applied:boolean}>('/api/plan/propose', { projectId, revision, modules });
+  }
+
+  async applyPlan(projectId: string, proposalId: string) {
+    return this.post<{applied:boolean}>('/api/plan/apply', {projectId, proposalId});
+  }
+
+  async discardPlan(projectId: string, proposalId: string) {
+    return this.post<{discarded:boolean}>('/api/plan/discard', {projectId, proposalId});
   }
 
   async viewTree(projectId?: string): Promise<ProjectTree> {

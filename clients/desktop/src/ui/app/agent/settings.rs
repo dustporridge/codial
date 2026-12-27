@@ -36,7 +36,7 @@ pub(super) struct Settings {
     draft: Value,
     inputs: HashMap<&'static str, Entity<Composer>>,
     confirm: Option<(String, String, String)>,
-    confirm_clear_host_cli: bool,
+    confirm_clear_data: bool,
     pub(super) login_modal: Option<LoginModal>,
     export: bool,
     locked: bool,
@@ -203,7 +203,7 @@ impl CodialApp {
             self.agent.settings.search = Some(input);
         }
         if !self.agent.busy && self.connected && self.agent.settings.form.is_none() {
-            self.agent_request(Request::Agents, "GET", "agents".into(), Value::Null);
+            self.agent_request(Request::Discover, "POST", "updates".into(), json!({"force":false}));
         }
     }
     pub(in crate::ui::app) fn render_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -464,12 +464,12 @@ impl CodialApp {
             shown += 1;
             let ver = info["activeVersion"]
                 .as_str()
-                .unwrap_or(field(&info, "version"));
+                .unwrap_or_else(|| if installed { "" } else { field(&info,"latestVersion") });
             let logged_in = installed
                 && cfg["enabled"] != false
-                && info["authWarning"].is_null()
+                && (cfg["authScope"] == "isolated" || info["authWarning"].is_null())
                 && !cfg["lastVerified"].is_null();
-            let has_auth_warning = installed && info["authWarning"].is_string();
+            let has_auth_warning = installed && cfg["authScope"] != "isolated" && info["authWarning"].is_string();
             let status_label = if !installed {
                 "未安装"
             } else if logged_in {
@@ -505,7 +505,7 @@ impl CodialApp {
                         .text_size(px(10.5))
                         .text_color(Theme::text_muted())
                         .whitespace_nowrap()
-                        .child(format!("v{}", ver.trim_start_matches('v'))),
+                        .child(format!("{}v{}", if installed {""} else {"可安装 "}, ver.trim_start_matches('v'))),
                 );
             }
             left_head = left_head.child(
@@ -573,17 +573,17 @@ impl CodialApp {
                         && let Some(latest) = info["latestVersion"].as_str().filter(|s| !s.is_empty())
                     {
                         let key = id.clone();
-                        let target_ver = latest.to_owned();
+                        let legacy = info["managed"] != true;
                         right_actions = right_actions.child(button(
                             format!("upgrade-{id}"),
-                            format!("↑ v{}", latest.trim_start_matches('v')),
+                            format!("更新至 v{}", latest.trim_start_matches('v')),
                             false,
                             cx,
                             move |s, _| {
                                 if !s.agent.task_running_for(&key) {
                                     s.start_task(
                                         key.clone(),
-                                        json!({"action":"switch-version","targetVersion":target_ver}),
+                                        json!({"action":if legacy {"install"}else{"update"}}),
                                     );
                                 }
                             },
@@ -598,7 +598,7 @@ impl CodialApp {
                             cx,
                             move |s, _| {
                                 if !s.agent.task_running_for(&key) {
-                                    s.agent.settings.confirm_clear_host_cli = false;
+                                    s.agent.settings.confirm_clear_data = false;
                                     s.agent.settings.confirm =
                                         Some(("logout".into(), key.clone(), String::new()));
                                 }
@@ -629,10 +629,7 @@ impl CodialApp {
                             },
                         ));
                     }
-                    let managed_ver = rows(&info, "installedVersions")
-                        .first()
-                        .and_then(Value::as_str)
-                        .map(str::to_owned);
+                    let managed_ver = info["activeVersion"].as_str().map(str::to_owned);
                     if let Some(v) = managed_ver {
                         let key = id.clone();
                         right_actions = right_actions.child(button(
@@ -642,6 +639,7 @@ impl CodialApp {
                             cx,
                             move |s, _| {
                                 if !s.agent.task_running_for(&key) {
+                                    s.agent.settings.confirm_clear_data = false;
                                     s.agent.settings.confirm =
                                         Some(("uninstall".into(), key.clone(), v.clone()));
                                 }
@@ -780,7 +778,8 @@ impl CodialApp {
             || self.agent.busy
             || !self.connected;
         let is_logout = action == "logout";
-        let clear_host = self.agent.settings.confirm_clear_host_cli;
+        let is_uninstall = action == "uninstall";
+        let clear_host = self.agent.settings.confirm_clear_data;
 
         let (title, desc, confirm_label) = match action.as_str() {
             "logout" => (
@@ -790,7 +789,7 @@ impl CodialApp {
             ),
             "uninstall" => (
                 format!("确认卸载 {id}"),
-                format!("将卸载 Codial 托管版本 {detail} 并清理所有登录信息，可随时重新下载。"),
+                format!("卸载托管版本 {detail}。默认保留登录、配置和会话。不会修改系统 CLI。"),
                 "确认卸载",
             ),
             "remove" => (
@@ -872,7 +871,7 @@ impl CodialApp {
                                 .text_color(Theme::text_secondary())
                                 .child(SharedString::from(desc)),
                         )
-                        .when(is_logout, |d| {
+                        .when(is_logout || is_uninstall, |d| {
                             d.child(
                                 div()
                                     .id("confirm-clear-host-cli")
@@ -888,8 +887,8 @@ impl CodialApp {
                                     .cursor_pointer()
                                     .hover(|s| s.bg(Theme::bg_hover()))
                                     .on_click(cx.listener(|s, _, _, cx| {
-                                        s.agent.settings.confirm_clear_host_cli =
-                                            !s.agent.settings.confirm_clear_host_cli;
+                                        s.agent.settings.confirm_clear_data =
+                                            !s.agent.settings.confirm_clear_data;
                                         cx.notify();
                                     }))
                                     .child(
@@ -919,7 +918,7 @@ impl CodialApp {
                                         div()
                                             .text_size(px(11.5))
                                             .text_color(Theme::text_primary())
-                                            .child("同时清理本机 CLI 登录（换号时勾选）"),
+                                            .child(if is_uninstall {"清除该 Agent 的独立登录、配置和已登记工作区会话（不可恢复）"} else {"同时清理本机 CLI 登录（换号时勾选）"}),
                                     ),
                             )
                         })
@@ -965,10 +964,10 @@ impl CodialApp {
                                                 if s.agent.loading {
                                                     return;
                                                 }
-                                                let clear_cli =
-                                                    s.agent.settings.confirm_clear_host_cli;
+                                                let clear_data =
+                                                    s.agent.settings.confirm_clear_data;
                                                 s.agent.settings.confirm = None;
-                                                s.agent.settings.confirm_clear_host_cli = false;
+                                                s.agent.settings.confirm_clear_data = false;
                                                 // Clear stale task/session for this agent so re-login -> logout never stays stuck.
                                                 s.agent.tasks.remove(&id);
                                                 if s.agent.agent == id {
@@ -979,7 +978,7 @@ impl CodialApp {
                                                         Request::Save,
                                                         "POST",
                                                         endpoint("agents", &id, "/logout"),
-                                                        json!({"clearHostCli": clear_cli}),
+                                                        json!({"clearHostCli": clear_data}),
                                                     ),
                                                     "remove" => s.agent_request(
                                                         Request::Save,
@@ -989,7 +988,7 @@ impl CodialApp {
                                                     ),
                                                     "uninstall" => s.start_task(
                                                         id.clone(),
-                                                        json!({"action":"uninstall-version","uninstallVersion":detail}),
+                                                        json!({"action":"uninstall","clearData":clear_data}),
                                                     ),
                                                     _ => s.save_entry(&action, &id, None),
                                                 }

@@ -315,24 +315,6 @@ export const OPERATIONS = {
     mutates: false,
     expose: { http: true, mcp: 'codial_domains' },
   }),
-  'domains.propose': defineOperation({
-    name: 'domains.propose',
-    title: '提交领域划分提案',
-    description: '保存领域划分草稿提案（待确认）',
-    method: 'POST',
-    path: '/api/domains',
-    mutates: true,
-    expose: { http: true, mcp: 'codial_propose_domains' },
-  }),
-  'domains.apply': defineOperation({
-    name: 'domains.apply',
-    title: '应用领域划分提案',
-    description: '确认提案并写入生效领域划分',
-    method: 'POST',
-    path: '/api/domains/apply',
-    mutates: true,
-    expose: { http: true, mcp: 'codial_apply_domains' },
-  }),
   'plan.get': defineOperation({
     name: 'plan.get',
     title: '读取模块规划',
@@ -349,7 +331,7 @@ export const OPERATIONS = {
     method: 'POST',
     path: '/api/plan/propose',
     mutates: true,
-    expose: { http: true, mcp: 'codial_plan_propose' },
+    expose: { http: true, mcp: 'codial_module_plan_propose' },
   }),
   'plan.apply': defineOperation({
     name: 'plan.apply',
@@ -358,7 +340,7 @@ export const OPERATIONS = {
     method: 'POST',
     path: '/api/plan/apply',
     mutates: true,
-    expose: { http: true, mcp: 'codial_plan_apply' },
+    expose: { http: true, mcp: 'codial_module_plan_apply' },
   }),
 
   // ── 视图 ──
