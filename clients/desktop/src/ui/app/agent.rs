@@ -118,7 +118,7 @@ pub(super) struct Agent {
     loading: bool,
     accepted: bool,
     scroll: ScrollHandle,
-    task: Value,
+    tasks: BTreeMap<String, Value>,
     external_busy: bool,
     settings: settings::Settings,
     skill: String,
@@ -183,11 +183,17 @@ impl Agent {
     pub(super) fn initialized(&self) -> bool {
         !self.scope.is_null()
     }
-    fn task_running(&self) -> bool {
+    fn task_for(&self, id: &str) -> Option<&Value> {
+        self.tasks.get(id)
+    }
+    fn task_is_running(task: &Value) -> bool {
         matches!(
-            field(&self.task, "status"),
+            field(task, "status"),
             "running" | "saving" | "cancelling"
         )
+    }
+    fn task_running_for(&self, id: &str) -> bool {
+        self.tasks.get(id).is_some_and(Self::task_is_running)
     }
     fn sid(&self) -> Option<&str> {
         self.session["sessionId"].as_str()
@@ -673,7 +679,7 @@ impl Agent {
     fn response(&mut self, r: Request, v: Value) {
         self.notice.clear();
         match r {
-            Request::Agents | Request::Save => {
+            Request::Agents | Request::Save | Request::Discover => {
                 self.ensure_prefs_loaded();
                 let enabled = |id: &str| {
                     rows(&v, "agents")
@@ -706,6 +712,8 @@ impl Agent {
                     self.auto_prepared_agents.clear();
                     self.notice = "已保存".into();
                     self.settings.close();
+                } else if matches!(r, Request::Discover) {
+                    self.notice = "已完成环境探测与更新检查".into();
                 }
             }
             Request::CapSave => {
@@ -718,10 +726,6 @@ impl Agent {
             Request::Probe => {
                 self.settings.tools = v;
                 self.notice = "已读取工具列表".into();
-            }
-            Request::Discover => {
-                self.settings.discovery = v;
-                self.notice = "已更新 Agent 列表".into();
             }
             Request::Mode => {
                 if let Some(mode @ ("auto" | "review" | "turbo")) = v["permissionMode"].as_str() {
@@ -1069,19 +1073,40 @@ impl CodialApp {
         self.agent.notice = "正在连接…".into();
         let (client, tx, epoch) = (self.client.clone(), self.tx.clone(), self.agent_epoch);
         std::thread::spawn(move || {
-            let result = client
-                .acp(method, &path, body)
-                .map(|mut v| {
-                    if matches!(kind, Request::Agents | Request::Save) {
+            let result = if matches!(kind, Request::Discover) {
+                let update_err = client
+                    .acp("POST", "updates", json!({"force": true}))
+                    .err()
+                    .map(|e| e.to_string());
+                client
+                    .acp("GET", "agents", Value::Null)
+                    .map(|mut v| {
                         for key in ["capabilities", "discover"] {
                             v[key] = client
                                 .acp("GET", key, Value::Null)
-                                .unwrap_or_else(|e| json!({"error":e.to_string()}));
+                                .unwrap_or_else(|e| json!({"error": e.to_string()}));
                         }
-                    }
-                    v
-                })
-                .map_err(|e| e.to_string());
+                        if let Some(err) = update_err {
+                            v["updateError"] = json!(err);
+                        }
+                        v
+                    })
+                    .map_err(|e| e.to_string())
+            } else {
+                client
+                    .acp(method, &path, body)
+                    .map(|mut v| {
+                        if matches!(kind, Request::Agents | Request::Save) {
+                            for key in ["capabilities", "discover"] {
+                                v[key] = client
+                                    .acp("GET", key, Value::Null)
+                                    .unwrap_or_else(|e| json!({"error":e.to_string()}));
+                            }
+                        }
+                        v
+                    })
+                    .map_err(|e| e.to_string())
+            };
             let update = match choice {
                 Some((sid, body)) => Update::Choice(kind, sid, body, result),
                 None => Update::Response(kind, result),
@@ -1153,7 +1178,10 @@ impl CodialApp {
                 match res {
                     Ok(v) => {
                         a.response(kind, v);
-                        if matches!(kind, Request::Agents | Request::Save | Request::CapSave) {
+                        if matches!(
+                            kind,
+                            Request::Agents | Request::Discover | Request::Save | Request::CapSave
+                        ) {
                             self.maybe_prepare_uncached_agent();
                         }
                     }
@@ -1193,10 +1221,12 @@ impl CodialApp {
                 }
                 if let Some(name) = closed_modal_name {
                     a.settings.login_modal = None;
-                    a.task = Value::Null;
+                    if !task_agent.is_empty() {
+                        a.tasks.remove(task_agent);
+                    }
                     a.notice = format!("{name} 登录成功");
-                } else {
-                    a.task = task;
+                } else if !task_agent.is_empty() {
+                    a.tasks.insert(task_agent.to_owned(), task);
                 }
                 if refresh {
                     self.agent_request(Request::Agents, "GET", "agents".into(), Value::Null);
@@ -1684,10 +1714,25 @@ fn column() -> gpui::Div {
 
 impl CodialApp {
     fn start_task(&mut self, id: String, body: Value) {
-        if self.agent.loading || self.agent.task_running() {
+        if self.agent.task_running_for(&id) {
             return;
         }
-        self.agent.task = json!({"agentId":id,"status":"running","message":"正在启动…"});
+        let action = field(&body, "action").to_owned();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        self.agent.tasks.insert(
+            id.clone(),
+            json!({
+                "agentId": id,
+                "status": "running",
+                "stage": if action == "uninstall-version" { "uninstall" } else { "detect" },
+                "message": "正在启动…",
+                "percent": 5,
+                "startedAt": now_ms
+            }),
+        );
         self.agent.notice.clear();
         let (client, tx, epoch) = (self.client.clone(), self.tx.clone(), self.agent_epoch);
         std::thread::spawn(move || {

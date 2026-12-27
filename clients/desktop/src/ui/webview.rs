@@ -1,9 +1,35 @@
 use gpui::{Bounds, Pixels, Window};
-use std::sync::mpsc::Sender;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    mpsc::Sender,
+};
 use wry::{
     Rect, WebContext, WebView, WebViewBuilder,
     dpi::{LogicalPosition, LogicalSize},
 };
+
+/// Re-entrancy guard around synchronous Win32/WebView2 calls (especially `build_as_child`,
+/// which pumps a nested Win32 message loop while GPUI's `window.draw` still holds a mutable
+/// borrow of `App`). Background UI timers check `is_webview_busy()` to avoid re-entering
+/// `WeakEntity::update` and panicking with `RefCell already borrowed`.
+static WEBVIEW_BUSY_DEPTH: AtomicUsize = AtomicUsize::new(0);
+
+struct WebViewBusyGuard;
+impl WebViewBusyGuard {
+    fn enter() -> Self {
+        WEBVIEW_BUSY_DEPTH.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+impl Drop for WebViewBusyGuard {
+    fn drop(&mut self) {
+        WEBVIEW_BUSY_DEPTH.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+pub fn is_webview_busy() -> bool {
+    WEBVIEW_BUSY_DEPTH.load(Ordering::SeqCst) > 0
+}
 
 /// Native child WebView host (Edge WebView2 on Windows, WKWebView on macOS)
 /// embedded directly inside Codial's Design Pane main stage.
@@ -42,6 +68,7 @@ impl DesignWebView {
 
     pub fn hide(&mut self) {
         if self.visible {
+            let _guard = WebViewBusyGuard::enter();
             if let Some(wv) = &self.webview {
                 let _ = wv.set_visible(false);
             }
@@ -83,6 +110,7 @@ impl DesignWebView {
     }
 
     pub fn sync(&mut self, window: &Window, url: &str, bounds: Bounds<Pixels>) {
+        let _guard = WebViewBusyGuard::enter();
         let x = f32::from(bounds.origin.x).round() as i32;
         let y = f32::from(bounds.origin.y).round() as i32;
         let w = f32::from(bounds.size.width).round().max(0.0) as u32;

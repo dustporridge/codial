@@ -184,7 +184,11 @@ async fn discover_agents(State(app): State<App>) -> Response {
         .acp
         .discover_agents()
         .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
-    Ok(Json(json!({ "discovered": discovered })))
+    let npm_available = codial_agent::managed::agent_install::npm_available();
+    Ok(Json(json!({
+        "discovered": discovered,
+        "npmAvailable": npm_available
+    })))
 }
 
 async fn upsert_agent(

@@ -332,7 +332,7 @@ pub fn discover_local_agents(reg: &AcpRegistry) -> Vec<DiscoveredAgent> {
                 local_cli,
                 reusable_auth_detected: auth.reusable,
                 auth_mode: auth.mode,
-                auth_warning: auth.warning,
+                auth_warning: if path.is_some() { auth.warning } else { None },
                 auth_hint: super::auth::hint(p.id),
                 status: if path.is_some() { "ready" } else { "missing" },
                 executable_path: path,

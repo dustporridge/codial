@@ -10,7 +10,6 @@ enum Section {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Form {
-    Network,
     Agent,
     Server,
     Skill,
@@ -69,6 +68,90 @@ impl Settings {
         })
     }
 }
+fn format_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.2} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn stage_label(stage: &str) -> &'static str {
+    match stage {
+        "detect" => "检测环境",
+        "download" => "下载中",
+        "install" => "安装依赖",
+        "verify" => "校验落盘",
+        "uninstall" => "卸载中",
+        "upgrade" => "升级中",
+        "initialize" => "初始化",
+        "authenticate" => "等待授权",
+        "validate" => "验证会话",
+        _ => "处理中",
+    }
+}
+
+fn task_percent(task: &Value) -> u8 {
+    if let Some(p) = task["percent"].as_u64() {
+        return p.min(100) as u8;
+    }
+    let bytes = task["bytes"].as_u64().unwrap_or(0);
+    if let Some(total) = task["total"].as_u64().filter(|&v| v > 0) {
+        return (((bytes as f64 / total as f64) * 100.0).round() as u64).min(100) as u8;
+    }
+    match field(task, "stage") {
+        "detect" => 8,
+        "download" | "install" => 35,
+        "verify" => 90,
+        "uninstall" => 50,
+        "uninstalled" | "installed" => 100,
+        _ => 15,
+    }
+}
+
+fn elapsed_label(task: &Value) -> Option<String> {
+    let started = task["startedAt"].as_u64()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_millis() as u64;
+    let secs = now.saturating_sub(started) / 1000;
+    if secs >= 60 {
+        Some(format!("{}m{}s", secs / 60, secs % 60))
+    } else {
+        Some(format!("{secs}s"))
+    }
+}
+
+fn compact_task_summary(task: &Value) -> String {
+    let msg = field(task, "message");
+    let bytes = task["bytes"].as_u64().unwrap_or(0);
+    let total = task["total"].as_u64().filter(|&v| v > 0);
+    if bytes > 0 || total.is_some() {
+        let size_str = match total {
+            Some(t) => format!("{} / {}", format_bytes(bytes), format_bytes(t)),
+            None => format!("已下载 {}", format_bytes(bytes)),
+        };
+        if msg.is_empty() {
+            size_str
+        } else {
+            format!("{msg} · {size_str}")
+        }
+    } else if msg.is_empty() {
+        "正在执行…".to_string()
+    } else {
+        msg.to_string()
+    }
+}
+
 fn card() -> gpui::Div {
     column()
         .p(px(11.))
@@ -249,12 +332,27 @@ impl CodialApp {
     fn registry(&self, ro: bool, cx: &mut Context<Self>) -> gpui::Div {
         let a = &self.agent;
         let st = &a.settings;
-        let mut body = column().gap(px(10.));
+        let mut body = column().gap(px(8.));
         let mut query = String::new();
+        let mut search_row = div().flex().items_center().gap(px(6.0));
         if let Some(input) = &st.search {
             query = input.read(cx).text.trim().to_lowercase();
-            body = body.child(input.clone());
+            search_row = search_row.child(div().flex_1().min_w_0().child(input.clone()));
         }
+        search_row = search_row.child(button(
+            "refresh-all",
+            if a.loading { "↻ 刷新中…" } else { "↻ 刷新" },
+            false,
+            cx,
+            |s, _| {
+                if s.agent.loading {
+                    return;
+                }
+                s.agent_request(Request::Discover, "POST", "updates".into(), json!({"force":true}));
+            },
+        ));
+        body = body.child(search_row);
+
         let mut ids = vec![];
         for item in rows(&a.catalog, "agents")
             .iter()
@@ -309,27 +407,52 @@ impl CodialApp {
                 move |s, _| s.agent.settings.filter = i,
             ));
         }
-        let mut actions = line().child(button("refresh", "↻ 重新探测", false, cx, |s, _| {
-            s.agent_request(Request::Agents, "GET", "agents".into(), Value::Null)
-        }));
+        let mut filter_bar = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.0))
+            .flex_wrap()
+            .child(filters);
         if !ro {
-            actions = actions
-                .child(button("updates", "检查更新", false, cx, |s, _| {
-                    s.agent_request(
-                        Request::Discover,
-                        "POST",
-                        "updates".into(),
-                        json!({"force":true}),
-                    )
-                }))
-                .child(button("network", "网络", false, cx, |s, cx| {
-                    s.edit(Form::Network, s.agent.catalog.clone(), cx)
-                }))
-                .child(button("custom", "＋ 自定义", false, cx, |s, cx| {
-                    s.edit(Form::Agent, json!({"enabled":true,"args":[]}), cx)
-                }));
+            filter_bar = filter_bar.child(button("custom", "＋ 自定义", false, cx, |s, cx| {
+                s.edit(Form::Agent, json!({"enabled":true,"args":[]}), cx)
+            }));
         }
-        body = body.child(filters).child(actions);
+        body = body.child(filter_bar);
+
+        if st.discovery["npmAvailable"] == false {
+            body = body.child(
+                div()
+                    .p(px(8.0))
+                    .rounded(px(6.0))
+                    .bg(Theme::bg_card())
+                    .border_1()
+                    .border_color(Theme::accent_amber())
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(11.0))
+                            .line_height(px(15.0))
+                            .text_color(Theme::accent_amber())
+                            .child("未检测到 Node.js / npm：Antigravity 可直接下载，其余托管 Agent 需先安装 Node.js（推荐 v20+），安装后点「↻ 刷新」。"),
+                    )
+                    .child(button(
+                        "open-nodejs-org",
+                        "下载 Node.js",
+                        false,
+                        cx,
+                        |_, cx| {
+                            cx.open_url("https://nodejs.org/");
+                        },
+                    )),
+            );
+        }
         if let Some(err) = st.discovery["error"].as_str() {
             body = body.child(caption(err.to_owned()));
         }
@@ -342,38 +465,56 @@ impl CodialApp {
             let ver = info["activeVersion"]
                 .as_str()
                 .unwrap_or(field(&info, "version"));
-            let logged_in = cfg["enabled"] != false
+            let logged_in = installed
+                && cfg["enabled"] != false
                 && info["authWarning"].is_null()
                 && !cfg["lastVerified"].is_null();
-            let status_label = if logged_in {
-                "已登录"
-            } else if info["authWarning"].is_string() {
-                "需重新登录"
-            } else if installed {
-                "已安装"
-            } else {
+            let has_auth_warning = installed && info["authWarning"].is_string();
+            let status_label = if !installed {
                 "未安装"
+            } else if logged_in {
+                "已登录"
+            } else if has_auth_warning {
+                "需重登"
+            } else {
+                "已安装"
             };
 
-            // Top row: Name + version + status on left; Download / Uninstall on far right
+            let this_task = a.task_for(&id);
+            let this_running = a.task_running_for(&id);
+
+            // Fixed-height Row 1: Name + version + status on left; compact actions (or progress % + cancel) on right
             let mut left_head = div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
-                .flex_wrap()
-                .child(heading(name.clone()));
+                .gap(px(5.0))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(13.0))
+                        .text_color(Theme::text_primary())
+                        .whitespace_nowrap()
+                        .child(name.clone()),
+                );
             if !ver.is_empty() {
-                left_head =
-                    left_head.child(caption(format!("v{}", ver.trim_start_matches('v'))));
+                left_head = left_head.child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(Theme::text_muted())
+                        .whitespace_nowrap()
+                        .child(format!("v{}", ver.trim_start_matches('v'))),
+                );
             }
             left_head = left_head.child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(10.5))
+                    .whitespace_nowrap()
                     .text_color(if logged_in {
                         Theme::accent_green()
-                    } else if info["authWarning"].is_string() {
+                    } else if has_auth_warning {
                         Theme::accent_amber()
                     } else {
                         Theme::text_muted()
@@ -381,46 +522,126 @@ impl CodialApp {
                     .child(status_label),
             );
 
-            let mut head = div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(8.0))
-                .child(left_head);
-
-            if !ro {
-                let this_installing = a.task_running() && a.task["agentId"] == id && !installed;
+            let mut right_actions = div().flex_none().flex().items_center().gap(px(4.0));
+            if this_running && let Some(t) = this_task {
+                let pct = task_percent(t);
+                let stage = stage_label(field(t, "stage"));
+                let mut badge = format!("{stage} {pct}%");
+                if let Some(el) = elapsed_label(t) {
+                    badge.push_str(&format!(" · {el}"));
+                }
+                right_actions = right_actions.child(
+                    div()
+                        .text_size(px(10.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(Theme::accent_blue())
+                        .whitespace_nowrap()
+                        .child(SharedString::from(badge)),
+                );
+                if let Some(seq) = t["id"].as_u64() {
+                    right_actions = right_actions.child(button(
+                        format!("card-cancel-{id}-{seq}"),
+                        "取消",
+                        false,
+                        cx,
+                        move |s, _| {
+                            s.agent_request(
+                                Request::StopTask,
+                                "POST",
+                                format!("tasks/{seq}/cancel"),
+                                Value::Null,
+                            );
+                        },
+                    ));
+                }
+            } else if !ro {
                 if !installed && !preset.is_null() {
                     let key = id.clone();
-                    head = head.child(button(
+                    right_actions = right_actions.child(button(
                         format!("install-{id}"),
-                        if this_installing {
-                            "下载中…"
-                        } else {
-                            "↓ 下载"
-                        },
+                        "↓ 下载",
                         true,
                         cx,
                         move |s, _| {
-                            if !s.agent.task_running() {
+                            if !s.agent.task_running_for(&key) {
                                 s.start_task(key.clone(), json!({"action":"install"}));
                             }
                         },
                     ));
                 } else if installed {
+                    if info["upgradeAvailable"] == true
+                        && let Some(latest) = info["latestVersion"].as_str().filter(|s| !s.is_empty())
+                    {
+                        let key = id.clone();
+                        let target_ver = latest.to_owned();
+                        right_actions = right_actions.child(button(
+                            format!("upgrade-{id}"),
+                            format!("↑ v{}", latest.trim_start_matches('v')),
+                            false,
+                            cx,
+                            move |s, _| {
+                                if !s.agent.task_running_for(&key) {
+                                    s.start_task(
+                                        key.clone(),
+                                        json!({"action":"switch-version","targetVersion":target_ver}),
+                                    );
+                                }
+                            },
+                        ));
+                    }
+                    if logged_in {
+                        let key = id.clone();
+                        right_actions = right_actions.child(button(
+                            format!("logout-{id}"),
+                            "登出",
+                            false,
+                            cx,
+                            move |s, _| {
+                                if !s.agent.task_running_for(&key) {
+                                    s.agent.settings.confirm_clear_host_cli = false;
+                                    s.agent.settings.confirm =
+                                        Some(("logout".into(), key.clone(), String::new()));
+                                }
+                            },
+                        ));
+                    } else {
+                        let key = id.clone();
+                        let modal_name = name.clone();
+                        let reusable = info["reusableAuthDetected"] == true;
+                        let auth_mode = field(&info, "authMode").to_owned();
+                        right_actions = right_actions.child(button(
+                            format!("login-{id}"),
+                            "登录",
+                            true,
+                            cx,
+                            move |s, cx| {
+                                if !s.agent.task_running_for(&key) {
+                                    s.agent.settings.login_modal = Some(LoginModal {
+                                        id: key.clone(),
+                                        name: modal_name.clone(),
+                                        reusable_auth: reusable,
+                                        auth_mode: auth_mode.clone(),
+                                        submitting: false,
+                                    });
+                                    s.start_task(key.clone(), json!({"action":"list-auth-methods"}));
+                                    cx.notify();
+                                }
+                            },
+                        ));
+                    }
                     let managed_ver = rows(&info, "installedVersions")
                         .first()
                         .and_then(Value::as_str)
                         .map(str::to_owned);
                     if let Some(v) = managed_ver {
                         let key = id.clone();
-                        head = head.child(button(
+                        right_actions = right_actions.child(button(
                             format!("uninstall-{id}"),
                             "卸载",
                             false,
                             cx,
                             move |s, _| {
-                                if !s.agent.task_running() {
+                                if !s.agent.task_running_for(&key) {
                                     s.agent.settings.confirm =
                                         Some(("uninstall".into(), key.clone(), v.clone()));
                                 }
@@ -428,13 +649,13 @@ impl CodialApp {
                         ));
                     } else if preset.is_null() && !cfg.is_null() {
                         let key = id.clone();
-                        head = head.child(button(
+                        right_actions = right_actions.child(button(
                             format!("remove-{id}"),
                             "卸载",
                             false,
                             cx,
                             move |s, _| {
-                                if !s.agent.task_running() {
+                                if !s.agent.task_running_for(&key) {
                                     s.agent.settings.confirm =
                                         Some(("remove".into(), key.clone(), String::new()));
                                 }
@@ -444,65 +665,104 @@ impl CodialApp {
                 }
             }
 
-            let desc = info["description"]
-                .as_str()
-                .or(cfg["command"].as_str())
-                .unwrap_or(field(&preset, "command"));
-            let mut row = card().child(head).child(caption(desc.to_owned()));
-            if let Some(w) = info["authWarning"].as_str() {
-                row = row.child(
-                    div()
-                        .text_size(px(11.0))
-                        .text_color(Theme::accent_amber())
-                        .child(w.to_owned()),
-                );
-            }
+            let head = div()
+                .h(px(24.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.0))
+                .child(left_head)
+                .child(right_actions);
 
-            // Bottom row: Login / Logout only (stays visible during modal tasks so background never jumps)
-            if installed && !ro {
-                let mut bottom = line();
-                if logged_in {
-                    let key = id.clone();
-                    bottom = bottom.child(button(
-                        format!("logout-{id}"),
-                        "登出",
-                        false,
-                        cx,
-                        move |s, _| {
-                            if !s.agent.task_running() {
-                                s.agent.settings.confirm_clear_host_cli = false;
-                                s.agent.settings.confirm =
-                                    Some(("logout".into(), key.clone(), String::new()));
-                            }
-                        },
-                    ));
+            // Fixed-height Row 2: In-place progress bar + single-line message during task,
+            // or single-line warning / error / description at rest -> card height never shifts.
+            let second_row = if this_running && let Some(t) = this_task {
+                let pct = task_percent(t);
+                let detail = compact_task_summary(t);
+                div()
+                    .h(px(22.0))
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .gap(px(3.0))
+                    .child(
+                        div()
+                            .w_full()
+                            .h(px(4.0))
+                            .rounded(px(2.0))
+                            .bg(Theme::bg_panel())
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(gpui::relative((pct as f32 / 100.0).clamp(0.04, 1.0)))
+                                    .bg(Theme::accent_blue()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_size(px(10.0))
+                            .line_height(px(13.0))
+                            .text_color(Theme::text_secondary())
+                            .child(SharedString::from(detail)),
+                    )
+            } else {
+                let (line_text, line_color) = if let Some(t) = this_task
+                    && field(t, "status") == "failed"
+                    && !field(t, "message").is_empty()
+                {
+                    (
+                        format!("上次操作失败：{}", field(t, "message")),
+                        Theme::accent_red(),
+                    )
+                } else if has_auth_warning
+                    && let Some(w) = info["authWarning"].as_str()
+                {
+                    (w.to_owned(), Theme::accent_amber())
                 } else {
-                    let key = id.clone();
-                    let modal_name = name.clone();
-                    let reusable = info["reusableAuthDetected"] == true;
-                    let auth_mode = field(&info, "authMode").to_owned();
-                    bottom = bottom.child(button(
-                        format!("login-{id}"),
-                        "登录",
-                        true,
-                        cx,
-                        move |s, cx| {
-                            if !s.agent.task_running() {
-                                s.agent.settings.login_modal = Some(LoginModal {
-                                    id: key.clone(),
-                                    name: modal_name.clone(),
-                                    reusable_auth: reusable,
-                                    auth_mode: auth_mode.clone(),
-                                    submitting: false,
-                                });
-                                s.start_task(key.clone(), json!({"action":"list-auth-methods"}));
-                                cx.notify();
-                            }
-                        },
-                    ));
-                }
-                row = row.child(bottom);
-            }
+                    let desc = info["description"]
+                        .as_str()
+                        .or(cfg["command"].as_str())
+                        .unwrap_or(field(&preset, "command"));
+                    (desc.to_owned(), Theme::text_muted())
+                };
+                div()
+                    .h(px(22.0))
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .w_full()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_size(px(11.0))
+                            .text_color(line_color)
+                            .child(SharedString::from(line_text)),
+                    )
+            };
+
+            let row = div()
+                .h(px(64.0))
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(8.0))
+                .bg(Theme::bg_card())
+                .border_1()
+                .border_color(if this_running {
+                    Theme::border_active()
+                } else {
+                    Theme::border()
+                })
+                .flex_none()
+                .flex()
+                .flex_col()
+                .justify_between()
+                .child(head)
+                .child(second_row);
             body = body.child(row);
         }
         if shown == 0 && !a.loading && self.connected {
@@ -530,7 +790,7 @@ impl CodialApp {
             ),
             "uninstall" => (
                 format!("确认卸载 {id}"),
-                format!("将卸载 Codial 托管版本 {detail}，可随时重新下载。"),
+                format!("将卸载 Codial 托管版本 {detail} 并清理所有登录信息，可随时重新下载。"),
                 "确认卸载",
             ),
             "remove" => (
@@ -709,8 +969,8 @@ impl CodialApp {
                                                     s.agent.settings.confirm_clear_host_cli;
                                                 s.agent.settings.confirm = None;
                                                 s.agent.settings.confirm_clear_host_cli = false;
-                                                // Clear stale task/session so re-login -> logout never stays stuck.
-                                                s.agent.task = Value::Null;
+                                                // Clear stale task/session for this agent so re-login -> logout never stays stuck.
+                                                s.agent.tasks.remove(&id);
                                                 if s.agent.agent == id {
                                                     s.agent.session = Value::Null;
                                                 }
@@ -749,24 +1009,24 @@ impl CodialApp {
     ) -> Option<gpui::Stateful<gpui::Div>> {
         let modal = self.agent.settings.login_modal.as_ref()?;
         let a = &self.agent;
-        let busy = a.task_running();
         let agent_id = modal.id.clone();
         let agent_name = modal.name.clone();
+        let modal_task = a.task_for(&agent_id);
+        let busy = a.task_running_for(&agent_id);
         let auth_mode = if modal.auth_mode.is_empty() {
             agent_name.clone()
         } else {
             modal.auth_mode.clone()
         };
 
-        let is_this_task = a.task["agentId"] == modal.id;
-        let methods: Vec<&Value> = if is_this_task {
-            rows(&a.task["result"], "authMethods")
-                .iter()
-                .filter(|m| m["terminal"] != true || m["launchable"] == true)
-                .collect()
-        } else {
-            Vec::new()
-        };
+        let methods: Vec<&Value> = modal_task
+            .map(|t| {
+                rows(&t["result"], "authMethods")
+                    .iter()
+                    .filter(|m| m["terminal"] != true || m["launchable"] == true)
+                    .collect()
+            })
+            .unwrap_or_default();
 
         let describe_method = |mid: &str, fallback: &str, terminal: bool| -> (String, String) {
             if modal.id == "gemini" {
@@ -852,7 +1112,7 @@ impl CodialApp {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(Theme::primary_fg())
                             .on_click(cx.listener(move |s, _, _, cx| {
-                                if !s.agent.task_running() {
+                                if !s.agent.task_running_for(&verify_id) {
                                     if let Some(m) = &mut s.agent.settings.login_modal {
                                         m.submitting = true;
                                     }
@@ -870,8 +1130,8 @@ impl CodialApp {
         }
 
         // Live progress inside login modal while verifying or authenticating
-        if is_this_task && busy {
-            let msg = field(&a.task, "message");
+        if busy && let Some(t) = modal_task {
+            let msg = field(t, "message");
             content = content.child(
                 div()
                     .p(px(8.0))
@@ -890,7 +1150,10 @@ impl CodialApp {
         }
 
         // 2. Direct login methods
-        if is_this_task && !busy && a.task["result"]["error"].is_string() {
+        if !busy
+            && let Some(t) = modal_task
+            && t["result"]["error"].is_string()
+        {
             content = content.child(
                 div()
                     .p(px(8.0))
@@ -901,7 +1164,7 @@ impl CodialApp {
                     .text_size(px(11.0))
                     .text_color(Theme::accent_red())
                     .child(SharedString::from(
-                        field(&a.task["result"], "error").to_owned(),
+                        field(&t["result"], "error").to_owned(),
                     )),
             );
         }
@@ -935,7 +1198,7 @@ impl CodialApp {
                         .cursor_pointer()
                         .hover(|s| s.bg(Theme::bg_hover()))
                         .on_click(cx.listener(move |s, _, _, cx| {
-                            if !s.agent.task_running() {
+                            if !s.agent.task_running_for(&auth_id) {
                                 if let Some(m) = &mut s.agent.settings.login_modal {
                                     m.submitting = true;
                                 }
@@ -996,7 +1259,8 @@ impl CodialApp {
         }
 
         let refetch_id = agent_id.clone();
-        let task_seq = a.task["id"].as_u64();
+        let close_agent_id = agent_id.clone();
+        let task_seq = modal_task.and_then(|t| t["id"].as_u64());
 
         Some(
             div()
@@ -1008,8 +1272,8 @@ impl CodialApp {
                 .justify_center()
                 .bg(gpui::rgba(0x00000066))
                 .occlude()
-                .on_click(cx.listener(|s, _, _, cx| {
-                    if !s.agent.task_running() {
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    if !s.agent.task_running_for(&close_agent_id) {
                         s.agent.settings.login_modal = None;
                         cx.notify();
                     }
@@ -1081,7 +1345,7 @@ impl CodialApp {
                                         .text_color(Theme::text_secondary())
                                         .hover(|s| s.bg(Theme::bg_hover()))
                                         .on_click(cx.listener(move |s, _, _, cx| {
-                                            if !s.agent.task_running() {
+                                            if !s.agent.task_running_for(&refetch_id) {
                                                 s.start_task(
                                                     refetch_id.clone(),
                                                     json!({"action":"list-auth-methods"}),
@@ -1390,22 +1654,17 @@ impl CodialApp {
             st.inputs
                 .insert(key, cx.new(|cx| Composer::field(value, hint, height, cx)));
         };
-        if form == Form::Network {
-            add("proxyUrl", "http://127.0.0.1:7890", 40.);
-            add("npmRegistry", "留空使用官方源，system 跟随本机", 40.);
+        if form == Form::Agent {
+            add("id", "Agent ID", 40.);
+        }
+        add("name", "名称", 40.);
+        if form == Form::Skill {
+            add("content", "技能说明或 Markdown 内容", 180.);
         } else {
-            if form == Form::Agent {
-                add("id", "Agent ID", 40.);
-            }
-            add("name", "名称", 40.);
-            if form == Form::Skill {
-                add("content", "技能说明或 Markdown 内容", 180.);
-            } else {
-                add("command", "填写命令或服务地址", 56.);
-                add("args", "每行一个参数", 78.);
-                if form == Form::Server {
-                    add("env", "变量名，逗号分隔", 40.);
-                }
+            add("command", "填写命令或服务地址", 56.);
+            add("args", "每行一个参数", 78.);
+            if form == Form::Server {
+                add("env", "变量名，逗号分隔", 40.);
             }
         }
         st.draft = data;
@@ -1420,30 +1679,11 @@ impl CodialApp {
                 .child(st.inputs[key].clone())
         };
         let mut d = card().child(heading(match form {
-            Form::Network => "网络设置",
             Form::Skill => "技能配置",
             Form::Agent => "Agent 启动配置",
             Form::Server => "MCP 服务",
         }));
-        if form == Form::Network {
-            d = d
-                .child(input("proxyUrl", "网络代理 · ACP 子进程与安装器"))
-                .child(button("clear-proxy", "清除代理", false, cx, |s, cx| {
-                    s.agent.settings.inputs["proxyUrl"].update(cx, |v, cx| v.set(String::new(), cx))
-                }))
-                .child(input("npmRegistry", "npm 镜像源"))
-                .child(
-                    line()
-                        .child(button("system", "跟随本机 npm", false, cx, |s, cx| {
-                            s.agent.settings.inputs["npmRegistry"]
-                                .update(cx, |v, cx| v.set("system".into(), cx))
-                        }))
-                        .child(button("official", "官方源", false, cx, |s, cx| {
-                            s.agent.settings.inputs["npmRegistry"]
-                                .update(cx, |v, cx| v.set(String::new(), cx))
-                        })),
-                );
-        } else {
+        {
             if form == Form::Agent {
                 d = d.child(input("id", "Agent ID · 创建后不可更改"));
             }
@@ -1554,12 +1794,6 @@ impl CodialApp {
         let mut data = st.draft.clone();
         let get = |k: &str| st.inputs[k].read(cx).text.trim().to_owned();
         let form = st.form.unwrap();
-        if form == Form::Network {
-            let option = |k| Some(get(k)).filter(|v| !v.is_empty());
-            let body = json!({"proxyUrl":option("proxyUrl"),"npmRegistry":option("npmRegistry")});
-            self.agent_request(Request::Save, "PUT", "settings".into(), body);
-            return;
-        }
         let name = get("name");
         if name.is_empty() {
             self.agent.notice = "请输入名称".into();

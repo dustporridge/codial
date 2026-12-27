@@ -392,6 +392,9 @@ impl CodialApp {
                 cx.background_executor()
                     .timer(Duration::from_millis(60))
                     .await;
+                if crate::ui::webview::is_webview_busy() {
+                    continue;
+                }
                 let mut batch = Vec::new();
                 while let Ok(msg) = rx.try_recv() {
                     batch.push(msg);

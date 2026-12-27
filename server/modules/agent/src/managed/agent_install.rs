@@ -9,6 +9,16 @@ use std::{
 
 pub trait Monitor: Sync {
     fn report(&self, stage: &str, message: &str, bytes: u64, total: Option<u64>);
+    fn report_percent(
+        &self,
+        stage: &str,
+        message: &str,
+        bytes: u64,
+        total: Option<u64>,
+        _percent: Option<u8>,
+    ) {
+        self.report(stage, message, bytes, total);
+    }
     fn cancelled(&self) -> bool;
 }
 impl Monitor for () {
@@ -43,16 +53,51 @@ fn find_npm(dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
         })
 }
 
+#[cfg(not(windows))]
+fn find_npm_unix(dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    dirs.into_iter()
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("npm"))
+        .find(|path| {
+            path.is_file()
+                && path
+                    .metadata()
+                    .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+        })
+}
+
+pub fn npm_available() -> bool {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    #[cfg(not(windows))]
+    {
+        let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+        find_npm_unix(dirs).is_some()
+    }
+    #[cfg(windows)]
+    {
+        find_npm(std::env::split_paths(&path)).is_some()
+    }
+}
+
 fn npm_command() -> Result<Command> {
     #[cfg(windows)]
     {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let executable = find_npm(std::env::split_paths(&path))
-            .context("Codial 服务端 PATH 中未找到 npm.exe、npm.cmd 或 npm.bat，请检查 Node.js 环境后重启服务端")?;
+            .context("未检测到 Node.js / npm，请先安装 Node.js（推荐 v20+）后点击刷新或重启 Codial")?;
         Ok(Command::new(executable))
     }
     #[cfg(not(windows))]
-    Ok(Command::new("npm"))
+    {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+        let executable = find_npm_unix(dirs)
+            .context("未检测到 Node.js / npm，请先安装 Node.js（推荐 v20+）后点击刷新或重启 Codial")?;
+        Ok(Command::new(executable))
+    }
 }
 
 fn strip_ansi(input: &str) -> String {
@@ -83,15 +128,19 @@ fn sanitize_stderr_line(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
-    // Redact URL userinfo / query strings and common token patterns.
+    // Redact URL userinfo (authority part before first '/') / query strings and common token patterns.
     let redacted = trimmed
         .split_whitespace()
         .map(|tok| {
             if tok.starts_with("http://") || tok.starts_with("https://") {
                 let no_query = tok.split('?').next().unwrap_or(tok);
                 if let Some((scheme, rest)) = no_query.split_once("://") {
-                    if let Some((_, host)) = rest.split_once('@') {
-                        return format!("{scheme}://***@{host}");
+                    let (authority, path) = match rest.find('/') {
+                        Some(idx) => (&rest[..idx], &rest[idx..]),
+                        None => (rest, ""),
+                    };
+                    if let Some((_, host)) = authority.split_once('@') {
+                        return format!("{scheme}://***@{host}{path}");
                     }
                 }
                 return no_query.to_owned();
@@ -133,6 +182,10 @@ fn run(cmd: &mut Command, monitor: &dyn Monitor, archive: Option<&Path>) -> Resu
     let stderr = child.stderr.take().unwrap();
     let lines = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = lines.clone();
+    let fetch_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let fetch_writer = fetch_hits.clone();
+    let tarball_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tarball_writer = tarball_hits.clone();
     let tail = std::sync::Arc::new(std::sync::Mutex::new(
         std::collections::VecDeque::<String>::with_capacity(6),
     ));
@@ -149,6 +202,12 @@ fn run(cmd: &mut Command, monitor: &dyn Monitor, archive: Option<&Path>) -> Resu
             }
             count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if let Some(line) = sanitize_stderr_line(&String::from_utf8_lossy(&buf)) {
+                let lc = line.to_ascii_lowercase();
+                if lc.contains(".tgz") || lc.contains("http cache") {
+                    tarball_writer.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                } else if lc.contains("http fetch") {
+                    fetch_writer.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
                 if let Ok(mut q) = tail_writer.lock() {
                     if q.len() >= 6 {
                         q.pop_front();
@@ -197,20 +256,43 @@ fn run(cmd: &mut Command, monitor: &dyn Monitor, archive: Option<&Path>) -> Resu
                         }
                     })
                 });
-            monitor.report("download", "下载程序", size, total);
+            let pct = total.filter(|&t| t > 0).map(|t| {
+                let ratio = (size as f64 / t as f64).clamp(0.0, 1.0);
+                (5.0 + ratio * 75.0).round() as u8
+            });
+            monitor.report_percent("download", "下载程序", size, total, pct);
         } else if npm {
             let n = lines.load(std::sync::atomic::Ordering::Relaxed);
             if n != previous {
                 previous = n;
-                monitor.report(
-                    "install",
-                    &format!("npm 正在处理依赖 · 已收到 {n} 条输出"),
-                    0,
-                    None,
-                );
+                let fetches = fetch_hits.load(std::sync::atomic::Ordering::Relaxed);
+                let tarballs = tarball_hits.load(std::sync::atomic::Ordering::Relaxed);
+                let pct: u8 = if tarballs > 0 {
+                    (55 + (tarballs * 4).min(30)) as u8
+                } else if fetches > 0 {
+                    (15 + (fetches * 2).min(38)) as u8
+                } else {
+                    (12 + n.min(8)) as u8
+                };
+                let latest = tail
+                    .lock()
+                    .ok()
+                    .and_then(|q| q.back().cloned())
+                    .unwrap_or_default();
+                let msg = if latest.is_empty() {
+                    format!("npm 正在处理依赖 · 已收到 {n} 条输出")
+                } else {
+                    format!("npm({n}): {latest}")
+                };
+                monitor.report_percent("install", &msg, 0, None, Some(pct));
             }
         }
-        if monitor.cancelled() || start.elapsed() > Duration::from_secs(240) {
+        let max_elapsed = if archive.is_some() {
+            Duration::from_secs(1800)
+        } else {
+            Duration::from_secs(300)
+        };
+        if monitor.cancelled() || start.elapsed() > max_elapsed {
             terminate(&mut child);
             ensure!(!monitor.cancelled(), "已取消");
             anyhow::bail!("安装超时")
@@ -219,16 +301,112 @@ fn run(cmd: &mut Command, monitor: &dyn Monitor, archive: Option<&Path>) -> Resu
     }
 }
 
-// Pinned binary metadata from https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json
-fn apply_configured_proxy(cmd: &mut Command) {
+#[cfg(windows)]
+fn parse_windows_proxy_server(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let picked = if trimmed.contains('=') {
+        let mut https_val = None;
+        let mut http_val = None;
+        let mut socks_val = None;
+        for part in trimmed.split(';') {
+            if let Some((k, v)) = part.split_once('=') {
+                let k = k.trim().to_ascii_lowercase();
+                let v = v.trim();
+                if v.is_empty() {
+                    continue;
+                }
+                match k.as_str() {
+                    "https" => https_val = Some(v.to_owned()),
+                    "http" => http_val = Some(v.to_owned()),
+                    "socks" => socks_val = Some(format!("socks5://{v}")),
+                    _ => {}
+                }
+            }
+        }
+        https_val.or(http_val).or(socks_val)?
+    } else {
+        trimmed.to_owned()
+    };
+    if picked.contains("://") {
+        Some(picked)
+    } else {
+        Some(format!("http://{picked}"))
+    }
+}
+
+#[cfg(windows)]
+fn detect_windows_system_proxy() -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings";
+    let enable_out = Command::new("reg.exe")
+        .args(["query", key, "/v", "ProxyEnable"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !enable_out.status.success() {
+        return None;
+    }
+    let enable_str = String::from_utf8_lossy(&enable_out.stdout);
+    let enabled = enable_str.lines().any(|line| {
+        line.contains("ProxyEnable") && (line.contains("0x1") || line.trim().ends_with(" 1"))
+    });
+    if !enabled {
+        return None;
+    }
+    let server_out = Command::new("reg.exe")
+        .args(["query", key, "/v", "ProxyServer"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !server_out.status.success() {
+        return None;
+    }
+    let server_str = String::from_utf8_lossy(&server_out.stdout);
+    let raw = server_str.lines().find_map(|line| {
+        if !line.contains("ProxyServer") {
+            return None;
+        }
+        line.split("REG_SZ").nth(1).map(str::trim)
+    })?;
+    parse_windows_proxy_server(raw)
+}
+
+fn has_env_proxy() -> bool {
+    ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
+        .iter()
+        .any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()))
+}
+
+fn resolve_effective_proxy() -> (Option<String>, &'static str) {
     if let Ok(reg) = crate::managed::acp_config::load() {
-        if let Some(proxy) = reg.proxy_url.as_deref().filter(|s| !s.is_empty()) {
-            cmd.env("HTTP_PROXY", proxy)
-                .env("HTTPS_PROXY", proxy)
-                .env("http_proxy", proxy)
-                .env("https_proxy", proxy);
+        if let Some(proxy) = reg.proxy_url.filter(|s| !s.is_empty()) {
+            return (Some(proxy), "已启用配置代理");
         }
     }
+    if has_env_proxy() {
+        return (None, "已继承环境代理");
+    }
+    #[cfg(windows)]
+    if let Some(proxy) = detect_windows_system_proxy() {
+        return (Some(proxy), "已继承系统代理");
+    }
+    (None, "跟随系统网络")
+}
+
+// Pinned binary metadata from https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json
+fn apply_configured_proxy(cmd: &mut Command) -> &'static str {
+    let (proxy, label) = resolve_effective_proxy();
+    if let Some(proxy) = proxy {
+        cmd.env("HTTP_PROXY", &proxy)
+            .env("HTTPS_PROXY", &proxy)
+            .env("http_proxy", &proxy)
+            .env("https_proxy", &proxy);
+    }
+    label
 }
 
 fn install_agy(dir: &Path, monitor: &dyn Monitor, platforms: &serde_json::Value) -> Result<()> {
@@ -237,7 +415,8 @@ fn install_agy(dir: &Path, monitor: &dyn Monitor, platforms: &serde_json::Value)
     } else {
         std::env::consts::OS
     };
-    let spec = &platforms[format!("{}-{}", os, std::env::consts::ARCH)];
+    let platform_key = format!("{}-{}", os, std::env::consts::ARCH);
+    let spec = &platforms[&platform_key];
     let url = spec["archive"]
         .as_str()
         .context("当前平台没有 Antigravity 安装包")?;
@@ -251,16 +430,40 @@ fn install_agy(dir: &Path, monitor: &dyn Monitor, platforms: &serde_json::Value)
         "安装包来源或摘要不符合要求"
     );
     let archive = dir.join("download");
-    monitor.report("download", "下载程序", 0, None);
     let mut curl = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
-    curl.args(["-q", "--fail", "--max-time", "220", "--output"])
-        .arg(&archive)
-        .arg("--dump-header")
-        .arg(archive.with_extension("headers"))
-        .arg(url);
-    apply_configured_proxy(&mut curl);
+    curl.args([
+        "-q",
+        "-sS",
+        "--fail",
+        "--connect-timeout",
+        "30",
+        "--speed-limit",
+        "1024",
+        "--speed-time",
+        "60",
+        "--output",
+    ])
+    .arg(&archive)
+    .arg("--dump-header")
+    .arg(archive.with_extension("headers"))
+    .arg(url);
+    let proxy_label = apply_configured_proxy(&mut curl);
+    monitor.report_percent(
+        "download",
+        &format!("开始下载 Antigravity ({platform_key} · {proxy_label})"),
+        0,
+        None,
+        Some(5),
+    );
     run(&mut curl, monitor, Some(&archive))?;
-    monitor.report("verify", "校验 SHA-256", 0, None);
+    let downloaded_bytes = archive.metadata().map(|m| m.len()).unwrap_or(0);
+    monitor.report_percent(
+        "verify",
+        &format!("下载完成 ({downloaded_bytes} bytes)，校验 SHA-256"),
+        downloaded_bytes,
+        Some(downloaded_bytes),
+        Some(85),
+    );
     fs::remove_file(archive.with_extension("headers"))?;
     let digest = if cfg!(windows) {
         Command::new("powershell.exe")
@@ -288,6 +491,13 @@ fn install_agy(dir: &Path, monitor: &dyn Monitor, platforms: &serde_json::Value)
                 .next()
                 .is_some_and(|s| s.eq_ignore_ascii_case(spec["sha256"].as_str().unwrap_or(""))),
         "Antigravity 文件校验失败"
+    );
+    monitor.report_percent(
+        "verify",
+        "SHA-256 校验通过，正在解压并落盘",
+        downloaded_bytes,
+        Some(downloaded_bytes),
+        Some(92),
     );
     if cfg!(windows) {
         fs::rename(archive, dir.join("agy.exe"))?;
@@ -489,17 +699,30 @@ impl Package {
             "请重新检查可用版本"
         );
         if self.executable(&dest).is_file() {
-            return Ok(self.executable(&dest));
+            let exe = self.executable(&dest);
+            monitor.report(
+                "install",
+                &format!("检测到已安装版本 {}@{}，直接复用 ({})", self.id, target, exe.display()),
+                0,
+                None,
+            );
+            return Ok(exe);
         }
         ensure!(
             !dest.exists(),
             "已安装目录不完整，请检查 {}",
             dest.display()
         );
+        monitor.report_percent(
+            "install",
+            &format!("准备安装 {}@{} → {}", self.id, target, dest.display()),
+            0,
+            None,
+            Some(10),
+        );
         let stage = tempfile::tempdir_in(&base)?;
         if let Some(name) = self.npm {
             fs::write(stage.path().join("package.json"), r#"{"private":true}"#)?;
-            monitor.report("install", &format!("npm 安装 {name}@{target}"), 0, None);
             let mut cmd = npm_command()?;
             cmd.current_dir(stage.path()).args([
                 "install",
@@ -511,20 +734,24 @@ impl Package {
                 "--loglevel=http",
                 "--no-save",
             ]);
-            let configured_registry = crate::managed::acp_config::load()
-                .ok()
-                .and_then(|r| r.npm_registry);
-            match configured_registry.as_deref() {
-                Some("system") => {}
+            let cfg = crate::managed::acp_config::load().ok();
+            let configured_registry = cfg.as_ref().and_then(|r| r.npm_registry.as_deref());
+            let registry_label = match configured_registry {
+                Some("system") | None => "跟随本机 npm 配置".to_string(),
                 Some(url) => {
                     cmd.arg(format!("--registry={url}"));
+                    url.to_string()
                 }
-                None => {
-                    cmd.arg("--registry=https://registry.npmjs.org");
-                }
-            }
+            };
             cmd.arg(format!("{name}@{target}"));
-            apply_configured_proxy(&mut cmd);
+            let proxy_label = apply_configured_proxy(&mut cmd);
+            monitor.report_percent(
+                "install",
+                &format!("npm 安装 {name}@{target}（{registry_label} · {proxy_label}）"),
+                0,
+                None,
+                Some(12),
+            );
             run(&mut cmd, monitor, None)?;
         } else {
             let data = if target == self.version {
@@ -544,13 +771,27 @@ impl Package {
             self.bin
         );
         ensure!(!monitor.cancelled(), "已取消");
-        monitor.report("verify", "检查启动程序", 0, None);
+        monitor.report_percent(
+            "verify",
+            &format!("校验启动程序 {} 并写入安装标记", self.bin),
+            0,
+            None,
+            Some(92),
+        );
         fs::write(
             stage.path().join(".codial-install"),
             format!("{}@{target}", self.id),
         )?;
         fs::rename(stage.path(), &dest)?;
-        Ok(self.executable(&dest))
+        let exe = self.executable(&dest);
+        monitor.report_percent(
+            "verify",
+            &format!("安装落盘完成：{}", exe.display()),
+            0,
+            None,
+            Some(98),
+        );
+        Ok(exe)
     }
 }
 

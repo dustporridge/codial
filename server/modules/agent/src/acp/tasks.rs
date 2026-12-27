@@ -23,6 +23,7 @@ pub struct Progress {
     message: String,
     bytes: u64,
     total: Option<u64>,
+    percent: Option<u8>,
     started_at: u64,
     target_version: Option<String>,
     log: Vec<String>,
@@ -68,26 +69,61 @@ struct Job {
     tasks: watch::Sender<Snapshot>,
     agent: String,
 }
+const MAX_TASK_LOG_LINES: usize = 80;
+
+fn display_path(path: &std::path::Path) -> String {
+    let raw = path.display().to_string();
+    raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_owned()
+}
+
+fn push_task_log(t: &mut Progress, line: impl Into<String>) {
+    let line = line.into();
+    if line.is_empty() {
+        return;
+    }
+    if t.log.last().is_some_and(|prev| prev == &line) {
+        return;
+    }
+    if t.log.len() >= MAX_TASK_LOG_LINES {
+        t.log.remove(0);
+    }
+    eprintln!("[agent-task][{}][#{}] {}", t.agent_id, t.id, line);
+    t.log.push(line);
+}
+
 impl Monitor for Job {
     fn cancelled(&self) -> bool {
         self.tasks.borrow()[&self.agent].status == "cancelling"
     }
     fn report(&self, stage: &str, message: &str, bytes: u64, total: Option<u64>) {
+        self.report_percent(stage, message, bytes, total, None);
+    }
+    fn report_percent(
+        &self,
+        stage: &str,
+        message: &str,
+        bytes: u64,
+        total: Option<u64>,
+        percent: Option<u8>,
+    ) {
         self.tasks.send_if_modified(|map| {
             let t = map.get_mut(&self.agent).unwrap();
-            if t.message == message && t.bytes == bytes && t.total == total {
+            let next_percent = percent.or(t.percent);
+            if t.message == message
+                && t.bytes == bytes
+                && t.total == total
+                && t.percent == next_percent
+            {
                 return false;
             }
             if t.message != message {
-                if t.log.len() >= 24 {
-                    t.log.remove(0);
-                }
-                t.log.push(message.into());
+                push_task_log(t, message);
             }
             t.stage = stage.into();
             t.message = message.into();
             t.bytes = bytes;
             t.total = total;
+            t.percent = next_percent;
             true
         });
     }
@@ -98,19 +134,28 @@ impl Job {
         manager: Arc<AcpManager>,
         version: String,
     ) -> Result<Option<client::HandshakeInfo>> {
+        self.report_percent(
+            "uninstall",
+            &format!("准备卸载 {} 托管版本 {version}", self.agent),
+            0,
+            None,
+            Some(15),
+        );
         let _guard = manager.setup.lock().await;
         let package = crate::acp::agent_install::PACKAGES
             .iter()
             .find(|p| p.id == self.agent)
             .context("未知托管程序")?;
         let dir = package.version_dir(&version)?.canonicalize()?;
-        for cfg in acp_config::load()?.agents {
-            let command = std::path::Path::new(&cfg.command);
-            ensure!(
-                cfg.id != self.agent && !command.canonicalize().is_ok_and(|p| p.starts_with(&dir)),
-                "请先解除对应 Agent 的接入"
-            );
-        }
+        let exe = package.installed_path(&version).ok();
+        let pretty_dir = display_path(&dir);
+        self.report_percent(
+            "uninstall",
+            &format!("检查托管目录：{pretty_dir}"),
+            0,
+            None,
+            Some(30),
+        );
         ensure!(
             !manager
                 .sessions
@@ -120,6 +165,13 @@ impl Job {
                 .any(|s| s.agent_id == self.agent),
             "仍有活动会话，请先关闭"
         );
+        for cfg in acp_config::load()?.agents {
+            let command = std::path::Path::new(&cfg.command);
+            let points_to_dir = command.canonicalize().is_ok_and(|p| p.starts_with(&dir));
+            if cfg.id != self.agent && points_to_dir {
+                anyhow::bail!("请先解除关联自定义 Agent ({}) 的接入", cfg.id);
+            }
+        }
         if !self.tasks.send_if_modified(|map| {
             let t = map.get_mut(&self.agent).unwrap();
             if t.status != "running" {
@@ -127,13 +179,32 @@ impl Job {
             }
             t.status = "saving".into();
             t.stage = "uninstall".into();
-            t.message = format!("正在卸载托管版本 {version}");
+            t.percent = Some(55);
+            let msg = format!("正在清理 {} 的登录信息", self.agent);
+            push_task_log(t, msg.clone());
+            t.message = msg;
             true
         }) {
             return Ok(None);
         }
+        let _ = acp_config::remove(&self.agent);
+        let _ = acp_config::clear_isolated_auth_dir(&self.agent);
+        let _ = crate::acp::auth::clear_host_cli_auth(&self.agent, exe.as_deref()).await;
+        self.report_percent(
+            "uninstall",
+            &format!("正在删除托管目录：{pretty_dir}"),
+            0,
+            None,
+            Some(80),
+        );
         tokio::task::spawn_blocking(move || package.uninstall_version(&version)).await??;
-        self.report("uninstalled", "已卸载托管版本，保留本机账号", 0, None);
+        self.report_percent(
+            "uninstalled",
+            "已卸载托管版本并清理登录信息",
+            0,
+            None,
+            Some(100),
+        );
         Ok(None)
     }
     async fn run(
@@ -298,6 +369,7 @@ pub fn start(manager: Arc<AcpManager>, id: String, action: TaskAction) -> Result
                     message: "检测本机环境".into(),
                     bytes: 0,
                     total: None,
+                    percent: Some(5),
                     started_at: SystemTime::now()
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
@@ -360,12 +432,21 @@ pub fn start(manager: Arc<AcpManager>, id: String, action: TaskAction) -> Result
             };
             if t.status == "cancelling" {
                 t.status = "cancelled".into();
-                t.message = "已取消".into()
+                t.message = "已取消".into();
+                push_task_log(t, "任务已取消");
             } else {
                 t.status = status.into();
-                t.message = msg;
+                t.message = msg.clone();
+                if status == "completed" {
+                    t.percent = Some(100);
+                }
+                let final_line = match status {
+                    "failed" => format!("失败：{msg}"),
+                    "completed" => format!("完成：{msg}"),
+                    _ => msg,
+                };
+                push_task_log(t, final_line);
             }
-            t.log.push(t.message.clone());
         })
     });
     Ok(seq)
