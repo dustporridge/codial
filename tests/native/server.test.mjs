@@ -212,7 +212,7 @@ test('ACP managed setup saves only verified agents and reuses installations', {t
     const purge=await runSetupTask({action:'uninstall',clearData:true});
     assert.equal(purge.status,'completed',purge.message);
     await missing(marker('99.0.1'));
-    assert.deepEqual(chatIds(),[]);
+    assert.deepEqual(chatIds(),before);
     await missing(join(auth,'session'));
     await missing(join(env.CODIAL_HOME,'retained','codex.json'));
     assert.equal(await readFile(join(other,'session'),'utf8'),'other');
@@ -230,6 +230,119 @@ test('ACP managed setup saves only verified agents and reuses installations', {t
     await writeFile(join(managedBin,win?'gemini.cmd':'gemini'),shim,{mode:0o755});
     assert.equal((await gemini()).managed,true);
     assert.equal(await readFile(native,'utf8'),shim);
+  } finally {
+    await stop(child);
+    await rm(dir,{recursive:true,force:true,maxRetries:5});
+  }
+});
+
+test('ACP switches native children and validates incremental MCP history', {timeout:30000}, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'codial-acp-'));
+  const fixture = fileURLToPath(new URL('./fixtures/acp-sync.mjs',import.meta.url));
+  let child, ready;
+  try {
+    execFileSync(binary,['init','--root',dir],{env:{...process.env,CODIAL_HOME:join(dir,'home')}});
+    ({child,ready} = start(dir));
+    const base = (await ready)+'/api/acp/';
+    const api = async (path,body,method=body?'POST':'GET') => {
+      const res = await fetch(base+path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      const value = await res.json();
+      assert.equal(res.ok,true,JSON.stringify(value));
+      return value;
+    };
+    for(const id of ['alpha','beta']){
+      await api('agents/'+id,{id,name:id,command:process.execPath,args:[fixture,join(dir,id)]},'PUT');
+    }
+    let chatId, count=0;
+    const logs=async id=>(await readFile(join(dir,id),'utf8')).trim().split('\n').map(JSON.parse);
+    const open=async agentId=>(await api('sessions',{agentId,scope:'workspace',chatId})).sessionId;
+    async function turn(agentId){
+      const sid=await open(agentId);
+      const result=await api('sessions/'+sid+'/prompt',{content:'hello '+count});
+      chatId??=result.chatId;
+      assert.equal(result.chatId,chatId);
+      count+=2;
+      for(let i=0;i<100;i++){
+        await new Promise(r=>setTimeout(r,50));
+        const {chat}=await api('chats/'+chatId);
+        if(chat.messages.length===count){
+          assert.equal(chat.messages.at(-1).text,'reply');
+          assert.equal(chat.messages.at(-1).agentId,agentId);
+          return sid;
+        }
+      }
+      assert.fail('missing response '+count+' '+JSON.stringify(await api('chats/'+chatId)));
+    }
+    const detail=async()=> (await api('chat-management?chat='+chatId)).chats.find(c=>c.id===chatId);
+    const a=await turn('alpha');
+    assert.equal(await turn('alpha'),a);
+    const b=await turn('beta');
+    const snapshot=await detail();
+    assert.equal(snapshot.messageCount,6);
+    assert.equal(snapshot.children.find(c=>c.agentId==='alpha').status,'pending');
+    assert.equal(snapshot.children.find(c=>c.agentId==='beta').synced,6);
+    assert.equal(snapshot.memory.coveredThroughSeq,4);
+    assert.equal(snapshot.records[0].status,'success');
+    assert.equal(snapshot.records[0].through,4);
+    assert.equal((await api('chat-management')).chats[0].memory,null);
+    assert.equal((await api('native-sessions?agentId=alpha')).supported,false);
+    const native=await api('native-sessions?agentId=beta');
+    assert.equal(native.sessions[0].sessionId,snapshot.children.find(c=>c.agentId==='beta').nativeId);
+    assert.equal(native.nextCursor,'next');
+    assert.equal((await api('native-sessions?agentId=beta&cursor=next')).sessions[0].sessionId,'unbound');
+    const cli=await fetch(base+'chats/'+chatId+'/cli/alpha',{method:'POST'});
+    assert.equal(cli.status,400); // no CLI mapping for a fixture
+    assert.equal((await logs('beta')).length,2); // management queries never prompt
+
+    assert.equal(await turn('alpha'),a);
+    await api('sessions/'+a,undefined,'DELETE');
+    await turn('alpha');
+    await api('sessions/'+b,undefined,'DELETE');
+    const b2=await turn('beta');
+    const alpha=await logs('alpha'), beta=await logs('beta');
+    assert.equal(new Set(alpha.map(e=>e.sessionId)).size,1);
+    assert.equal(new Set(beta.map(e=>e.sessionId)).size,1);
+    assert.deepEqual(alpha.filter(e=>e.sync).map(e=>[e.strategy,e.from,e.through]),[['incremental',5,4]]);
+    assert.deepEqual(beta.filter(e=>e.sync).map(e=>[e.strategy,e.from]),[['initial',1],['incremental',7]]);
+    await api('sessions/'+b2,undefined,'DELETE');
+    await writeFile(join(dir,'beta.lost'),'');
+    await turn('beta');
+    assert.equal((await logs('beta')).at(-2).strategy,'rebuild');
+    await writeFile(join(dir,'alpha.hold'),'');
+    const pending=await open('alpha');
+    await api('sessions/'+pending+'/prompt',{content:'cancel during sync'});
+    for(let i=0;i<100;i++){
+      if(await readFile(join(dir,'alpha.started'),'utf8').catch(()=>'')) break;
+      await new Promise(r=>setTimeout(r,30));
+    }
+    assert.equal(await readFile(join(dir,'alpha.started'),'utf8'),'ready');
+    assert.equal((await detail()).syncing,'alpha');
+    const blocked=await fetch(base+'sessions/'+await open('beta')+'/prompt',{
+      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({content:'concurrent'})
+    });
+    assert.equal(blocked.status,400);
+    await api('sessions/'+pending+'/cancel',{});
+    for(let i=0;i<100 && (await api('chats/'+chatId)).activeSession?.busy;i++) await new Promise(r=>setTimeout(r,30));
+    await rm(join(dir,'alpha.hold'));
+    assert.equal((await api('chats/'+chatId)).chat.messages.length,count);
+    await writeFile(join(dir,'alpha.skip'),'');
+    const sid=await open('alpha');
+    await api('sessions/'+sid+'/prompt',{content:'must not execute'});
+    for(let i=0;i<80 && (await logs('alpha')).length<alpha.length+2;i++) await new Promise(r=>setTimeout(r,50));
+    assert.deepEqual((await logs('alpha')).slice(alpha.length).map(e=>e.sync),[true,true]);
+    for(let i=0;i<60 && (await detail()).syncing;i++)await new Promise(r=>setTimeout(r,50));
+    const report=await detail();
+    assert.equal(report.records[0].status,'failed');
+    assert.match(report.records[1].reason,/取消/);
+    assert.equal(report.children.find(c=>c.agentId==='alpha').status,'failed');
+    assert.equal(report.records.filter(r=>r.status==='success').length,4);
+    assert.equal(JSON.stringify(report).includes('syncId'),false);
+    assert.equal((await api('chats/'+chatId)).chat.messages.length,count);
+    await api('chats/'+chatId,{title:'renamed'},'PATCH');
+    assert.equal((await detail()).title,'renamed');
+    assert.equal((await detail()).records.length,report.records.length);
+    await api('chats/'+chatId,undefined,'DELETE');
+    assert.equal(await detail(),undefined);
   } finally {
     await stop(child);
     await rm(dir,{recursive:true,force:true,maxRetries:5});

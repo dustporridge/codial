@@ -35,6 +35,7 @@ explorer-toggle-arch-view = Architecture View
 tab-workbench = Workbench
 tab-canvas = Canvas
 tab-agent = Agent
+tab-agent-sessions = Sessions
 tab-agent-settings = Agent Settings
 tab-spec = Spec
 tab-ui-design = UI Design

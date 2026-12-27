@@ -35,6 +35,7 @@ explorer-toggle-arch-view = 切换回架构目录
 tab-workbench = 项目工作台
 tab-canvas = 画布
 tab-agent = Agent
+tab-agent-sessions = 会话管理
 tab-agent-settings = Agent 设置
 tab-spec = Spec
 tab-ui-design = UI 设计

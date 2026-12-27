@@ -912,7 +912,7 @@ impl CodialApp {
                                         div()
                                             .text_size(px(11.5))
                                             .text_color(Theme::text_primary())
-                                            .child(if is_uninstall {"清除该 Agent 的独立登录、配置和已登记工作区会话（不可恢复）"} else {"同时清理本机 CLI 登录（换号时勾选）"}),
+                                            .child(if is_uninstall {"清除该 Agent 的独立登录、配置及子会话绑定（保留主会话历史）"} else {"同时清理本机 CLI 登录（换号时勾选）"}),
                                     ),
                             )
                         })

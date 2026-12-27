@@ -252,7 +252,10 @@ impl Profile {
 }
 
 fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
-    if matches!(name, "ui_list" | "ui_get" | "ui_save_revision" | "ui_update") {
+    if matches!(
+        name,
+        "ui_list" | "ui_get" | "ui_save_revision" | "ui_update"
+    ) {
         let store = codial_ui::UiDesignStore::for_workspace(&ws.root);
         return match name {
             "ui_list" => {
@@ -513,6 +516,10 @@ fn execute(
     read_only: bool,
     profile: Profile,
 ) -> Result<Value, (i32, String)> {
+    use codial_agent::managed::chat_sync;
+    let grant = std::env::var(chat_sync::GRANT)
+        .ok()
+        .filter(|v| v.len() == 48 && !matches!(profile, Profile::Spec | Profile::SpecPlan));
     let params = &request["params"];
     let read_list = profile.read_tools();
     let write_list = profile.write_tools();
@@ -524,14 +531,36 @@ fn execute(
         })),
         Some("ping") => Ok(json!({})),
         Some("tools/list") => {
-            let tools: Vec<_> = read_list
+            let mut tools: Vec<_> = read_list
                 .iter()
                 .chain(write_list.iter().filter(|_| !read_only))
                 .map(|name| schema(name))
                 .collect();
+            if grant.is_some() {
+                for (name,desc,properties,required) in [
+                  ("codial_chat_context","读取当前交接任务、已有记忆和必读区间",json!({}),json!([])),
+                  ("codial_chat_history","按 nextSeq 顺序读取交接历史",json!({"fromSeq":{"type":"integer"},"toSeq":{"type":"integer"},"limit":{"type":"integer"}}),json!(["fromSeq"])),
+                  ("codial_chat_sync_complete","提交共享记忆，六个数组为 goals constraints decisions completed pending affectedFiles",json!({"syncId":{"type":"string"},"summary":{"type":"object"}}),json!(["syncId","summary"])),
+                ] {
+                    tools.push(json!({"name":name,"description":desc,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}}));
+                }
+            }
             Ok(json!({"tools": tools}))
         }
         Some("tools/call") => {
+            if let Some(token) = grant.as_deref() {
+                let name = params["name"].as_str().unwrap_or("");
+                if chat_sync::TOOLS.contains(&name)
+                    || chat_sync::active(&ws.root, token).map_err(|e| (-32603, e.to_string()))?
+                {
+                    let (err, text) =
+                        match chat_sync::call(&ws.root, token, name, &params["arguments"]) {
+                            Ok(v) => (false, v.to_string()),
+                            Err(e) => (true, e.to_string()),
+                        };
+                    return Ok(json!({"isError":err,"content":[{"type":"text","text":text}]}));
+                }
+            }
             let key = params["name"]
                 .as_str()
                 .and_then(|n| n.strip_prefix("codial_"))

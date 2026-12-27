@@ -17,7 +17,7 @@ use std::{
 fn local() -> WorkspaceId {
     WorkspaceId::new("local")
 }
-fn reader(root: &Path) -> Result<Option<Connection>> {
+pub(crate) fn reader(root: &Path) -> Result<Option<Connection>> {
     let path = codial_shared::sqlite::state_path(root);
     if root.as_os_str().is_empty() || !path.try_exists()? {
         return Ok(None);
@@ -30,7 +30,7 @@ fn reader(root: &Path) -> Result<Option<Connection>> {
     )?;
     Ok(exists.then_some(db))
 }
-fn writer(root: &Path) -> Result<Connection> {
+pub(crate) fn writer(root: &Path) -> Result<Connection> {
     anyhow::ensure!(!root.as_os_str().is_empty(), "请先打开工作区");
     let db = open_rw(&codial_shared::sqlite::state_path(root))?;
     storage::init_tables(&db)?;
@@ -109,29 +109,24 @@ pub fn rename(root: &Path, id: &str, title: &str) -> Result<ChatSummary> {
         Ok(record.summary)
     })?)
 }
-/// Delete only chat records belonging to this agent, with their session bindings.
+/// Agent removal never owns the master transcript.
 pub fn clear_agent(root: &Path, agent: &str) -> Result<()> {
-    let Some(reader) = reader(root)? else {
-        return Ok(());
-    };
-    let exists: bool = reader.query_row(
-        "SELECT EXISTS(SELECT 1 FROM agent_chats WHERE workspace_id=?1 AND agent_id=?2)",
-        [local().as_str(), agent],
-        |r| r.get(0),
-    )?;
-    if !exists {
+    if reader(root)?.is_none() {
         return Ok(());
     }
-    drop(reader);
     let mut db = writer(root)?;
-    in_tx(&mut db, |tx| {
-        for summary in storage::list_chats(tx, &local())? {
-            if summary.agent_id == agent {
-                storage::delete_chat_tx(tx, &local(), &summary.id)?;
-            }
-        }
-        Ok(())
-    })?;
+    let tx = db.transaction()?;
+    tx.execute("DELETE FROM agent_chat_children WHERE agent_id=?1", [agent])?;
+    tx.execute(
+        "DELETE FROM agent_session_bindings WHERE json_extract(payload_json,'$.agentId')=?1",
+        [agent],
+    )?;
+    tx.execute(
+        "DELETE FROM agent_sync_jobs WHERE json_extract(payload,'$.agentId')=?1",
+        [agent],
+    )?;
+    tx.execute("UPDATE agent_chats SET payload_json=json_remove(payload_json,'$.summary.nativeSessionId','$.summary.nativeCwd') WHERE agent_id=?1",[agent])?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -175,6 +170,7 @@ mod tests {
                 native_cwd: None,
             },
             messages: vec![ChatMessageRecord {
+                agent_id: Some("codex".into()),
                 id: "m1".into(),
                 role: "user".into(),
                 text: "hello".into(),
@@ -219,7 +215,41 @@ mod tests {
         save(root, &sample_record("chat_selected", "test", 1)).unwrap();
         save(root, &other).unwrap();
         clear_agent(root, "codex").unwrap();
-        assert_eq!(list(root).unwrap(), vec![other.summary]);
+        assert_eq!(list(root).unwrap().len(), 2);
+        assert_eq!(get(root, "chat_other").unwrap().unwrap(), other);
+    }
+
+    #[test]
+    fn rewriting_history_invalidates_children_and_memory_but_rename_does_not() {
+        use super::super::chat_sync::{child, commit_turn, revision};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut record = sample_record("chat_a", "Original", 1);
+        save(root, &record).unwrap();
+        commit_turn(root, &record, "alpha", "a1", root, "plan", true).unwrap();
+        commit_turn(root, &record, "beta", "b1", root, "plan", true).unwrap();
+        let db = writer(root).unwrap();
+        db.execute("UPDATE agent_chat_state SET memory='{}'", [])
+            .unwrap();
+        rename(root, "chat_a", "Renamed").unwrap();
+        assert_eq!(revision(&db, "chat_a").unwrap(), 1);
+        clear_agent(root, "alpha").unwrap();
+        assert!(child(root, &record, "alpha", "plan").unwrap().is_none());
+        assert_eq!(
+            child(root, &record, "beta", "plan")
+                .unwrap()
+                .unwrap()
+                .native,
+            "b1"
+        );
+        record.messages[0].text = "Changed".into();
+        save(root, &record).unwrap();
+        assert_eq!(revision(&db, "chat_a").unwrap(), 2);
+        assert!(child(root, &record, "beta", "plan").unwrap().is_none());
+        assert!(db
+            .query_row("SELECT memory IS NULL FROM agent_chat_state", [], |r| r
+                .get::<_, bool>(0))
+            .unwrap());
     }
 
     #[test]

@@ -1,6 +1,7 @@
 use crate::acp::build_history_summary;
 pub use crate::acp::context;
 use crate::acp::{auth, client, discover, tasks};
+use crate::managed::chat_sync;
 
 use crate::acp::{
     acp_chats::{
@@ -89,6 +90,7 @@ struct WarmEntry {
 
 #[derive(Default)]
 pub struct AcpManager {
+    turn_lock: tokio::sync::Mutex<()>,
     pub tasks: tasks::Tasks,
     pub setup: tokio::sync::Mutex<()>,
     pub(super) sessions: RwLock<HashMap<String, Arc<AcpSession>>>,
@@ -135,13 +137,13 @@ fn new_chat_id() -> String {
 
 fn spawn_turn_recorder(root: PathBuf, session: Arc<AcpSession>, chat_id: String) {
     let mut rx = session.subscribe();
+    let weak = Arc::downgrade(&session);
     tokio::spawn(async move {
         let mut assistant_id = format!("msg-{}-a", acp_chats::now_millis());
         let mut text = String::new();
         let mut thought = String::new();
         let mut tool_calls: Vec<ChatToolCallRecord> = Vec::new();
         let mut diffs: Vec<ChatDiffRecord> = Vec::new();
-        let mut has_output = false;
 
         let flush = |root: &Path,
                      chat_id: &str,
@@ -149,44 +151,63 @@ fn spawn_turn_recorder(root: PathBuf, session: Arc<AcpSession>, chat_id: String)
                      text: &str,
                      thought: &str,
                      tool_calls: &[ChatToolCallRecord],
-                     diffs: &[ChatDiffRecord]| {
-            if text.is_empty() && thought.is_empty() && tool_calls.is_empty() && diffs.is_empty() {
-                return;
-            }
+                     diffs: &[ChatDiffRecord],
+                     success: bool|
+         -> anyhow::Result<()> {
+            let session = weak.upgrade().ok_or_else(|| anyhow::anyhow!("closed"))?;
             let Ok(Some(mut record)) = acp_chats::get(root, chat_id) else {
-                return;
+                anyhow::bail!("chat missing");
             };
             let now = acp_chats::now_millis();
-            let msg = ChatMessageRecord {
-                id: assistant_id.to_owned(),
-                role: "assistant".to_owned(),
-                text: text.to_owned(),
-                thought: (!thought.is_empty()).then(|| thought.to_owned()),
-                tool_calls: tool_calls.to_vec(),
-                diffs: diffs.to_vec(),
-                created_at: now,
-            };
-            if let Some(existing) = record.messages.iter_mut().find(|m| m.id == assistant_id) {
-                *existing = msg;
-            } else {
-                record.messages.push(msg);
+            if !(text.is_empty() && thought.is_empty() && tool_calls.is_empty() && diffs.is_empty())
+            {
+                let msg = ChatMessageRecord {
+                    agent_id: Some(session.agent_id.clone()),
+                    id: assistant_id.to_owned(),
+                    role: "assistant".to_owned(),
+                    text: text.to_owned(),
+                    thought: (!thought.is_empty()).then(|| thought.to_owned()),
+                    tool_calls: tool_calls.to_vec(),
+                    diffs: diffs.to_vec(),
+                    created_at: now,
+                };
+                if let Some(existing) = record.messages.iter_mut().find(|m| m.id == assistant_id) {
+                    *existing = msg;
+                } else {
+                    record.messages.push(msg);
+                }
+                record.summary.message_count = record.messages.len();
+                record.summary.updated_at = now;
+                if !text.is_empty() {
+                    record.summary.last_preview = acp_chats::derive_preview(text);
+                }
             }
-            record.summary.message_count = record.messages.len();
-            record.summary.updated_at = now;
-            if !text.is_empty() {
-                record.summary.last_preview = acp_chats::derive_preview(text);
-            }
-            let _ = acp_chats::save(root, &record);
+            chat_sync::commit_turn(
+                root,
+                &record,
+                &session.agent_id,
+                &session.native_session_id,
+                &session.cwd,
+                session.profile,
+                success,
+            )
         };
 
-        while let Ok(ev) = rx.recv().await {
+        let mut lag = false;
+        loop {
+            let ev = match rx.recv().await {
+                Ok(e) => e,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    lag = true;
+                    continue;
+                }
+                Err(_) => break,
+            };
             match ev {
                 StreamEvent::Message { text: chunk } => {
-                    has_output = true;
                     text.push_str(&chunk);
                 }
                 StreamEvent::Thought { text: chunk } => {
-                    has_output = true;
                     thought.push_str(&chunk);
                 }
                 StreamEvent::ToolCall {
@@ -195,7 +216,6 @@ fn spawn_turn_recorder(root: PathBuf, session: Arc<AcpSession>, chat_id: String)
                     status,
                     kind,
                 } => {
-                    has_output = true;
                     let item = ChatToolCallRecord {
                         tool_call_id: tool_call_id.clone(),
                         title,
@@ -216,7 +236,6 @@ fn spawn_turn_recorder(root: PathBuf, session: Arc<AcpSession>, chat_id: String)
                         for item in items {
                             if item.get("type").and_then(|v| v.as_str()) == Some("diff") {
                                 if let Some(path) = item.get("path").and_then(|v| v.as_str()) {
-                                    has_output = true;
                                     let rec = ChatDiffRecord {
                                         path: path.to_owned(),
                                         old_text: item
@@ -241,37 +260,39 @@ fn spawn_turn_recorder(root: PathBuf, session: Arc<AcpSession>, chat_id: String)
                     }
                 }
                 StreamEvent::Done { .. } | StreamEvent::Error { .. } => {
-                    if has_output {
-                        flush(
-                            &root,
-                            &chat_id,
-                            &assistant_id,
-                            &text,
-                            &thought,
-                            &tool_calls,
-                            &diffs,
-                        );
+                    if let Some(session) = weak.upgrade() {
+                        if session.recording.load(Ordering::Acquire) {
+                            let success = !lag
+                                && matches!(&ev,StreamEvent::Done{stop_reason:Some(reason)} if reason=="EndTurn");
+                            let result = flush(
+                                &root,
+                                &chat_id,
+                                &assistant_id,
+                                &text,
+                                &thought,
+                                &tool_calls,
+                                &diffs,
+                                success,
+                            );
+                            session
+                                .continuity
+                                .store(success && result.is_ok(), Ordering::Release);
+                            if let Err(e) = result {
+                                tracing::warn!("chat save: {e}");
+                            }
+                            session.recording.store(false, Ordering::Release);
+                            session.recorded.notify_waiters();
+                        }
                     }
+                    lag = false;
                     assistant_id = format!("msg-{}-a", acp_chats::now_millis());
                     text.clear();
                     thought.clear();
                     tool_calls.clear();
                     diffs.clear();
-                    has_output = false;
                 }
                 StreamEvent::PermissionRequest { .. } => {}
             }
-        }
-        if has_output {
-            flush(
-                &root,
-                &chat_id,
-                &assistant_id,
-                &text,
-                &thought,
-                &tool_calls,
-                &diffs,
-            );
         }
     });
 }
@@ -519,6 +540,20 @@ impl AcpManager {
         } else {
             effective_mode
         };
+        let cwd = resolve_cwd(ws, &target);
+        let saved_record = match &chat_id {
+            Some(id) => acp_chats::get(&ws.root, id)?,
+            None => None,
+        };
+        let binding = saved_record
+            .as_ref()
+            .map(|r| chat_sync::child(&ws.root, r, &cfg.id, target.effective_profile()))
+            .transpose()?
+            .flatten();
+        let rev = match &saved_record {
+            Some(r) => chat_sync::revision(&acp_chats::writer(&ws.root)?, &r.summary.id)?,
+            None => 1,
+        };
         // 1. Reuse existing live session bound to the same chat + agent.
         if let Some(cid) = chat_id.as_deref() {
             let existing = {
@@ -527,6 +562,8 @@ impl AcpManager {
                     .values()
                     .find(|s| {
                         !s.is_closed()
+                            && (s.cwd == cwd || s.cwd == ws.root)
+                            && s.history_revision.load(Ordering::Acquire) == rev
                             && s.profile == target.effective_profile()
                             && s.read_only == read_only
                             && s.workspace_root == ws.root
@@ -543,34 +580,17 @@ impl AcpManager {
             }
         }
 
-        let cwd = resolve_cwd(ws, &target);
         let base_prefix = build_context_prefix(ws, snapshot, &target);
         let mut prefix = base_prefix.clone();
 
         let resolved_chat_id = chat_id.unwrap_or_else(new_chat_id);
-        let saved_record = acp_chats::get(&ws.root, &resolved_chat_id).ok().flatten();
-
-        // 1. True resume first: when reopening an existing chat with the same agent and a saved
-        // native ACP session ID, try ACP `session/load` so the agent keeps full native context
-        // (including `/compact` and tool memory). Fall back to summary injection on failure.
         let mut resumed_session: Option<Arc<AcpSession>> = None;
-        if let Some(ref record) = saved_record {
-            if record.summary.agent_id == cfg.id {
-                if let Some(native_id) = record
-                    .summary
-                    .native_session_id
-                    .as_deref()
-                    .filter(|s| !s.is_empty())
-                {
-                    let resume_cwd = record
-                        .summary
-                        .native_cwd
-                        .as_deref()
-                        .map(PathBuf::from)
-                        .filter(|p| p.is_absolute() && p.is_dir())
-                        .unwrap_or_else(|| cwd.clone());
-                    let session_id =
-                        format!("acp-{}", SESSION_SEQ.fetch_add(1, Ordering::Relaxed));
+        if let Some(binding) = binding {
+            if !binding.native.is_empty() {
+                if binding.cwd == cwd || binding.cwd == ws.root {
+                    let native_id = binding.native.as_str();
+                    let resume_cwd = binding.cwd;
+                    let session_id = format!("acp-{}", SESSION_SEQ.fetch_add(1, Ordering::Relaxed));
                     match client::load_session(
                         session_id,
                         cfg.clone(),
@@ -600,7 +620,7 @@ impl AcpManager {
                                 native_session_id = %native_id,
                                 agent_id = %cfg.id,
                                 error = %err,
-                                "native session/load failed; falling back to new session with history summary"
+                                "native session/load failed; creating a new child for history sync"
                             );
                         }
                     }
@@ -608,14 +628,19 @@ impl AcpManager {
             }
         }
 
-        let mut history_rebuilt = false;
+        let resumed = resumed_session.is_some();
+        let history_rebuilt = !resumed
+            && saved_record
+                .as_ref()
+                .is_some_and(|r| !r.messages.is_empty());
         let session = if let Some(loaded) = resumed_session {
             loaded
         } else {
-            if let Some(ref record) = saved_record {
-                if let Some(history) = build_history_summary(record) {
-                    prefix = format!("{prefix}\n\n{history}");
-                    history_rebuilt = true;
+            if matches!(target.effective_profile(), "spec" | "spec-plan") {
+                if let Some(ref record) = saved_record {
+                    if let Some(history) = build_history_summary(record) {
+                        prefix = format!("{prefix}\n\n{history}");
+                    }
                 }
             }
 
@@ -664,6 +689,8 @@ impl AcpManager {
             }
         };
 
+        session.continuity.store(resumed, Ordering::Release);
+        session.history_revision.store(rev, Ordering::Release);
         session.set_chat_id(Some(resolved_chat_id.clone()));
         spawn_turn_recorder(ws.root.clone(), session.clone(), resolved_chat_id);
 
@@ -683,8 +710,68 @@ impl AcpManager {
         Ok(info)
     }
 
-    pub fn record_user_message(
+    pub async fn queue_turn(
         &self,
+        session: Arc<AcpSession>,
+        user_text: String,
+        target: Option<ScopeTarget>,
+        content: String,
+        prefix: Option<String>,
+    ) -> Result<()> {
+        if let Some(id) = session.chat_id() {
+            let siblings: Vec<_> = self
+                .sessions
+                .read()
+                .await
+                .values()
+                .filter(|s| {
+                    s.workspace_root == session.workspace_root && s.chat_id().as_ref() == Some(&id)
+                })
+                .cloned()
+                .collect();
+            for child in siblings {
+                child.wait_for_recording().await;
+            }
+        }
+        let _guard = self.turn_lock.lock().await;
+        if session.chat_id().is_none() {
+            let id = new_chat_id();
+            session.set_chat_id(Some(id.clone()));
+            spawn_turn_recorder(session.workspace_root.clone(), session.clone(), id);
+        }
+        let id = session.chat_id().unwrap();
+        anyhow::ensure!(
+            !session.is_busy()
+                && !self
+                    .sessions
+                    .read()
+                    .await
+                    .values()
+                    .any(|s| s.workspace_root == session.workspace_root
+                        && s.chat_id().as_ref() == Some(&id)
+                        && s.is_busy()),
+            "当前对话有正在执行的任务"
+        );
+        let record = acp_chats::get(&session.workspace_root, &id)?;
+        let sync = record
+            .as_ref()
+            .map(|r| chat_sync::prepare(&session, r))
+            .transpose()?
+            .flatten();
+        let s = session.clone();
+        let before = Box::new(move || {
+            let current = acp_chats::get(&s.workspace_root, &id)?;
+            anyhow::ensure!(
+                current.as_ref().map(|r| &r.messages) == record.as_ref().map(|r| &r.messages),
+                "对话已变化，请重试"
+            );
+            Self::record_user_message(&s.workspace_root, &s, &user_text, target.as_ref())?;
+            s.recording.store(true, Ordering::Release);
+            Ok(())
+        });
+        session.enqueue(content, prefix, sync, Some(before))
+    }
+    fn record_user_message(
         root: &Path,
         session: &AcpSession,
         user_text: &str,
@@ -730,6 +817,7 @@ impl AcpManager {
         }
         record.summary.native_cwd = Some(session.cwd.display().to_string());
         record.messages.push(ChatMessageRecord {
+            agent_id: Some(session.agent_id.clone()),
             id: format!("msg-{now}-u"),
             role: "user".to_owned(),
             text: user_text.to_owned(),
@@ -742,6 +830,105 @@ impl AcpManager {
         record.summary.updated_at = now;
         record.summary.last_preview = acp_chats::derive_preview(user_text);
         acp_chats::save(root, &record)
+    }
+
+    pub async fn management(&self, root: &Path, selected: Option<&str>) -> Result<Value> {
+        let mut chats = chat_sync::overview(root, selected)?;
+        let registry = acp_config::load()?;
+        let agents:Vec<_>=registry.agents.iter().map(|cfg| serde_json::json!({"id":cfg.id,"name":cfg.name,"enabled":cfg.enabled,"cli":cfg!(windows)&&cfg.enabled&&matches!(cfg.effective_package_id(),"gemini"|"codex"|"claude-code")})).collect();
+        let sessions = self.sessions.read().await;
+        for chat in &mut chats {
+            let id = chat["id"].as_str().unwrap().to_owned();
+            let mut children = chat["children"]
+                .take()
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            for child in &mut children {
+                child["running"] = "closed".into();
+            }
+            for live in sessions.values().filter(|s| {
+                !s.is_closed() && s.workspace_root == root && s.chat_id().as_deref() == Some(&id)
+            }) {
+                let index=children.iter().position(|c|c["agentId"]==live.agent_id).unwrap_or_else(||{
+                    children.push(serde_json::json!({"agentId":live.agent_id,"synced":0,"revision":chat["revision"]}));children.len()-1
+                });
+                let c = &mut children[index];
+                c["running"] = if live.is_busy() { "busy" } else { "connected" }.into();
+                c["liveId"] = live.native_session_id.clone().into();
+                if c["nativeId"].is_null() {
+                    c["nativeId"] = live.native_session_id.clone().into();
+                    c["cwd"] = live.cwd.display().to_string().into();
+                }
+                if c["nativeId"] != live.native_session_id
+                    || !live.continuity.load(Ordering::Acquire)
+                {
+                    c["rebuild"] = true.into();
+                }
+            }
+            for c in &mut children {
+                let latest =
+                    chat["records"].as_array().unwrap().iter().find(|v| {
+                        v["agentId"] == c["agentId"] && v["revision"] == chat["revision"]
+                    });
+                let synced = c["synced"].as_u64().unwrap_or_default();
+                let total = chat["messageCount"].as_u64().unwrap_or_default();
+                c["status"] = if chat["syncing"] == c["agentId"] {
+                    "syncing"
+                } else if latest.is_some_and(|l| l["status"] == "failed") && synced < total {
+                    "failed"
+                } else if c["rebuild"] == true
+                    || c["revision"] != chat["revision"]
+                    || synced > total
+                {
+                    "rebuild"
+                } else if synced == total {
+                    "synced"
+                } else {
+                    "pending"
+                }
+                .into();
+            }
+            chat["children"] = children.into();
+            if selected != Some(&id) {
+                chat["records"] = Value::Null;
+            }
+        }
+        Ok(serde_json::json!({"agents":agents,"chats":chats}))
+    }
+
+    pub async fn open_child_cli(&self, root: &Path, chat: &str, agent: &str) -> Result<()> {
+        let cfg = resolve_agent_config(Some(agent))?;
+        let record = acp_chats::get(root, chat)?.context("主会话不存在")?;
+        let list = chat_sync::overview(root, None)?;
+        let row = list
+            .iter()
+            .find(|c| c["id"] == record.summary.id)
+            .context("找不到会话")?;
+        let child = row["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["agentId"] == agent)
+            .context("无原生绑定")?;
+        let id = child["nativeId"].as_str().context("无原生 ID")?;
+        let cwd = PathBuf::from(child["cwd"].as_str().context("无工作目录")?).canonicalize()?;
+        anyhow::ensure!(
+            cwd.starts_with(root.canonicalize()?),
+            "工作目录在当前工作区外"
+        );
+        anyhow::ensure!(
+            !self
+                .sessions
+                .read()
+                .await
+                .values()
+                .any(|s| s.workspace_root == root
+                    && s.chat_id().as_deref() == Some(chat)
+                    && s.is_busy()),
+            "请等待当前对话完成"
+        );
+        client::open_child_cli(&cfg, &cwd, id).await
     }
 
     pub async fn active_chat_sessions(&self) -> HashMap<String, String> {
@@ -757,7 +944,8 @@ impl AcpManager {
         let guard = self.sessions.read().await;
         guard
             .values()
-            .find(|s| !s.is_closed() && s.chat_id().as_deref() == Some(chat_id))
+            .filter(|s| !s.is_closed() && s.chat_id().as_deref() == Some(chat_id))
+            .max_by_key(|s| s.is_busy())
             .map(|s| SessionInfo::from(s.as_ref()))
     }
 
@@ -789,7 +977,7 @@ impl AcpManager {
             let guard = self.sessions.read().await;
             guard
                 .values()
-                .find(|s| !s.is_closed() && s.agent_id == cfg.id)
+                .find(|s| !s.is_closed() && !s.is_busy() && s.agent_id == cfg.id)
                 .cloned()
         };
         if let Some(session) = live {

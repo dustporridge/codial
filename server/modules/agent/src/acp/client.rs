@@ -1,4 +1,5 @@
 use crate::acp::acp_config::{AcpAgentConfig, PermissionMode};
+use crate::managed::chat_sync;
 use agent_client_protocol::{
     schema::ProtocolVersion,
     v1::{
@@ -146,6 +147,8 @@ enum SessionCommand {
         reply: oneshot::Sender<Result<NativeSessionList>>,
     },
     Prompt {
+        sync: Option<chat_sync::Job>,
+        before: Option<Box<dyn FnOnce() -> Result<()> + Send>>,
         content: String,
         context_prefix: Option<String>,
     },
@@ -156,6 +159,11 @@ enum SessionCommand {
 type PendingPermissions = Arc<Mutex<HashMap<String, oneshot::Sender<RequestPermissionOutcome>>>>;
 
 pub struct AcpSession {
+    pub(crate) grant: String,
+    pub(crate) continuity: AtomicBool,
+    pub(crate) history_revision: AtomicU64,
+    pub(crate) recording: AtomicBool,
+    pub(crate) recorded: tokio::sync::Notify,
     pub spec_mode: bool,
     pub profile: &'static str,
     pub read_only: bool,
@@ -179,8 +187,16 @@ pub struct AcpSession {
 }
 
 impl AcpSession {
+    // An SSE subscriber may receive Done before the transcript recorder does.
+    pub(crate) async fn wait_for_recording(&self) {
+        let done = self.recorded.notified();
+        if !self.busy.load(Ordering::Acquire) && self.recording.load(Ordering::Acquire) {
+            let _ = tokio::time::timeout(Duration::from_secs(5), done).await;
+        }
+    }
+
     pub fn is_busy(&self) -> bool {
-        self.busy.load(Ordering::Relaxed)
+        self.busy.load(Ordering::Acquire) || self.recording.load(Ordering::Acquire)
     }
 
     pub fn is_closed(&self) -> bool {
@@ -245,9 +261,21 @@ impl AcpSession {
     }
 
     pub fn send_prompt(&self, content: String, context_prefix: Option<String>) -> Result<()> {
+        self.enqueue(content, context_prefix, None, None)
+    }
+
+    pub(crate) fn enqueue(
+        &self,
+        content: String,
+        context_prefix: Option<String>,
+        sync: Option<chat_sync::Job>,
+        before: Option<Box<dyn FnOnce() -> Result<()> + Send>>,
+    ) -> Result<()> {
         anyhow::ensure!(!self.busy.swap(true, Ordering::AcqRel), "当前请求尚未结束");
         self.tx
             .send(SessionCommand::Prompt {
+                sync,
+                before,
                 content,
                 context_prefix,
             })
@@ -309,6 +337,76 @@ fn isolated_env_pairs(cfg: &AcpAgentConfig) -> Vec<(String, String)> {
     crate::acp::auth::isolation_env(cfg.effective_package_id(), &dir)
 }
 
+pub(crate) async fn open_child_cli(cfg: &AcpAgentConfig, cwd: &Path, id: &str) -> Result<()> {
+    use crate::managed::agent_install::resolve_program_in_enriched_path as resolve;
+    anyhow::ensure!(
+        cfg!(windows) && cfg.enabled,
+        "此平台或 Agent 不支持打开 CLI"
+    );
+    anyhow::ensure!(
+        id.len() <= 160
+            && id.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
+        "无法安全传递原生会话 ID"
+    );
+    let package = cfg.effective_package_id();
+    let (exe, flag) = match package {
+        "gemini" => (resolve(&cfg.command), "--resume"),
+        "codex" | "claude-code" => {
+            let rt = crate::acp::discover::runtime(cfg).await;
+            (
+                rt.path
+                    .context("没有可独立运行的 CLI，请在 Agent 设置中指定运行时")?,
+                if package == "codex" {
+                    "resume"
+                } else {
+                    "--resume"
+                },
+            )
+        }
+        _ => anyhow::bail!("此 Agent 暂不支持原生 CLI"),
+    };
+    let stem = exe.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let expected = if package == "claude-code" {
+        "claude"
+    } else {
+        package
+    };
+    anyhow::ensure!(
+        exe.is_absolute() && exe.is_file() && stem.eq_ignore_ascii_case(expected),
+        "未找到可独立运行的原生 CLI"
+    );
+    let mut command = std::process::Command::new(exe);
+    command.current_dir(cwd).arg(flag).arg(id);
+    if let Some(path) = crate::managed::agent_install::enriched_path_env() {
+        command.env("PATH", path);
+    }
+    let isolated = isolated_env_pairs(cfg);
+    anyhow::ensure!(
+        cfg.auth_scope != crate::acp::acp_config::AuthScope::Isolated || !isolated.is_empty(),
+        "无法加载独立登录环境"
+    );
+    command.envs(isolated);
+    for key in &cfg.env_from {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command.envs(&cfg.env);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x10); // CREATE_NEW_CONSOLE
+    }
+    let mut child = command.spawn().context("打开原生终端失败")?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
 fn build_sdk_agent(cfg: &AcpAgentConfig, runtime: &crate::acp::discover::Runtime) -> AcpAgent {
     let command = crate::managed::agent_install::resolve_program_in_enriched_path(&cfg.command);
     let mut sdk = SdkAgentConfig::new(command.to_string_lossy().as_ref()).args(cfg.args.clone());
@@ -360,6 +458,7 @@ fn enrich_network_error(err: String) -> String {
 }
 
 fn build_codial_mcp_server(
+    grant: &str,
     workspace_root: &Path,
     read_only: bool,
     agent_id: &str,
@@ -377,9 +476,10 @@ fn build_codial_mcp_server(
         args.push("--read-only".to_owned());
     }
     Ok(McpServer::Stdio(
-        McpServerStdio::new("codial", exe)
-            .args(args)
-            .env(vec![EnvVariable::new("CODIAL_AGENT_ID", agent_id)]),
+        McpServerStdio::new("codial", exe).args(args).env(vec![
+            EnvVariable::new("CODIAL_AGENT_ID", agent_id),
+            EnvVariable::new(chat_sync::GRANT, grant),
+        ]),
     ))
 }
 
@@ -1021,7 +1121,9 @@ async fn spawn_session_inner(
     let spec_mode = profile == "spec";
     let read_only = read_only || spec_mode;
     let session_workspace = workspace_root.clone();
+    let grant = chat_sync::nonce()?;
     let mcp_server = build_codial_mcp_server(
+        &grant,
         &workspace_root,
         read_only,
         &cfg.id,
@@ -1059,7 +1161,11 @@ async fn spawn_session_inner(
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<SessionCommand>();
     let (event_tx, _) = broadcast::channel::<StreamEvent>(256);
     let pending_permissions: PendingPermissions = Arc::new(Mutex::new(HashMap::new()));
-    let permission_mode = if planning { PermissionMode::Review } else { permission_mode };
+    let permission_mode = if planning {
+        PermissionMode::Review
+    } else {
+        permission_mode
+    };
     let perm_mode_state = Arc::new(std::sync::Mutex::new(permission_mode));
     let perm_mode_for_cb = perm_mode_state.clone();
     let busy = Arc::new(AtomicBool::new(false));
@@ -1088,18 +1194,23 @@ async fn spawn_session_inner(
     let cwd_for_task = cwd.clone();
     let notif_agent_id = cfg.id.clone();
 
+    let internal = Arc::new(AtomicBool::new(false));
+    let hiding = internal.clone();
+    let restricting = internal.clone();
     let worker = tokio::spawn(async move {
         let run_result = Client
             .v1()
             .name("codial")
             .on_receive_notification(
                 move |notif: SessionNotification, _cx| {
+                    let hidden=hiding.load(Ordering::Acquire);
                     let tx = notif_tx.clone();
                     let changes = changes.clone();
                     let replaying_flag = replaying_cb.clone();
                     let replayed_buf = replayed_cb.clone();
                     let agent_id = notif_agent_id.clone();
                     async move {
+                        if hidden {return Ok(());}
                         if replaying_flag.load(Ordering::Acquire) {
                             record_replayed_notification(&replayed_buf, &notif);
                         }
@@ -1113,6 +1224,7 @@ async fn spawn_session_inner(
                 move |req: RequestPermissionRequest,
                       responder: Responder<RequestPermissionResponse>,
                       _cx| {
+                    let restricted=restricting.load(Ordering::Acquire);
                     let tx = perm_tx.clone();
                     let perms = perm_map.clone();
                     let mode_ref = perm_mode_for_cb.clone();
@@ -1129,6 +1241,9 @@ async fn spawn_session_inner(
                             .kind
                             .as_ref()
                             .map(|k| format!("{k:?}"));
+                        if restricted {
+                            return responder.respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled));
+                        }
                         if spec_mode && !should_auto_approve(PermissionMode::Auto,true,kind_str.as_deref()){
                             return responder.respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled));
                         }
@@ -1294,10 +1409,75 @@ async fn spawn_session_inner(
                                 .send_notification(CancelNotification::new(acp_session_id.clone()));
                         }
                         SessionCommand::Prompt {
-                            content,
+                            sync,before,content,
                             context_prefix: turn_prefix,
                         } => {
                             inner_busy.store(true, Ordering::Relaxed);
+                            if let Some(mut job)=sync {
+                                internal.store(true,Ordering::Release);
+                                let _=inner_event_tx.send(StreamEvent::Update{update:serde_json::json!({"sessionUpdate":"codial_sync","status":"syncing"})});
+                                let mut completed=false;
+                                let mut error=String::new();
+                                for _ in 0..2 {
+                                    let request=PromptRequest::new(acp_session_id.clone(),vec![ContentBlock::Text(TextContent::new(chat_sync::INSTRUCTION.to_string()))]);
+                                    let pending=cx.send_request(request).block_task();
+                                    tokio::pin!(pending);
+                                    tokio::select! {
+                                        result=&mut pending=>{
+                                            match result {
+                                                Ok(resp) if format!("{:?}",resp.stop_reason)=="EndTurn"=>{
+                                                    match job.finish(){
+                                                        Ok(())=>{completed=true;break;}
+                                                        Err(e)=>{error=e.to_string();job.failure(&error);},
+                                                    }
+                                                }
+                                                Ok(_)=>{job.failure("同步未正常完成");error="同步未正常完成".into();break;}
+                                                Err(e)=>{job.failure("Agent 通信失败");error=e.to_string();break;}
+                                            }
+                                        }
+                                        _=tokio::time::sleep(Duration::from_secs(120))=>{job.failure("同步超时");
+                                            let _=cx.send_notification(CancelNotification::new(acp_session_id.clone()));
+                                            let _=inner_event_tx.send(StreamEvent::Error{message:"历史同步超时，请重试".into()});
+                                            return Ok(());
+                                        }
+                                        cmd = async {
+                                            loop {
+                                                match cmd_rx.recv().await {
+                                                    Some(SessionCommand::ListNativeSessions{reply,..}) => {
+                                                        let _=reply.send(Err(anyhow!("历史同步中，请稍后探测")));
+                                                    }
+                                                    Some(SessionCommand::Configure{reply,..}) => {
+                                                        let _=reply.send(Err(anyhow!("历史同步中，请稍后配置")));
+                                                    }
+                                                    other => break other,
+                                                }
+                                            }
+                                        } => {
+                                            let _=cx.send_notification(CancelNotification::new(acp_session_id.clone()));
+                                            if matches!(cmd,Some(SessionCommand::Cancel)){job.failure("用户取消");
+                                                let _=inner_event_tx.send(StreamEvent::Done{stop_reason:Some("cancelled".into())});
+                                            }else{
+                                                let _=inner_event_tx.send(StreamEvent::Error{message:"历史同步已中断".into()});
+                                            }
+                                            return Ok(());
+                                        }
+                                    }
+                                }
+                                drop(job);
+                                if !completed {
+                                    let _=inner_event_tx.send(StreamEvent::Error{message:format!("历史同步失败，尚未执行用户请求：{error}")});
+                                    return Ok(());
+                                }
+                                internal.store(false,Ordering::Release);
+                                let _=inner_event_tx.send(StreamEvent::Update{update:serde_json::json!({"sessionUpdate":"codial_sync","status":"ready"})});
+                            }
+                            if let Some(before)=before {
+                                if let Err(err)=before() {
+                                    inner_busy.store(false,Ordering::Release);
+                                    let _=inner_event_tx.send(StreamEvent::Error{message:err.to_string()});
+                                    continue;
+                                }
+                            }
                             let full_prompt = if is_slash_command(&content) {
                                 // ACP slash commands must be sent raw without [Codial Context]
                                 // wrapping, and must not consume `first_turn`.
@@ -1440,6 +1620,11 @@ async fn spawn_session_inner(
             let _ = crate::acp::acp_config::save_agent_capabilities(&cfg.id, config_options, modes);
             Ok((
                 Arc::new(AcpSession {
+                    grant,
+                    continuity: AtomicBool::new(false),
+                    recording: AtomicBool::new(false),
+                    recorded: tokio::sync::Notify::new(),
+                    history_revision: AtomicU64::new(1),
                     spec_mode,
                     profile,
                     read_only,

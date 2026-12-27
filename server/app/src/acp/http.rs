@@ -483,6 +483,35 @@ async fn warm_session(State(app): State<App>, body: axum::body::Bytes) -> Respon
 }
 
 use codial_app::workflows::spec_bridge;
+#[derive(Deserialize)]
+struct ManagementQuery {
+    chat: Option<String>,
+}
+async fn management(State(app): State<App>, Query(q): Query<ManagementQuery>) -> Response {
+    let root = app.current.read().await.0.root.clone();
+    let mut data = app
+        .acp
+        .management(&root, q.chat.as_deref())
+        .await
+        .map_err(bad_request)?;
+    spec_bridge::attach_chat_links(&root, &mut data["chats"]).map_err(bad_request)?;
+    Ok(Json(data))
+}
+async fn open_cli(State(app): State<App>, Path((chat, agent)): Path<(String, String)>) -> Response {
+    let root = app.current.read().await.0.root.clone();
+    if app.read_only || spec_bridge::chat_bound(&root, &chat).map_err(bad_request)? {
+        return Err(error(
+            StatusCode::FORBIDDEN,
+            "只读或 Spec 会话不可启动原生 CLI",
+        ));
+    }
+    app.acp
+        .open_child_cli(&root, &chat, &agent)
+        .await
+        .map_err(bad_request)?;
+    Ok(Json(json!({"ok":true})))
+}
+
 async fn list_chats(State(app): State<App>) -> Response {
     let root = app.current.read().await.0.root.clone();
     let chats = codial_agent::managed::acp_chats::list(&root)
@@ -521,6 +550,14 @@ async fn rename_chat(
 
 async fn delete_chat(State(app): State<App>, Path(id): Path<String>) -> Response {
     let root = app.current.read().await.0.root.clone();
+    if app
+        .acp
+        .find_session_by_chat(&id)
+        .await
+        .is_some_and(|s| s.busy)
+    {
+        return Err(error(StatusCode::CONFLICT, "请等待当前对话结束后再删除"));
+    }
     app.acp.close_chat_sessions(&id).await;
     let deleted = codial_agent::managed::acp_chats::delete(&root, &id)
         .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
@@ -650,9 +687,10 @@ async fn send_prompt(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(&body.content);
-    let _ = app
-        .acp
-        .record_user_message(&ws.root, &session, display_text, target.as_ref());
+    let display_text = display_text.to_owned();
+    if session.workspace_root != ws.root {
+        return Err(error(StatusCode::BAD_REQUEST, "工作区不匹配"));
+    }
     let base_content = if let Some(act) = body.action.as_deref() {
         super::actions::expand_action_prompt(
             act,
@@ -682,8 +720,15 @@ async fn send_prompt(
     } else {
         base_content
     };
-    session
-        .send_prompt(content, context_prefix)
+    app.acp
+        .queue_turn(
+            session.clone(),
+            display_text,
+            target,
+            content,
+            context_prefix,
+        )
+        .await
         .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
     Ok(Json(json!({ "ok": true, "chatId": session.chat_id() })))
 }
@@ -900,6 +945,8 @@ pub fn router() -> Router<App> {
             "/api/acp/sessions/{id}/permission-mode",
             post(set_session_permission_mode),
         )
+        .route("/api/acp/chat-management", get(management))
+        .route("/api/acp/chats/{id}/cli/{agent}", post(open_cli))
         .route("/api/acp/chats", get(list_chats))
         .route(
             "/api/acp/chats/{id}",

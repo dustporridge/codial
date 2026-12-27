@@ -10,7 +10,26 @@ use codial_shared::{
 pub fn init_tables(conn: &Connection) -> Result<()> {
     init_meta_table(conn)?;
     conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS agent_chats (
+        "CREATE TABLE IF NOT EXISTS agent_chat_state (
+            workspace_id TEXT NOT NULL, chat_id TEXT NOT NULL,
+            revision INTEGER NOT NULL DEFAULT 1, memory TEXT,
+            PRIMARY KEY(workspace_id,chat_id)
+        );
+        CREATE TABLE IF NOT EXISTS agent_chat_children (
+            workspace_id TEXT NOT NULL, chat_id TEXT NOT NULL, agent_id TEXT NOT NULL,
+            native_id TEXT NOT NULL, cwd TEXT NOT NULL, profile TEXT NOT NULL,
+            synced INTEGER NOT NULL, revision INTEGER NOT NULL,
+            PRIMARY KEY(workspace_id,chat_id,agent_id)
+        );
+        CREATE TABLE IF NOT EXISTS agent_sync_records (
+            id INTEGER PRIMARY KEY, chat_id TEXT NOT NULL, agent_id TEXT NOT NULL,
+            finished INTEGER NOT NULL, status TEXT NOT NULL, details TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS agent_sync_history ON agent_sync_records(chat_id,id);
+        CREATE TABLE IF NOT EXISTS agent_sync_jobs (
+            token TEXT PRIMARY KEY, chat_id TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, payload TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS agent_chats (
             chat_id TEXT NOT NULL,
             workspace_id TEXT NOT NULL,
             title TEXT NOT NULL,
@@ -35,6 +54,25 @@ pub fn save_chat_tx(
     record: &ChatRecord,
 ) -> Result<()> {
     validate_chat_id(&record.summary.id)?;
+    let key = [workspace_id.as_str(), record.summary.id.as_str()];
+    tx.execute(
+        "INSERT OR IGNORE INTO agent_chat_state(workspace_id,chat_id) VALUES(?1,?2)",
+        key,
+    )
+    .map_err(|e| CodialError::internal(e.to_string()))?;
+    match load_chat(tx, workspace_id, &record.summary.id) {
+        Ok(old) if !record.messages.starts_with(&old.messages) => {
+            tx.execute("UPDATE agent_chat_state SET revision=revision+1,memory=NULL WHERE workspace_id=?1 AND chat_id=?2",key)
+              .map_err(|e|CodialError::internal(e.to_string()))?;
+            tx.execute(
+                "DELETE FROM agent_chat_children WHERE workspace_id=?1 AND chat_id=?2",
+                key,
+            )
+            .map_err(|e| CodialError::internal(e.to_string()))?;
+        }
+        Ok(_) | Err(CodialError::NotFound(_)) => {}
+        Err(e) => return Err(e),
+    }
     let payload = serde_json::to_string(record)
         .map_err(|e| CodialError::internal(format!("serialize chat record: {e}")))?;
     tx.execute(
@@ -105,6 +143,17 @@ pub fn delete_chat_tx(
     chat_id: &str,
 ) -> Result<()> {
     validate_chat_id(chat_id)?;
+    for sql in [
+        "DELETE FROM agent_chat_children WHERE chat_id=?1 AND workspace_id=?2",
+        "DELETE FROM agent_chat_state WHERE chat_id=?1 AND workspace_id=?2",
+    ] {
+        tx.execute(sql, [chat_id, workspace_id.as_str()])
+            .map_err(|e| CodialError::internal(e.to_string()))?;
+    }
+    tx.execute("DELETE FROM agent_sync_records WHERE chat_id=?1", [chat_id])
+        .map_err(|e| CodialError::internal(e.to_string()))?;
+    tx.execute("DELETE FROM agent_sync_jobs WHERE chat_id=?1", [chat_id])
+        .map_err(|e| CodialError::internal(e.to_string()))?;
     tx.execute(
         "DELETE FROM agent_chats WHERE chat_id = ?1 AND workspace_id = ?2",
         params![chat_id, workspace_id.as_str()],

@@ -1,3 +1,4 @@
+mod management;
 mod conversation;
 mod popovers;
 mod settings;
@@ -121,6 +122,7 @@ pub(super) struct Agent {
     tasks: BTreeMap<String, Value>,
     external_busy: bool,
     settings: settings::Settings,
+    management: management::Management,
     skill: String,
 }
 
@@ -142,6 +144,7 @@ pub(super) enum Request {
     Save,
 }
 pub(super) enum Update {
+    Management(u64, String, Result<Value,String>),
     Response(Request, Result<Value, String>),
     Prepared(u64, Value, BTreeMap<String, String>, Result<Value, String>),
     Choice(Request, String, Value, Result<Value, String>),
@@ -277,6 +280,14 @@ impl Agent {
         } else {
             self.agent.clone()
         }
+    }
+    fn switch_child(&mut self, agent: String) {
+        self.agent = agent;
+        self.session = Value::Null;
+        self.skill.clear();
+        self.close_popovers();
+        self.notice.clear();
+        self.restore_defaults();
     }
     fn restore_defaults(&mut self) {
         let pref = self.prefs.get(&self.agent);
@@ -641,6 +652,13 @@ impl Agent {
                 self.scroll.scroll_to_bottom();
             }
             "update" => {
+                if v["update"]["sessionUpdate"] == "codial_sync" {
+                    self.notice = if v["update"]["status"] == "syncing" {
+                        "正在同步会话历史…".into()
+                    } else {
+                        String::new()
+                    };
+                }
                 let opts = &v["update"]["configOptions"];
                 if opts.is_array() {
                     self.session["capabilities"]["session"]["configOptions"] = opts.clone();
@@ -686,14 +704,9 @@ impl Agent {
                         .iter()
                         .any(|a| a["id"] == id && a["enabled"] != false)
                 };
-                if !enabled(&self.agent) {
-                    if self.sid().is_some() || self.chat_id.is_some() {
-                        let page = self.page;
-                        self.reset_chat();
-                        self.page = page;
-                    }
+                if !enabled(&self.agent) && !self.busy {
                     let default = field(&v, "defaultAgentId");
-                    self.agent = if enabled(&self.session_store.last_agent) {
+                    let next = if enabled(&self.session_store.last_agent) {
                         self.session_store.last_agent.clone()
                     } else if enabled(default) {
                         default.into()
@@ -704,7 +717,7 @@ impl Agent {
                             .map(|a| field(a, "id").to_owned())
                             .unwrap_or_default()
                     };
-                    self.restore_defaults();
+                    self.switch_child(next);
                 }
                 self.settings.load(&v);
                 self.catalog = v;
@@ -763,6 +776,12 @@ impl Agent {
                     self.scope["profile"] = json!("spec-plan");
                 }
                 self.restore_session_pref(&cid);
+                let agents = rows(&self.catalog, "agents");
+                if !agents.iter().any(|a| a["id"] == self.agent && a["enabled"] != false)
+                    && let Some(next) = agents.iter().find(|a| a["enabled"] != false)
+                {
+                    self.switch_child(field(next, "id").to_owned());
+                }
                 self.messages = rows(chat, "messages")
                     .iter()
                     .map(|m| (field(m, "role").to_owned(), field(m, "text").to_owned()))
@@ -859,6 +878,11 @@ impl CodialApp {
     }
 
     fn delete_history_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
+        let path = endpoint("chats", &chat_id, "");
+        self.agent_request(Request::DeleteChat, "DELETE", path, Value::Null);
+        self.forget_local_chat(chat_id,cx);
+    }
+    fn forget_local_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
         self.agent.ensure_prefs_loaded();
         self.agent.history.retain(|c| field(c, "id") != chat_id);
         let mut store_dirty = self.agent.session_store.sessions.remove(&chat_id).is_some();
@@ -887,8 +911,6 @@ impl CodialApp {
             let active_tid = self.agent.active_tab_id;
             self.close_chat_tab(active_tid, cx);
         }
-        let path = endpoint("chats", &chat_id, "");
-        self.agent_request(Request::DeleteChat, "DELETE", path, Value::Null);
     }
 
     fn open_history_chat_in_tab(
@@ -1121,7 +1143,16 @@ impl CodialApp {
     }
     pub(super) fn handle_agent(&mut self, update: Update, cx: &mut Context<Self>) {
         let a = &mut self.agent;
+        if self.layout.sessions_visible() && matches!(&update,Update::Stream(_,v) if v["type"]=="done" || v["type"]=="error" || v["update"]["sessionUpdate"]=="codial_sync"){
+            cx.spawn(async move |this,cx|{
+                cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
+                let _=this.update(cx,|s,_|{
+                    if s.layout.sessions_visible() && !s.agent.management.loading {s.refresh_management();}
+                });
+            }).detach();
+        }
         match update {
+            Update::Management(seq, action, result) => self.management_result(seq, action, result, cx),
             Update::Choice(kind, sid, body, result) => {
                 a.loading = false;
                 let active = a.active_tab_id;
@@ -1183,6 +1214,9 @@ impl CodialApp {
                 match res {
                     Ok(v) => {
                         a.response(kind, v);
+                        if matches!(kind, Request::Chat) {
+                            a.apply_managed_choice();
+                        }
                         if matches!(
                             kind,
                             Request::Agents | Request::Discover | Request::Save | Request::CapSave
@@ -1256,7 +1290,7 @@ impl CodialApp {
                     a.session = s;
                     a.record_session_options(&opts);
                     if rebuilt {
-                        a.notice = "原底层会话不可恢复，已新建会话并注入历史摘要".into();
+                        a.notice = "已创建新的 Agent 子会话，发送前将检查历史".into();
                     }
                     if a.pending_cancel {
                         a.pending_cancel = false;
@@ -1265,7 +1299,7 @@ impl CodialApp {
                 } else if let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tid) {
                     tab.session = s;
                     if rebuilt {
-                        tab.notice = "原底层会话不可恢复，已新建会话并注入历史摘要".into();
+                        tab.notice = "已创建新的 Agent 子会话，发送前将检查历史".into();
                     }
                     if tab.pending_cancel {
                         tab.pending_cancel = false;
@@ -1334,6 +1368,13 @@ impl CodialApp {
                             }
                         }
                         "update" => {
+                            if v["update"]["sessionUpdate"] == "codial_sync" {
+                                tab.notice = if v["update"]["status"] == "syncing" {
+                                    "正在同步会话历史…".into()
+                                } else {
+                                    String::new()
+                                };
+                            }
                             if v["update"]["sessionUpdate"].as_str()
                                 == Some("available_commands_update")
                                 && v["update"]["availableCommands"].is_array()
@@ -1992,6 +2033,10 @@ impl CodialApp {
                     }))
                     .child(icon_history),
             )
+            .when(a.chat_id.is_some(), |bar| bar.child(button("chat-relations","关系",false,cx,|s,_|{
+                s.layout.show_sessions();
+                s.select_relation(s.agent.chat_id.clone(),s.agent.agent.clone());
+            })))
             .child(tab_strip)
             .child(
                 div()
@@ -2836,12 +2881,11 @@ impl CodialApp {
                                 })
                                 .hover(|s| s.bg(Theme::bg_hover()))
                                 .on_click(cx.listener(move |s, _, _, cx| {
-                                    if !s.agent.busy && s.agent.agent != ag_id {
-                                        s.agent.agent = ag_id.clone();
-                                        s.agent.reset_chat();
+                                    if !s.agent.busy && !s.agent.external_busy && s.agent.agent != ag_id {
                                         s.agent.ensure_prefs_loaded();
+                                        s.agent.switch_child(ag_id.clone());
                                         s.agent.remember_agent();
-                                        s.agent.restore_defaults();
+                                        s.agent.persist_active_session_pref();
                                         s.maybe_prepare_uncached_agent();
                                     } else {
                                         s.agent.agent_menu_open = false;
@@ -3402,10 +3446,14 @@ mod tests {
     }
 
     #[test]
-    fn changing_disabled_agent_clears_old_session() {
+    fn changing_disabled_agent_keeps_chat_and_clears_old_session() {
         let mut a = Agent {
             agent: "old".into(),
             session: json!({"sessionId":"abc"}),
+            chat_id: Some("master".into()),
+            messages: vec![("user".into(), "hello".into())],
+            skill: "previous".into(),
+            prefs_loaded: true,
             ..Default::default()
         };
         a.response(
@@ -3414,6 +3462,13 @@ mod tests {
         );
         assert_eq!(a.agent, "new");
         assert!(a.sid().is_none());
+        assert_eq!(a.chat_id.as_deref(), Some("master"));
+        assert_eq!(a.messages[0].1, "hello");
+        assert!(a.skill.is_empty());
+        a.event(json!({"type":"update","update":{"sessionUpdate":"codial_sync","status":"syncing"}}));
+        assert!(a.notice.contains("同步"));
+        a.event(json!({"type":"update","update":{"sessionUpdate":"codial_sync","status":"ready"}}));
+        assert!(a.notice.is_empty());
     }
 
     #[test]
