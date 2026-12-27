@@ -199,7 +199,8 @@ fn parse_download_total(headers_path: &Path, resume_offset: u64) -> Option<u64> 
 }
 
 fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<bool> {
-    let digest = if cfg!(windows) {
+    #[cfg(windows)]
+    let digest = {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         Command::new("powershell.exe")
@@ -212,14 +213,14 @@ fn verify_file_sha256(path: &Path, expected_hex: &str) -> Result<bool> {
             .env("CODIAL_DOWNLOAD", path)
             .creation_flags(CREATE_NO_WINDOW)
             .output()?
-    } else if cfg!(target_os = "macos") {
-        Command::new("shasum")
-            .args(["-a", "256"])
-            .arg(path)
-            .output()?
-    } else {
-        Command::new("sha256sum").arg(path).output()?
     };
+    #[cfg(target_os = "macos")]
+    let digest = Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(path)
+        .output()?;
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let digest = Command::new("sha256sum").arg(path).output()?;
     let hash = String::from_utf8(digest.stdout)?;
     Ok(digest.status.success()
         && hash
