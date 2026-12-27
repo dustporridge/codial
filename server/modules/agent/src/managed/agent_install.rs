@@ -67,39 +67,150 @@ fn find_npm_unix(dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
         })
 }
 
-pub fn npm_available() -> bool {
-    let path = std::env::var_os("PATH").unwrap_or_default();
+#[cfg(windows)]
+fn expand_win_env_vars(raw: &str) -> String {
+    let mut out = raw.to_owned();
+    for key in [
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "USERPROFILE",
+        "SystemRoot",
+        "NVM_SYMLINK",
+        "NVM_HOME",
+    ] {
+        if let Ok(val) = std::env::var(key) {
+            let pattern = format!("%{key}%");
+            if out.to_ascii_lowercase().contains(&pattern.to_ascii_lowercase()) {
+                let lower_pat = pattern.to_ascii_lowercase();
+                let mut rebuilt = String::with_capacity(out.len());
+                let mut rest = out.as_str();
+                while let Some(idx) = rest.to_ascii_lowercase().find(&lower_pat) {
+                    rebuilt.push_str(&rest[..idx]);
+                    rebuilt.push_str(&val);
+                    rest = &rest[idx + lower_pat.len()..];
+                }
+                rebuilt.push_str(rest);
+                out = rebuilt;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+fn read_win_registry_path(key: &str) -> Vec<PathBuf> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(output) = Command::new("reg.exe")
+        .args(["query", key, "/v", "Path"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+    else {
+        return Vec::new();
+    };
+    if !output.status.success() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let Some(val) = text.lines().find_map(|line| {
+        if !line.to_ascii_lowercase().contains("path") {
+            return None;
+        }
+        line.split("REG_EXPAND_SZ")
+            .nth(1)
+            .or_else(|| line.split("REG_SZ").nth(1))
+            .map(str::trim)
+    }) else {
+        return Vec::new();
+    };
+    let expanded = expand_win_env_vars(val);
+    std::env::split_paths(&expanded).collect()
+}
+
+fn npm_search_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
+    }
+    #[cfg(windows)]
+    {
+        // Reload fresh user & system PATH from registry so newly installed Node.js
+        // is detected immediately on Refresh without restarting Codial.
+        dirs.extend(read_win_registry_path(r"HKCU\Environment"));
+        dirs.extend(read_win_registry_path(
+            r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment",
+        ));
+        if let Ok(pf) = std::env::var("ProgramFiles") {
+            dirs.push(PathBuf::from(&pf).join("nodejs"));
+        }
+        if let Ok(pf86) = std::env::var("ProgramFiles(x86)") {
+            dirs.push(PathBuf::from(&pf86).join("nodejs"));
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(&local).join("Programs").join("nodejs"));
+        }
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            dirs.push(PathBuf::from(&appdata).join("npm"));
+        }
+        if let Ok(nvm) = std::env::var("NVM_SYMLINK") {
+            dirs.push(PathBuf::from(nvm));
+        }
+        if let Ok(home) = std::env::var("USERPROFILE") {
+            dirs.push(PathBuf::from(&home).join(".volta").join("bin"));
+            dirs.push(PathBuf::from(&home).join("scoop").join("shims"));
+        }
+    }
     #[cfg(not(windows))]
     {
-        let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
         dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+        if let Some(home) = std::env::home_dir() {
+            dirs.push(home.join(".volta/bin"));
+            dirs.push(home.join(".asdf/shims"));
+            dirs.push(home.join(".nodenv/shims"));
+            dirs.push(home.join(".local/bin"));
+        }
+    }
+    dirs
+}
+
+pub fn npm_available() -> bool {
+    let dirs = npm_search_dirs();
+    #[cfg(not(windows))]
+    {
         find_npm_unix(dirs).is_some()
     }
     #[cfg(windows)]
     {
-        find_npm(std::env::split_paths(&path)).is_some()
+        find_npm(dirs).is_some()
     }
 }
 
 fn npm_command() -> Result<Command> {
+    let dirs = npm_search_dirs();
     #[cfg(windows)]
-    {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let executable = find_npm(std::env::split_paths(&path)).context(
-            "未检测到 Node.js / npm，请先安装 Node.js（推荐 v20+）后点击刷新或重启 Codial",
-        )?;
-        Ok(Command::new(executable))
-    }
+    let executable = find_npm(dirs).context(
+        "未检测到 Node.js / npm，请先安装 Node.js（推荐 v20+）后点击刷新或重启 Codial",
+    )?;
     #[cfg(not(windows))]
-    {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let mut dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
-        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-        let executable = find_npm_unix(dirs).context(
-            "未检测到 Node.js / npm，请先安装 Node.js（推荐 v20+）后点击刷新或重启 Codial",
-        )?;
-        Ok(Command::new(executable))
+    let executable = find_npm_unix(dirs).context(
+        "未检测到 Node.js / npm，请先安装 Node.js（推荐 v20+）后点击刷新或重启 Codial",
+    )?;
+
+    let mut cmd = Command::new(&executable);
+    // Prepend npm's parent dir to child PATH so `npm.cmd` / `npm` can locate `node`
+    // even when Node.js was installed after the Codial server started.
+    if let Some(parent) = executable.parent() {
+        let mut combined = vec![parent.to_path_buf()];
+        if let Some(existing) = std::env::var_os("PATH") {
+            combined.extend(std::env::split_paths(&existing));
+        }
+        if let Ok(joined) = std::env::join_paths(combined) {
+            cmd.env("PATH", joined);
+        }
     }
+    Ok(cmd)
 }
 
 fn strip_ansi(input: &str) -> String {

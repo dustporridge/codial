@@ -549,7 +549,7 @@ impl CodialApp {
                                 Request::StopTask,
                                 "POST",
                                 format!("tasks/{seq}/cancel"),
-                                Value::Null,
+                                json!({}),
                             );
                         },
                     ));
@@ -1379,7 +1379,7 @@ impl CodialApp {
                                                             Request::StopTask,
                                                             "POST",
                                                             format!("tasks/{seq}/cancel"),
-                                                            Value::Null,
+                                                            json!({}),
                                                         );
                                                         cx.notify();
                                                     }))

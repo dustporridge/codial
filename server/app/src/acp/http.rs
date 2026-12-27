@@ -771,11 +771,7 @@ async fn start_task(
         .map_err(|e| error(StatusCode::CONFLICT, &e.to_string()))?;
     Ok(Json(json!({"id":task})))
 }
-async fn cancel_task(
-    State(app): State<App>,
-    Path(id): Path<u64>,
-    Json(_): Json<Value>,
-) -> Response {
+async fn cancel_task(State(app): State<App>, Path(id): Path<u64>) -> Response {
     Ok(Json(json!({"cancelled":app.acp.tasks.cancel(id)})))
 }
 async fn task_snapshot(State(app): State<App>) -> Response {
