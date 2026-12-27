@@ -99,6 +99,7 @@ pub(super) struct Agent {
     user_stopped: bool,
     expanded_tool_groups: HashSet<usize>,
     expanded_user_messages: HashSet<usize>,
+    inflight: HashMap<u64, QueuedTurn>,
     prefs: HashMap<String, AgentPrefEntry>,
     prefs_loaded: bool,
     session_store: SessionStore,
@@ -154,32 +155,188 @@ pub(super) enum Update {
     Failure(u64, String),
 }
 
-fn start_session(client: &CodialClient, start: &Value, configs: &BTreeMap<String, String>) -> anyhow::Result<Value> {
+fn model_dependent(key: &str) -> bool {
+    let key = key.to_ascii_lowercase().replace('-', "_");
+    [
+        "reasoning",
+        "effort",
+        "thought",
+        "thinking",
+        "speed",
+        "fast_mode",
+        "service_tier",
+    ]
+    .iter()
+    .any(|part| key.contains(part))
+}
+
+impl AgentPrefEntry {
+    fn for_model(&self, model: &str) -> BTreeMap<String, String> {
+        let mut values = self.per_model.get(model).cloned().unwrap_or_default();
+        if self.selected.get("model").is_some_and(|m| m == model) {
+            values.extend(
+                self.selected
+                    .iter()
+                    .filter(|(k, _)| model_dependent(k))
+                    .map(|(k, v)| (k.clone(), v.clone())),
+            );
+        }
+        values
+    }
+
+    fn select_model(&mut self, model: &str) {
+        if let Some(old) = self.selected.get("model").cloned() {
+            self.per_model.insert(old.clone(), self.for_model(&old));
+        }
+        let saved = self.for_model(model);
+        self.selected.retain(|k, _| !model_dependent(k));
+        self.selected.extend(saved);
+        self.selected.insert("model".into(), model.into());
+    }
+
+    fn merged_for(&self, tab: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+        let mut selected = self.selected.clone();
+        if let Some(model) = tab.get("model") {
+            selected.retain(|k, _| !model_dependent(k));
+            selected.extend(self.for_model(model));
+        }
+        selected.extend(tab.clone());
+        selected
+    }
+
+    fn reconcile(&mut self, opts: &[Value], rejected: &[Value]) {
+        let model = opts
+            .iter()
+            .find(|o| o["id"] == "model")
+            .map(|o| field(o, "currentValue"));
+        if let Some(model) = model
+            && let Some(saved) = self.per_model.get_mut(model)
+        {
+            reconcile_options(opts, rejected, saved);
+        }
+        if self
+            .selected
+            .get("model")
+            .is_none_or(|v| Some(v.as_str()) == model)
+            || rejected.iter().any(|v| v == "model")
+        {
+            reconcile_options(opts, rejected, &mut self.selected);
+        }
+    }
+}
+
+fn restore_unsent(
+    messages: &mut Vec<(String, String)>,
+    queue: &mut VecDeque<QueuedTurn>,
+    draft: &mut String,
+    turn: QueuedTurn,
+) {
+    if messages
+        .last()
+        .is_some_and(|(role, text)| role == "user" && text == &turn.display)
+    {
+        messages.pop();
+    }
+    if draft.is_empty() && turn.action.is_none() && turn.content == turn.display {
+        *draft = turn.display;
+    } else {
+        queue.push_front(turn);
+    }
+}
+
+fn option_accepts(opt: &Value, target: &str) -> bool {
+    fn contains(options: &[Value], target: &str) -> bool {
+        options.iter().any(|v| {
+            v["value"] == target
+                || v.as_str() == Some(target)
+                || contains(rows(v, "options"), target)
+        })
+    }
+    opt["options"]
+        .as_array()
+        .is_none_or(|items| contains(items, target))
+}
+
+fn restore_configs(
+    session: &mut Value,
+    configs: &BTreeMap<String, String>,
+    mut apply: impl FnMut(&str, &str) -> anyhow::Result<Value>,
+) -> anyhow::Result<()> {
+    let mut ordered = configs.iter().collect::<Vec<_>>();
+    ordered.sort_by_key(|(key, _)| match key.as_str() {
+        "model" => 0,
+        "mode" | "$mode" => 1,
+        _ => 2,
+    });
+    let mut corrected = Vec::new();
+    for (key, value) in ordered {
+        // The previous request can change both the set of keys and their possible values.
+        let opts = rows(&session["capabilities"]["session"], "configOptions");
+        let Some(opt) = opts.iter().find(|opt| opt["id"] == *key) else {
+            continue;
+        };
+        if opt["currentValue"] == *value {
+            continue;
+        }
+        if !option_accepts(opt, value) {
+            corrected.push(key.clone());
+            continue;
+        }
+        match apply(key, value) {
+            Ok(reply) => {
+                if reply["configOptions"].is_array() {
+                    session["capabilities"]["session"]["configOptions"] =
+                        reply["configOptions"].clone();
+                }
+            }
+            Err(e)
+                if !matches!(key.as_str(), "model" | "mode" | "$mode")
+                    && e.to_string().contains("ACP 400") =>
+            {
+                corrected.push(key.clone())
+            }
+            Err(error) => anyhow::bail!("应用已保存的 {key} 失败，请重新选择：{error}"),
+        }
+    }
+    if !corrected.is_empty() {
+        session["correctedConfigs"] = json!(corrected);
+    }
+    Ok(())
+}
+
+fn start_session(
+    client: &CodialClient,
+    start: &Value,
+    configs: &BTreeMap<String, String>,
+) -> anyhow::Result<Value> {
     let mut session = client.acp("POST", "sessions", start.clone())?;
     let id = field(&session, "sessionId").to_owned();
     anyhow::ensure!(!id.is_empty(), "服务端没有返回会话编号");
-    for (key, value) in configs {
-        let opts = rows(&session["capabilities"]["session"], "configOptions");
-        let Some(opt) = opts.iter().find(|opt| opt["id"] == *key) else { continue };
-        if opt["currentValue"] == *value { continue; }
-        let reply = match client.acp(
+    if let Err(e) = restore_configs(&mut session, configs, |key, value| {
+        client.acp(
             "POST",
             &endpoint("sessions", &id, "/config"),
             json!({"key":key,"value":value}),
-        ) {
-            Ok(reply) => reply,
-            Err(error) => {
-                if start["chatId"].is_null() {
-                    let _ = client.acp("DELETE", &endpoint("sessions", &id, ""), Value::Null);
-                }
-                anyhow::bail!("应用已保存的 {key} 失败，请重新选择：{error}");
-            }
-        };
-        if reply["configOptions"].is_array() {
-            session["capabilities"]["session"]["configOptions"] = reply["configOptions"].clone();
+        )
+    }) {
+        if start["chatId"].is_null() {
+            let _ = client.acp("DELETE", &endpoint("sessions", &id, ""), Value::Null);
         }
+        return Err(e);
     }
     Ok(session)
+}
+
+fn reconcile_options(opts: &[Value], corrected: &[Value], selected: &mut BTreeMap<String, String>) {
+    for opt in opts {
+        let id = field(opt, "id");
+        if selected
+            .get(id)
+            .is_some_and(|v| !option_accepts(opt, v) || corrected.iter().any(|k| k == id))
+        {
+            selected.remove(id);
+        }
+    }
 }
 
 impl Agent {
@@ -257,16 +414,12 @@ impl Agent {
             .unwrap_or("auto")
     }
     fn effective_selected_configs(&self) -> BTreeMap<String, String> {
-        let mut merged = self
-            .prefs
+        self.prefs
             .get(&self.agent)
-            .map(|p| p.selected.clone())
-            .unwrap_or_default();
-        for (k, v) in &self.session_configs {
-            merged.insert(k.clone(), v.clone());
-        }
-        merged
+            .map(|p| p.merged_for(&self.session_configs))
+            .unwrap_or_else(|| self.session_configs.clone())
     }
+
     fn remember_agent(&mut self) {
         if !self.agent.is_empty() && self.session_store.last_agent != self.agent {
             self.session_store.last_agent.clone_from(&self.agent);
@@ -498,13 +651,20 @@ impl Agent {
                 .unwrap_or_default()
         };
         let selected = self.effective_selected_configs();
+        let different_model = selected.get("model").is_some_and(|model| {
+            base.iter()
+                .any(|o| o["id"] == "model" && o["currentValue"] != *model)
+        });
         if selected.is_empty() {
             base
         } else {
             base.into_iter()
+                .filter(|o| !different_model || !model_dependent(field(o, "id")))
                 .map(|mut opt| {
                     let id = field(&opt, "id").to_owned();
-                    if let Some(sel) = selected.get(&id) {
+                    if let Some(sel) = selected.get(&id)
+                        && option_accepts(&opt, sel)
+                    {
                         opt["currentValue"] = json!(sel);
                     }
                     opt
@@ -518,6 +678,24 @@ impl Agent {
         }
         self.ensure_prefs_loaded();
         let entry = self.prefs.entry(self.agent.clone()).or_default();
+        let corrected = self
+            .session
+            .get_mut("correctedConfigs")
+            .map(Value::take)
+            .unwrap_or_default();
+        let rejected = corrected.as_array().map(Vec::as_slice).unwrap_or_default();
+        entry.reconcile(opts, rejected);
+        reconcile_options(opts, rejected, &mut self.session_configs);
+        if !rejected.is_empty() {
+            self.notice = format!(
+                "{} 已改用当前模型的有效配置",
+                rejected
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join("、")
+            );
+        }
         entry.config_options = opts.to_vec();
         for opt in opts {
             let id = field(opt, "id");
@@ -539,15 +717,33 @@ impl Agent {
         self.remember_agent();
         self.session_configs.insert(key.to_owned(), val.to_owned());
         let entry = self.prefs.entry(self.agent.clone()).or_default();
-        entry.selected.insert(key.to_owned(), val.to_owned());
+        if key == "model" {
+            entry.select_model(val);
+            self.session_configs.retain(|k, _| !model_dependent(k));
+            self.session_configs.extend(entry.for_model(val));
+        } else if model_dependent(key)
+            && let Some(model) = self.session_configs.get("model")
+        {
+            entry
+                .per_model
+                .entry(model.clone())
+                .or_default()
+                .insert(key.into(), val.into());
+            if entry.selected.get("model") == Some(model) {
+                entry.selected.insert(key.into(), val.into());
+            }
+        } else {
+            entry.selected.insert(key.to_owned(), val.to_owned());
+        }
         for opt in &mut entry.config_options {
-            if field(opt, "id") == key {
+            if key != "model" && field(opt, "id") == key && option_accepts(opt, val) {
                 opt["currentValue"] = json!(val);
             }
         }
         save_agent_prefs(&self.prefs);
         self.persist_active_session_pref();
     }
+
     fn reset_chat(&mut self) {
         self.skill.clear();
         self.external_busy = false;
@@ -818,6 +1014,8 @@ impl Agent {
                 }
             }
             Request::Config => {
+                self.notice="已应用会话配置".into();
+                if self.session.is_object(){ self.session["correctedConfigs"]=v["correctedConfigs"].clone(); }
                 if v["mode"].is_string() {
                     self.session["capabilities"]["session"]["modes"]["currentModeId"] =
                         v["mode"].clone();
@@ -829,7 +1027,7 @@ impl Agent {
                     self.record_session_options(&list);
                 }
                 self.page = Page::Chat;
-                self.notice = "已应用会话配置".into();
+                if let Some(msg)=v["configWarning"].as_str(){ self.notice=msg.into(); }
             }
             Request::Permission => {
                 self.pending.pop_front();
@@ -1094,6 +1292,9 @@ impl CodialApp {
             }
             return;
         }
+        let model_prefs=if matches!(kind,Request::Config) && body["key"]=="model" {
+            self.agent.prefs.get(&self.agent.agent).map(|p|p.for_model(field(&body,"value"))).unwrap_or_default()
+        } else {BTreeMap::new()};
         let choice = matches!(kind, Request::Mode | Request::Config)
             .then(|| (self.agent.sid().unwrap_or_default().to_owned(), body.clone()));
         self.agent.loading = true;
@@ -1123,6 +1324,14 @@ impl CodialApp {
                 client
                     .acp(method, &path, body)
                     .map(|mut v| {
+                        if !model_prefs.is_empty() && v["configOptions"].is_array(){
+                            let mut session=json!({"capabilities":{"session":{"configOptions":v["configOptions"]}}});
+                            if let Err(e)=restore_configs(&mut session,&model_prefs,|key,value|client.acp("POST",&path,json!({"key":key,"value":value}))){
+                                v["configWarning"]=e.to_string().into();
+                            }
+                            v["configOptions"]=session["capabilities"]["session"]["configOptions"].take();
+                            v["correctedConfigs"]=session["correctedConfigs"].take();
+                        }
                         if matches!(kind, Request::Agents | Request::Save) {
                             for key in ["capabilities", "discover"] {
                                 v[key] = client
@@ -1297,6 +1506,18 @@ impl CodialApp {
                         should_cancel = true;
                     }
                 } else if let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tid) {
+                    let opts = rows(&s["capabilities"]["session"], "configOptions");
+                    let rejected = rows(&s, "correctedConfigs");
+                    reconcile_options(opts, rejected, &mut tab.session_configs);
+                    if let Some(pref)=a.prefs.get_mut(&tab.agent) {
+                        pref.reconcile(opts,rejected);
+                        save_agent_prefs(&a.prefs);
+                    }
+                    if let Some(pref)=tab.chat_id.as_ref().and_then(|id|a.session_store.sessions.get_mut(id))
+                        && pref.agent==tab.agent {
+                        reconcile_options(opts,rejected,&mut pref.selected);
+                        save_session_store(&a.session_store);
+                    }
                     tab.session = s;
                     if rebuilt {
                         tab.notice = "已创建新的 Agent 子会话，发送前将检查历史".into();
@@ -1319,6 +1540,17 @@ impl CodialApp {
                 } else {
                     a.tabs.iter().any(|t| t.id == tid && t.scope["profile"] == "spec-plan")
                 };
+                if terminal && v["notExecuted"] == true {
+                    if tid == a.active_tab_id {
+                        a.accepted = false;
+                    } else if let Some(tab) = a.tabs.iter_mut().find(|tab|tab.id==tid) {
+                        tab.accepted = false;
+                    }
+                    let why = if event_type=="done" {"已取消同步，消息未发送"} else {field(&v,"message")};
+                    self.handle_agent(Update::Failure(tid,why.into()),cx);
+                    return;
+                }
+                if terminal { a.inflight.remove(&tid); }
                 if tid == a.active_tab_id {
                     a.event(v);
                     if terminal {
@@ -1415,6 +1647,7 @@ impl CodialApp {
                 }
             }
             Update::Failure(tid, e) => {
+                let pending = a.inflight.remove(&tid);
                 if tid == a.active_tab_id {
                     a.busy = false;
                     a.interrupting = false;
@@ -1423,10 +1656,10 @@ impl CodialApp {
                     a.pending.clear();
                     a.notice = e;
                     a.session = Value::Null;
-                    if !a.accepted
-                        && let Some((_, last)) = a.messages.pop()
-                    {
-                        self.composer.update(cx, |c, cx| c.set(last, cx));
+                    if !a.accepted && let Some(turn) = pending {
+                        let mut draft=self.composer.read(cx).text.clone();
+                        restore_unsent(&mut a.messages,&mut a.queued_messages,&mut draft,turn);
+                        self.composer.update(cx, |c, cx| c.set(draft, cx));
                     }
                 } else if let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tid) {
                     tab.busy = false;
@@ -1436,10 +1669,8 @@ impl CodialApp {
                     tab.pending.clear();
                     tab.notice = e;
                     tab.session = Value::Null;
-                    if !tab.accepted
-                        && let Some((_, last)) = tab.messages.pop()
-                    {
-                        tab.draft = last;
+                    if !tab.accepted && let Some(turn) = pending {
+                        restore_unsent(&mut tab.messages,&mut tab.queued_messages,&mut tab.draft,turn);
                     }
                 }
             }
@@ -1487,6 +1718,7 @@ impl CodialApp {
             self.agent_request(Request::Config, "POST", path, req);
         } else {
             self.agent.set_local_pref(&key, &val);
+            if key=="model" {self.prepare_agent_silently(false);}
         }
     }
 
@@ -1560,15 +1792,7 @@ impl CodialApp {
                 tab.notice = "请先在设置中选择 Agent".into();
                 return;
             }
-            let mut merged = a
-                .prefs
-                .get(&tab.agent)
-                .map(|p| p.selected.clone())
-                .unwrap_or_default();
-            for (k, v) in &tab.session_configs {
-                merged.insert(k.clone(), v.clone());
-            }
-            let replay_configs = merged;
+            let replay_configs=a.prefs.get(&tab.agent).map(|p|p.merged_for(&tab.session_configs)).unwrap_or_else(||tab.session_configs.clone());
             let replay_perm = tab.permission_mode.clone();
             let sid = tab.session["sessionId"].as_str().map(str::to_owned);
             let skill = if !tab.skill.is_empty()
@@ -1595,6 +1819,7 @@ impl CodialApp {
             )
         };
 
+        a.inflight.insert(tab_id, turn.clone());
         let (client, tx, epoch) = (self.client.clone(), self.tx.clone(), self.agent_epoch);
         let mut start = scope.clone();
         start["agentId"] = json!(agent_id);
@@ -2566,7 +2791,7 @@ impl CodialApp {
                     .filter(|s| !s.is_empty())
             };
             let model_label = current_opt_label(&["model", "模型"]).unwrap_or_else(|| "模型".into());
-            let effort_label = current_opt_label(&["effort", "reason", "think", "思考"]);
+            let effort_label = current_opt_label(&["effort", "reason", "think", "thought", "思考", "推理"]);
             let model_pill_text = match effort_label {
                 Some(ef) => format!("{model_label} · {ef}"),
                 None => model_label,
@@ -3396,6 +3621,196 @@ impl CodialApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn effort_and_speed_are_scoped_to_their_model() {
+        let mut p = AgentPrefEntry::default();
+        p.selected = BTreeMap::from([
+            ("model".into(), "a".into()),
+            ("reasoning_effort".into(), "ultra".into()),
+            ("fast-mode".into(), "fast".into()),
+        ]);
+        p.select_model("b");
+        assert!(!p.selected.contains_key("fast-mode"));
+        assert!(!p.selected.contains_key("reasoning_effort"));
+        p.selected
+            .insert("reasoning_effort".into(), "medium".into());
+        p.select_model("a");
+        assert_eq!(p.selected["fast-mode"], "fast");
+        assert_eq!(p.selected["reasoning_effort"], "ultra");
+        let b = p.merged_for(&BTreeMap::from([("model".into(), "b".into())]));
+        assert_eq!(b["reasoning_effort"], "medium");
+        assert!(!b.contains_key("fast-mode"));
+    }
+
+    #[test]
+    fn changing_model_revalidates_dependent_preferences() {
+        let mut session = json!({"capabilities":{"session":{"configOptions":[
+            {"id":"model","currentValue":"old","options":[{"value":"new"}]},
+            {"id":"reasoning_effort","currentValue":"low","options":[{"value":"ultra"}]},
+            {"id":"fast-mode","currentValue":"off"}
+        ]}}});
+        let mut selected = BTreeMap::from([
+            ("model".into(), "new".into()),
+            ("reasoning_effort".into(), "ultra".into()),
+            ("fast-mode".into(), "fast".into()),
+        ]);
+        let mut calls = Vec::new();
+        restore_configs(&mut session,&selected,|key,_|{
+            calls.push(key.to_string());
+            if key=="fast-mode" {anyhow::bail!("ACP 400 · Invalid params");}
+            Ok(json!({"configOptions":[
+                {"id":"model","currentValue":"new"},
+                {"id":"fast-mode","currentValue":"off"},
+                {"id":"reasoning_effort","currentValue":"low","options":[{"group":"available","options":[{"value":"low"},{"value":"max"}]}]}
+            ]}))
+        }).unwrap();
+        assert_eq!(calls, ["model", "fast-mode"]);
+        let opts = rows(&session["capabilities"]["session"], "configOptions");
+        assert!(option_accepts(&opts[2], "max"));
+        reconcile_options(opts, rows(&session, "correctedConfigs"), &mut selected);
+        assert_eq!(selected, BTreeMap::from([("model".into(), "new".into())]));
+    }
+
+    #[test]
+    fn unsent_turn_preserves_a_newer_draft_and_earlier_messages() {
+        let mut messages = vec![
+            ("assistant".into(), "old".into()),
+            ("user".into(), "retry".into()),
+        ];
+        let mut draft = "newer".to_owned();
+        let mut queue = VecDeque::new();
+        restore_unsent(
+            &mut messages,
+            &mut queue,
+            &mut draft,
+            QueuedTurn::plain("retry".into()),
+        );
+        assert_eq!(draft, "newer");
+        assert_eq!(messages.len(), 1);
+        draft.clear();
+        let pending = queue.pop_front().unwrap();
+        restore_unsent(&mut messages, &mut queue, &mut draft, pending);
+        assert_eq!(draft, "retry");
+        assert_eq!(messages[0].1, "old");
+    }
+
+    #[test]
+    #[ignore = "uses live agents and model quota in an isolated workspace"]
+    fn real_agent_switch() -> anyhow::Result<()> {
+        let url = std::env::var("CODIAL_LIVE_TEST_URL")?;
+        anyhow::ensure!(url.starts_with("http://127.0.0.1:"));
+        let client = CodialClient::new(url);
+        let mut chat = Value::Null;
+        let mut first = String::new();
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .subsec_nanos()
+            % 10000;
+        let mut previous = String::new();
+        for (i, id) in ["antigravity", "codebuddy", "codex", "antigravity"]
+            .iter()
+            .enumerate()
+        {
+            let configs = if *id == "codex" {
+                BTreeMap::from([
+                    ("model".into(), "gpt-6-luna".into()),
+                    ("reasoning_effort".into(), "ultra".into()),
+                ])
+            } else {
+                BTreeMap::new()
+            };
+            let s = start_session(
+                &client,
+                &json!({"chatId":chat,"agentId":id,"scope":"workspace","permissionMode":"review"}),
+                &configs,
+            )?;
+            let native = field(&s, "nativeSessionId");
+            if *id == "codex" {
+                let opts = rows(&s["capabilities"]["session"], "configOptions");
+                let effort = opts.iter().find(|v| v["id"] == "reasoning_effort").unwrap();
+                assert!(option_accepts(effort, field(effort, "currentValue")));
+                if !option_accepts(effort, "ultra") {
+                    assert!(
+                        rows(&s, "correctedConfigs")
+                            .iter()
+                            .any(|v| v == "reasoning_effort")
+                    );
+                }
+            }
+            println!(
+                "Agent {id} native {native}, corrected {:?}",
+                s["correctedConfigs"]
+            );
+            if i == 0 {
+                first = native.into();
+                assert!(!first.is_empty());
+            }
+            if i == 3 {
+                assert_eq!(native, first);
+            }
+            let token = format!("BIRCH{}", seed + 13 * i as u32);
+            let question = if i == 0 {
+                format!("本轮测试暗号是 {token}，仅回复这个暗号，不要操作文件或调用工具。")
+            } else {
+                format!(
+                    "请只回复上一个用户请求指定的暗号。本轮为下一位指定的新暗号是 {token}，不要回复新暗号，不要调用工具。"
+                )
+            };
+            let mut answer = String::new();
+            let mut error = String::new();
+            client.turn(field(&s, "sessionId"), json!({"content":question}), |v| {
+                match field(&v, "type") {
+                    "accepted" => chat = v["chatId"].clone(),
+                    "message" => answer.push_str(field(&v, "text")),
+                    "error" => error = field(&v, "message").into(),
+                    "permission_request" => {
+                        error = "unexpected permission request".into();
+                        return false;
+                    }
+                    _ => {}
+                }
+                true
+            })?;
+            assert!(error.is_empty(), "{id} {error}");
+            let expected = if i == 0 { &token } else { &previous };
+            println!(
+                "Expected {expected}, received {}",
+                answer.chars().take(80).collect::<String>()
+            );
+            assert!(answer.contains(expected));
+            previous = token;
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            let data = client.acp(
+                "GET",
+                &format!("chat-management?chat={}", chat.as_str().unwrap()),
+                Value::Null,
+            )?;
+            let record = rows(&data, "chats")
+                .iter()
+                .find(|v| v["id"] == chat)
+                .unwrap();
+            assert_eq!(record["messageCount"], 2 * (i + 1));
+            let children = rows(record, "children");
+            assert_eq!(
+                children.iter().find(|v| v["agentId"] == *id).unwrap()["synced"],
+                2 * (i + 1)
+            );
+            if i > 0 {
+                let job = &record["records"][0];
+                println!("Sync {job}");
+                assert_eq!(job["status"], "success");
+                assert_eq!(job["target"], 2 * i);
+                if i == 3 {
+                    assert_eq!(job["strategy"], "incremental");
+                    assert_eq!(job["before"], 2);
+                    assert_eq!(job["from"], 5);
+                    assert_eq!(job["through"], 6);
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn reply_and_permission_lifecycle() {
         let mut a = Agent {

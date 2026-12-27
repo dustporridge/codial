@@ -122,6 +122,7 @@ impl CodialClient {
 
 fn read_turn(reader: impl BufRead, mut emit: impl FnMut(Value) -> bool) -> Result<()> {
     let mut data = String::new();
+    let mut syncing = false;
     for line in reader.lines() {
         let line = line?;
         if let Some(part) = line.strip_prefix("data:") {
@@ -130,9 +131,15 @@ fn read_turn(reader: impl BufRead, mut emit: impl FnMut(Value) -> bool) -> Resul
             }
             data.push_str(part.trim_start());
         } else if line.is_empty() && !data.is_empty() {
-            let event: Value = serde_json::from_str(&data).context("无法解析 Agent 事件")?;
+            let mut event: Value = serde_json::from_str(&data).context("无法解析 Agent 事件")?;
             data.clear();
             let finished = matches!(event["type"].as_str(), Some("done" | "error"));
+            if event["update"]["sessionUpdate"] == "codial_sync" {
+                syncing = event["update"]["status"] == "syncing";
+            }
+            if finished && syncing {
+                event["notExecuted"] = true.into();
+            }
             if !emit(event) || finished {
                 return Ok(());
             }
@@ -277,4 +284,19 @@ fn mock_acp_round_trip() -> Result<()> {
     assert!(requested);
     client.acp("DELETE", &endpoint("sessions", id, ""), Value::Null)?;
     Ok(())
+}
+
+#[test]
+fn only_terminal_events_before_sync_commit_restore_the_draft() {
+    for ready in [true,false] {
+        let mut stream=String::new();
+        for status in ["syncing","ready"] {
+            if status=="ready" && !ready { continue; }
+            stream.push_str(&format!("data: {}\n\n",json!({"type":"update","update":{"sessionUpdate":"codial_sync","status":status}})));
+        }
+        stream.push_str("data: {\"type\":\"error\"}\n\n");
+        let mut events=vec![];
+        read_turn(stream.as_bytes(),|v| {events.push(v);true}).unwrap();
+        assert_eq!(events.last().unwrap()["notExecuted"]==true,!ready);
+    }
 }

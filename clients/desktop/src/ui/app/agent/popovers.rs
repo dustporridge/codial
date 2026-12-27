@@ -30,8 +30,8 @@ impl CodialApp {
         }
 
         let model_opt = find_opt(&["model", "模型"]);
-        let effort_opt = find_opt(&["effort", "reason", "think", "思考"]);
-        let speed_opt = find_opt(&["speed", "fast", "速度"]);
+        let effort_opt = find_opt(&["effort", "reason", "think", "thought", "思考", "推理"]);
+        let speed_opt = find_opt(&["speed", "fast", "service_tier", "速度"]);
 
         let mut main_panel = div()
             .w(px(230.0))

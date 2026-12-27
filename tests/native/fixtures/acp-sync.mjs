@@ -7,6 +7,13 @@ import assert from 'node:assert/strict';
 const log = process.argv[2];
 const send = data => console.log(JSON.stringify({jsonrpc:'2.0', ...data}));
 let server;
+function options(model){
+  const effort=model==='compact'?['low','high']:['low','high','ultra'];
+  return [
+    {id:'model',name:'Model',type:'select',currentValue:model,options:['standard','compact'].map(value=>({value,name:value}))},
+    {id:'reasoning_effort',name:'Reasoning',type:'select',currentValue:'low',options:effort.map(value=>({value,name:value}))}
+  ];
+}
 function call(name, args={}, fail=false) {
   const env = {...process.env,...Object.fromEntries(server.env.map(e=>[e.name,e.value]))};
   const input = JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}})+'\n';
@@ -14,7 +21,21 @@ function call(name, args={}, fail=false) {
   assert.equal(result.isError,fail,JSON.stringify(result));
   if (!fail) return JSON.parse(result.content[0].text);
 }
-for await (const line of createInterface({input: process.stdin})) {
+const lines=createInterface({input:process.stdin})[Symbol.asyncIterator]();
+let approvalId=500;
+async function approval(sessionId, name, expected) {
+  const id=approvalId++;
+  send({id,method:'session/request_permission',params:{
+    sessionId,toolCall:{toolCallId:String(id),_meta:{'codebuddy.ai/toolName':'DeferExecuteTool'},
+      rawInput:{toolName:name,params:{}}},
+    options:[{optionId:'always',name:'Always',kind:'allow_always'},{optionId:'once',name:'Once',kind:'allow_once'}]
+  }});
+  const reply=JSON.parse((await lines.next()).value);
+  assert.equal(reply.id,id);
+  assert.equal(reply.result.outcome.outcome,expected?'selected':'cancelled');
+  if(expected) assert.equal(reply.result.outcome.optionId,'once');
+}
+for await (const line of lines) {
   const {method,params,id}=JSON.parse(line);
   if (method==='initialize') {
     send({id,result:{protocolVersion:1,agentCapabilities:{
@@ -29,7 +50,10 @@ for await (const line of createInterface({input: process.stdin})) {
   } else if (method==='session/new'||method==='session/load') {
     server=params.mcpServers.find(s=>s.name==='codial');
     if(method==='session/load' && existsSync(log+'.lost')) send({id,error:{code:-32602,message:'missing'}});
-    else send({id,result:method==='session/new'?{sessionId:randomUUID()}:{}});
+    else send({id,result:method==='session/new'?{sessionId:randomUUID(),configOptions:options('standard')}:{}});
+  } else if(method==='session/set_config_option'){
+    assert.equal(params.configId,'model');
+    send({id,result:{configOptions:options(params.value)}});
   } else if (method==='session/prompt') {
     const sessionId=params.sessionId;
     const sync=JSON.stringify(params.prompt).includes('[Codial internal history sync]');
@@ -40,6 +64,8 @@ for await (const line of createInterface({input: process.stdin})) {
       continue;
     }
     if(sync && !existsSync(log+'.skip')){
+      await approval(sessionId,'mcp__other__codial_chat_context',false);
+      await approval(sessionId,'mcp__codial__codial_chat_context',true);
       const ctx=call('codial_chat_context');
       event.strategy=ctx.strategy;
       event.from=ctx.requiredHistory.fromSeq;

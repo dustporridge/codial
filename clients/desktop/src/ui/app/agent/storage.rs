@@ -11,6 +11,8 @@ pub(super) struct AgentPrefEntry {
     pub(super) config_options: Vec<Value>,
     #[serde(default)]
     pub(super) selected: BTreeMap<String, String>,
+    #[serde(default)]
+    pub(super) per_model: BTreeMap<String, BTreeMap<String,String>>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq)]

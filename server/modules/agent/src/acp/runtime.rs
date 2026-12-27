@@ -57,10 +57,15 @@ pub struct SessionInfo {
 
 impl From<&AcpSession> for SessionInfo {
     fn from(s: &AcpSession) -> Self {
-        let available_commands = s
-            .latest
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        let latest = s.latest.lock().unwrap_or_else(|e| e.into_inner());
+        let mut capabilities = s.capabilities.clone();
+        if let Some(opts) = latest
+            .get("config_option_update")
+            .and_then(|u| u["configOptions"].as_array())
+        {
+            capabilities["session"]["configOptions"] = opts.clone().into();
+        }
+        let available_commands = latest
             .get("available_commands_update")
             .and_then(|u| u["availableCommands"].as_array().cloned())
             .unwrap_or_default();
@@ -76,7 +81,7 @@ impl From<&AcpSession> for SessionInfo {
             cwd: s.cwd.display().to_string(),
             busy: s.is_busy(),
             permission_mode: s.permission_mode(),
-            capabilities: s.capabilities.clone(),
+            capabilities,
             available_commands,
             history_rebuilt: false,
         }

@@ -275,6 +275,11 @@ test('ACP switches native children and validates incremental MCP history', {time
     }
     const detail=async()=> (await api('chat-management?chat='+chatId)).chats.find(c=>c.id===chatId);
     const a=await turn('alpha');
+    await api('sessions/'+a+'/config',{key:'model',value:'compact'});
+    const reused=await api('sessions',{agentId:'alpha',scope:'workspace',chatId});
+    assert.equal(reused.sessionId,a);
+    assert.equal(reused.capabilities.session.configOptions.find(o=>o.id==='model').currentValue,'compact');
+    assert.deepEqual(reused.capabilities.session.configOptions.find(o=>o.id==='reasoning_effort').options.map(o=>o.value),['low','high']);
     assert.equal(await turn('alpha'),a);
     const b=await turn('beta');
     const snapshot=await detail();
