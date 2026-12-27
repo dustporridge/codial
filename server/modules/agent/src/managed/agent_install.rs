@@ -129,6 +129,176 @@ fn read_win_registry_path(key: &str) -> Vec<PathBuf> {
     std::env::split_paths(&expanded).collect()
 }
 
+#[cfg(not(windows))]
+fn parse_semver_dir_name(name: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = name.strip_prefix('v').unwrap_or(name);
+    let mut parts = trimmed.split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    Some((major, minor, patch))
+}
+
+#[cfg(not(windows))]
+fn resolve_nvm_alias(nvm_dir: &Path, alias: &str, depth: usize) -> Option<String> {
+    if depth == 0 {
+        return None;
+    }
+    let trimmed = alias.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("N/A") {
+        return None;
+    }
+    // Check explicit alias file first (e.g. `default`, `lts/*`, `lts/lithium`).
+    let alias_file = nvm_dir.join("alias").join(trimmed);
+    if alias_file.is_file() {
+        if let Ok(raw) = fs::read_to_string(&alias_file) {
+            let next = raw.trim();
+            if !next.is_empty() && next != trimmed {
+                return resolve_nvm_alias(nvm_dir, next, depth - 1)
+                    .or_else(|| Some(next.to_owned()));
+            }
+        }
+    }
+    Some(trimmed.to_owned())
+}
+
+#[cfg(not(windows))]
+fn nvm_version_matches(version_dir_name: &str, target: &str) -> bool {
+    let target = target.trim();
+    if target.is_empty() || matches!(target, "node" | "stable" | "lts/*") {
+        return true;
+    }
+    let norm_ver = version_dir_name.strip_prefix('v').unwrap_or(version_dir_name);
+    let norm_target = target.strip_prefix('v').unwrap_or(target);
+    norm_ver == norm_target
+        || norm_ver
+            .strip_prefix(norm_target)
+            .is_some_and(|rest| rest.starts_with('.'))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn collect_nvm_bin_dirs(nvm_dir: &Path) -> Vec<PathBuf> {
+    let versions_root = nvm_dir.join("versions").join("node");
+    let Ok(entries) = fs::read_dir(&versions_root) else {
+        return Vec::new();
+    };
+    let mut versions: Vec<(String, PathBuf)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let bin = entry.path().join("bin");
+            bin.is_dir().then_some((name, bin))
+        })
+        .collect();
+    versions.sort_by(|(a, _), (b, _)| {
+        let sa = parse_semver_dir_name(a);
+        let sb = parse_semver_dir_name(b);
+        sb.cmp(&sa).then_with(|| b.cmp(a))
+    });
+
+    let mut ordered = Vec::with_capacity(versions.len());
+    if let Some(default_target) = resolve_nvm_alias(nvm_dir, "default", 8) {
+        if let Some(idx) = versions
+            .iter()
+            .position(|(name, _)| nvm_version_matches(name, &default_target))
+        {
+            ordered.push(versions.remove(idx).1);
+        }
+    }
+    ordered.extend(versions.into_iter().map(|(_, bin)| bin));
+    ordered
+}
+
+#[cfg(not(windows))]
+pub(crate) fn unix_node_manager_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(nvm_bin) = std::env::var("NVM_BIN") {
+        if !nvm_bin.trim().is_empty() {
+            dirs.push(PathBuf::from(nvm_bin));
+        }
+    }
+    if let Some(home) = std::env::home_dir() {
+        let nvm_dir = std::env::var_os("NVM_DIR")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".nvm"));
+        dirs.extend(collect_nvm_bin_dirs(&nvm_dir));
+        #[cfg(target_os = "macos")]
+        dirs.push(home.join("Library/Application Support/fnm/aliases/default/bin"));
+        dirs.push(home.join(".local/share/fnm/aliases/default/bin"));
+        dirs.push(home.join(".fnm/aliases/default/bin"));
+        dirs.push(home.join(".volta/bin"));
+        dirs.push(home.join(".local/share/mise/shims"));
+        dirs.push(home.join(".asdf/shims"));
+        dirs.push(home.join(".nodenv/shims"));
+        dirs.push(home.join(".local/bin"));
+        dirs.push(home.join(".npm-global/bin"));
+    }
+    dirs
+}
+
+#[cfg(not(windows))]
+fn extract_marked_path(stdout: &str) -> Vec<PathBuf> {
+    const MARKER: &str = "__CODIAL_PATH__";
+    let Some(start) = stdout.find(MARKER) else {
+        return Vec::new();
+    };
+    let rest = &stdout[start + MARKER.len()..];
+    let Some(end) = rest.find(MARKER) else {
+        return Vec::new();
+    };
+    let raw = rest[..end].trim();
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    std::env::split_paths(raw).collect()
+}
+
+#[cfg(not(windows))]
+fn probe_unix_login_shell_path() -> Vec<PathBuf> {
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| {
+            if cfg!(target_os = "macos") {
+                "/bin/zsh".to_owned()
+            } else {
+                "/bin/sh".to_owned()
+            }
+        });
+    let Ok(mut child) = Command::new(&shell)
+        .args([
+            "-lic",
+            "printf '__CODIAL_PATH__%s__CODIAL_PATH__' \"$PATH\"",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return Vec::new();
+    };
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => {
+                let Ok(output) = child.wait_with_output() else {
+                    return Vec::new();
+                };
+                return extract_marked_path(&String::from_utf8_lossy(&output.stdout));
+            }
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Vec::new();
+            }
+        }
+    }
+}
+
 fn npm_search_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Some(path) = std::env::var_os("PATH") {
@@ -165,36 +335,94 @@ fn npm_search_dirs() -> Vec<PathBuf> {
     #[cfg(not(windows))]
     {
         dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
-        if let Some(home) = std::env::home_dir() {
-            dirs.push(home.join(".volta/bin"));
-            dirs.push(home.join(".asdf/shims"));
-            dirs.push(home.join(".nodenv/shims"));
-            dirs.push(home.join(".local/bin"));
-        }
+        dirs.extend(unix_node_manager_dirs());
     }
     dirs
 }
 
-pub fn npm_available() -> bool {
+fn find_npm_executable() -> Option<PathBuf> {
     let dirs = npm_search_dirs();
-    #[cfg(not(windows))]
-    {
-        find_npm_unix(dirs).is_some()
-    }
     #[cfg(windows)]
     {
-        find_npm(dirs).is_some()
+        find_npm(dirs)
+    }
+    #[cfg(not(windows))]
+    {
+        find_npm_unix(dirs).or_else(|| find_npm_unix(probe_unix_login_shell_path()))
     }
 }
 
-fn npm_command() -> Result<Command> {
-    let dirs = npm_search_dirs();
-    #[cfg(windows)]
-    let executable = find_npm(dirs).context(
-        "未检测到 Node.js / npm，请先安装 Node.js（推荐 v20+）后点击刷新或重启 Codial",
-    )?;
+/// Builds a fresh `PATH` value that prepends dynamically discovered Node.js / npm
+/// directories (e.g. nvm, fnm, Homebrew, or fresh Windows registry PATH) so child
+/// processes such as npm-installed ACP agents can resolve `node` even when Codial
+/// was launched from macOS Finder (`Codial.app`) or before Node.js was installed.
+pub fn enriched_path_env() -> Option<std::ffi::OsString> {
+    let mut combined: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |dir: PathBuf| {
+        if dir.is_absolute() && !combined.iter().any(|existing| existing == &dir) {
+            combined.push(dir);
+        }
+    };
+    if let Some(parent) = find_npm_executable().and_then(|p| p.parent().map(Path::to_path_buf)) {
+        push_unique(parent);
+    }
+    if let Some(existing) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&existing) {
+            push_unique(dir);
+        }
+    }
     #[cfg(not(windows))]
-    let executable = find_npm_unix(dirs).context(
+    {
+        for dir in ["/opt/homebrew/bin", "/usr/local/bin"]
+            .into_iter()
+            .map(PathBuf::from)
+            .chain(unix_node_manager_dirs())
+        {
+            if dir.is_dir() {
+                push_unique(dir);
+            }
+        }
+    }
+    std::env::join_paths(combined).ok()
+}
+
+/// Resolves a bare executable name (such as `"node"` or `"npx"`) against
+/// [`enriched_path_env`] so spawning works even when the current process `PATH`
+/// has not loaded nvm/fnm/Homebrew (e.g. macOS `.app` or non-interactive shells).
+pub fn resolve_program_in_enriched_path(program: &str) -> PathBuf {
+    let raw = Path::new(program);
+    if raw.components().count() > 1 || raw.is_absolute() {
+        return raw.to_path_buf();
+    }
+    if let Some(path_env) = enriched_path_env() {
+        for dir in std::env::split_paths(&path_env) {
+            #[cfg(windows)]
+            let candidates = [
+                program.to_owned(),
+                format!("{program}.exe"),
+                format!("{program}.cmd"),
+                format!("{program}.bat"),
+            ];
+            #[cfg(not(windows))]
+            let candidates = [program.to_owned()];
+
+            for cand in candidates {
+                let candidate = dir.join(cand);
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    raw.to_path_buf()
+}
+
+pub fn npm_available() -> bool {
+    find_npm_executable().is_some()
+}
+
+fn npm_command() -> Result<Command> {
+    let executable = find_npm_executable().context(
         "未检测到 Node.js / npm，请先安装 Node.js（推荐 v20+）后点击刷新或重启 Codial",
     )?;
 
@@ -1085,6 +1313,43 @@ fn host_npm_runs_in_staging_directory() {
         "{:?} {}",
         cmd.get_program(),
         String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[cfg(not(windows))]
+#[test]
+fn nvm_alias_and_version_sorting_prefers_default_then_latest() {
+    let root = tempfile::tempdir().unwrap();
+    let nvm = root.path();
+    let v20 = nvm.join("versions/node/v20.19.0/bin");
+    let v22 = nvm.join("versions/node/v22.24.0/bin");
+    let v26 = nvm.join("versions/node/v26.15.1/bin");
+    fs::create_dir_all(&v20).unwrap();
+    fs::create_dir_all(&v22).unwrap();
+    fs::create_dir_all(&v26).unwrap();
+
+    // Without default alias, versions are ordered descending by semver.
+    assert_eq!(collect_nvm_bin_dirs(nvm), vec![v26.clone(), v22.clone(), v20.clone()]);
+
+    // With chained default alias (`default -> lts/jod -> 22`), v22 is prioritized first.
+    let alias_dir = nvm.join("alias");
+    fs::create_dir_all(alias_dir.join("lts")).unwrap();
+    fs::write(alias_dir.join("default"), "lts/jod\n").unwrap();
+    fs::write(alias_dir.join("lts/jod"), "22\n").unwrap();
+    assert_eq!(collect_nvm_bin_dirs(nvm), vec![v22, v26, v20]);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn extract_marked_path_ignores_shell_banner_noise() {
+    let noisy = "Welcome to zsh!\n__CODIAL_PATH__/opt/homebrew/bin:/Users/test/.nvm/versions/node/v26.15.1/bin__CODIAL_PATH__\nbye\n";
+    let dirs = extract_marked_path(noisy);
+    assert_eq!(
+        dirs,
+        vec![
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/Users/test/.nvm/versions/node/v26.15.1/bin"),
+        ]
     );
 }
 

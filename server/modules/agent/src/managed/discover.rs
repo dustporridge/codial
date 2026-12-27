@@ -82,7 +82,10 @@ fn extra_search_dirs() -> Vec<PathBuf> {
         dirs.push(local.join("Programs/Antigravity CLI/bin"));
     }
     #[cfg(unix)]
-    dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    {
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+        dirs.extend(crate::managed::agent_install::unix_node_manager_dirs());
+    }
     dirs
 }
 

@@ -310,7 +310,13 @@ fn isolated_env_pairs(cfg: &AcpAgentConfig) -> Vec<(String, String)> {
 }
 
 fn build_sdk_agent(cfg: &AcpAgentConfig, runtime: &crate::acp::discover::Runtime) -> AcpAgent {
-    let mut sdk = SdkAgentConfig::new(&cfg.command).args(cfg.args.clone());
+    let command = crate::managed::agent_install::resolve_program_in_enriched_path(&cfg.command);
+    let mut sdk = SdkAgentConfig::new(command.to_string_lossy().as_ref()).args(cfg.args.clone());
+    if !cfg.env.contains_key("PATH") {
+        if let Some(path) = crate::managed::agent_install::enriched_path_env() {
+            sdk = sdk.env("PATH".to_owned(), path.to_string_lossy().into_owned());
+        }
+    }
     for (k, v) in isolated_env_pairs(cfg) {
         if !cfg.env.contains_key(&k) {
             sdk = sdk.env(k, v);
@@ -538,7 +544,14 @@ async fn check_session(
             if let Some(m) = monitor.as_ref() {
                 m.report("authenticate", "请在服务端弹出的终端中完成登录", 0, None);
             }
-            let mut command = tokio::process::Command::new(&cfg.command);
+            let resolved =
+                crate::managed::agent_install::resolve_program_in_enriched_path(&cfg.command);
+            let mut command = tokio::process::Command::new(&resolved);
+            if !cfg.env.contains_key("PATH") {
+                if let Some(path) = crate::managed::agent_install::enriched_path_env() {
+                    command.env("PATH", path);
+                }
+            }
             for (k, v) in isolated_env_pairs(&cfg) {
                 if !cfg.env.contains_key(&k) {
                     command.env(k, v);

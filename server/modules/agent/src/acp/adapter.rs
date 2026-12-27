@@ -182,7 +182,15 @@ impl AgentRuntime for AcpRuntime {
                 .cloned()
                 .ok_or_else(|| CodialError::not_found(format!("未配置 ACP Agent：{agent_id}")))?;
 
-            let mut cmd = Command::new(&spec.program);
+            let program = crate::managed::agent_install::resolve_program_in_enriched_path(
+                &spec.program,
+            );
+            let mut cmd = Command::new(&program);
+            if !spec.env.contains_key("PATH") {
+                if let Some(path) = crate::managed::agent_install::enriched_path_env() {
+                    cmd.env("PATH", path);
+                }
+            }
             cmd.args(&spec.args)
                 .envs(&spec.env)
                 .stdin(Stdio::piped())
