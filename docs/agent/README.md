@@ -1,6 +1,6 @@
 # Agent · 接入与会话
 
-[总览](../README.md) · [ACP 与 MCP 协作](协议与工具.md)
+[总览](../README.md) · [ACP 与 MCP 协作](协议与工具.md) · [会话管理机制](会话管理.md)
 
 Codial 通过 ACP 启动本机 Agent 并接收流式消息。通过 MCP 提供工作区事实、规划和 Spec 工具。两者可分别排查。
 

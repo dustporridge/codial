@@ -142,6 +142,8 @@ impl CollaborationStore for WorkflowCollab<'_> {
             updated_at: now,
             message_count: 0,
             last_preview: String::new(),
+            native_session_id: None,
+            native_cwd: None,
         };
         acp_chats::save(
             &self.ws.root,

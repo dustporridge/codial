@@ -710,10 +710,11 @@ impl Agent {
                 self.catalog = v;
                 if matches!(r, Request::Save) {
                     self.auto_prepared_agents.clear();
-                    self.notice = "已保存".into();
+                    self.settings.notice = "已保存".into();
                     self.settings.close();
                 } else if matches!(r, Request::Discover) {
-                    self.notice = self.catalog["updateError"].as_str()
+                    self.settings.notice = self.catalog["updateError"]
+                        .as_str()
                         .map(|e| format!("检查更新失败，保留本地版本信息：{e}"))
                         .unwrap_or_else(|| "已完成环境探测与更新检查".into());
                 }
@@ -723,11 +724,11 @@ impl Agent {
                 self.settings.caps = v;
                 self.settings.close();
                 self.settings.tools = Value::Null;
-                self.notice = "已保存，新会话生效".into();
+                self.settings.notice = "已保存，新会话生效".into();
             }
             Request::Probe => {
                 self.settings.tools = v;
-                self.notice = "已读取工具列表".into();
+                self.settings.notice = "已读取工具列表".into();
             }
             Request::Mode => {
                 if let Some(mode @ ("auto" | "review" | "turbo")) = v["permissionMode"].as_str() {
@@ -821,6 +822,7 @@ impl Agent {
 }
 
 impl CodialApp {
+    #[allow(dead_code)]
     fn workspace_binding_prefix(&self) -> String {
         self.workspace
             .as_ref()
@@ -924,6 +926,7 @@ impl CodialApp {
         self.agent_request(Request::Chat, "GET", path, Value::Null);
     }
 
+    #[allow(dead_code)]
     fn open_bound_plan_tab(
         &mut self,
         binding_key: String,
@@ -1188,7 +1191,17 @@ impl CodialApp {
                         }
                     }
                     Err(e) => {
-                        if matches!(kind, Request::Chat) {
+                        if matches!(
+                            kind,
+                            Request::Agents
+                                | Request::Discover
+                                | Request::Save
+                                | Request::CapSave
+                                | Request::Probe
+                                | Request::StopTask
+                        ) {
+                            a.settings.notice = e;
+                        } else if matches!(kind, Request::Chat) {
                             // Bound or historical chat may have been deleted; clear stale binding and keep fresh tab.
                             if let Some(bk) = a.binding_key.as_deref() {
                                 if a.session_store.bindings.remove(bk).is_some() {
@@ -1226,7 +1239,7 @@ impl CodialApp {
                     if !task_agent.is_empty() {
                         a.tasks.remove(task_agent);
                     }
-                    a.notice = format!("{name} 登录成功");
+                    a.settings.notice = format!("{name} 登录成功");
                 } else if !task_agent.is_empty() {
                     a.tasks.insert(task_agent.to_owned(), task);
                 }
@@ -1236,17 +1249,24 @@ impl CodialApp {
             }
             Update::Session(tid, s) => {
                 let sid_to_cancel = field(&s, "sessionId").to_owned();
+                let rebuilt = s["historyRebuilt"] == true;
                 let mut should_cancel = false;
                 if tid == a.active_tab_id {
                     let opts = rows(&s["capabilities"]["session"], "configOptions").to_vec();
                     a.session = s;
                     a.record_session_options(&opts);
+                    if rebuilt {
+                        a.notice = "原底层会话不可恢复，已新建会话并注入历史摘要".into();
+                    }
                     if a.pending_cancel {
                         a.pending_cancel = false;
                         should_cancel = true;
                     }
                 } else if let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tid) {
                     tab.session = s;
+                    if rebuilt {
+                        tab.notice = "原底层会话不可恢复，已新建会话并注入历史摘要".into();
+                    }
                     if tab.pending_cancel {
                         tab.pending_cancel = false;
                         should_cancel = true;
@@ -1735,7 +1755,7 @@ impl CodialApp {
                 "startedAt": now_ms
             }),
         );
-        self.agent.notice.clear();
+        self.agent.settings.notice.clear();
         let (client, tx, epoch) = (self.client.clone(), self.tx.clone(), self.agent_epoch);
         std::thread::spawn(move || {
             let push = |task| tx.send(AsyncMsg::Agent(epoch, Update::Task(task))).is_ok();

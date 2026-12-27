@@ -50,6 +50,8 @@ pub struct SessionInfo {
     pub capabilities: Value,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub available_commands: Vec<Value>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_rebuilt: bool,
 }
 
 impl From<&AcpSession> for SessionInfo {
@@ -75,6 +77,7 @@ impl From<&AcpSession> for SessionInfo {
             permission_mode: s.permission_mode(),
             capabilities: s.capabilities.clone(),
             available_commands,
+            history_rebuilt: false,
         }
     }
 }
@@ -541,67 +544,136 @@ impl AcpManager {
         }
 
         let cwd = resolve_cwd(ws, &target);
-        let mut prefix = build_context_prefix(ws, snapshot, &target);
+        let base_prefix = build_context_prefix(ws, snapshot, &target);
+        let mut prefix = base_prefix.clone();
 
         let resolved_chat_id = chat_id.unwrap_or_else(new_chat_id);
-        if let Ok(Some(record)) = acp_chats::get(&ws.root, &resolved_chat_id) {
-            if let Some(history) = build_history_summary(&record) {
-                prefix = format!("{prefix}\n\n{history}");
+        let saved_record = acp_chats::get(&ws.root, &resolved_chat_id).ok().flatten();
+
+        // 1. True resume first: when reopening an existing chat with the same agent and a saved
+        // native ACP session ID, try ACP `session/load` so the agent keeps full native context
+        // (including `/compact` and tool memory). Fall back to summary injection on failure.
+        let mut resumed_session: Option<Arc<AcpSession>> = None;
+        if let Some(ref record) = saved_record {
+            if record.summary.agent_id == cfg.id {
+                if let Some(native_id) = record
+                    .summary
+                    .native_session_id
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                {
+                    let resume_cwd = record
+                        .summary
+                        .native_cwd
+                        .as_deref()
+                        .map(PathBuf::from)
+                        .filter(|p| p.is_absolute() && p.is_dir())
+                        .unwrap_or_else(|| cwd.clone());
+                    let session_id =
+                        format!("acp-{}", SESSION_SEQ.fetch_add(1, Ordering::Relaxed));
+                    match client::load_session(
+                        session_id,
+                        cfg.clone(),
+                        ws.root.clone(),
+                        read_only,
+                        effective_mode,
+                        target.clone(),
+                        resume_cwd,
+                        base_prefix,
+                        native_id.to_owned(),
+                    )
+                    .await
+                    {
+                        Ok((loaded, _replayed)) => {
+                            tracing::info!(
+                                session_id = %loaded.session_id,
+                                native_session_id = %loaded.native_session_id,
+                                chat_id = %resolved_chat_id,
+                                agent_id = %loaded.agent_id,
+                                "resumed native ACP session via session/load"
+                            );
+                            resumed_session = Some(loaded);
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                chat_id = %resolved_chat_id,
+                                native_session_id = %native_id,
+                                agent_id = %cfg.id,
+                                error = %err,
+                                "native session/load failed; falling back to new session with history summary"
+                            );
+                        }
+                    }
+                }
             }
         }
 
-        // 2. Claim a warm session if available for the same (agent_id, cwd) or (agent_id, ws.root).
-        let claimed = if target.effective_profile() != "plan" {
-            None
+        let mut history_rebuilt = false;
+        let session = if let Some(loaded) = resumed_session {
+            loaded
         } else {
-            let mut guard = self.warm_sessions.write().await;
-            let key_exact = (cfg.id.clone(), cwd.clone());
-            let key_root = (cfg.id.clone(), ws.root.clone());
-            let entry = guard.remove(&key_exact).or_else(|| guard.remove(&key_root));
-            entry.and_then(|e| {
-                if e.created_at.elapsed() < WARM_SESSION_TTL
-                    && !e.session.is_closed()
-                    && e.session.read_only == read_only
-                {
-                    Some(e.session)
-                } else {
-                    e.session.close();
-                    None
+            if let Some(ref record) = saved_record {
+                if let Some(history) = build_history_summary(record) {
+                    prefix = format!("{prefix}\n\n{history}");
+                    history_rebuilt = true;
                 }
-            })
-        };
+            }
 
-        let session = if let Some(warm) = claimed {
-            tracing::info!(
-                session_id = %warm.session_id,
-                agent_id = %warm.agent_id,
-                "claimed pre-warmed ACP session"
-            );
-            warm.set_permission_mode(effective_mode);
-            warm
-        } else {
-            let session_id = format!("acp-{}", SESSION_SEQ.fetch_add(1, Ordering::Relaxed));
-            client::spawn_session(
-                session_id,
-                cfg,
-                ws.root.clone(),
-                read_only,
-                effective_mode,
-                target,
-                cwd,
-                prefix,
-            )
-            .await?
+            // 2. Claim a warm session if available for the same (agent_id, cwd) or (agent_id, ws.root).
+            let claimed = if target.effective_profile() != "plan" {
+                None
+            } else {
+                let mut guard = self.warm_sessions.write().await;
+                let key_exact = (cfg.id.clone(), cwd.clone());
+                let key_root = (cfg.id.clone(), ws.root.clone());
+                let entry = guard.remove(&key_exact).or_else(|| guard.remove(&key_root));
+                entry.and_then(|e| {
+                    if e.created_at.elapsed() < WARM_SESSION_TTL
+                        && !e.session.is_closed()
+                        && e.session.read_only == read_only
+                    {
+                        Some(e.session)
+                    } else {
+                        e.session.close();
+                        None
+                    }
+                })
+            };
+
+            if let Some(warm) = claimed {
+                tracing::info!(
+                    session_id = %warm.session_id,
+                    agent_id = %warm.agent_id,
+                    "claimed pre-warmed ACP session"
+                );
+                warm.set_permission_mode(effective_mode);
+                warm
+            } else {
+                let session_id = format!("acp-{}", SESSION_SEQ.fetch_add(1, Ordering::Relaxed));
+                client::spawn_session(
+                    session_id,
+                    cfg,
+                    ws.root.clone(),
+                    read_only,
+                    effective_mode,
+                    target,
+                    cwd,
+                    prefix,
+                )
+                .await?
+            }
         };
 
         session.set_chat_id(Some(resolved_chat_id.clone()));
         spawn_turn_recorder(ws.root.clone(), session.clone(), resolved_chat_id);
 
-        let info = SessionInfo::from(session.as_ref());
+        let mut info = SessionInfo::from(session.as_ref());
+        info.history_rebuilt = history_rebuilt;
         tracing::info!(
             session_id = %info.session_id,
             agent_id = %info.agent_id,
             cwd = %info.cwd,
+            history_rebuilt = info.history_rebuilt,
             "ACP session ready"
         );
         self.sessions
@@ -641,6 +713,9 @@ impl AcpManager {
                     updated_at: now,
                     message_count: 0,
                     last_preview: String::new(),
+                    native_session_id: (!session.native_session_id.is_empty())
+                        .then(|| session.native_session_id.clone()),
+                    native_cwd: Some(session.cwd.display().to_string()),
                 },
                 messages: Vec::new(),
             }
@@ -648,6 +723,12 @@ impl AcpManager {
         if record.summary.title == "新对话" || record.summary.title.trim().is_empty() {
             record.summary.title = acp_chats::derive_title(user_text);
         }
+        record.summary.agent_id = session.agent_id.clone();
+        record.summary.agent_name = session.agent_name.clone();
+        if !session.native_session_id.is_empty() {
+            record.summary.native_session_id = Some(session.native_session_id.clone());
+        }
+        record.summary.native_cwd = Some(session.cwd.display().to_string());
         record.messages.push(ChatMessageRecord {
             id: format!("msg-{now}-u"),
             role: "user".to_owned(),

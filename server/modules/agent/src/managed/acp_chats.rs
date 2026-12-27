@@ -171,6 +171,8 @@ mod tests {
                 updated_at,
                 message_count: 1,
                 last_preview: "hello".into(),
+                native_session_id: None,
+                native_cwd: None,
             },
             messages: vec![ChatMessageRecord {
                 id: "m1".into(),

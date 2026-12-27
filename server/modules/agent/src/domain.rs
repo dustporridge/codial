@@ -56,6 +56,10 @@ pub struct ChatSummary {
     pub message_count: usize,
     #[serde(default)]
     pub last_preview: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_cwd: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

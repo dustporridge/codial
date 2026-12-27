@@ -135,6 +135,8 @@ async fn direct_login_method_id_tool_auth_and_workspace_isolation() {
             updated_at: 1,
             message_count: 0,
             last_preview: String::new(),
+            native_session_id: None,
+            native_cwd: None,
         },
         messages: vec![],
     };

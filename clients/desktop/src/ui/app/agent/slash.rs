@@ -394,16 +394,7 @@ impl CodialApp {
                             }
                         }
                     }
-                    ToolChip::CodialWorkspace | ToolChip::CodialProject { .. } => {
-                        let ws = self.workspace_binding_prefix();
-                        let binding_key = format!("plan:{ws}");
-                        self.open_bound_plan_tab(
-                            binding_key,
-                            "架构规划".into(),
-                            json!({"scope":"workspace","profile":"plan"}),
-                            cx,
-                        );
-                    }
+                    ToolChip::CodialWorkspace | ToolChip::CodialProject { .. } => {}
                     _ => {}
                 }
 

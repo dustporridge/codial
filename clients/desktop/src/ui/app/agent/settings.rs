@@ -41,6 +41,7 @@ pub(super) struct Settings {
     export: bool,
     locked: bool,
     launch: usize,
+    pub(super) notice: String,
 }
 impl Settings {
     pub(super) fn show_registry(&mut self) {
@@ -202,15 +203,14 @@ impl CodialApp {
             cx.observe(&input, |_, _, cx| cx.notify()).detach();
             self.agent.settings.search = Some(input);
         }
-        if !self.agent.busy && self.connected && self.agent.settings.form.is_none() {
+        if self.connected && self.agent.settings.form.is_none() {
             self.agent_request(Request::Discover, "POST", "updates".into(), json!({"force":false}));
         }
     }
     pub(in crate::ui::app) fn render_settings(&self, cx: &mut Context<Self>) -> gpui::Div {
         let a = &self.agent;
         let st = &a.settings;
-        let readonly =
-            self.health.as_ref().is_none_or(|h| h.read_only) || a.busy || !self.connected;
+        let readonly = self.health.as_ref().is_none_or(|h| h.read_only) || !self.connected;
         let mut tabs = div()
             .flex()
             .items_center()
@@ -267,12 +267,12 @@ impl CodialApp {
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if !s.agent.loading && s.agent.settings.section != section {
                             if s.agent.settings.form.is_some() {
-                                s.agent.notice = "请先保存或取消当前编辑".into();
+                                s.agent.settings.notice = "请先保存或取消当前编辑".into();
                                 return;
                             }
                             s.agent.settings.confirm = None;
                             s.agent.settings.section = section;
-                            s.agent.notice.clear();
+                            s.agent.settings.notice.clear();
                             cx.notify();
                         }
                     }))
@@ -290,18 +290,14 @@ impl CodialApp {
                     })),
             );
         } else if readonly {
-            body = body.child(caption(if a.busy {
-                "对话进行中，结束后可编辑设置"
-            } else {
-                "只读服务 · 仅可查看设置"
-            }));
+            body = body.child(caption("只读服务 · 仅可查看设置"));
         }
-        if !a.notice.is_empty() {
+        if !st.notice.is_empty() {
             body = body.child(
                 div()
                     .text_size(px(12.))
                     .text_color(Theme::accent_amber())
-                    .child(a.notice.clone()),
+                    .child(st.notice.clone()),
             );
         }
         if st.form.is_some() {
@@ -774,9 +770,7 @@ impl CodialApp {
         cx: &mut Context<Self>,
     ) -> Option<gpui::Stateful<gpui::Div>> {
         let (action, id, detail) = self.agent.settings.confirm.as_ref()?.clone();
-        let readonly = self.health.as_ref().is_none_or(|h| h.read_only)
-            || self.agent.busy
-            || !self.connected;
+        let readonly = self.health.as_ref().is_none_or(|h| h.read_only) || !self.connected;
         let is_logout = action == "logout";
         let is_uninstall = action == "uninstall";
         let clear_host = self.agent.settings.confirm_clear_data;
@@ -1599,7 +1593,7 @@ impl CodialApp {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                     data.clone(),
                                 ));
-                                s.agent.notice = "已复制".into();
+                                s.agent.settings.notice = "已复制".into();
                             },
                         )),
                 );
@@ -1636,7 +1630,7 @@ impl CodialApp {
         let st = &mut self.agent.settings;
         st.close();
         st.form = Some(form);
-        self.agent.notice.clear();
+        st.notice.clear();
         let mut add = |key, hint, height| {
             let value = match key {
                 "args" => rows(&data, key)
@@ -1780,7 +1774,7 @@ impl CodialApp {
                 .child(button("cancel-form", "取消", false, cx, |s, _| {
                     if !s.agent.loading {
                         s.agent.settings.close();
-                        s.agent.notice.clear();
+                        s.agent.settings.notice.clear();
                     }
                 })),
         )
@@ -1795,7 +1789,7 @@ impl CodialApp {
         let form = st.form.unwrap();
         let name = get("name");
         if name.is_empty() {
-            self.agent.notice = "请输入名称".into();
+            self.agent.settings.notice = "请输入名称".into();
             return;
         }
         data["name"] = json!(name);
@@ -1805,7 +1799,7 @@ impl CodialApp {
         } else {
             data["command"] = json!(get("command"));
             if field(&data, "command").is_empty() {
-                self.agent.notice = "请填写启动程序或 URL".into();
+                self.agent.settings.notice = "请填写启动程序或 URL".into();
                 return;
             }
             data["args"] = json!(st.inputs["args"].read(cx).text.lines().collect::<Vec<_>>());
@@ -1831,7 +1825,7 @@ impl CodialApp {
                         .iter()
                         .any(|a| a["id"] == id))
             {
-                self.agent.notice = "请使用唯一 ID，已有 ID 不可修改".into();
+                self.agent.settings.notice = "请使用唯一 ID，已有 ID 不可修改".into();
                 return;
             }
             data["id"] = json!(id);
@@ -1895,7 +1889,7 @@ impl CodialApp {
                         }
                         editor.update(cx, |v, cx| v.set(content, cx));
                     }
-                    Err(e) => s.agent.notice = e.to_string(),
+                    Err(e) => s.agent.settings.notice = e.to_string(),
                 }
                 cx.notify();
             });
