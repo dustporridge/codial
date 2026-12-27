@@ -4,6 +4,27 @@
 use codial_found::config::WorkspaceConfig;
 use serde_json::json;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlatformAction {
+    Workspace,
+    Project,
+    Create,
+    Run,
+    Check,
+}
+impl PlatformAction {
+    pub fn parse(value: &str) -> Option<Self> {
+        Some(match value {
+            "sync_workspace" => Self::Workspace,
+            "sync_project" => Self::Project,
+            "spec_plan" | "spec_create" => Self::Create,
+            "spec_run" => Self::Run,
+            "spec_check" => Self::Check,
+            _ => return None,
+        })
+    }
+}
+
 /// Expands a semantic platform action into the full structured Agent prompt while
 /// keeping user-facing chat history clean via `displayContent`.
 pub fn expand_action_prompt(
@@ -20,8 +41,11 @@ pub fn expand_action_prompt(
     } else {
         format!("\n\n补充说明：\n{extra}")
     };
-    match action {
-        "sync_workspace" => format!(
+    let Some(kind) = PlatformAction::parse(action) else {
+        return user_content.to_owned();
+    };
+    match kind {
+        PlatformAction::Workspace => format!(
             "请对当前项目工作台执行【按需增量】分层同步并直接应用生效（跳过人工锁定项与已同步项，禁止用本地文件/搜索工具扫描源码，仅在摘要不足时按需调用 codial_source_excerpt）：\n\
 1. 先调用 codial_sync_state 查看当前工作台的增量状态；若 `needsAgent` 为 false（L1/L3/L5 均无待处理项），直接汇报已同步完成，无需重复规划；\n\
 2. 仅对 `l1.pending > 0` 的工程，分页读取 codial_classify_queue 并批量提交 codial_classify_units；\n\
@@ -33,7 +57,7 @@ pub fn expand_action_prompt(
             json!(ids),
             extra_note
         ),
-        "sync_project" => {
+        PlatformAction::Project => {
             let pid = project_id.unwrap_or_default();
             let pname = config
                 .projects
@@ -49,11 +73,15 @@ pub fn expand_action_prompt(
 完成后简洁汇报本次增量修正的分类与新增归属的业务模块。{extra_note}"
             )
         }
-        "spec_plan" | "spec_create" => format!(
-            "请先根据以下需求和工程事实规划一份独立 Spec，关联相关节点。信息不足时先向我确认，明确后按标准 5 节结构创建需求与开发草稿，等待人工审核，不执行开发。\n\n需求描述：\n{}",
+        PlatformAction::Create => format!(
+            "请根据以下需求和工程事实规划一份独立 Spec 草稿，等待人工审核，不要直接执行开发或修改业务代码：\n\
+1. 需求存在关键歧义时先向我确认；\n\
+2. 明确后调用 codial_spec_targets 获取真实的 workspaceKey 与关联节点 scope（至少包含一个 core 节点），再调用 codial_spec_create 提交一份独立草稿；\n\
+3. 文档需遵循标准 5 节 Markdown 结构：需求文档（spec）包含 5 个一级目录（背景与现状、目标、功能需求、验收标准、非目标），开发文档（execution）包含 5 个一级目录（总体设计、改造方案、风险与兼容、测试方案、任务清单）；二级条目使用「### 主题」紧跟「> 概括：一句话摘要」；保留追踪行（- FR1 ...、- AC1 [FR1] ...、- [ ] T1 [AC1] [N1] ...）；\n\
+4. 提交后汇报返回的 Spec ID 并停下等待人工审核。\n\n需求描述：\n{}",
             extra
         ),
-        "spec_run" => {
+        PlatformAction::Run => {
             let sid = spec_id.unwrap_or_default();
             format!(
                 "请先调用 codial_spec_get(specId: \"{sid}\") 读取该 Spec 的最新需求文档、开发文档与任务清单，然后按已确认的方案执行未完成的任务：\n\
@@ -62,7 +90,7 @@ pub fn expand_action_prompt(
 3. 完成后调用 codial_change_summary 核对实际影响范围，必要时更新对应节点的状态文档；不要代替人工验收或归档。{extra_note}"
             )
         }
-        "spec_check" => {
+        PlatformAction::Check => {
             let sid = spec_id.unwrap_or_default();
             format!(
                 "请对 Spec（specId: \"{sid}\"）执行只读验收核对：\n\
@@ -71,7 +99,7 @@ pub fn expand_action_prompt(
 3. 清晰输出「已实现 / 缺失 / 待验证」清单与证据，禁止修改任何文件，不要代替人工验收或归档。{extra_note}"
             )
         }
-        _ => user_content.to_owned(),
+
     }
 }
 

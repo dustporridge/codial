@@ -236,6 +236,48 @@ test('ACP managed setup saves only verified agents and reuses installations', {t
   }
 });
 
+test('ACP restart keeps interrupted external dispatch uncertain and never replays it', {timeout:30000}, async () => {
+  const dir = await mkdtemp(join(tmpdir(),'codial-turn-crash-'));
+  const fixture = fileURLToPath(new URL('./fixtures/acp-agent.mjs',import.meta.url));
+  const auth = join(dir,'authorized');
+  let child,ready,base;
+  const call = async (path,body,method=body?'POST':'GET') => {
+    const response = await fetch(base+path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+    const value = await response.json();
+    assert.equal(response.ok,true,JSON.stringify(value));
+    return value;
+  };
+  try {
+    execFileSync(binary,['init','--root',dir],{env:{...process.env,CODIAL_HOME:join(dir,'home')}});
+    await writeFile(auth,'ok');
+    ({child,ready}=start(dir));
+    base=(await ready)+'/api/acp/';
+    await call('agents/durable',{id:'durable',name:'durable',command:process.execPath,args:[fixture,auth]},'PUT');
+    const open = chatId => call('sessions',{agentId:'durable',scope:'workspace',permissionMode:'review',chatId});
+    const first = await open();
+    const request = {requestId:'restart-proof',content:'wait for permission'};
+    const result = await call('sessions/'+first.sessionId+'/prompt',request);
+    for(let i=0;i<100;i++){
+      if(await readFile(auth+'.prompt','utf8').catch(()=>'')) break;
+      await new Promise(r=>setTimeout(r,50));
+    }
+    assert.match(await readFile(auth+'.prompt','utf8'),/wait for permission/);
+    assert.equal((await call('turns/'+request.requestId)).state,'dispatching');
+    await stop(child);
+    ({child,ready}=start(dir));
+    base=(await ready)+'/api/acp/';
+    const status=await call('turns/'+request.requestId);
+    assert.equal(status.state,'outcomeUnknown');
+    const resumed=await open(result.chatId);
+    const replay=await call('sessions/'+resumed.sessionId+'/prompt',request);
+    assert.deepEqual(replay.duplicate,status);
+    assert.equal((await call('chats/'+result.chatId)).chat.messages.length,1);
+  } finally {
+    await stop(child);
+    await rm(dir,{recursive:true,force:true,maxRetries:5});
+  }
+});
+
 test('ACP switches native children and validates incremental MCP history', {timeout:30000}, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'codial-acp-'));
   const fixture = fileURLToPath(new URL('./fixtures/acp-sync.mjs',import.meta.url));
@@ -258,7 +300,9 @@ test('ACP switches native children and validates incremental MCP history', {time
     const open=async agentId=>(await api('sessions',{agentId,scope:'workspace',chatId})).sessionId;
     async function turn(agentId){
       const sid=await open(agentId);
-      const result=await api('sessions/'+sid+'/prompt',{content:'hello '+count});
+      const intent={content:'hello '+count, requestId:'switch-'+count};
+      const result=await api('sessions/'+sid+'/prompt',intent);
+      assert.equal(result.requestId,intent.requestId);
       chatId??=result.chatId;
       assert.equal(result.chatId,chatId);
       count+=2;
@@ -268,6 +312,14 @@ test('ACP switches native children and validates incremental MCP history', {time
         if(chat.messages.length===count){
           assert.equal(chat.messages.at(-1).text,'reply');
           assert.equal(chat.messages.at(-1).agentId,agentId);
+          const receipt=await api('turns/'+intent.requestId);
+          assert.equal(receipt.state,'completed');
+          assert.equal(receipt.chatId,chatId);
+          const replay=await api('sessions/'+sid+'/prompt',intent);
+          assert.deepEqual(replay.duplicate,receipt);
+          const conflict=await fetch(base+'sessions/'+sid+'/prompt',{method:'POST',
+            headers:{'Content-Type':'application/json'},body:JSON.stringify({...intent,content:'changed'})});
+          assert.equal(conflict.status,400);
           return sid;
         }
       }
@@ -431,6 +483,10 @@ test('ACP connection verifies auth, masks secrets and cancels an active prompt',
     output='';
     await api(path+'/prompt',{content:'test',skill:'review'});
     while(!output.includes('permission_request')) output+=(await reader.read()).value;
+    const ticket=output.split('\n').filter(line=>line.startsWith('data:')).map(line=>JSON.parse(line.slice(5))).find(evt=>evt.type==='permission_request');
+    const invalid=await fetch(base+path+'/permission',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({requestId:ticket.requestId,optionId:'not-an-offered-option'})});
+    assert.equal(invalid.status,400);
     assert.match(await readFile(join(dir,'authorized.prompt'),'utf8'),/fixture-instructions/);
     await api(path+'/cancel',{});
     while(!output.includes('"done"')) output+=(await reader.read()).value;

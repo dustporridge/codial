@@ -13,3 +13,5 @@ pub use domain::{
 pub use runtime::{AgentRuntime, BoxFuture, RuntimeSessionHandle};
 
 pub mod acp;
+
+pub mod application;

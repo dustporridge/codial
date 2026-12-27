@@ -232,7 +232,7 @@ impl CodialApp {
                 }
             }
             if self.agent.chat_id.as_deref() == Some(id) {
-                self.agent.tab_title = title.into();
+                self.agent.title = title.into();
             }
             for h in &mut self.agent.history {
                 if h["id"] == id {
@@ -856,11 +856,9 @@ mod tests {
 
     #[test]
     fn child_navigation_never_switches_a_different_or_busy_tab() {
-        let mut a = Agent {
-            agent: "alpha".into(),
-            chat_id: Some("a".into()),
-            ..Default::default()
-        };
+        let mut a = Agent::default();
+        a.agent = "alpha".into();
+        a.chat_id = Some("a".into());
         a.management.pending = Some(("b".into(), "beta".into()));
         a.apply_managed_choice();
         assert_eq!(a.agent, "alpha");

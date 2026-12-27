@@ -156,12 +156,17 @@ enum SessionCommand {
     Close,
 }
 
-type PendingPermissions = Arc<Mutex<HashMap<String, oneshot::Sender<RequestPermissionOutcome>>>>;
+struct ApprovalTicket {
+    options: Vec<String>,
+    answer: oneshot::Sender<RequestPermissionOutcome>,
+}
+type PendingPermissions = Arc<Mutex<HashMap<String, ApprovalTicket>>>;
 
 pub struct AcpSession {
     pub(crate) grant: String,
     pub(crate) continuity: AtomicBool,
     pub(crate) history_revision: AtomicU64,
+    pub(crate) turn: std::sync::Mutex<Option<crate::managed::turns::Turn>>,
     pub(crate) recording: AtomicBool,
     pub(crate) recorded: tokio::sync::Notify,
     pub spec_mode: bool,
@@ -308,12 +313,14 @@ impl AcpSession {
         option_id: Option<String>,
         cancelled: bool,
     ) -> Result<()> {
-        let sender = self
-            .pending_permissions
-            .lock()
-            .await
-            .remove(request_id)
-            .context("权限请求不存在或已过期")?;
+        let mut pending = self.pending_permissions.lock().await;
+        let ticket = pending.get(request_id).context("权限请求不存在或已过期")?;
+        if !cancelled {
+            if let Some(id) = &option_id {
+                anyhow::ensure!(ticket.options.contains(id), "无效的权限选项");
+            }
+        }
+        let sender = pending.remove(request_id).unwrap().answer;
         let outcome = if cancelled {
             RequestPermissionOutcome::Cancelled
         } else if let Some(id) = option_id {
@@ -844,84 +851,7 @@ pub async fn probe_with(
     }
 }
 
-// Permission requests are untrusted. Never infer a tool identity from prose or
-// grant persistent approval. CodeBuddy defers MCP calls through a named wrapper.
-fn sync_tool_allowed(call: &serde_json::Value) -> bool {
-    let meta = &call["_meta"];
-    let input = &call["rawInput"];
-    // Antigravity categorizes even read-only MCP requests as execute.
-    // Match both structured fields and the exact MCP title. Never allow shell execution.
-    if call["kind"] == "execute" {
-        return meta.get("codebuddy.ai/toolName").is_none()
-            && input["ServerName"] == "codial"
-            && input.as_object().is_some_and(|o| {
-                o.keys()
-                    .all(|k| matches!(k.as_str(), "ServerName" | "ToolName" | "Arguments"))
-            })
-            && input["ToolName"].as_str().is_some_and(|tool| {
-                chat_sync::TOOLS.contains(&tool) && call["title"] == format!("MCP Tool {tool}")
-            });
-    }
-    if meta.get("codebuddy.ai/runtimeSecurity").is_some()
-        || !matches!(
-            call["kind"].as_str(),
-            None | Some("other" | "read" | "fetch" | "search")
-        )
-    {
-        return false;
-    }
-    let qualified = |name: &str| {
-        chat_sync::TOOLS.iter().any(|t| {
-            name == format!("mcp__codial__{t}")
-                || name == format!("codial.{t}")
-                || name == format!("codial/{t}")
-        })
-    };
-    let declared = meta["codebuddy.ai/toolName"].as_str();
-    let server = input["server"]
-        .as_str()
-        .or_else(|| input["serverName"].as_str());
-    if server.is_some_and(|s| s != "codial") {
-        return false;
-    }
-    if declared == Some("DeferExecuteTool") {
-        return input["toolName"].as_str().is_some_and(qualified);
-    }
-    if let Some(name) = declared {
-        return qualified(name);
-    }
-    if let Some(server) = server {
-        let tool = input["tool"]
-            .as_str()
-            .or_else(|| input["toolName"].as_str())
-            .unwrap_or_default();
-        return server == "codial" && (chat_sync::TOOLS.contains(&tool) || qualified(tool));
-    }
-    call["title"].as_str().is_some_and(qualified)
-}
-
-fn should_auto_approve(mode: PermissionMode, read_only: bool, tool_kind: Option<&str>) -> bool {
-    let lower = tool_kind.map(|s| s.to_ascii_lowercase());
-    let is_safe_read = matches!(
-        lower.as_deref(),
-        Some("read" | "search" | "think" | "fetch")
-    );
-    let is_mutating = matches!(
-        lower.as_deref(),
-        Some("edit" | "delete" | "move" | "execute")
-    );
-    match mode {
-        PermissionMode::Review => false,
-        PermissionMode::Auto => is_safe_read,
-        PermissionMode::Turbo => {
-            if read_only {
-                !is_mutating
-            } else {
-                true
-            }
-        }
-    }
-}
+use super::policy::{should_auto_approve,sync_tool_allowed};
 
 fn record_replayed_notification(
     replayed: &std::sync::Mutex<Vec<ReplayedMessage>>,
@@ -1356,8 +1286,7 @@ async fn spawn_session_inner(
                         let request_id =
                             format!("perm-{}", REQ_SEQ.fetch_add(1, Ordering::Relaxed));
                         let (answer_tx, answer_rx) = oneshot::channel();
-                        perms.lock().await.insert(request_id.clone(), answer_tx);
-                        let options = req
+                        let options: Vec<_> = req
                             .options
                             .iter()
                             .filter(|o| !planning || format!("{:?}", o.kind) != "AllowAlways")
@@ -1367,6 +1296,10 @@ async fn spawn_session_inner(
                                 kind: format!("{:?}", o.kind),
                             })
                             .collect();
+                        perms.lock().await.insert(request_id.clone(), ApprovalTicket {
+                            options: options.iter().map(|o| o.option_id.clone()).collect(),
+                            answer: answer_tx,
+                        });
                         let _ = tx.send(StreamEvent::PermissionRequest {
                             request_id: request_id.clone(),
                             title,
@@ -1715,6 +1648,7 @@ async fn spawn_session_inner(
                 Arc::new(AcpSession {
                     grant,
                     continuity: AtomicBool::new(false),
+                    turn: Default::default(),
                     recording: AtomicBool::new(false),
                     recorded: tokio::sync::Notify::new(),
                     history_revision: AtomicU64::new(1),

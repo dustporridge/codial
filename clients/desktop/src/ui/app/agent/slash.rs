@@ -374,30 +374,6 @@ impl CodialApp {
                     self.composer.update(cx, |c, cx| c.focus(w, cx));
                 }
 
-                // Route to dedicated tab if needed for SpecCreate / Codial
-                match chip {
-                    ToolChip::SpecCreate => {
-                        if self.agent.scope["profile"] != "spec-plan" {
-                            if !self.agent.messages.is_empty() || self.agent.sid().is_some() || self.agent.busy {
-                                self.open_new_chat_tab(
-                                    "Spec 规划".into(),
-                                    json!({"scope":"workspace","profile":"spec-plan"}),
-                                    None,
-                                    cx,
-                                );
-                            } else {
-                                self.agent.scope =
-                                    json!({"scope":"workspace","profile":"spec-plan"});
-                                if self.agent.tab_title.is_empty() {
-                                    self.agent.tab_title = "Spec 规划".into();
-                                }
-                            }
-                        }
-                    }
-                    ToolChip::CodialWorkspace | ToolChip::CodialProject { .. } => {}
-                    _ => {}
-                }
-
                 if chip.is_platform() {
                     self.agent.active_tools.retain(|t| !t.is_platform());
                     self.agent.active_tools.insert(0, chip.clone());

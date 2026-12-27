@@ -4,6 +4,8 @@
 
 本篇追踪一个 Agent 从设置页出现，到可以创建会话，再到卸载的过程。接口路径均相对于 `/api/acp`。
 
+[注册与认证入口](../../server/modules/agent/src/acp/runtime/registry.rs) 负责注册、登录相关操作和握手验证。[运行时](../../server/modules/agent/src/acp/runtime.rs) 保留预热、连接建立、原生恢复和关闭。[关系投影](../../server/modules/agent/src/acp/runtime/relations.rs) 汇总持久绑定与在线状态。
+
 ## 1. 设置页展示的几类事实
 
 | 用户看到的信息 | 来源 | 能回答的问题 |

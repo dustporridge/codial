@@ -521,8 +521,12 @@ fn execute(
         .ok()
         .filter(|v| v.len() == 48 && !matches!(profile, Profile::Spec | Profile::SpecPlan));
     let params = &request["params"];
-    let read_list = profile.read_tools();
-    let write_list = profile.write_tools();
+    let tools_for_scope = || {
+        profile
+            .read_tools()
+            .iter()
+            .chain(profile.write_tools().iter().filter(|_| !read_only))
+    };
     match request["method"].as_str() {
         Some("initialize") => Ok(json!({
             "protocolVersion": "2025-06-18",
@@ -531,11 +535,7 @@ fn execute(
         })),
         Some("ping") => Ok(json!({})),
         Some("tools/list") => {
-            let mut tools: Vec<_> = read_list
-                .iter()
-                .chain(write_list.iter().filter(|_| !read_only))
-                .map(|name| schema(name))
-                .collect();
+            let mut tools: Vec<_> = tools_for_scope().map(|name| schema(name)).collect();
             if grant.is_some() {
                 for (name,desc,properties,required) in [
                   ("codial_chat_context","读取当前交接任务、已有记忆和必读区间",json!({}),json!([])),
@@ -564,7 +564,7 @@ fn execute(
             let key = params["name"]
                 .as_str()
                 .and_then(|n| n.strip_prefix("codial_"))
-                .filter(|k| read_list.contains(k) || (!read_only && write_list.contains(k)))
+                .filter(|k| tools_for_scope().any(|allowed| allowed == k))
                 .ok_or((-32602, "Unknown tool".into()))?;
             match call(
                 ws,

@@ -33,33 +33,8 @@ impl QueuedTurn {
     }
 }
 
-#[derive(Clone, Default)]
-struct ChatTabSnapshot {
-    id: u64,
-    title: String,
-    agent: String,
-    scope: Value,
-    chat_id: Option<String>,
-    binding_key: Option<String>,
-    session: Value,
-    messages: Vec<(String, String)>,
-    pending: VecDeque<Value>,
-    notice: String,
-    busy: bool,
-    accepted: bool,
-    queued_messages: VecDeque<QueuedTurn>,
-    active_tools: Vec<ToolChip>,
-    interrupting: bool,
-    pending_cancel: bool,
-    user_stopped: bool,
-    expanded_tool_groups: HashSet<usize>,
-    expanded_user_messages: HashSet<usize>,
-    external_busy: bool,
-    skill: String,
-    draft: String,
-    session_configs: BTreeMap<String, String>,
-    permission_mode: Option<String>,
-}
+mod tabs;
+use tabs::TabState;
 
 fn field<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
@@ -75,12 +50,9 @@ enum Page {
 }
 
 
-#[derive(Default)]
 pub(super) struct Agent {
     page: Page,
     catalog: Value,
-    agent: String,
-    scope: Value,
     history: Vec<Value>,
     history_open: bool,
     agent_menu_open: bool,
@@ -92,13 +64,7 @@ pub(super) struct Agent {
     slash_dismissed_text: Option<String>,
     pub(super) slash_index: usize,
     active_model_hover: Option<String>,
-    queued_messages: VecDeque<QueuedTurn>,
-    active_tools: Vec<ToolChip>,
-    interrupting: bool,
-    pending_cancel: bool,
-    user_stopped: bool,
-    expanded_tool_groups: HashSet<usize>,
-    expanded_user_messages: HashSet<usize>,
+    spec_refresh_tabs: HashSet<u64>,
     inflight: HashMap<u64, QueuedTurn>,
     prefs: HashMap<String, AgentPrefEntry>,
     prefs_loaded: bool,
@@ -106,25 +72,59 @@ pub(super) struct Agent {
     auto_prepared_agents: HashSet<String>,
     active_tab_id: u64,
     next_tab_id: u64,
-    tabs: Vec<ChatTabSnapshot>,
-    tab_title: String,
-    binding_key: Option<String>,
-    session_configs: BTreeMap<String, String>,
-    permission_mode: Option<String>,
-    chat_id: Option<String>,
-    session: Value,
-    messages: Vec<(String, String)>,
-    pending: VecDeque<Value>,
-    notice: String,
-    pub(super) busy: bool,
+    tabs: Vec<TabState>,
     loading: bool,
-    accepted: bool,
     scroll: ScrollHandle,
     tasks: BTreeMap<String, Value>,
-    external_busy: bool,
     settings: settings::Settings,
     management: management::Management,
-    skill: String,
+}
+
+impl Default for Agent {
+    fn default() -> Self {
+        Self {
+            page: Default::default(),
+            catalog: Default::default(),
+            history: Default::default(),
+            history_open: Default::default(),
+            agent_menu_open: Default::default(),
+            model_menu_open: Default::default(),
+            perm_menu_open: Default::default(),
+            slash_menu_open: Default::default(),
+            slash_stage: Default::default(),
+            slash_refreshing: Default::default(),
+            slash_dismissed_text: Default::default(),
+            slash_index: Default::default(),
+            active_model_hover: Default::default(),
+            spec_refresh_tabs: Default::default(),
+            inflight: Default::default(),
+            prefs: Default::default(),
+            prefs_loaded: Default::default(),
+            session_store: Default::default(),
+            auto_prepared_agents: Default::default(),
+            active_tab_id: 1,
+            next_tab_id: 2,
+            tabs: vec![TabState { id: 1, ..Default::default() }],
+            loading: Default::default(),
+            scroll: Default::default(),
+            tasks: Default::default(),
+            settings: Default::default(),
+            management: Default::default(),
+        }
+    }
+}
+
+// The active tab is a view into the same collection used for background events.
+impl std::ops::Deref for Agent {
+    type Target = TabState;
+    fn deref(&self) -> &TabState {
+        self.tabs.iter().find(|t| t.id == self.active_tab_id).expect("active tab")
+    }
+}
+impl std::ops::DerefMut for Agent {
+    fn deref_mut(&mut self) -> &mut TabState {
+        self.tabs.iter_mut().find(|t| t.id == self.active_tab_id).expect("active tab")
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -155,76 +155,8 @@ pub(super) enum Update {
     Failure(u64, String),
 }
 
-fn model_dependent(key: &str) -> bool {
-    let key = key.to_ascii_lowercase().replace('-', "_");
-    [
-        "reasoning",
-        "effort",
-        "thought",
-        "thinking",
-        "speed",
-        "fast_mode",
-        "service_tier",
-    ]
-    .iter()
-    .any(|part| key.contains(part))
-}
-
-impl AgentPrefEntry {
-    fn for_model(&self, model: &str) -> BTreeMap<String, String> {
-        let mut values = self.per_model.get(model).cloned().unwrap_or_default();
-        if self.selected.get("model").is_some_and(|m| m == model) {
-            values.extend(
-                self.selected
-                    .iter()
-                    .filter(|(k, _)| model_dependent(k))
-                    .map(|(k, v)| (k.clone(), v.clone())),
-            );
-        }
-        values
-    }
-
-    fn select_model(&mut self, model: &str) {
-        if let Some(old) = self.selected.get("model").cloned() {
-            self.per_model.insert(old.clone(), self.for_model(&old));
-        }
-        let saved = self.for_model(model);
-        self.selected.retain(|k, _| !model_dependent(k));
-        self.selected.extend(saved);
-        self.selected.insert("model".into(), model.into());
-    }
-
-    fn merged_for(&self, tab: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-        let mut selected = self.selected.clone();
-        if let Some(model) = tab.get("model") {
-            selected.retain(|k, _| !model_dependent(k));
-            selected.extend(self.for_model(model));
-        }
-        selected.extend(tab.clone());
-        selected
-    }
-
-    fn reconcile(&mut self, opts: &[Value], rejected: &[Value]) {
-        let model = opts
-            .iter()
-            .find(|o| o["id"] == "model")
-            .map(|o| field(o, "currentValue"));
-        if let Some(model) = model
-            && let Some(saved) = self.per_model.get_mut(model)
-        {
-            reconcile_options(opts, rejected, saved);
-        }
-        if self
-            .selected
-            .get("model")
-            .is_none_or(|v| Some(v.as_str()) == model)
-            || rejected.iter().any(|v| v == "model")
-        {
-            reconcile_options(opts, rejected, &mut self.selected);
-        }
-    }
-}
-
+mod configuration;
+use configuration::*;
 fn restore_unsent(
     messages: &mut Vec<(String, String)>,
     queue: &mut VecDeque<QueuedTurn>,
@@ -241,101 +173,6 @@ fn restore_unsent(
         *draft = turn.display;
     } else {
         queue.push_front(turn);
-    }
-}
-
-fn option_accepts(opt: &Value, target: &str) -> bool {
-    fn contains(options: &[Value], target: &str) -> bool {
-        options.iter().any(|v| {
-            v["value"] == target
-                || v.as_str() == Some(target)
-                || contains(rows(v, "options"), target)
-        })
-    }
-    opt["options"]
-        .as_array()
-        .is_none_or(|items| contains(items, target))
-}
-
-fn restore_configs(
-    session: &mut Value,
-    configs: &BTreeMap<String, String>,
-    mut apply: impl FnMut(&str, &str) -> anyhow::Result<Value>,
-) -> anyhow::Result<()> {
-    let mut ordered = configs.iter().collect::<Vec<_>>();
-    ordered.sort_by_key(|(key, _)| match key.as_str() {
-        "model" => 0,
-        "mode" | "$mode" => 1,
-        _ => 2,
-    });
-    let mut corrected = Vec::new();
-    for (key, value) in ordered {
-        // The previous request can change both the set of keys and their possible values.
-        let opts = rows(&session["capabilities"]["session"], "configOptions");
-        let Some(opt) = opts.iter().find(|opt| opt["id"] == *key) else {
-            continue;
-        };
-        if opt["currentValue"] == *value {
-            continue;
-        }
-        if !option_accepts(opt, value) {
-            corrected.push(key.clone());
-            continue;
-        }
-        match apply(key, value) {
-            Ok(reply) => {
-                if reply["configOptions"].is_array() {
-                    session["capabilities"]["session"]["configOptions"] =
-                        reply["configOptions"].clone();
-                }
-            }
-            Err(e)
-                if !matches!(key.as_str(), "model" | "mode" | "$mode")
-                    && e.to_string().contains("ACP 400") =>
-            {
-                corrected.push(key.clone())
-            }
-            Err(error) => anyhow::bail!("应用已保存的 {key} 失败，请重新选择：{error}"),
-        }
-    }
-    if !corrected.is_empty() {
-        session["correctedConfigs"] = json!(corrected);
-    }
-    Ok(())
-}
-
-fn start_session(
-    client: &CodialClient,
-    start: &Value,
-    configs: &BTreeMap<String, String>,
-) -> anyhow::Result<Value> {
-    let mut session = client.acp("POST", "sessions", start.clone())?;
-    let id = field(&session, "sessionId").to_owned();
-    anyhow::ensure!(!id.is_empty(), "服务端没有返回会话编号");
-    if let Err(e) = restore_configs(&mut session, configs, |key, value| {
-        client.acp(
-            "POST",
-            &endpoint("sessions", &id, "/config"),
-            json!({"key":key,"value":value}),
-        )
-    }) {
-        if start["chatId"].is_null() {
-            let _ = client.acp("DELETE", &endpoint("sessions", &id, ""), Value::Null);
-        }
-        return Err(e);
-    }
-    Ok(session)
-}
-
-fn reconcile_options(opts: &[Value], corrected: &[Value], selected: &mut BTreeMap<String, String>) {
-    for opt in opts {
-        let id = field(opt, "id");
-        if selected
-            .get(id)
-            .is_some_and(|v| !option_accepts(opt, v) || corrected.iter().any(|k| k == id))
-        {
-            selected.remove(id);
-        }
     }
 }
 
@@ -364,49 +201,8 @@ impl Agent {
             self.session_store = load_session_store();
             self.prefs_loaded = true;
         }
-        self.ensure_tabs_initialized();
-    }
-    fn ensure_tabs_initialized(&mut self) {
-        if self.tabs.is_empty() {
-            let id = if self.next_tab_id == 0 {
-                1
-            } else {
-                self.next_tab_id
-            };
-            self.next_tab_id = id + 1;
-            self.active_tab_id = id;
-            self.tabs.push(ChatTabSnapshot {
-                id,
-                title: self.tab_title.clone(),
-                agent: self.agent.clone(),
-                scope: self.scope.clone(),
-                chat_id: self.chat_id.clone(),
-                binding_key: self.binding_key.clone(),
-                session: self.session.clone(),
-                messages: self.messages.clone(),
-                pending: self.pending.clone(),
-                notice: self.notice.clone(),
-                busy: self.busy,
-                accepted: self.accepted,
-                queued_messages: self.queued_messages.clone(),
-                active_tools: self.active_tools.clone(),
-                interrupting: self.interrupting,
-                pending_cancel: self.pending_cancel,
-                user_stopped: self.user_stopped,
-                expanded_tool_groups: self.expanded_tool_groups.clone(),
-                expanded_user_messages: self.expanded_user_messages.clone(),
-                external_busy: self.external_busy,
-                skill: self.skill.clone(),
-                draft: String::new(),
-                session_configs: self.session_configs.clone(),
-                permission_mode: self.permission_mode.clone(),
-            });
-        }
     }
     fn effective_permission_mode(&self) -> &str {
-        if self.scope["profile"] == "spec-plan" {
-            return "review";
-        }
         self.permission_mode
             .as_deref()
             .or(self.session["permissionMode"].as_str())
@@ -422,7 +218,7 @@ impl Agent {
 
     fn remember_agent(&mut self) {
         if !self.agent.is_empty() && self.session_store.last_agent != self.agent {
-            self.session_store.last_agent.clone_from(&self.agent);
+            self.session_store.last_agent = self.agent.clone();
             save_session_store(&self.session_store);
         }
     }
@@ -443,13 +239,13 @@ impl Agent {
         self.restore_defaults();
     }
     fn restore_defaults(&mut self) {
-        let pref = self.prefs.get(&self.agent);
-        self.permission_mode = pref.and_then(|p| p.permission_mode.clone());
-        self.session_configs = pref.map(|p| p.selected.clone()).unwrap_or_default();
+        let pref = self.prefs.get(&self.agent).cloned().unwrap_or_default();
+        self.permission_mode = pref.permission_mode;
+        self.session_configs = pref.selected;
     }
     fn set_tab_permission_mode(&mut self, mode: &str) {
         self.ensure_prefs_loaded();
-        if self.scope["profile"] == "spec-plan" || self.agent.is_empty() {
+        if self.agent.is_empty() {
             return;
         }
         self.remember_agent();
@@ -459,29 +255,7 @@ impl Agent {
         self.session["permissionMode"] = json!(mode);
         self.persist_active_session_pref();
     }
-    fn persist_active_session_pref(&mut self) {
-        if !self.prefs_loaded {
-            return;
-        }
-        let mut dirty = false;
-        if let Some(cid) = self.chat_id.as_deref().filter(|s| !s.is_empty()) {
-            let pref = SessionPref {
-                agent: self.agent.clone(),
-                selected: self.effective_selected_configs(),
-                permission_mode: Some(self.effective_permission_mode().to_owned()),
-            };
-            self.session_store.sessions.insert(cid.to_owned(), pref);
-            dirty = true;
-            if let Some(bkey) = self.binding_key.as_deref().filter(|s| !s.is_empty()) {
-                self.session_store
-                    .bindings
-                    .insert(bkey.to_owned(), cid.to_owned());
-            }
-        }
-        if dirty {
-            save_session_store(&self.session_store);
-        }
-    }
+    fn persist_active_session_pref(&mut self) { self.persist_tab(self.active_tab_id); }
     fn restore_session_pref(&mut self, chat_id: &str) {
         self.ensure_prefs_loaded();
         if let Some(pref) = self.session_store.sessions.get(chat_id).cloned() {
@@ -496,8 +270,8 @@ impl Agent {
         }
     }
     fn active_tab_display_title(&self) -> String {
-        if !self.tab_title.trim().is_empty() {
-            return self.tab_title.clone();
+        if !self.title.trim().is_empty() {
+            return self.title.clone();
         }
         if let Some(cid) = self.chat_id.as_deref()
             && let Some(t) = self
@@ -518,72 +292,21 @@ impl Agent {
         "新会话".to_owned()
     }
     fn save_active_into_tabs(&mut self, current_draft: String) {
-        self.ensure_tabs_initialized();
-        let display_title = self.active_tab_display_title();
-        if let Some(slot) = self.tabs.iter_mut().find(|t| t.id == self.active_tab_id) {
-            slot.title = display_title;
-            slot.agent = self.agent.clone();
-            slot.scope = self.scope.clone();
-            slot.chat_id = self.chat_id.clone();
-            slot.binding_key = self.binding_key.clone();
-            slot.session = self.session.clone();
-            slot.messages = self.messages.clone();
-            slot.pending = self.pending.clone();
-            slot.notice = self.notice.clone();
-            slot.busy = self.busy;
-            slot.accepted = self.accepted;
-            slot.queued_messages = self.queued_messages.clone();
-            slot.active_tools = self.active_tools.clone();
-            slot.interrupting = self.interrupting;
-            slot.pending_cancel = self.pending_cancel;
-            slot.user_stopped = self.user_stopped;
-            slot.expanded_tool_groups = self.expanded_tool_groups.clone();
-            slot.expanded_user_messages = self.expanded_user_messages.clone();
-            slot.external_busy = self.external_busy;
-            slot.skill = self.skill.clone();
-            slot.draft = current_draft;
-            slot.session_configs = self.session_configs.clone();
-            slot.permission_mode = self.permission_mode.clone();
-        }
+        self.title = self.active_tab_display_title();
+        self.draft = current_draft;
     }
-    fn load_tab_from_snapshot(&mut self, snap: &ChatTabSnapshot) {
-        self.active_tab_id = snap.id;
-        self.tab_title = snap.title.clone();
-        if !snap.agent.is_empty() {
-            self.agent = snap.agent.clone();
-        }
-        self.scope = snap.scope.clone();
-        self.chat_id = snap.chat_id.clone();
-        self.binding_key = snap.binding_key.clone();
-        self.session = snap.session.clone();
-        self.messages = snap.messages.clone();
-        self.pending = snap.pending.clone();
-        self.notice = snap.notice.clone();
-        self.busy = snap.busy;
-        self.accepted = snap.accepted;
-        self.queued_messages = snap.queued_messages.clone();
-        self.active_tools = snap.active_tools.clone();
-        self.interrupting = snap.interrupting;
-        self.pending_cancel = snap.pending_cancel;
-        self.user_stopped = snap.user_stopped;
-        self.expanded_tool_groups = snap.expanded_tool_groups.clone();
-        self.expanded_user_messages = snap.expanded_user_messages.clone();
-        self.external_busy = snap.external_busy;
-        self.skill = snap.skill.clone();
-        self.session_configs = snap.session_configs.clone();
-        self.permission_mode = snap.permission_mode.clone();
+    fn activate(&mut self, id: u64) -> String {
+        self.active_tab_id = id;
         self.close_popovers();
         self.scroll.scroll_to_bottom();
+        std::mem::take(&mut self.draft)
     }
     fn switch_tab_inner(&mut self, target_id: u64, current_draft: String) -> Option<String> {
-        self.ensure_tabs_initialized();
-        if target_id == self.active_tab_id {
+        if target_id == self.active_tab_id || !self.tabs.iter().any(|t| t.id == target_id) {
             return None;
         }
-        let target = self.tabs.iter().find(|t| t.id == target_id)?.clone();
         self.save_active_into_tabs(current_draft);
-        self.load_tab_from_snapshot(&target);
-        Some(target.draft)
+        Some(self.activate(target_id))
     }
     fn open_new_tab_inner(
         &mut self,
@@ -592,14 +315,13 @@ impl Agent {
         scope: Value,
         binding_key: Option<String>,
     ) -> u64 {
-        self.ensure_tabs_initialized();
         self.save_active_into_tabs(current_draft);
         let id = self.next_tab_id.max(1);
         self.next_tab_id = id + 1;
         self.ensure_prefs_loaded();
         let default_agent = self.preferred_agent();
         let pref = self.prefs.get(&default_agent);
-        let snap = ChatTabSnapshot {
+        let snap = TabState {
             id,
             title,
             agent: default_agent,
@@ -609,16 +331,15 @@ impl Agent {
             permission_mode: pref.and_then(|p| p.permission_mode.clone()),
             ..Default::default()
         };
-        self.tabs.push(snap.clone());
-        self.load_tab_from_snapshot(&snap);
+        self.tabs.push(snap);
+        self.activate(id);
         self.restore_defaults();
         id
     }
     fn close_tab_inner(&mut self, target_id: u64, current_draft: String) -> Option<String> {
-        self.ensure_tabs_initialized();
         if self.tabs.len() <= 1 {
             self.reset_chat();
-            self.tab_title.clear();
+            self.title.clear();
             self.binding_key = None;
             self.agent = self.preferred_agent();
             self.scope = json!({"scope":"workspace"});
@@ -636,9 +357,7 @@ impl Agent {
         self.save_active_into_tabs(current_draft);
         self.tabs.remove(pos);
         let next_idx = pos.min(self.tabs.len() - 1);
-        let next_snap = self.tabs[next_idx].clone();
-        self.load_tab_from_snapshot(&next_snap);
-        Some(next_snap.draft)
+        Some(self.activate(self.tabs[next_idx].id))
     }
     fn effective_config_options(&self) -> Vec<Value> {
         let live = rows(&self.session["capabilities"]["session"], "configOptions");
@@ -672,43 +391,7 @@ impl Agent {
                 .collect()
         }
     }
-    fn record_session_options(&mut self, opts: &[Value]) {
-        if self.agent.is_empty() || opts.is_empty() {
-            return;
-        }
-        self.ensure_prefs_loaded();
-        let entry = self.prefs.entry(self.agent.clone()).or_default();
-        let corrected = self
-            .session
-            .get_mut("correctedConfigs")
-            .map(Value::take)
-            .unwrap_or_default();
-        let rejected = corrected.as_array().map(Vec::as_slice).unwrap_or_default();
-        entry.reconcile(opts, rejected);
-        reconcile_options(opts, rejected, &mut self.session_configs);
-        if !rejected.is_empty() {
-            self.notice = format!(
-                "{} 已改用当前模型的有效配置",
-                rejected
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .collect::<Vec<_>>()
-                    .join("、")
-            );
-        }
-        entry.config_options = opts.to_vec();
-        for opt in opts {
-            let id = field(opt, "id");
-            let cur = field(opt, "currentValue");
-            if !id.is_empty() && !cur.is_empty() {
-                self.session_configs
-                    .entry(id.to_owned())
-                    .or_insert_with(|| cur.to_owned());
-            }
-        }
-        save_agent_prefs(&self.prefs);
-        self.persist_active_session_pref();
-    }
+    fn record_session_options(&mut self, opts:&[Value]) { self.record_tab_options(self.active_tab_id,opts); }
     fn set_local_pref(&mut self, key: &str, val: &str) {
         if self.agent.is_empty() {
             return;
@@ -716,13 +399,14 @@ impl Agent {
         self.ensure_prefs_loaded();
         self.remember_agent();
         self.session_configs.insert(key.to_owned(), val.to_owned());
-        let entry = self.prefs.entry(self.agent.clone()).or_default();
+        let tab = self.tabs.iter_mut().find(|t| t.id == self.active_tab_id).unwrap();
+        let entry = self.prefs.entry(tab.agent.clone()).or_default();
         if key == "model" {
             entry.select_model(val);
-            self.session_configs.retain(|k, _| !model_dependent(k));
-            self.session_configs.extend(entry.for_model(val));
+            tab.session_configs.retain(|k, _| !model_dependent(k));
+            tab.session_configs.extend(entry.for_model(val));
         } else if model_dependent(key)
-            && let Some(model) = self.session_configs.get("model")
+            && let Some(model) = tab.session_configs.get("model")
         {
             entry
                 .per_model
@@ -779,9 +463,6 @@ impl Agent {
         self.active_model_hover = None;
     }
     fn available_commands(&self) -> Vec<SlashCommand> {
-        if self.scope["profile"] == "spec-plan" {
-            return Vec::new();
-        }
         let live = self.session["availableCommands"].as_array();
         let cached = self.catalog["agentCapabilities"][&self.agent]["availableCommands"].as_array();
         let source = live
@@ -810,85 +491,6 @@ impl Agent {
             });
         }
         out
-    }
-    fn event(&mut self, v: Value) {
-        match field(&v, "type") {
-            "accepted" => {
-                self.accepted = true;
-                if let Some(id) = v["chatId"].as_str() {
-                    self.chat_id = Some(id.into());
-                    self.persist_active_session_pref();
-                }
-                self.notice = "等待回复…".into();
-            }
-            "message" => {
-                if !self
-                    .messages
-                    .last()
-                    .is_some_and(|(role, _)| role == "assistant")
-                {
-                    self.messages.push(("assistant".into(), String::new()));
-                }
-                self.messages
-                    .last_mut()
-                    .unwrap()
-                    .1
-                    .push_str(field(&v, "text"));
-                self.notice = "正在回复…".into();
-                self.scroll.scroll_to_bottom();
-            }
-            "tool_call" => {
-                let tag = format!("tool:{}", field(&v, "toolCallId"));
-                let status = format!("{} · {}", field(&v, "title"), field(&v, "status"));
-                if let Some((_, s)) = self.messages.iter_mut().find(|(id, _)| id == &tag) {
-                    *s = status
-                } else {
-                    self.messages.push((tag, status));
-                }
-                self.scroll.scroll_to_bottom();
-            }
-            "update" => {
-                if v["update"]["sessionUpdate"] == "codial_sync" {
-                    self.notice = if v["update"]["status"] == "syncing" {
-                        "正在同步会话历史…".into()
-                    } else {
-                        String::new()
-                    };
-                }
-                let opts = &v["update"]["configOptions"];
-                if opts.is_array() {
-                    self.session["capabilities"]["session"]["configOptions"] = opts.clone();
-                    let list = opts.as_array().cloned().unwrap_or_default();
-                    self.record_session_options(&list);
-                }
-                if v["update"]["sessionUpdate"].as_str() == Some("available_commands_update")
-                    && v["update"]["availableCommands"].is_array()
-                {
-                    let cmds = v["update"]["availableCommands"].clone();
-                    self.session["availableCommands"] = cmds.clone();
-                    if !self.agent.is_empty() {
-                        self.catalog["agentCapabilities"][&self.agent]["availableCommands"] = cmds;
-                    }
-                }
-            }
-            "permission_request" => {
-                self.pending.push_back(v);
-                self.page = Page::Chat;
-                self.notice = "需要确认操作".into();
-            }
-            "done" | "error" => {
-                self.busy = false;
-                self.pending.clear();
-                self.notice = if v["type"] == "error" {
-                    field(&v, "message").to_owned()
-                } else if field(&v, "stopReason").eq_ignore_ascii_case("cancelled") {
-                    "已停止".into()
-                } else {
-                    String::new()
-                };
-            }
-            _ => {}
-        }
     }
     fn response(&mut self, r: Request, v: Value) {
         self.notice.clear();
@@ -955,11 +557,11 @@ impl Agent {
                 let chat = &v["chat"];
                 let summary = &chat["summary"];
                 let keep_binding = self.binding_key.clone();
-                let keep_title = self.tab_title.clone();
+                let keep_title = self.title.clone();
                 self.reset_chat();
                 self.binding_key = keep_binding;
                 let server_title = field(summary, "title");
-                self.tab_title = if !keep_title.is_empty() {
+                self.title = if !keep_title.is_empty() {
                     keep_title
                 } else {
                     server_title.to_owned()
@@ -968,9 +570,6 @@ impl Agent {
                 self.agent = field(summary, "agentId").into();
                 self.chat_id = Some(cid.clone());
                 self.scope = json!({"scope":summary["scope"],"projectId":summary["projectId"],"moduleId":summary["moduleId"]});
-                if summary["profile"] == "spec-plan" {
-                    self.scope["profile"] = json!("spec-plan");
-                }
                 self.restore_session_pref(&cid);
                 let agents = rows(&self.catalog, "agents");
                 if !agents.iter().any(|a| a["id"] == self.agent && a["enabled"] != false)
@@ -1365,10 +964,10 @@ impl CodialApp {
             Update::Choice(kind, sid, body, result) => {
                 a.loading = false;
                 let active = a.active_tab_id;
-                let draft = self.composer.read(cx).text.clone();
+                // Route a late reply without exchanging drafts or changing scroll position.
                 if a.sid() != Some(&sid) {
-                    let Some(tab) = a.tabs.iter().find(|t| t.id != active && t.session["sessionId"] == sid) else { return };
-                    a.switch_tab_inner(tab.id, draft);
+                    let Some(tab) = a.tabs.iter().find(|t| t.session["sessionId"] == sid) else { return };
+                    a.active_tab_id = tab.id;
                 }
                 match result {
                     Ok(v) if matches!(kind, Request::Mode) && v["permissionMode"] != body["mode"] => {
@@ -1382,10 +981,7 @@ impl CodialApp {
                     }
                     Err(e) => a.notice = e,
                 }
-                if a.active_tab_id != active {
-                    let draft = a.tabs.iter().find(|t| t.id == a.active_tab_id).map(|t| t.draft.clone()).unwrap_or_default();
-                    a.switch_tab_inner(active, draft);
-                }
+                a.active_tab_id = active;
             }
             Update::Prepared(tid, start, configs, result) => {
                 if a.active_tab_id == tid {
@@ -1446,8 +1042,8 @@ impl CodialApp {
                             a.settings.notice = e;
                         } else if matches!(kind, Request::Chat) {
                             // Bound or historical chat may have been deleted; clear stale binding and keep fresh tab.
-                            if let Some(bk) = a.binding_key.as_deref() {
-                                if a.session_store.bindings.remove(bk).is_some() {
+                            if let Some(bk) = a.binding_key.clone() {
+                                if a.session_store.bindings.remove(&bk).is_some() {
                                     save_session_store(&a.session_store);
                                 }
                             }
@@ -1493,40 +1089,14 @@ impl CodialApp {
             Update::Session(tid, s) => {
                 let sid_to_cancel = field(&s, "sessionId").to_owned();
                 let rebuilt = s["historyRebuilt"] == true;
-                let mut should_cancel = false;
-                if tid == a.active_tab_id {
-                    let opts = rows(&s["capabilities"]["session"], "configOptions").to_vec();
-                    a.session = s;
-                    a.record_session_options(&opts);
-                    if rebuilt {
-                        a.notice = "已创建新的 Agent 子会话，发送前将检查历史".into();
-                    }
-                    if a.pending_cancel {
-                        a.pending_cancel = false;
-                        should_cancel = true;
-                    }
-                } else if let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tid) {
-                    let opts = rows(&s["capabilities"]["session"], "configOptions");
-                    let rejected = rows(&s, "correctedConfigs");
-                    reconcile_options(opts, rejected, &mut tab.session_configs);
-                    if let Some(pref)=a.prefs.get_mut(&tab.agent) {
-                        pref.reconcile(opts,rejected);
-                        save_agent_prefs(&a.prefs);
-                    }
-                    if let Some(pref)=tab.chat_id.as_ref().and_then(|id|a.session_store.sessions.get_mut(id))
-                        && pref.agent==tab.agent {
-                        reconcile_options(opts,rejected,&mut pref.selected);
-                        save_session_store(&a.session_store);
-                    }
-                    tab.session = s;
-                    if rebuilt {
-                        tab.notice = "已创建新的 Agent 子会话，发送前将检查历史".into();
-                    }
-                    if tab.pending_cancel {
-                        tab.pending_cancel = false;
-                        should_cancel = true;
-                    }
+                let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tid) else { return };
+                let opts = rows(&s["capabilities"]["session"], "configOptions").to_vec();
+                tab.session = s;
+                let should_cancel = std::mem::take(&mut tab.pending_cancel);
+                if rebuilt {
+                    tab.notice = "已创建新的 Agent 子会话，发送前将检查历史".into();
                 }
+                a.record_tab_options(tid, &opts);
                 if should_cancel && !sid_to_cancel.is_empty() {
                     let path = endpoint("sessions", &sid_to_cancel, "/cancel");
                     self.agent_request(Request::Cancel, "POST", path, Value::Null);
@@ -1535,15 +1105,9 @@ impl CodialApp {
             Update::Stream(tid, v) => {
                 let event_type = field(&v, "type").to_owned();
                 let terminal = matches!(event_type.as_str(), "done" | "error");
-                let refresh_specs = terminal && if tid == a.active_tab_id {
-                    a.scope["profile"] == "spec-plan"
-                } else {
-                    a.tabs.iter().any(|t| t.id == tid && t.scope["profile"] == "spec-plan")
-                };
+                let refresh_specs = terminal && a.spec_refresh_tabs.remove(&tid);
                 if terminal && v["notExecuted"] == true {
-                    if tid == a.active_tab_id {
-                        a.accepted = false;
-                    } else if let Some(tab) = a.tabs.iter_mut().find(|tab|tab.id==tid) {
+                    if let Some(tab) = a.tabs.iter_mut().find(|tab| tab.id == tid) {
                         tab.accepted = false;
                     }
                     let why = if event_type=="done" {"已取消同步，消息未发送"} else {field(&v,"message")};
@@ -1551,96 +1115,10 @@ impl CodialApp {
                     return;
                 }
                 if terminal { a.inflight.remove(&tid); }
-                if tid == a.active_tab_id {
-                    a.event(v);
-                    if terminal {
-                        a.interrupting = false;
-                        a.pending_cancel = false;
-                        let was_user_stopped = std::mem::take(&mut a.user_stopped);
-                        if event_type == "done" && !was_user_stopped {
-                            if let Some(next) = a.queued_messages.pop_front() {
-                                self.dispatch_turn_for_tab(tid, next);
-                            }
-                        }
-                    }
-                } else if let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tid) {
-                    let mut next_for_bg: Option<QueuedTurn> = None;
-                    match event_type.as_str() {
-                        "accepted" => {
-                            tab.accepted = true;
-                            if let Some(id) = v["chatId"].as_str() {
-                                tab.chat_id = Some(id.into());
-                                let pref = SessionPref {
-                                    agent: tab.agent.clone(),
-                                    selected: tab.session_configs.clone(),
-                                    permission_mode: tab.permission_mode.clone(),
-                                };
-                                a.session_store.sessions.insert(id.to_owned(), pref);
-                                if let Some(bk) = tab.binding_key.as_deref() {
-                                    a.session_store.bindings.insert(bk.to_owned(), id.to_owned());
-                                }
-                                save_session_store(&a.session_store);
-                            }
-                            tab.notice = "等待回复…".into();
-                        }
-                        "message" => {
-                            if !tab.messages.last().is_some_and(|(r, _)| r == "assistant") {
-                                tab.messages.push(("assistant".into(), String::new()));
-                            }
-                            tab.messages.last_mut().unwrap().1.push_str(field(&v, "text"));
-                            tab.notice = "正在回复…".into();
-                        }
-                        "tool_call" => {
-                            let tag = format!("tool:{}", field(&v, "toolCallId"));
-                            let status = format!("{} · {}", field(&v, "title"), field(&v, "status"));
-                            if let Some((_, s)) = tab.messages.iter_mut().find(|(id, _)| id == &tag) {
-                                *s = status;
-                            } else {
-                                tab.messages.push((tag, status));
-                            }
-                        }
-                        "update" => {
-                            if v["update"]["sessionUpdate"] == "codial_sync" {
-                                tab.notice = if v["update"]["status"] == "syncing" {
-                                    "正在同步会话历史…".into()
-                                } else {
-                                    String::new()
-                                };
-                            }
-                            if v["update"]["sessionUpdate"].as_str()
-                                == Some("available_commands_update")
-                                && v["update"]["availableCommands"].is_array()
-                            {
-                                tab.session["availableCommands"] =
-                                    v["update"]["availableCommands"].clone();
-                            }
-                        }
-                        "permission_request" => {
-                            tab.pending.push_back(v);
-                            tab.notice = "需要确认操作".into();
-                        }
-                        "done" | "error" => {
-                            tab.busy = false;
-                            tab.interrupting = false;
-                            tab.pending_cancel = false;
-                            let was_user_stopped = std::mem::take(&mut tab.user_stopped);
-                            tab.pending.clear();
-                            tab.notice = if event_type == "error" {
-                                field(&v, "message").to_owned()
-                            } else if field(&v, "stopReason").eq_ignore_ascii_case("cancelled") {
-                                "已停止".into()
-                            } else {
-                                String::new()
-                            };
-                            if event_type == "done" && !was_user_stopped {
-                                next_for_bg = tab.queued_messages.pop_front();
-                            }
-                        }
-                        _ => {}
-                    }
-                    if let Some(next) = next_for_bg {
-                        self.dispatch_turn_for_tab(tid, next);
-                    }
+                if !a.tabs.iter().any(|tab| tab.id == tid) { return; }
+                let next = a.reduce_stream(tid, v);
+                if let Some(next) = next {
+                    self.dispatch_turn_for_tab(tid, next);
                 }
                 if refresh_specs {
                     self.spec_request("list", String::new(), Value::Null);
@@ -1648,29 +1126,22 @@ impl CodialApp {
             }
             Update::Failure(tid, e) => {
                 let pending = a.inflight.remove(&tid);
-                if tid == a.active_tab_id {
-                    a.busy = false;
-                    a.interrupting = false;
-                    a.pending_cancel = false;
-                    a.user_stopped = false;
-                    a.pending.clear();
-                    a.notice = e;
-                    a.session = Value::Null;
-                    if !a.accepted && let Some(turn) = pending {
-                        let mut draft=self.composer.read(cx).text.clone();
-                        restore_unsent(&mut a.messages,&mut a.queued_messages,&mut draft,turn);
+                a.spec_refresh_tabs.remove(&tid);
+                let visible = tid == a.active_tab_id;
+                let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tid) else { return };
+                tab.busy = false;
+                tab.interrupting = false;
+                tab.pending_cancel = false;
+                tab.user_stopped = false;
+                tab.pending.clear();
+                tab.notice = e;
+                tab.session = Value::Null;
+                if !tab.accepted && let Some(turn) = pending {
+                    if visible { tab.draft = self.composer.read(cx).text.clone(); }
+                    restore_unsent(&mut tab.messages, &mut tab.queued_messages, &mut tab.draft, turn);
+                    if visible {
+                        let draft = std::mem::take(&mut tab.draft);
                         self.composer.update(cx, |c, cx| c.set(draft, cx));
-                    }
-                } else if let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tid) {
-                    tab.busy = false;
-                    tab.interrupting = false;
-                    tab.pending_cancel = false;
-                    tab.user_stopped = false;
-                    tab.pending.clear();
-                    tab.notice = e;
-                    tab.session = Value::Null;
-                    if !tab.accepted && let Some(turn) = pending {
-                        restore_unsent(&mut tab.messages,&mut tab.queued_messages,&mut tab.draft,turn);
                     }
                 }
             }
@@ -1753,80 +1224,43 @@ impl CodialApp {
         }
         a.ensure_prefs_loaded();
         let is_active = tab_id == a.active_tab_id;
-        let (agent_id, scope, chat_id, sid, skill, replay_configs, replay_perm) = if is_active {
-            if a.agent.is_empty() {
-                a.notice = "请先在设置中选择 Agent".into();
-                return;
-            }
-            let replay_configs = a.effective_selected_configs();
-            let replay_perm = Some(a.effective_permission_mode().to_owned());
-            let sid = a.sid().map(str::to_owned);
-            let skill = if !a.skill.is_empty()
-                && a.settings.skills(&a.agent).any(|m| m["name"] == a.skill)
-            {
-                Some(a.skill.clone())
-            } else {
-                None
-            };
-            a.messages.push(("user".into(), turn.display.clone()));
-            a.busy = true;
-            a.accepted = false;
-            a.user_stopped = false;
-            a.pending_cancel = false;
-            a.notice = "正在建立会话…".into();
-            a.scroll.scroll_to_bottom();
-            (
-                a.agent.clone(),
-                a.scope.clone(),
-                a.chat_id.clone(),
-                sid,
-                skill,
-                replay_configs,
-                replay_perm,
-            )
-        } else {
-            let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tab_id) else {
-                return;
-            };
-            if tab.agent.is_empty() {
-                tab.notice = "请先在设置中选择 Agent".into();
-                return;
-            }
-            let replay_configs=a.prefs.get(&tab.agent).map(|p|p.merged_for(&tab.session_configs)).unwrap_or_else(||tab.session_configs.clone());
-            let replay_perm = tab.permission_mode.clone();
-            let sid = tab.session["sessionId"].as_str().map(str::to_owned);
-            let skill = if !tab.skill.is_empty()
-                && a.settings.skills(&tab.agent).any(|m| m["name"] == tab.skill)
-            {
-                Some(tab.skill.clone())
-            } else {
-                None
-            };
-            tab.messages.push(("user".into(), turn.display.clone()));
-            tab.busy = true;
-            tab.accepted = false;
-            tab.user_stopped = false;
-            tab.pending_cancel = false;
-            tab.notice = "正在建立会话…".into();
-            (
-                tab.agent.clone(),
-                tab.scope.clone(),
-                tab.chat_id.clone(),
-                sid,
-                skill,
-                replay_configs,
-                replay_perm,
-            )
-        };
+        let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tab_id) else { return };
+        if tab.agent.is_empty() {
+            tab.notice = "请先在设置中选择 Agent".into();
+            return;
+        }
+        let agent_id = tab.agent.clone();
+        let scope = tab.scope.clone();
+        let chat_id = tab.chat_id.clone();
+        let sid = tab.session["sessionId"].as_str().map(str::to_owned);
+        let replay_configs = a.prefs.get(&agent_id)
+            .map(|p| p.merged_for(&tab.session_configs))
+            .unwrap_or_else(|| tab.session_configs.clone());
+        let replay_perm = tab.permission_mode.clone()
+            .or_else(|| tab.session["permissionMode"].as_str().map(str::to_owned))
+            .or_else(|| a.catalog["permissionMode"].as_str().map(str::to_owned));
+        let skill = (!tab.skill.is_empty() && a.settings.skills(&agent_id).any(|m| m["name"] == tab.skill))
+            .then(|| tab.skill.clone());
+        tab.messages.push(("user".into(), turn.display.clone()));
+        tab.busy = true;
+        tab.accepted = false;
+        tab.user_stopped = false;
+        tab.pending_cancel = false;
+        tab.notice = "正在建立会话…".into();
+        if is_active { a.scroll.scroll_to_bottom(); }
 
         a.inflight.insert(tab_id, turn.clone());
+        if matches!(
+            turn.action.as_deref(),
+            Some("spec_create" | "spec_run" | "spec_check")
+        ) {
+            a.spec_refresh_tabs.insert(tab_id);
+        }
         let (client, tx, epoch) = (self.client.clone(), self.tx.clone(), self.agent_epoch);
         let mut start = scope.clone();
         start["agentId"] = json!(agent_id);
         start["chatId"] = json!(chat_id);
-        if start["profile"] == "spec-plan" {
-            start["permissionMode"] = json!("review");
-        } else if let Some(mode) = replay_perm {
+        if let Some(mode) = replay_perm {
             start["permissionMode"] = json!(mode);
         }
         let mut prompt = scope;
@@ -1860,15 +1294,9 @@ impl CodialApp {
 
             let run = || -> anyhow::Result<()> {
                 if let Some(existing_sid) = sid {
-                    let mut accepted_emitted = false;
-                    match client.turn(&existing_sid, prompt.clone(), |v| {
-                        if v["type"] == "accepted" {
-                            accepted_emitted = true;
-                        }
-                        push(Update::Stream(tab_id, v))
-                    }) {
+                    match client.turn(&existing_sid, prompt.clone(), |v| push(Update::Stream(tab_id, v))) {
                         Ok(()) => return Ok(()),
-                        Err(_) if !accepted_emitted => {
+                        Err(err) if err.is::<crate::api::acp::SubscribeFailed>() => {
                             // The previous ACP session was closed (e.g. force-killed after cancel
                             // timeout). Automatically respawn a fresh session with the same chatId.
                             let fresh_sid = create_session()?;
@@ -3288,16 +2716,7 @@ impl CodialApp {
                                     })
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         if rm_idx < s.agent.active_tools.len() {
-                                            let removed = s.agent.active_tools.remove(rm_idx);
-                                            if matches!(removed, ToolChip::SpecCreate)
-                                                && s.agent.scope["profile"] == "spec-plan"
-                                            {
-                                                if s.agent.sid().is_some() || s.agent.busy || s.agent.chat_id.is_some() {
-                                                    s.open_new_chat_tab(String::new(), json!({"scope":"workspace"}), None, cx);
-                                                } else {
-                                                    s.agent.scope = json!({"scope":"workspace"});
-                                                }
-                                            }
+                                            s.agent.active_tools.remove(rm_idx);
                                         }
                                         cx.notify();
                                     }))
@@ -3339,11 +2758,6 @@ impl CodialApp {
                     })
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(|s, _, _, cx| {
-                        if s.agent.scope["profile"] == "spec-plan" {
-                            s.agent.notice = "Spec 规划固定为审核模式".into();
-                            cx.notify();
-                            return;
-                        }
                         s.agent.perm_menu_open = !s.agent.perm_menu_open;
                         s.agent.model_menu_open = false;
                         s.agent.agent_menu_open = false;
@@ -3352,7 +2766,7 @@ impl CodialApp {
                         cx.notify();
                     }))
                     .child(perm_icon)
-                    .child(if a.scope["profile"] == "spec-plan" { "审核 · Spec 固定" } else { perm_label })
+                    .child(perm_label)
                     .child(
                         div()
                             .text_size(px(9.5))
@@ -3657,7 +3071,7 @@ mod tests {
         let mut calls = Vec::new();
         restore_configs(&mut session,&selected,|key,_|{
             calls.push(key.to_string());
-            if key=="fast-mode" {anyhow::bail!("ACP 400 · Invalid params");}
+            if key=="fast-mode" {return Err(crate::api::acp::AcpError(400,"Invalid params".into()).into());}
             Ok(json!({"configOptions":[
                 {"id":"model","currentValue":"new"},
                 {"id":"fast-mode","currentValue":"off"},
@@ -3758,9 +3172,13 @@ mod tests {
             };
             let mut answer = String::new();
             let mut error = String::new();
+            let mut receipt = String::new();
             client.turn(field(&s, "sessionId"), json!({"content":question}), |v| {
                 match field(&v, "type") {
-                    "accepted" => chat = v["chatId"].clone(),
+                    "accepted" => {
+                        chat = v["chatId"].clone();
+                        receipt = field(&v,"requestId").to_owned();
+                    }
                     "message" => answer.push_str(field(&v, "text")),
                     "error" => error = field(&v, "message").into(),
                     "permission_request" => {
@@ -3772,6 +3190,9 @@ mod tests {
                 true
             })?;
             assert!(error.is_empty(), "{id} {error}");
+            let saved = client.acp("GET", &endpoint("turns",&receipt,""), Value::Null)?;
+            assert_eq!(saved["state"],"completed");
+            assert_eq!(saved["chatId"],chat);
             let expected = if i == 0 { &token } else { &previous };
             println!(
                 "Expected {expected}, received {}",
@@ -3813,10 +3234,8 @@ mod tests {
 
     #[test]
     fn reply_and_permission_lifecycle() {
-        let mut a = Agent {
-            busy: true,
-            ..Default::default()
-        };
+        let mut a = Agent::default();
+        a.busy = true;
         for text in ["这是", "回复"] {
             a.event(json!({"type":"message","text":text}));
         }
@@ -3833,7 +3252,11 @@ mod tests {
     #[test]
     fn agent_defaults_survive_restart_and_stay_separate_from_history() {
         let catalog = json!({"agents":[{"id":"one"},{"id":"two"}],"defaultAgentId":"one"});
-        let mut a = Agent { agent: "two".into(), prefs_loaded: true, ..Default::default() };
+        let mut a = Agent {
+            prefs_loaded: true,
+            ..Default::default()
+        };
+        a.agent = "two".into();
         a.set_local_pref("model", "chosen");
         a.response(Request::Mode, json!({"permissionMode":"review"}));
         a.record_session_options(&[json!({"id":"model","currentValue":"default"})]);
@@ -3863,14 +3286,14 @@ mod tests {
     #[test]
     fn changing_disabled_agent_keeps_chat_and_clears_old_session() {
         let mut a = Agent {
-            agent: "old".into(),
-            session: json!({"sessionId":"abc"}),
-            chat_id: Some("master".into()),
-            messages: vec![("user".into(), "hello".into())],
-            skill: "previous".into(),
             prefs_loaded: true,
             ..Default::default()
         };
+        a.agent = "old".into();
+        a.session = json!({"sessionId":"abc"});
+        a.chat_id = Some("master".into());
+        a.messages = vec![("user".into(), "hello".into())];
+        a.skill = "previous".into();
         a.response(
             Request::Agents,
             json!({"agents":[{"id":"old","enabled":false},{"id":"new"}]}),
@@ -3887,34 +3310,35 @@ mod tests {
     }
 
     #[test]
-    fn spec_plan_is_isolated_from_the_previous_tab() {
+    fn spec_tools_do_not_lock_permission_mode_or_hide_commands() {
         let mut a = Agent {
             prefs_loaded: true,
-            permission_mode: Some("turbo".into()),
-            scope: json!({"scope":"workspace"}),
+            catalog: json!({
+                "permissionMode": "auto",
+                "agentCapabilities": {
+                    "codex": {
+                        "availableCommands": [{"name": "compact", "description": "Compact"}]
+                    }
+                }
+            }),
             ..Default::default()
         };
-        a.ensure_tabs_initialized();
-        let previous = a.active_tab_id;
-        a.open_new_tab_inner(
-            "原对话".into(), "Spec 规划".into(),
-            json!({"scope":"workspace","profile":"spec-plan"}), None,
-        );
-        a.catalog = json!({"permissionMode":"turbo"});
-        assert_eq!(a.effective_permission_mode(), "review");
-        assert!(a.available_commands().is_empty());
-        assert_eq!(a.switch_tab_inner(previous, String::new()).as_deref(), Some("原对话"));
+        a.agent = "codex".into();
+        a.permission_mode = Some("turbo".into());
+        a.scope = json!({"scope":"workspace"});
         assert_eq!(a.effective_permission_mode(), "turbo");
+        assert_eq!(a.available_commands().len(), 1);
+        a.set_tab_permission_mode("auto");
+        assert_eq!(a.effective_permission_mode(), "auto");
     }
 
     #[test]
     fn tabs_cache_agent_model_permission_and_bindings_independently() {
         let mut a = Agent {
             prefs_loaded: true,
-            agent: "codex".into(),
             ..Default::default()
         };
-        a.ensure_tabs_initialized();
+        a.agent = "codex".into();
         let tab1 = a.active_tab_id;
         a.session_configs.insert("model".into(), "gpt-5".into());
         a.permission_mode = Some("review".into());

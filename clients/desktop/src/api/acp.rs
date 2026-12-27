@@ -10,6 +10,38 @@ pub fn endpoint(kind: &str, id: &str, action: &str) -> String {
     format!("{kind}/{}{}", encode_path_segment(id), action)
 }
 
+#[derive(Debug)]
+pub(crate) struct AcpError(pub u16, pub String);
+impl std::fmt::Display for AcpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ACP {} · {}", self.0, self.1)
+    }
+}
+impl std::error::Error for AcpError {}
+
+#[derive(Debug)]
+pub(crate) struct SubscribeFailed;
+impl std::fmt::Display for SubscribeFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("无法订阅 Agent 事件")
+    }
+}
+impl std::error::Error for SubscribeFailed {}
+
+fn request_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!(
+        "desktop-{}-{stamp}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
 impl CodialClient {
     pub fn acp(&self, method: &str, path: &str, body: Value) -> Result<Value> {
         let full_path = format!("/api/acp/{path}");
@@ -55,7 +87,7 @@ impl CodialClient {
                     req_str.as_deref(),
                     &v.to_string(),
                 );
-                bail!("ACP {code} · {msg}")
+                Err(AcpError(code, msg.to_owned()).into())
             }
             Err(err) => {
                 let msg = err.to_string();
@@ -103,7 +135,7 @@ impl CodialClient {
     pub fn turn(
         &self,
         sid: &str,
-        prompt: Value,
+        mut prompt: Value,
         mut emit: impl FnMut(Value) -> bool,
     ) -> Result<()> {
         let path = endpoint("sessions", sid, "/events");
@@ -113,10 +145,84 @@ impl CodialClient {
             .build()
             .get(&format!("{}/api/acp/{path}", self.base_url))
             .set("Accept", "text/event-stream")
-            .call()?;
-        let result = self.acp("POST", &endpoint("sessions", sid, "/prompt"), prompt)?;
-        emit(json!({"type":"accepted","chatId":result["chatId"]}));
-        read_turn(BufReader::new(stream.into_reader()), emit)
+            .call()
+            .context(SubscribeFailed)?;
+        let id = prompt["requestId"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(request_id);
+        prompt["requestId"] = json!(id);
+        let lookup = || self.acp("GET", &endpoint("turns", &id, ""), Value::Null);
+        let result = match self.acp("POST", &endpoint("sessions", sid, "/prompt"), prompt) {
+            Ok(reply) => reply,
+            Err(err)
+                if err
+                    .downcast_ref::<AcpError>()
+                    .is_some_and(|e| (400..500).contains(&e.0)) =>
+            {
+                return Err(err);
+            }
+            Err(err) => {
+                let receipt = lookup().unwrap_or_default();
+                if receipt["state"] != "notExecuted" {
+                    emit(json!({"type":"accepted","chatId":receipt["chatId"],"requestId":id}));
+                }
+                return Err(err.context(format!(
+                    "请求 {id} 回执丢失，状态 {}，未重发",
+                    receipt["state"]
+                )));
+            }
+        };
+        emit(json!({"type":"accepted","chatId":result["chatId"],"requestId":id}));
+        if result["duplicate"].is_object() {
+            bail!(
+                "请求已受理，状态 {}，请刷新会话",
+                result["duplicate"]["state"]
+            );
+        }
+        let mut terminal = None;
+        let read = read_turn(BufReader::new(stream.into_reader()), |v| {
+            if matches!(v["type"].as_str(), Some("done" | "error")) {
+                terminal = Some(v);
+                true
+            } else {
+                emit(v)
+            }
+        });
+        if result["requestId"] == id && (terminal.is_some() || read.is_err()) {
+            // The ACP terminal event can race the recorder's SQLite commit.
+            for attempt in 0..100 {
+                let Ok(receipt) = lookup() else { break };
+                match receipt["state"].as_str() {
+                    Some("preparing" | "dispatching") if terminal.is_some() => {
+                        if attempt == 99 {
+                            bail!("请求 {id} 尚未确认保存，请稍后刷新会话");
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                        continue;
+                    }
+                    Some("notExecuted") => {
+                        let mut event = terminal
+                            .take()
+                            .unwrap_or_else(|| json!({"type":"error","message":"消息未发送"}));
+                        event["notExecuted"] = true.into();
+                        emit(event);
+                        return Ok(());
+                    }
+                    Some("outcomeUnknown")
+                        if terminal.as_ref().is_some_and(|e| e["type"] == "done") =>
+                    {
+                        bail!("请求 {id} 的执行结果未确认，请核对会话，未自动重发");
+                    }
+                    _ => break,
+                }
+            }
+        }
+        read?;
+        if let Some(event) = terminal {
+            emit(event);
+        }
+        Ok(())
     }
 }
 
@@ -288,15 +394,24 @@ fn mock_acp_round_trip() -> Result<()> {
 
 #[test]
 fn only_terminal_events_before_sync_commit_restore_the_draft() {
-    for ready in [true,false] {
-        let mut stream=String::new();
-        for status in ["syncing","ready"] {
-            if status=="ready" && !ready { continue; }
-            stream.push_str(&format!("data: {}\n\n",json!({"type":"update","update":{"sessionUpdate":"codial_sync","status":status}})));
+    for ready in [true, false] {
+        let mut stream = String::new();
+        for status in ["syncing", "ready"] {
+            if status == "ready" && !ready {
+                continue;
+            }
+            stream.push_str(&format!(
+                "data: {}\n\n",
+                json!({"type":"update","update":{"sessionUpdate":"codial_sync","status":status}})
+            ));
         }
         stream.push_str("data: {\"type\":\"error\"}\n\n");
-        let mut events=vec![];
-        read_turn(stream.as_bytes(),|v| {events.push(v);true}).unwrap();
-        assert_eq!(events.last().unwrap()["notExecuted"]==true,!ready);
+        let mut events = vec![];
+        read_turn(stream.as_bytes(), |v| {
+            events.push(v);
+            true
+        })
+        .unwrap();
+        assert_eq!(events.last().unwrap()["notExecuted"] == true, !ready);
     }
 }

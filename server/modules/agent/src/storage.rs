@@ -26,6 +26,11 @@ pub fn init_tables(conn: &Connection) -> Result<()> {
             finished INTEGER NOT NULL, status TEXT NOT NULL, details TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS agent_sync_history ON agent_sync_records(chat_id,id);
+        CREATE TABLE IF NOT EXISTS agent_turns (
+            request_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, digest TEXT NOT NULL,
+            state TEXT NOT NULL, updated_at INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS agent_turn_chat ON agent_turns(chat_id);
         CREATE TABLE IF NOT EXISTS agent_sync_jobs (
             token TEXT PRIMARY KEY, chat_id TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, payload TEXT NOT NULL
         );
@@ -151,6 +156,8 @@ pub fn delete_chat_tx(
             .map_err(|e| CodialError::internal(e.to_string()))?;
     }
     tx.execute("DELETE FROM agent_sync_records WHERE chat_id=?1", [chat_id])
+        .map_err(|e| CodialError::internal(e.to_string()))?;
+    tx.execute("DELETE FROM agent_turns WHERE chat_id=?1", [chat_id])
         .map_err(|e| CodialError::internal(e.to_string()))?;
     tx.execute("DELETE FROM agent_sync_jobs WHERE chat_id=?1", [chat_id])
         .map_err(|e| CodialError::internal(e.to_string()))?;

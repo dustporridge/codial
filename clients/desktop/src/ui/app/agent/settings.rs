@@ -1602,9 +1602,7 @@ impl CodialApp {
         d
     }
     pub(super) fn change_mode(&mut self, id: &str) {
-        if self.agent.scope["profile"] == "spec-plan" {
-            self.agent.notice = "Spec 规划固定为审核模式".into();
-        } else if self.agent.busy && self.agent.sid().is_none() {
+        if self.agent.busy && self.agent.sid().is_none() {
             self.agent.notice = "正在建立会话，请稍后再切换权限".into();
         } else if let Some(sid) = self.agent.sid() {
             self.agent_request(Request::Mode, "POST", endpoint("sessions", sid, "/permission-mode"), json!({"mode":id}));

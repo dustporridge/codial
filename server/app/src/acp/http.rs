@@ -37,9 +37,10 @@ struct PermissionModeBody {
     mode: PermissionMode,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PromptBody {
+    request_id: Option<String>,
     spec_id: Option<String>,
     revision: Option<u64>,
     content: String,
@@ -629,6 +630,15 @@ async fn send_prompt(
         module_id: body.module_id.clone(),
         profile: body.profile.clone(),
     });
+    let digest = blake3::hash(
+        &serde_json::to_vec(&(&session.agent_id, &body)).map_err(|e| bad_request(e.into()))?,
+    )
+    .to_hex()
+    .to_string();
+    let request_id = match &body.request_id {
+        Some(id) => id.clone(),
+        None => codial_agent::managed::chat_sync::nonce().map_err(bad_request)?,
+    };
     let is_slash = codial_agent::acp::client::is_slash_command(&body.content);
     if session.profile == "spec-plan"
         || target
@@ -720,17 +730,32 @@ async fn send_prompt(
     } else {
         base_content
     };
-    app.acp
+    let duplicate = app
+        .acp
         .queue_turn(
             session.clone(),
-            display_text,
-            target,
-            content,
-            context_prefix,
+            codial_agent::acp::runtime::TurnIntent {
+                request_id: request_id.clone(),
+                digest,
+                user_text: display_text,
+                target,
+                content,
+                prefix: context_prefix,
+            },
         )
         .await
-        .map_err(|e| error(StatusCode::BAD_REQUEST, &e.to_string()))?;
-    Ok(Json(json!({ "ok": true, "chatId": session.chat_id() })))
+        .map_err(bad_request)?;
+    Ok(Json(
+        json!({"ok":true,"chatId":session.chat_id(),"requestId":request_id,"duplicate":duplicate}),
+    ))
+}
+
+async fn turn_status(State(app): State<App>, Path(id): Path<String>) -> Response {
+    let root = app.current.read().await.0.root.clone();
+    let receipt = codial_agent::managed::turns::status(&root, &id)
+        .map_err(bad_request)?
+        .ok_or_else(|| error(StatusCode::NOT_FOUND, "未找到请求"))?;
+    Ok(Json(json!(receipt)))
 }
 
 async fn cancel_prompt(State(app): State<App>, Path(id): Path<String>) -> Response {
@@ -935,6 +960,7 @@ pub fn router() -> Router<App> {
         .route("/api/acp/native-sessions", get(list_native_sessions))
         .route("/api/acp/sessions/{id}", delete(close_session))
         .route("/api/acp/sessions/{id}/events", get(session_events))
+        .route("/api/acp/turns/{id}", get(turn_status))
         .route("/api/acp/sessions/{id}/prompt", post(send_prompt))
         .route("/api/acp/sessions/{id}/cancel", post(cancel_prompt))
         .route(

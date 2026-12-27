@@ -98,6 +98,19 @@ pub fn commit_turn(
     profile: &str,
     success: bool,
 ) -> Result<()> {
+    commit_receipt(root, record, agent, native, cwd, profile, success, None)
+}
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn commit_receipt(
+    root: &Path,
+    record: &ChatRecord,
+    agent: &str,
+    native: &str,
+    cwd: &Path,
+    profile: &str,
+    success: bool,
+    receipt: Option<(&str, &str)>,
+) -> Result<()> {
     let mut db = writer(root)?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let id = &record.summary.id;
@@ -107,6 +120,9 @@ pub fn commit_turn(
     let mut next = record.clone();
     next.summary.title = old.summary.title;
     storage::save_chat_tx(&tx, &ws, &next)?;
+    if let Some((request, outcome)) = receipt {
+        super::turns::Turn::finish(&tx, request, outcome)?;
+    }
     if success {
         bind(&tx, id, agent, native, cwd, profile, record.messages.len())?;
     }
@@ -197,25 +213,23 @@ pub fn prepare(
             == rev,
         "历史已重写，请重新打开会话"
     );
-    let resume = child.as_ref().filter(|c| {
-        session
+    use crate::application::{Binding, HistoryHead};
+    let head = HistoryHead {
+        revision: rev,
+        target,
+    };
+    let binding = child.as_ref().map(|c| Binding {
+        resumed: session
             .continuity
             .load(std::sync::atomic::Ordering::Acquire)
-            && c.native == *native
-            && c.revision == rev
-            && c.synced <= target
+            && c.native == *native,
+        synced: c.synced,
+        revision: c.revision,
     });
-    let cursor = resume.map_or(0, |c| c.synced);
-    if cursor == target {
+    let Some((strategy, cursor)) = head.plan(binding) else {
         return Ok(None);
-    }
-    let strategy = if resume.is_some() {
-        "incremental"
-    } else if child.is_some() || rev > 1 {
-        "rebuild"
-    } else {
-        "initial"
     };
+    let strategy = strategy.name();
     let raw: Option<String> = db.query_row(
         "SELECT memory FROM agent_chat_state WHERE workspace_id='local' AND chat_id=?1",
         [id],
