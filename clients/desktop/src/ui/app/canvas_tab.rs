@@ -1,4 +1,5 @@
 //! Main relation / module / project canvas tab renderer and pointer interaction handlers.
+use crate::ui::components::{Icon, glyph};
 use super::*;
 
 impl CodialApp {
@@ -550,88 +551,24 @@ impl CodialApp {
 
             // Top-right unified toolbar: chain depth + mount layer toggles + direction/fit/zoom icons
             let ic = Theme::text_secondary();
-            let icon_dir = if vp.vertical {
-                // Vertical flow icon: two stacked blocks connected vertically
-                div()
-                    .relative()
-                    .w(px(12.0))
-                    .h(px(12.0))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(2.0))
-                            .top(px(0.5))
-                            .w(px(8.0))
-                            .h(px(3.5))
-                            .rounded(px(1.0))
-                            .border_1()
-                            .border_color(ic),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(5.5))
-                            .top(px(4.0))
-                            .w(px(1.0))
-                            .h(px(4.0))
-                            .bg(ic),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(2.0))
-                            .top(px(8.0))
-                            .w(px(8.0))
-                            .h(px(3.5))
-                            .rounded(px(1.0))
-                            .border_1()
-                            .border_color(ic),
-                    )
-            } else {
-                // Horizontal flow icon: two side-by-side blocks connected horizontally
-                div()
-                    .relative()
-                    .w(px(12.0))
-                    .h(px(12.0))
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(0.5))
-                            .top(px(2.0))
-                            .w(px(3.5))
-                            .h(px(8.0))
-                            .rounded(px(1.0))
-                            .border_1()
-                            .border_color(ic),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(4.0))
-                            .top(px(5.5))
-                            .w(px(4.0))
-                            .h(px(1.0))
-                            .bg(ic),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(8.0))
-                            .top(px(2.0))
-                            .w(px(3.5))
-                            .h(px(8.0))
-                            .rounded(px(1.0))
-                            .border_1()
-                            .border_color(ic),
-                    )
-            };
-            let icon_fit = canvas_icon_fit(if vp.auto_fit {
-                Theme::accent_blue()
-            } else {
-                ic
-            });
-            let icon_minus = canvas_icon_minus(ic);
-            let icon_plus_zoom = canvas_icon_plus(ic);
+            let icon_dir = glyph(
+                if vp.vertical {
+                    Icon::Vertical
+                } else {
+                    Icon::Horizontal
+                },
+                ic,
+            );
+            let icon_fit = glyph(
+                Icon::FitView,
+                if vp.auto_fit {
+                    Theme::accent_blue()
+                } else {
+                    ic
+                },
+            );
+            let icon_minus = glyph(Icon::ZoomOut, ic);
+            let icon_plus_zoom = glyph(Icon::ZoomIn, ic);
 
             let fit_bounds = bounds.clone();
             let zoom_out_bounds = bounds.clone();
@@ -764,6 +701,7 @@ impl CodialApp {
                             e.zoom_at(cx_pt, cy_pt, e.zoom * 0.85);
                             cx.notify();
                         }))
+                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("canvas-zoom-out")))
                         .child(icon_minus),
                 )
                 .child(
@@ -794,6 +732,7 @@ impl CodialApp {
                             e.zoom_at(cx_pt, cy_pt, e.zoom * 1.18);
                             cx.notify();
                         }))
+                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("canvas-zoom-in")))
                         .child(icon_plus_zoom),
                 )
                 .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(Theme::border()))
@@ -815,6 +754,7 @@ impl CodialApp {
                             v.initialized = false;
                             cx.notify();
                         }))
+                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("icon-canvas-direction")))
                         .child(icon_dir),
                 )
                 .child(
@@ -843,6 +783,7 @@ impl CodialApp {
                             }
                             cx.notify();
                         }))
+                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("canvas-fit-view")))
                         .child(icon_fit),
                 )
                 .child(div().w(px(1.0)).h(px(14.0)).mx(px(2.0)).bg(Theme::border()))

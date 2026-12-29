@@ -1,3 +1,4 @@
+use crate::ui::components::{Icon, glyph, icon, labeled};
 mod agent;
 use super::composer::Composer;
 use gpui::AppContext;
@@ -279,97 +280,6 @@ fn save_canvas_prefs(prefs: &CanvasPrefs) {
     }
 }
 
-pub(super) fn canvas_icon_fit(ic: gpui::Rgba) -> gpui::Div {
-    div()
-        .relative()
-        .w(px(12.0))
-        .h(px(12.0))
-        .child(
-            div()
-                .absolute()
-                .left(px(1.0))
-                .top(px(1.0))
-                .w(px(3.5))
-                .h(px(3.5))
-                .border_t_1()
-                .border_l_1()
-                .border_color(ic),
-        )
-        .child(
-            div()
-                .absolute()
-                .right(px(1.0))
-                .top(px(1.0))
-                .w(px(3.5))
-                .h(px(3.5))
-                .border_t_1()
-                .border_r_1()
-                .border_color(ic),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(px(1.0))
-                .bottom(px(1.0))
-                .w(px(3.5))
-                .h(px(3.5))
-                .border_b_1()
-                .border_l_1()
-                .border_color(ic),
-        )
-        .child(
-            div()
-                .absolute()
-                .right(px(1.0))
-                .bottom(px(1.0))
-                .w(px(3.5))
-                .h(px(3.5))
-                .border_b_1()
-                .border_r_1()
-                .border_color(ic),
-        )
-}
-
-pub(super) fn canvas_icon_minus(ic: gpui::Rgba) -> gpui::Div {
-    div().relative().w(px(11.0)).h(px(11.0)).child(
-        div()
-            .absolute()
-            .left(px(1.5))
-            .top(px(4.75))
-            .w(px(8.0))
-            .h(px(1.5))
-            .rounded(px(0.5))
-            .bg(ic),
-    )
-}
-
-pub(super) fn canvas_icon_plus(ic: gpui::Rgba) -> gpui::Div {
-    div()
-        .relative()
-        .w(px(11.0))
-        .h(px(11.0))
-        .child(
-            div()
-                .absolute()
-                .left(px(1.5))
-                .top(px(4.75))
-                .w(px(8.0))
-                .h(px(1.5))
-                .rounded(px(0.5))
-                .bg(ic),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(px(4.75))
-                .top(px(1.5))
-                .w(px(1.5))
-                .h(px(8.0))
-                .rounded(px(0.5))
-                .bg(ic),
-        )
-}
-
 impl Drop for CodialApp {
     fn drop(&mut self) {
         self.sse_stop.store(true, Ordering::Relaxed);
@@ -436,17 +346,17 @@ impl CodialApp {
         let tree_scroll = gpui::ScrollHandle::new();
         let composer = cx.new(Composer::chat);
         let directory_path = cx.new(|cx| {
-            Composer::field(
+            Composer::localized_field(
                 String::new(),
-                "输入绝对路径或浏览本地目录…",
+                "field-path",
                 32.0,
                 cx,
             )
         });
         let directory_name = cx.new(|cx| {
-            Composer::field(
+            Composer::localized_field(
                 String::new(),
-                "输入名称…",
+                "field-name",
                 32.0,
                 cx,
             )
@@ -462,9 +372,9 @@ impl CodialApp {
         })
         .detach();
         let ui_design = ui_design::UiDesignState::new(cx);
-        let session_filter = cx.new(|cx| Composer::field(String::new(), "搜索会话、Agent 或 ID", 30., cx));
+        let session_filter = cx.new(|cx| Composer::localized_field(String::new(), "field-search", 30., cx));
         cx.observe(&session_filter, |_, _, cx| cx.notify()).detach();
-        let session_title = cx.new(|cx| Composer::field(String::new(), "会话名称", 30., cx));
+        let session_title = cx.new(|cx| Composer::localized_field(String::new(), "field-chat-name", 30., cx));
         let mut app = Self {
             session_filter,
             session_title,
@@ -809,9 +719,9 @@ impl CodialApp {
     ) -> gpui::Stateful<gpui::Div> {
         let open = self.node_mode_dropdown_tab == Some(tab);
         let label = match cur_mode {
-            CanvasNodeMode::Minimal => format!("{} ▾", crate::tr!("canvas-mode-compact")),
-            CanvasNodeMode::Standard => format!("{} ▾", crate::tr!("canvas-mode-standard")),
-            CanvasNodeMode::Full => format!("{} ▾", crate::tr!("canvas-mode-detailed")),
+            CanvasNodeMode::Minimal => crate::tr!("canvas-mode-compact"),
+            CanvasNodeMode::Standard => crate::tr!("canvas-mode-standard"),
+            CanvasNodeMode::Full => crate::tr!("canvas-mode-detailed"),
         };
         div()
             .id(("canvas-node-mode-btn", tab))
@@ -842,7 +752,7 @@ impl CodialApp {
                 }
                 cx.notify();
             }))
-            .child(label)
+            .flex().items_center().gap(px(4.)).child(label).child(icon(Icon::Down))
     }
 
     pub(super) fn render_node_mode_dropdown_menu(
@@ -967,7 +877,8 @@ impl CodialApp {
                 this.toggle_canvas_inspector();
                 cx.notify();
             }))
-            .child(Self::sidebar_toggle_icon(false, open))
+            .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("canvas-toggle-inspector")))
+            .child(icon(if open { Icon::BottomClose } else { Icon::BottomOpen }))
     }
 
     pub(super) fn toggle_mode_picker(&mut self, menu: ModePickerMenu) {
@@ -1525,7 +1436,7 @@ impl CodialApp {
                     })
                     .hover(|s| s.bg(Theme::bg_hover()))
                     .when(is_code_preview, |d| {
-                        d.tooltip(tree::tooltip("预览标签页（双击固定）"))
+                        d.tooltip(tree::tooltip(crate::i18n::t("desktop-preview-tab")))
                     })
                     .on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
                         this.layout.select_tab(pane_id, idx);
@@ -1569,69 +1480,16 @@ impl CodialApp {
                                 this.sync_selection();
                                 cx.notify();
                             }))
-                            .child("×"),
+                            .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("common-close")))
+                            .child(icon(Icon::Close)),
                     ),
             );
         }
 
         let icon_color = Theme::text_secondary();
-        let icon_plus = div()
-            .relative()
-            .w(px(12.0))
-            .h(px(12.0))
-            .child(
-                div()
-                    .absolute()
-                    .left(px(5.25))
-                    .top(px(1.5))
-                    .w(px(1.5))
-                    .h(px(9.0))
-                    .rounded(px(0.5))
-                    .bg(icon_color),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .left(px(1.5))
-                    .top(px(5.25))
-                    .w(px(9.0))
-                    .h(px(1.5))
-                    .rounded(px(0.5))
-                    .bg(icon_color),
-            );
-        let icon_split_h = div()
-            .relative()
-            .w(px(13.0))
-            .h(px(11.0))
-            .rounded(px(2.0))
-            .border_1()
-            .border_color(icon_color)
-            .child(
-                div()
-                    .absolute()
-                    .left(px(5.5))
-                    .top(px(0.0))
-                    .bottom(px(0.0))
-                    .w(px(1.0))
-                    .bg(icon_color),
-            );
-        let icon_split_v = div()
-            .relative()
-            .w(px(13.0))
-            .h(px(11.0))
-            .rounded(px(2.0))
-            .border_1()
-            .border_color(icon_color)
-            .child(
-                div()
-                    .absolute()
-                    .top(px(4.5))
-                    .left(px(0.0))
-                    .right(px(0.0))
-                    .h(px(1.0))
-                    .bg(icon_color),
-            );
-
+        let icon_plus = glyph(Icon::Add, icon_color);
+        let icon_split_h = glyph(Icon::SplitHorizontal, icon_color);
+        let icon_split_v = glyph(Icon::SplitVertical, icon_color);
         let is_canvas_pane = group.tabs.iter().any(|t| {
             matches!(
                 t.kind,
@@ -1669,6 +1527,7 @@ impl CodialApp {
                             );
                             cx.notify();
                         }))
+                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("common-add")))
                         .child(icon_plus),
                 )
                 .child(
@@ -1689,6 +1548,7 @@ impl CodialApp {
                             this.sync_selection();
                             cx.notify();
                         }))
+                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("icon-split-horizontal")))
                         .child(icon_split_h),
                 )
                 .child(
@@ -1709,6 +1569,7 @@ impl CodialApp {
                             this.sync_selection();
                             cx.notify();
                         }))
+                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("icon-split-vertical")))
                         .child(icon_split_v),
                 );
         } else {
@@ -1736,6 +1597,7 @@ impl CodialApp {
                             }
                             cx.notify();
                         }))
+                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("common-add")))
                         .child(icon_plus),
                 )
                 .child(
@@ -1757,6 +1619,7 @@ impl CodialApp {
                             this.sync_selection();
                             cx.notify();
                         }))
+                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("icon-split-horizontal")))
                         .child(icon_split_h),
                 )
                 .child(
@@ -1778,6 +1641,7 @@ impl CodialApp {
                             this.sync_selection();
                             cx.notify();
                         }))
+                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("icon-split-vertical")))
                         .child(icon_split_v),
                 )
                 .child(
@@ -1798,6 +1662,7 @@ impl CodialApp {
                             this.sidebar_collapsed = true;
                             cx.notify();
                         }))
+                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("icon-hide-right")))
                         .child(icon_collapse_sidebar),
                 );
 
@@ -1831,7 +1696,7 @@ impl CodialApp {
                                 this.init_agent();
                                 cx.notify();
                             }))
-                            .child("Agent 对话"),
+                            .child(crate::i18n::t("desktop-agent-chat")),
                     )
                     .child(
                         div()
@@ -1849,7 +1714,7 @@ impl CodialApp {
                                 this.refresh_management();
                                 cx.notify();
                             }))
-                            .child("会话管理"),
+                            .child(crate::i18n::t("desktop-sessions")),
                     )
                     .child(
                         div()
@@ -1867,7 +1732,7 @@ impl CodialApp {
                                 this.open_settings(cx);
                                 cx.notify();
                             }))
-                            .child("Agent 设置"),
+                            .child(crate::i18n::t("desktop-settings")),
                     );
                 tabbar = tabbar.child(
                     gpui::deferred(
@@ -2214,6 +2079,7 @@ impl Render for CodialApp {
                                                 this.left_sidebar_collapsed = false;
                                                 cx.notify();
                                             }))
+                                            .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("icon-open-left")))
                                             .child(icon_expand_left),
                                     ),
                             )
@@ -2327,6 +2193,7 @@ impl Render for CodialApp {
                                                                             cx.notify();
                                                                         },
                                                                     ))
+                                                                    .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("icon-open-right")))
                                                                     .child(icon_expand),
                                                             ),
                                                     ),
@@ -2424,7 +2291,7 @@ impl Render for CodialApp {
                                         this.inspect_project(detail_pid.clone());
                                         cx.notify();
                                     }))
-                                    .child("查看工程详情"),
+                                    .child(crate::i18n::t("desktop-details")),
                             )
                             .child(
                                 div()
@@ -2443,7 +2310,7 @@ impl Render for CodialApp {
                                         );
                                         cx.notify();
                                     }))
-                                    .child("从工作区移除工程"),
+                                    .child(crate::i18n::t("desktop-remove")),
                             ),
                     )
                     .with_priority(9),
@@ -2532,11 +2399,7 @@ impl Render for CodialApp {
                                         }
                                         cx.notify();
                                     }))
-                                    .child(if in_design {
-                                        "退出设计模式"
-                                    } else {
-                                        "✦ 进入设计模式"
-                                    }),
+                                    .child(labeled(Icon::Design,if in_design { crate::i18n::t("chrome-exit-design") } else { crate::i18n::t("chrome-enter-design") })),
                             ),
                     )
                     .with_priority(9),

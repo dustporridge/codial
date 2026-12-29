@@ -1,3 +1,4 @@
+use crate::ui::components::{Icon, glyph, icon};
 use super::*;
 use super::specs::inspector::Selection;
 use crate::api::types::{BusinessModule, Feature};
@@ -76,7 +77,7 @@ impl CodialApp {
                                         cx.notify();
                                     }))
                                     .child(code_view::code_toggle_icon(Theme::accent_blue()))
-                                    .child("查看源码"),
+                                    .child(crate::i18n::t("explorer-view-source")),
                             ),
                     )
                 })
@@ -95,12 +96,12 @@ impl CodialApp {
                 {
                     return self.domain_inspector(domain, cx).into_any_element();
                 }
-                return specs::hint("业务域已变更，请重新选择")
+                return specs::hint(crate::i18n::t("explorer-domain-changed"))
                     .p(px(12.))
                     .into_any_element();
             }
             Selection::Empty => {
-                return specs::hint("选择工程或项目工作台查看详情")
+                return specs::hint(crate::i18n::t("explorer-select-project"))
                     .p(px(12.))
                     .into_any_element();
             }
@@ -326,7 +327,10 @@ impl CodialApp {
                             a.toggle_expand(key.clone());
                             cx.notify();
                         }))
-                        .child(format!("+{extra} {}", if dom_open { "▴" } else { "▾" })),
+                        .flex()
+                        .items_center()
+                        .child(format!("+{extra}"))
+                        .child(icon(if dom_open { Icon::Up } else { Icon::Down })),
                 );
             }
         } else {
@@ -336,7 +340,7 @@ impl CodialApp {
                     .py(px(2.))
                     .rounded(px(4.))
                     .text_color(Theme::text_muted())
-                    .child("未归属业务域"),
+                    .child(crate::i18n::t("explorer-no-domain")),
             );
         }
 
@@ -393,7 +397,10 @@ impl CodialApp {
                                 a.toggle_expand(key.clone());
                                 cx.notify();
                             }))
-                            .child(format!("+{extra} {}", if mod_open { "▴" } else { "▾" })),
+                            .flex()
+                            .items_center()
+                            .child(format!("+{extra}"))
+                            .child(icon(if mod_open { Icon::Up } else { Icon::Down })),
                     );
                 }
             } else {
@@ -403,7 +410,7 @@ impl CodialApp {
                         .py(px(2.))
                         .rounded(px(4.))
                         .text_color(Theme::text_muted())
-                        .child("未归属模块"),
+                        .child(crate::i18n::t("explorer-no-module")),
                 );
             }
         }
@@ -730,7 +737,7 @@ impl CodialApp {
         &self,
         depth: usize,
         key: String,
-        name: &'static str,
+        name: String,
         count: usize,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -774,7 +781,7 @@ impl CodialApp {
             .flex()
             .flex_col()
             .gap(px(0.0))
-            .child(self.section(1, key.clone(), "业务模块", modules.len(), cx));
+            .child(self.section(1, key.clone(), crate::i18n::t("explorer-business-modules"), modules.len(), cx));
         if self.expanded_nodes.contains(&key) {
             let mut remaining: Vec<_> = self
                 .facts
@@ -814,7 +821,7 @@ impl CodialApp {
             if !remaining.is_empty() {
                 let pending = format!("pending:{pid}");
                 body =
-                    body.child(self.section(2, pending.clone(), "未归类功能", remaining.len(), cx));
+                    body.child(self.section(2, pending.clone(), crate::i18n::t("explorer-unclassified"), remaining.len(), cx));
                 if self.expanded_nodes.contains(&pending) {
                     for f in remaining {
                         body = body.child(self.feature_row(None, f, &f.label, cx));
@@ -826,14 +833,14 @@ impl CodialApp {
                         .pl(px(tree::label_left(2)))
                         .text_size(px(11.))
                         .text_color(Theme::text_muted())
-                        .child("暂无功能链路"),
+                        .child(crate::i18n::t("explorer-no-chains")),
                 );
             }
         }
         body.child(self.section(
             1,
             format!("base:{pid}"),
-            "基础分类",
+            crate::i18n::t("explorer-base-categories"),
             project.categories.iter().map(|c| c.units.len()).sum(),
             cx,
         ))
@@ -899,7 +906,7 @@ impl CodialApp {
                         } else {
                             Theme::text_primary()
                         })
-                        .child(tree::icon("◆", Theme::accent_blue()))
+                        .child(glyph(Icon::Layers, Theme::accent_blue()))
                         .child(div().min_w_0().flex_1().truncate().child(name.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_module(&id, &name, None);
@@ -957,7 +964,7 @@ impl CodialApp {
             .cursor_pointer()
             .tooltip(tree::tooltip(name.clone()))
             .when(selected, |d| d.bg(Theme::bg_selected()))
-            .child(tree::icon("ƒ", Theme::accent_green()))
+            .child(tree::symbol_badge("ƒ", Theme::accent_green()))
             .child(
                 div()
                     .flex_1()

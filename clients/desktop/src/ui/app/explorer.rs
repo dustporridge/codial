@@ -1,4 +1,5 @@
 //! One workspace root, one overview and a flat list of its projects.
+use crate::ui::components::{Icon, glyph};
 use super::agent::button;
 use super::*;
 
@@ -33,9 +34,9 @@ impl CodialApp {
                     .text_size(px(11.5))
                     .text_color(Theme::text_muted())
                     .child(if self.connected {
-                        "请在上方选择工作区目录"
+                        crate::i18n::t("directory-choose")
                     } else {
-                        "等待连接本机服务端…"
+                        crate::i18n::t("directory-connecting")
                     }),
             );
         }
@@ -89,7 +90,7 @@ impl CodialApp {
                         }))
                         .child(tree::chevron(expanded, Theme::accent_blue())),
                 )
-                .child(tree::icon("◈", Theme::accent_purple()))
+                .child(glyph(Icon::Module, Theme::accent_purple()))
                 .child(
                     div()
                         .id("workbench-overview")
@@ -182,7 +183,7 @@ impl CodialApp {
                         } else {
                             div().w(px(14.)).flex_none().into_any_element()
                         })
-                        .child(tree::icon("◇", Theme::accent_purple()))
+                        .child(glyph(Icon::Package, Theme::accent_purple()))
                         .child(
                             div()
                                 .flex_1()
@@ -200,7 +201,7 @@ impl CodialApp {
                                 div()
                                     .text_size(px(10.))
                                     .text_color(Theme::accent_amber())
-                                    .child("待复核"),
+                                    .child(crate::i18n::t("directory-pending")),
                             )
                         })
                         .child(
@@ -225,9 +226,9 @@ impl CodialApp {
                             .map(|m| m.name.clone())
                             .unwrap_or_else(|| mem.module_id.clone());
                         let tag = if mem.role == "support" {
-                            "支撑"
+                            crate::i18n::t("directory-support")
                         } else {
-                            "核心"
+                            crate::i18n::t("directory-core")
                         };
                         let tip = format!("{mname} ({} · {tag})", mem.project_id);
                         card = card.child(
@@ -255,7 +256,7 @@ impl CodialApp {
                                     s.board.toggle_member(&domain, &project, &mid);
                                     cx.notify();
                                 }))
-                                .child(tree::icon("◆", Theme::accent_blue()))
+                                .child(glyph(Icon::Layers, Theme::accent_blue()))
                                 .child(
                                     div()
                                         .flex_1()
@@ -308,11 +309,11 @@ impl CodialApp {
         let path = self.directory_path.read(cx).text.trim().to_owned();
         let name = self.directory_name.read(cx).text.trim().to_owned();
         if mode == DirectoryMode::Create && name.is_empty() {
-            self.directory_error = Some("请输入工程目录名".into());
+            self.directory_error = Some(crate::i18n::t("directory-missing-name"));
             return;
         }
         if mode != DirectoryMode::Create && !std::path::Path::new(&path).is_absolute() {
-            self.directory_error = Some("请选择目录或输入完整的绝对路径".into());
+            self.directory_error = Some(crate::i18n::t("directory-missing-path"));
             return;
         }
         let root = self
@@ -344,25 +345,21 @@ impl CodialApp {
         let busy = self.directory_busy;
         let (title, submit, hint) = match mode {
             DirectoryMode::Workspace => (
-                "新建或打开工作区",
-                "打开工作区",
-                "所选目录即工作区根目录。已有工作区会直接打开，新目录将自动创建。".to_owned(),
+                crate::i18n::t("chrome-open-workspace"),
+                crate::i18n::t("directory-open"),
+                crate::i18n::t("directory-workspace-help"),
             ),
             DirectoryMode::Import => (
-                "添加工程",
-                "导入并扫描",
-                "引用已有目录，不移动源文件。导入后自动加入项目工作台。".to_owned(),
+                crate::i18n::t("directory-add"),
+                crate::i18n::t("directory-scan"),
+                crate::i18n::t("directory-import-help"),
             ),
             DirectoryMode::Create => (
-                "添加工程",
-                "创建工程",
-                format!(
-                    "在 {} 下创建空工程目录，添加源码后即可扫描。",
-                    self.workspace
-                        .as_ref()
-                        .map(|w| w.root.as_str())
-                        .unwrap_or_default()
-                ),
+                crate::i18n::t("directory-add"),
+                crate::i18n::t("directory-create"),
+                crate::i18n::t_with("directory-create-help", &[(
+                    "root", self.workspace.as_ref().map(|w| w.root.clone()).unwrap_or_default(),
+                )]),
             ),
         };
         let workspace = mode == DirectoryMode::Workspace;
@@ -421,7 +418,7 @@ impl CodialApp {
                                 .gap(px(8.))
                                 .child(button(
                                     "import-tab",
-                                    "导入工程",
+                                    crate::i18n::t("directory-import"),
                                     !create,
                                     cx,
                                     |s, cx| {
@@ -432,7 +429,7 @@ impl CodialApp {
                                 ))
                                 .child(button(
                                     "create-tab",
-                                    "新建工程",
+                                    crate::i18n::t("directory-new"),
                                     create,
                                     cx,
                                     |s, cx| {
@@ -446,9 +443,9 @@ impl CodialApp {
                     .child(div().text_color(Theme::text_muted()).child(hint))
                     .when(!create, |d| {
                         d.child(if workspace {
-                            "工作区根目录"
+                            crate::i18n::t("panel-root")
                         } else {
-                            "工程目录"
+                            crate::i18n::t("directory-project-path")
                         })
                         .child(
                             div()
@@ -458,7 +455,7 @@ impl CodialApp {
                                 .child(field(self.directory_path.clone()))
                                 .child(button(
                                     "browse-directory",
-                                    "浏览…",
+                                    crate::i18n::t("directory-browse"),
                                     false,
                                     cx,
                                     |s, _| {
@@ -470,11 +467,11 @@ impl CodialApp {
                         )
                     })
                     .child(if workspace {
-                        "工作区名称（新建时可选）"
+                        crate::i18n::t("directory-workspace-name")
                     } else if create {
-                        "工程目录名"
+                        crate::i18n::t("directory-folder-name")
                     } else {
-                        "工程名称（可选）"
+                        crate::i18n::t("directory-project-name")
                     })
                     .child(div().flex().child(field(self.directory_name.clone())))
                     .when_some(self.directory_error.as_ref(), |d, e| {
@@ -487,13 +484,13 @@ impl CodialApp {
                             .gap(px(8.))
                             .pt(px(4.))
                             .when(!busy, |d| {
-                                d.child(button("directory-cancel", "取消", false, cx, |s, _| {
+                                d.child(button("directory-cancel", crate::i18n::t("directory-cancel"), false, cx, |s, _| {
                                     s.directory_mode = None
                                 }))
                             })
                             .child(button(
                                 "directory-submit",
-                                if busy { "处理中…" } else { submit },
+                                if busy { crate::i18n::t("directory-busy") } else { submit },
                                 true,
                                 cx,
                                 |s, cx| s.submit_directory(cx),

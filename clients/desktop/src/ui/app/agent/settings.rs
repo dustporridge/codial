@@ -1,3 +1,5 @@
+use crate::foundation::theme::{radius, space, text_size};
+use crate::ui::components::{ButtonContent, Icon, UiAction, icon, labeled};
 use super::*;
 use gpui::Entity;
 
@@ -153,20 +155,201 @@ fn compact_task_summary(task: &Value) -> String {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BtnKind {
+    /// Unique primary CTA per focal area (solid accent).
+    Primary,
+    /// Soft accent for repeated list-item actions & selected filters.
+    Soft,
+    /// Secondary action on panel background (`on_card = false`) or inside a card (`on_card = true`).
+    Secondary { on_card: bool },
+    /// Destructive action (uninstall / delete / logout): muted at rest, red on hover.
+    GhostDanger,
+}
+
 fn card() -> gpui::Div {
-    column()
-        .p(px(11.))
-        .rounded(px(9.))
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .p(px(space::MD))
+        .gap(px(space::MD))
+        .rounded(px(radius::LG))
         .bg(Theme::bg_card())
-        .border_1()
-        .border_color(Theme::border())
+        .when(!Theme::dark(), |d| d.shadow_sm())
         .flex_none()
 }
 fn heading(label: impl Into<SharedString>) -> gpui::Div {
     div()
         .font_weight(FontWeight::SEMIBOLD)
-        .text_size(px(14.))
+        .text_size(px(text_size::TITLE))
+        .line_height(px(18.))
+        .text_color(Theme::text_primary())
+        .truncate()
         .child(label.into())
+}
+fn muted_text(label: impl Into<SharedString>) -> gpui::Div {
+    div()
+        .text_size(px(text_size::BODY))
+        .line_height(px(18.))
+        .text_color(Theme::text_muted())
+        .child(label.into())
+}
+fn action_line() -> gpui::Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(space::SM))
+        .flex_none()
+}
+fn settings_btn(
+    id: impl Into<SharedString>,
+    label: impl Into<ButtonContent>,
+    kind: BtnKind,
+    disabled: bool,
+    cx: &mut Context<CodialApp>,
+    action: impl Fn(&mut CodialApp, &mut Context<CodialApp>) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let (bg, fg, weight) = match kind {
+        BtnKind::Primary => (Theme::accent_blue(), Theme::primary_fg(), FontWeight::MEDIUM),
+        BtnKind::Soft => (Theme::bg_selected(), Theme::accent_blue(), FontWeight::MEDIUM),
+        BtnKind::Secondary { on_card } => (
+            if on_card {
+                Theme::bg_panel()
+            } else {
+                Theme::bg_card()
+            },
+            Theme::text_secondary(),
+            FontWeight::NORMAL,
+        ),
+        BtnKind::GhostDanger => (
+            gpui::rgba(0x00000000),
+            Theme::text_muted(),
+            FontWeight::NORMAL,
+        ),
+    };
+    let btn = div()
+        .id(ElementId::Name(id.into()))
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(px(space::SM))
+        .py(px(space::XS))
+        .rounded(px(radius::MD))
+        .text_size(px(text_size::BODY))
+        .line_height(px(18.))
+        .font_weight(weight)
+        .text_color(fg)
+        .bg(bg)
+        .when(disabled, |d| d.opacity(0.45).cursor_default())
+        .when(!disabled, |d| {
+            d.cursor_pointer()
+                .hover(move |s| match kind {
+                    BtnKind::Primary => s.opacity(0.88),
+                    BtnKind::Soft => s.bg(Theme::bg_hover()).text_color(Theme::accent_blue()),
+                    BtnKind::Secondary { .. } => {
+                        s.bg(Theme::bg_hover()).text_color(Theme::text_primary())
+                    }
+                    BtnKind::GhostDanger => {
+                        s.bg(Theme::bg_hover()).text_color(Theme::accent_red())
+                    }
+                })
+                .active(|s| s.opacity(0.75))
+        });
+    label
+        .into()
+        .render(btn)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if disabled {
+                return;
+            }
+            action(this, cx);
+            cx.notify();
+        }))
+}
+fn skeleton_card() -> gpui::Div {
+    div()
+        .p(px(space::MD))
+        .rounded(px(radius::LG))
+        .bg(Theme::bg_card())
+        .when(!Theme::dark(), |d| d.shadow_sm())
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(px(space::XS))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(space::SM))
+                .child(
+                    div()
+                        .w(px(108.))
+                        .h(px(14.))
+                        .rounded(px(radius::SM))
+                        .bg(Theme::bg_panel()),
+                )
+                .child(
+                    div()
+                        .w(px(48.))
+                        .h(px(22.))
+                        .rounded(px(radius::MD))
+                        .bg(Theme::bg_panel()),
+                ),
+        )
+        .child(
+            div()
+                .w(gpui::relative(0.72))
+                .h(px(12.))
+                .rounded(px(radius::SM))
+                .bg(Theme::bg_panel()),
+        )
+}
+fn inline_alert(
+    text_msg: impl Into<SharedString>,
+    color: gpui::Rgba,
+    action_el: Option<gpui::AnyElement>,
+) -> gpui::Div {
+    div()
+        .p(px(space::MD))
+        .rounded(px(radius::LG))
+        .bg(Theme::bg_card())
+        .when(!Theme::dark(), |d| d.shadow_sm())
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(space::MD))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(text_size::BODY))
+                .line_height(px(18.))
+                .text_color(color)
+                .child(text_msg.into()),
+        )
+        .when_some(action_el, |d, el| d.child(el))
+}
+fn empty_state(
+    message: impl Into<SharedString>,
+    cta: Option<gpui::AnyElement>,
+) -> gpui::Div {
+    div()
+        .w_full()
+        .px(px(space::LG))
+        .py(px(space::XXL))
+        .rounded(px(radius::LG))
+        .bg(Theme::bg_card())
+        .when(!Theme::dark(), |d| d.shadow_sm())
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(space::MD))
+        .child(muted_text(message))
+        .when_some(cta, |d, el| d.child(el))
 }
 fn export_config(root: Option<&str>, name: &str, launch: usize) -> String {
     let mut key = "codial".to_owned();
@@ -211,23 +394,22 @@ impl CodialApp {
         let a = &self.agent;
         let st = &a.settings;
         let readonly = self.health.as_ref().is_none_or(|h| h.read_only) || !self.connected;
-        let mut tabs = div()
+        // Concentric segmented tabs: inner radius 6 + padding 4 = outer radius 10
+        let mut seg = div()
             .flex()
             .items_center()
-            .gap(px(6.0))
-            .px(px(8.0))
-            .py(px(6.0))
-            .border_b_1()
-            .border_color(Theme::border())
+            .gap(px(space::XS))
+            .p(px(space::XS))
+            .rounded(px(radius::XL))
             .bg(Theme::bg_panel_header())
-            .flex_none();
+            .w_full();
         for (title, section) in [
             ("ACP 接入", Section::Acp),
             ("MCP", Section::Mcp),
             ("Skills", Section::Skills),
         ] {
             let active = st.section == section;
-            tabs = tabs.child(
+            seg = seg.child(
                 div()
                     .id(ElementId::Name(SharedString::from(format!(
                         "settings-tab-{title}"
@@ -237,32 +419,29 @@ impl CodialApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(4.0))
+                    .px(px(space::SM))
+                    .py(px(space::XS))
+                    .rounded(px(radius::MD))
                     .bg(if active {
-                        Theme::bg_selected()
-                    } else {
                         Theme::bg_card()
-                    })
-                    .border_1()
-                    .border_color(if active {
-                        Theme::border_active()
                     } else {
-                        Theme::border()
+                        gpui::rgba(0x00000000)
                     })
+                    .when(active && !Theme::dark(), |d| d.shadow_sm())
                     .cursor_pointer()
-                    .hover(|s| s.bg(Theme::bg_hover()))
-                    .text_size(px(11.0))
+                    .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                    .active(|s| s.opacity(0.75))
+                    .text_size(px(text_size::BODY))
+                    .line_height(px(18.))
                     .font_weight(if active {
                         FontWeight::SEMIBOLD
                     } else {
                         FontWeight::MEDIUM
                     })
                     .text_color(if active {
-                        Theme::accent_blue()
-                    } else {
                         Theme::text_primary()
+                    } else {
+                        Theme::text_muted()
                     })
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if !s.agent.loading && s.agent.settings.section != section {
@@ -279,26 +458,77 @@ impl CodialApp {
                     .child(title),
             );
         }
-        let mut body = column().p(px(11.)).gap(px(10.));
+        let tabs = div()
+            .flex_none()
+            .w_full()
+            .max_w(px(640.0))
+            .mx_auto()
+            .px(px(space::MD))
+            .pt(px(space::MD))
+            .pb(px(space::SM))
+            .child(seg);
+        let mut body = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .w_full()
+            .max_w(px(640.0))
+            .mx_auto()
+            .px(px(space::MD))
+            .pt(px(space::SM))
+            .pb(px(space::XL))
+            .gap(px(space::LG));
         if !self.connected {
             body = body.child(
                 card()
-                    .child(heading("未连接服务端"))
-                    .child(caption("请启动本机服务端后加载设置。"))
-                    .child(button("retry", "重新连接", false, cx, |s, _| {
-                        s.trigger_refresh()
-                    })),
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(space::SM))
+                            .child(heading("未连接服务端"))
+                            .child(muted_text("请启动本机服务端后加载设置。")),
+                    )
+                    .child(
+                        action_line().child(settings_btn(
+                            "retry",
+                            "重新连接",
+                            BtnKind::Primary,
+                            false,
+                            cx,
+                            |s, _| s.trigger_refresh(),
+                        )),
+                    ),
             );
         } else if readonly {
-            body = body.child(caption("只读服务 · 仅可查看设置"));
+            body = body.child(inline_alert(
+                "只读服务 · 当前仅可查看设置",
+                Theme::text_secondary(),
+                None,
+            ));
         }
         if !st.notice.is_empty() {
-            body = body.child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(Theme::accent_amber())
-                    .child(st.notice.clone()),
-            );
+            body = body.child(inline_alert(
+                st.notice.clone(),
+                Theme::accent_amber(),
+                Some(
+                    div()
+                        .id("settings-notice-close")
+                        .p(px(space::XS))
+                        .rounded(px(radius::SM))
+                        .cursor_pointer()
+                        .text_color(Theme::text_muted())
+                        .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                        .active(|s| s.opacity(0.75))
+                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("common-close")))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.agent.settings.notice.clear();
+                            cx.notify();
+                        }))
+                        .child(icon(Icon::Close))
+                        .into_any_element(),
+                ),
+            ));
         }
         if st.form.is_some() {
             body = body.child(self.edit_form(readonly, cx));
@@ -310,8 +540,8 @@ impl CodialApp {
         column()
             .gap_0()
             .size_full()
-            .bg(Theme::bg_panel_header())
-            .text_size(px(13.))
+            .bg(Theme::bg_panel())
+            .text_size(px(text_size::BODY))
             .child(tabs)
             .child(
                 div()
@@ -328,26 +558,55 @@ impl CodialApp {
     fn registry(&self, ro: bool, cx: &mut Context<Self>) -> gpui::Div {
         let a = &self.agent;
         let st = &a.settings;
-        let mut body = column().gap(px(8.));
+        let mut body = div().flex().flex_col().min_w_0().gap(px(space::LG));
         let mut query = String::new();
-        let mut search_row = div().flex().items_center().gap(px(6.0));
+        let mut search_row = div().flex().items_center().gap(px(space::XS));
         if let Some(input) = &st.search {
             query = input.read(cx).text.trim().to_lowercase();
             search_row = search_row.child(div().flex_1().min_w_0().child(input.clone()));
         }
-        search_row = search_row.child(button(
+        if !ro {
+            search_row = search_row.child(
+                div()
+                    .id("custom-agent-icon")
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .min_w(px(crate::theme::icon_size::BUTTON))
+                    .min_h(px(crate::theme::icon_size::BUTTON))
+                    .rounded(px(radius::MD))
+                    .bg(Theme::bg_card())
+                    .when(a.loading, |d| d.opacity(0.45).cursor_default())
+                    .when(!a.loading, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .active(|s| s.opacity(0.75))
+                    })
+                    .tooltip(crate::ui::tree_pane::tooltip("自定义 Agent"))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if !s.agent.loading {
+                            s.edit(Form::Agent, json!({"enabled":true,"args":[]}), cx);
+                            cx.notify();
+                        }
+                    }))
+                    .child(icon(Icon::Add)),
+            );
+        }
+        search_row = search_row.child(settings_btn(
             "refresh-all",
-            if a.loading { "↻ 刷新中…" } else { "↻ 刷新" },
-            false,
+            if a.loading {
+                ButtonContent::from((Icon::Loading, "刷新中…"))
+            } else {
+                UiAction::Refresh.into()
+            },
+            BtnKind::Secondary { on_card: false },
+            a.loading,
             cx,
             |s, _| {
-                if s.agent.loading {
-                    return;
-                }
                 s.agent_request(Request::Discover, "POST", "updates".into(), json!({"force":true}));
             },
         ));
-        body = body.child(search_row);
 
         let mut ids = vec![];
         for item in rows(&a.catalog, "agents")
@@ -386,7 +645,11 @@ impl CodialApp {
         }
         let total = entries.len();
         let count = entries.iter().filter(|e| e.2).count();
-        let mut filters = line();
+        let mut filters = div()
+            .flex()
+            .items_center()
+            .gap(px(space::XS))
+            .flex_none();
         for (i, (title, n)) in [
             ("全部", total),
             ("已安装", count),
@@ -395,63 +658,86 @@ impl CodialApp {
         .into_iter()
         .enumerate()
         {
-            filters = filters.child(button(
+            filters = filters.child(settings_btn(
                 title,
                 format!("{title} {n}"),
-                st.filter == i,
+                if st.filter == i {
+                    BtnKind::Soft
+                } else {
+                    BtnKind::Secondary { on_card: false }
+                },
+                false,
                 cx,
                 move |s, _| s.agent.settings.filter = i,
             ));
         }
-        let mut filter_bar = div()
+        let controls = div()
             .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(6.0))
-            .flex_wrap()
+            .flex_col()
+            .min_w_0()
+            .gap(px(space::SM))
+            .child(search_row)
             .child(filters);
-        if !ro {
-            filter_bar = filter_bar.child(button("custom", "＋ 自定义", false, cx, |s, cx| {
-                s.edit(Form::Agent, json!({"enabled":true,"args":[]}), cx)
-            }));
-        }
-        body = body.child(filter_bar);
+        body = body.child(controls);
 
         if st.discovery["npmAvailable"] == false {
-            body = body.child(
-                div()
-                    .p(px(8.0))
-                    .rounded(px(6.0))
-                    .bg(Theme::bg_card())
-                    .border_1()
-                    .border_color(Theme::accent_amber())
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(11.0))
-                            .line_height(px(15.0))
-                            .text_color(Theme::accent_amber())
-                            .child("未检测到 Node.js / npm：Antigravity 可直接下载，其余托管 Agent 需先安装 Node.js（推荐 v20+），安装后点「↻ 刷新」。"),
-                    )
-                    .child(button(
+            body = body.child(inline_alert(
+                "未检测到 Node.js / npm：Antigravity 可直接下载，其余托管 Agent 需先安装 Node.js（推荐 v20+），安装后点「刷新」。",
+                Theme::accent_amber(),
+                Some(
+                    settings_btn(
                         "open-nodejs-org",
                         "下载 Node.js",
+                        BtnKind::Secondary { on_card: true },
                         false,
                         cx,
                         |_, cx| {
                             cx.open_url("https://nodejs.org/");
                         },
-                    )),
-            );
+                    )
+                    .into_any_element(),
+                ),
+            ));
         }
         if let Some(err) = st.discovery["error"].as_str() {
-            body = body.child(caption(err.to_owned()));
+            body = body.child(inline_alert(
+                err.to_owned(),
+                Theme::accent_red(),
+                Some(
+                    settings_btn(
+                        "retry-discover",
+                        "重试",
+                        BtnKind::Secondary { on_card: true },
+                        a.loading,
+                        cx,
+                        |s, _| {
+                            s.agent_request(
+                                Request::Discover,
+                                "POST",
+                                "updates".into(),
+                                json!({"force":true}),
+                            );
+                        },
+                    )
+                    .into_any_element(),
+                ),
+            ));
         }
+
+        // Loading skeleton state on initial fetch
+        if a.loading && entries.is_empty() {
+            let skeletons = div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap(px(space::SM))
+                .child(skeleton_card())
+                .child(skeleton_card())
+                .child(skeleton_card());
+            return body.child(skeletons);
+        }
+
+        let mut cards = div().flex().flex_col().min_w_0().gap(px(space::SM));
         let mut shown = 0;
         for (id, name, installed, cfg, info, preset) in entries {
             if (st.filter == 1 && !installed) || (st.filter == 2 && installed) {
@@ -460,12 +746,13 @@ impl CodialApp {
             shown += 1;
             let ver = info["activeVersion"]
                 .as_str()
-                .unwrap_or_else(|| if installed { "" } else { field(&info,"latestVersion") });
+                .unwrap_or_else(|| if installed { "" } else { field(&info, "latestVersion") });
             let logged_in = installed
                 && cfg["enabled"] != false
                 && (cfg["authScope"] == "isolated" || info["authWarning"].is_null())
                 && !cfg["lastVerified"].is_null();
-            let has_auth_warning = installed && cfg["authScope"] != "isolated" && info["authWarning"].is_string();
+            let has_auth_warning =
+                installed && cfg["authScope"] != "isolated" && info["authWarning"].is_string();
             let status_label = if !installed {
                 "未安装"
             } else if logged_in {
@@ -479,46 +766,41 @@ impl CodialApp {
             let this_task = a.task_for(&id);
             let this_running = a.task_running_for(&id);
 
-            // Fixed-height Row 1: Name + version + status on left; compact actions (or progress % + cancel) on right
-            let mut left_head = div()
+            // Row 1: Name (guaranteed visible) + status on left; compact actions on right
+            let left_head = div()
                 .flex_1()
-                .min_w_0()
+                .min_w(px(72.0))
                 .flex()
                 .items_center()
-                .gap(px(5.0))
+                .gap(px(space::SM))
                 .overflow_hidden()
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(13.0))
+                        .text_size(px(text_size::TITLE))
+                        .line_height(px(18.))
                         .text_color(Theme::text_primary())
-                        .whitespace_nowrap()
                         .child(name.clone()),
-                );
-            if !ver.is_empty() {
-                left_head = left_head.child(
+                )
+                .child(
                     div()
-                        .text_size(px(10.5))
-                        .text_color(Theme::text_muted())
+                        .flex_none()
+                        .text_size(px(text_size::BODY))
+                        .line_height(px(18.))
                         .whitespace_nowrap()
-                        .child(format!("{}v{}", if installed {""} else {"可安装 "}, ver.trim_start_matches('v'))),
+                        .text_color(if logged_in {
+                            Theme::accent_green()
+                        } else if has_auth_warning {
+                            Theme::accent_amber()
+                        } else {
+                            Theme::text_muted()
+                        })
+                        .child(status_label),
                 );
-            }
-            left_head = left_head.child(
-                div()
-                    .text_size(px(10.5))
-                    .whitespace_nowrap()
-                    .text_color(if logged_in {
-                        Theme::accent_green()
-                    } else if has_auth_warning {
-                        Theme::accent_amber()
-                    } else {
-                        Theme::text_muted()
-                    })
-                    .child(status_label),
-            );
 
-            let mut right_actions = div().flex_none().flex().items_center().gap(px(4.0));
+            let mut right_actions = div().flex_none().flex().items_center().gap(px(space::XS));
             if this_running && let Some(t) = this_task {
                 let pct = task_percent(t);
                 let stage = stage_label(field(t, "stage"));
@@ -528,16 +810,19 @@ impl CodialApp {
                 }
                 right_actions = right_actions.child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(px(text_size::BODY))
+                        .line_height(px(18.))
+                        .font_family("Consolas")
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(Theme::accent_blue())
                         .whitespace_nowrap()
                         .child(SharedString::from(badge)),
                 );
                 if let Some(seq) = t["id"].as_u64() {
-                    right_actions = right_actions.child(button(
+                    right_actions = right_actions.child(settings_btn(
                         format!("card-cancel-{id}-{seq}"),
                         "取消",
+                        BtnKind::GhostDanger,
                         false,
                         cx,
                         move |s, _| {
@@ -553,10 +838,11 @@ impl CodialApp {
             } else if !ro {
                 if !installed && !preset.is_null() {
                     let key = id.clone();
-                    right_actions = right_actions.child(button(
+                    right_actions = right_actions.child(settings_btn(
                         format!("install-{id}"),
-                        "↓ 下载",
-                        true,
+                        (Icon::Download, "下载"),
+                        BtnKind::Soft,
+                        false,
                         cx,
                         move |s, _| {
                             if !s.agent.task_running_for(&key) {
@@ -566,13 +852,15 @@ impl CodialApp {
                     ));
                 } else if installed {
                     if info["upgradeAvailable"] == true
-                        && let Some(latest) = info["latestVersion"].as_str().filter(|s| !s.is_empty())
+                        && let Some(latest) =
+                            info["latestVersion"].as_str().filter(|s| !s.is_empty())
                     {
                         let key = id.clone();
                         let legacy = info["managed"] != true;
-                        right_actions = right_actions.child(button(
+                        right_actions = right_actions.child(settings_btn(
                             format!("upgrade-{id}"),
                             format!("更新至 v{}", latest.trim_start_matches('v')),
+                            BtnKind::Secondary { on_card: true },
                             false,
                             cx,
                             move |s, _| {
@@ -587,9 +875,10 @@ impl CodialApp {
                     }
                     if logged_in {
                         let key = id.clone();
-                        right_actions = right_actions.child(button(
+                        right_actions = right_actions.child(settings_btn(
                             format!("logout-{id}"),
                             "登出",
+                            BtnKind::GhostDanger,
                             false,
                             cx,
                             move |s, _| {
@@ -605,10 +894,11 @@ impl CodialApp {
                         let modal_name = name.clone();
                         let reusable = info["reusableAuthDetected"] == true;
                         let auth_mode = field(&info, "authMode").to_owned();
-                        right_actions = right_actions.child(button(
+                        right_actions = right_actions.child(settings_btn(
                             format!("login-{id}"),
                             "登录",
-                            true,
+                            BtnKind::Soft,
+                            false,
                             cx,
                             move |s, cx| {
                                 if !s.agent.task_running_for(&key) {
@@ -628,9 +918,10 @@ impl CodialApp {
                     let managed_ver = info["activeVersion"].as_str().map(str::to_owned);
                     if let Some(v) = managed_ver {
                         let key = id.clone();
-                        right_actions = right_actions.child(button(
+                        right_actions = right_actions.child(settings_btn(
                             format!("uninstall-{id}"),
                             "卸载",
+                            BtnKind::GhostDanger,
                             false,
                             cx,
                             move |s, _| {
@@ -643,9 +934,10 @@ impl CodialApp {
                         ));
                     } else if preset.is_null() && !cfg.is_null() {
                         let key = id.clone();
-                        right_actions = right_actions.child(button(
+                        right_actions = right_actions.child(settings_btn(
                             format!("remove-{id}"),
                             "卸载",
+                            BtnKind::GhostDanger,
                             false,
                             cx,
                             move |s, _| {
@@ -660,30 +952,32 @@ impl CodialApp {
             }
 
             let head = div()
-                .h(px(24.0))
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(6.0))
+                .gap(px(space::SM))
                 .child(left_head)
                 .child(right_actions);
 
-            // Fixed-height Row 2: In-place progress bar + single-line message during task,
-            // or single-line warning / error / description at rest -> card height never shifts.
+            // Row 2: In-place progress bar + truncated detail during task, or version + truncated desc at rest
             let second_row = if this_running && let Some(t) = this_task {
                 let pct = task_percent(t);
                 let detail = compact_task_summary(t);
+                let detail_tip = detail.clone();
                 div()
-                    .h(px(22.0))
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "agent-task-detail-{id}"
+                    ))))
                     .flex()
                     .flex_col()
                     .justify_center()
-                    .gap(px(3.0))
+                    .gap(px(space::XS))
+                    .tooltip(crate::ui::tree_pane::tooltip(detail_tip))
                     .child(
                         div()
                             .w_full()
                             .h(px(4.0))
-                            .rounded(px(2.0))
+                            .rounded(px(radius::SM))
                             .bg(Theme::bg_panel())
                             .overflow_hidden()
                             .child(
@@ -696,10 +990,10 @@ impl CodialApp {
                     .child(
                         div()
                             .w_full()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_size(px(10.0))
-                            .line_height(px(13.0))
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(text_size::BODY))
+                            .line_height(px(16.0))
                             .text_color(Theme::text_secondary())
                             .child(SharedString::from(detail)),
                     )
@@ -721,46 +1015,87 @@ impl CodialApp {
                         .as_str()
                         .or(cfg["command"].as_str())
                         .unwrap_or(field(&preset, "command"));
-                    (desc.to_owned(), Theme::text_muted())
+                    let full = if !ver.is_empty() {
+                        let vtag = format!(
+                            "{}v{}",
+                            if installed { "" } else { "可安装 " },
+                            ver.trim_start_matches('v')
+                        );
+                        if desc.is_empty() {
+                            vtag
+                        } else {
+                            format!("{vtag} · {desc}")
+                        }
+                    } else {
+                        desc.to_owned()
+                    };
+                    (full, Theme::text_muted())
                 };
+                let tip_text = line_text.clone();
                 div()
-                    .h(px(22.0))
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "agent-desc-{id}"
+                    ))))
+                    .h(px(18.0))
                     .flex()
                     .items_center()
-                    .overflow_hidden()
+                    .min_w_0()
+                    .tooltip(crate::ui::tree_pane::tooltip(tip_text))
                     .child(
                         div()
                             .w_full()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_size(px(11.0))
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(text_size::BODY))
+                            .line_height(px(18.0))
                             .text_color(line_color)
                             .child(SharedString::from(line_text)),
                     )
             };
 
             let row = div()
-                .h(px(64.0))
-                .px(px(10.0))
-                .py(px(7.0))
-                .rounded(px(8.0))
+                .p(px(space::MD))
+                .rounded(px(radius::LG))
                 .bg(Theme::bg_card())
-                .border_1()
-                .border_color(if this_running {
-                    Theme::border_active()
-                } else {
-                    Theme::border()
+                .when(!Theme::dark(), |d| d.shadow_sm())
+                .when(this_running, |d| {
+                    d.border_1().border_color(Theme::border_active())
                 })
                 .flex_none()
                 .flex()
                 .flex_col()
-                .justify_between()
+                .gap(px(space::XS))
                 .child(head)
                 .child(second_row);
-            body = body.child(row);
+            cards = cards.child(row);
         }
         if shown == 0 && !a.loading && self.connected {
-            body = body.child(caption("没有符合条件的 Agent"));
+            let has_filter = st.filter != 0 || !query.is_empty();
+            body = body.child(empty_state(
+                if has_filter {
+                    "没有符合当前筛选条件的 Agent"
+                } else {
+                    "暂无可用 Agent"
+                },
+                has_filter.then(|| {
+                    settings_btn(
+                        "reset-agent-filter",
+                        "重置筛选",
+                        BtnKind::Primary,
+                        false,
+                        cx,
+                        |s, cx| {
+                            s.agent.settings.filter = 0;
+                            if let Some(input) = &s.agent.settings.search {
+                                input.update(cx, |v, cx| v.set(String::new(), cx));
+                            }
+                        },
+                    )
+                    .into_any_element()
+                }),
+            ));
+        } else {
+            body = body.child(cards);
         }
         body
     }
@@ -816,14 +1151,15 @@ impl CodialApp {
                     div()
                         .id("settings-confirm-dialog")
                         .w(px(380.0))
-                        .p(px(16.0))
-                        .rounded(px(8.0))
+                        .p(px(space::XL))
+                        .rounded(px(radius::MODAL))
                         .bg(Theme::bg_popover())
                         .border_1()
                         .border_color(Theme::border_strong())
+                        .shadow_lg()
                         .flex()
                         .flex_col()
-                        .gap(px(12.0))
+                        .gap(px(space::LG))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
@@ -831,9 +1167,14 @@ impl CodialApp {
                                 .flex()
                                 .items_center()
                                 .justify_between()
+                                .gap(px(space::SM))
                                 .child(
                                     div()
-                                        .text_size(px(13.5))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(text_size::TITLE))
+                                        .line_height(px(18.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(Theme::text_primary())
                                         .child(SharedString::from(title)),
@@ -841,26 +1182,26 @@ impl CodialApp {
                                 .child(
                                     div()
                                         .id("confirm-close-x")
-                                        .px(px(6.0))
-                                        .py(px(2.0))
-                                        .rounded(px(4.0))
+                                        .p(px(space::XS))
+                                        .rounded(px(radius::SM))
                                         .cursor_pointer()
-                                        .text_size(px(13.0))
                                         .text_color(Theme::text_muted())
                                         .hover(|s| {
                                             s.bg(Theme::bg_hover())
                                                 .text_color(Theme::text_primary())
                                         })
+                                        .active(|s| s.opacity(0.75))
                                         .on_click(cx.listener(|s, _, _, cx| {
                                             s.agent.settings.confirm = None;
                                             cx.notify();
                                         }))
-                                        .child("×"),
+                                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("common-close")))
+                                        .child(icon(Icon::Close)),
                                 ),
                         )
                         .child(
                             div()
-                                .text_size(px(12.0))
+                                .text_size(px(text_size::BODY))
                                 .line_height(px(18.0))
                                 .text_color(Theme::text_secondary())
                                 .child(SharedString::from(desc)),
@@ -871,15 +1212,14 @@ impl CodialApp {
                                     .id("confirm-clear-host-cli")
                                     .flex()
                                     .items_center()
-                                    .gap(px(7.0))
-                                    .px(px(8.0))
-                                    .py(px(6.0))
-                                    .rounded(px(5.0))
+                                    .gap(px(space::SM))
+                                    .px(px(space::MD))
+                                    .py(px(space::SM))
+                                    .rounded(px(radius::LG))
                                     .bg(Theme::bg_card())
-                                    .border_1()
-                                    .border_color(Theme::border())
                                     .cursor_pointer()
                                     .hover(|s| s.bg(Theme::bg_hover()))
+                                    .active(|s| s.opacity(0.75))
                                     .on_click(cx.listener(|s, _, _, cx| {
                                         s.agent.settings.confirm_clear_data =
                                             !s.agent.settings.confirm_clear_data;
@@ -887,9 +1227,10 @@ impl CodialApp {
                                     }))
                                     .child(
                                         div()
+                                            .flex_none()
                                             .w(px(14.0))
                                             .h(px(14.0))
-                                            .rounded(px(3.0))
+                                            .rounded(px(radius::SM))
                                             .border_1()
                                             .border_color(if clear_host {
                                                 Theme::accent_blue()
@@ -904,13 +1245,13 @@ impl CodialApp {
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .text_size(px(10.0))
                                             .text_color(Theme::primary_fg())
-                                            .child(if clear_host { "✓" } else { "" }),
+                                            .children(clear_host.then(|| icon(Icon::Check))),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(11.5))
+                                            .text_size(px(text_size::BODY))
+                                            .line_height(px(18.0))
                                             .text_color(Theme::text_primary())
                                             .child(if is_uninstall {"清除该 Agent 的独立登录、配置及子会话绑定（保留主会话历史）"} else {"同时清理本机 CLI 登录（换号时勾选）"}),
                                     ),
@@ -921,21 +1262,21 @@ impl CodialApp {
                                 .flex()
                                 .items_center()
                                 .justify_end()
-                                .gap(px(8.0))
-                                .pt(px(4.0))
+                                .gap(px(space::SM))
+                                .pt(px(space::SM))
                                 .child(
                                     div()
                                         .id("confirm-cancel-btn")
-                                        .px(px(12.0))
-                                        .py(px(5.0))
-                                        .rounded(px(4.0))
+                                        .px(px(space::MD))
+                                        .py(px(space::SM))
+                                        .rounded(px(radius::MD))
                                         .bg(Theme::bg_card())
-                                        .border_1()
-                                        .border_color(Theme::border())
                                         .cursor_pointer()
-                                        .text_size(px(11.5))
+                                        .text_size(px(text_size::BODY))
+                                        .line_height(px(18.0))
                                         .text_color(Theme::text_secondary())
-                                        .hover(|s| s.bg(Theme::bg_hover()))
+                                        .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                                        .active(|s| s.opacity(0.75))
                                         .on_click(cx.listener(|s, _, _, cx| {
                                             s.agent.settings.confirm = None;
                                             cx.notify();
@@ -946,14 +1287,17 @@ impl CodialApp {
                                     d.child(
                                         div()
                                             .id("confirm-ok-btn")
-                                            .px(px(14.0))
-                                            .py(px(5.0))
-                                            .rounded(px(4.0))
+                                            .px(px(space::LG))
+                                            .py(px(space::SM))
+                                            .rounded(px(radius::MD))
                                             .bg(Theme::accent_red())
                                             .cursor_pointer()
-                                            .text_size(px(11.5))
+                                            .text_size(px(text_size::BODY))
+                                            .line_height(px(18.0))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(Theme::primary_fg())
+                                            .hover(|s| s.opacity(0.88))
+                                            .active(|s| s.opacity(0.75))
                                             .on_click(cx.listener(move |s, _, _, cx| {
                                                 if s.agent.loading {
                                                     return;
@@ -1055,39 +1399,39 @@ impl CodialApp {
             )
         };
 
-        let mut content = div().flex().flex_col().gap(px(10.0));
+        let mut content = div().flex().flex_col().gap(px(space::MD));
 
         // 1. One-click reuse local same-platform account if detected
         if modal.reusable_auth {
             let verify_id = agent_id.clone();
             content = content.child(
                 div()
-                    .p(px(10.0))
-                    .rounded(px(6.0))
+                    .p(px(space::MD))
+                    .rounded(px(radius::LG))
                     .bg(Theme::bg_selected())
-                    .border_1()
-                    .border_color(Theme::border_active())
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(10.0))
+                    .gap(px(space::MD))
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
+                            .gap(px(space::XS))
                             .child(
                                 div()
-                                    .text_size(px(12.0))
+                                    .text_size(px(text_size::BODY))
+                                    .line_height(px(18.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(Theme::text_primary())
                                     .child(format!("复用本机 {auth_mode} 账号")),
                             )
                             .child(
                                 div()
-                                    .text_size(px(10.5))
+                                    .text_size(px(text_size::BODY))
+                                    .line_height(px(18.0))
                                     .text_color(Theme::text_secondary())
                                     .child("检测到本机同平台已登录凭证，可直接一键登录。"),
                             ),
@@ -1095,13 +1439,19 @@ impl CodialApp {
                     .child(
                         div()
                             .id("modal-one-click-login")
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .rounded(px(5.0))
+                            .flex_none()
+                            .px(px(space::MD))
+                            .py(px(space::SM))
+                            .rounded(px(radius::MD))
                             .bg(Theme::accent_blue())
-                            .when(busy, |d| d.opacity(0.6))
-                            .cursor_pointer()
-                            .text_size(px(11.5))
+                            .when(busy, |d| d.opacity(0.45).cursor_default())
+                            .when(!busy, |d| {
+                                d.cursor_pointer()
+                                    .hover(|s| s.opacity(0.88))
+                                    .active(|s| s.opacity(0.75))
+                            })
+                            .text_size(px(text_size::BODY))
+                            .line_height(px(18.0))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(Theme::primary_fg())
                             .on_click(cx.listener(move |s, _, _, cx| {
@@ -1127,12 +1477,12 @@ impl CodialApp {
             let msg = field(t, "message");
             content = content.child(
                 div()
-                    .p(px(8.0))
-                    .rounded(px(5.0))
-                    .bg(Theme::bg_panel_header())
-                    .border_1()
-                    .border_color(Theme::border())
-                    .text_size(px(11.0))
+                    .px(px(space::MD))
+                    .py(px(space::SM))
+                    .rounded(px(radius::LG))
+                    .bg(Theme::bg_card())
+                    .text_size(px(text_size::BODY))
+                    .line_height(px(18.0))
                     .text_color(Theme::accent_blue())
                     .child(SharedString::from(if msg.is_empty() {
                         format!("正在验证 {agent_name} 登录…")
@@ -1149,12 +1499,12 @@ impl CodialApp {
         {
             content = content.child(
                 div()
-                    .p(px(8.0))
-                    .rounded(px(5.0))
+                    .px(px(space::MD))
+                    .py(px(space::SM))
+                    .rounded(px(radius::LG))
                     .bg(Theme::bg_card())
-                    .border_1()
-                    .border_color(Theme::accent_red())
-                    .text_size(px(11.0))
+                    .text_size(px(text_size::BODY))
+                    .line_height(px(18.0))
                     .text_color(Theme::accent_red())
                     .child(SharedString::from(
                         field(&t["result"], "error").to_owned(),
@@ -1163,9 +1513,10 @@ impl CodialApp {
         }
 
         if !methods.is_empty() {
-            let mut mlist = div().flex().flex_col().gap(px(6.0)).child(
+            let mut mlist = div().flex().flex_col().gap(px(space::SM)).child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(px(text_size::BODY))
+                    .line_height(px(18.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(Theme::text_muted())
                     .child("平台官方登录方式"),
@@ -1181,15 +1532,16 @@ impl CodialApp {
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(8.0))
-                        .p(px(9.0))
-                        .rounded(px(6.0))
+                        .gap(px(space::MD))
+                        .p(px(space::MD))
+                        .rounded(px(radius::LG))
                         .bg(Theme::bg_card())
-                        .border_1()
-                        .border_color(Theme::border())
-                        .when(busy, |d| d.opacity(0.6))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(Theme::bg_hover()))
+                        .when(busy, |d| d.opacity(0.45).cursor_default())
+                        .when(!busy, |d| {
+                            d.cursor_pointer()
+                                .hover(|s| s.bg(Theme::bg_hover()))
+                                .active(|s| s.opacity(0.75))
+                        })
                         .on_click(cx.listener(move |s, _, _, cx| {
                             if !s.agent.task_running_for(&auth_id) {
                                 if let Some(m) = &mut s.agent.settings.login_modal {
@@ -1208,17 +1560,20 @@ impl CodialApp {
                                 .min_w_0()
                                 .flex()
                                 .flex_col()
-                                .gap(px(2.0))
+                                .gap(px(space::XS))
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
+                                        .truncate()
+                                        .text_size(px(text_size::BODY))
+                                        .line_height(px(18.0))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(Theme::text_primary())
                                         .child(SharedString::from(m_title)),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(10.5))
+                                        .text_size(px(text_size::BODY))
+                                        .line_height(px(18.0))
                                         .text_color(Theme::text_muted())
                                         .child(SharedString::from(m_desc)),
                                 ),
@@ -1226,9 +1581,10 @@ impl CodialApp {
                         .child(
                             div()
                                 .flex_none()
-                                .text_size(px(11.0))
+                                .text_size(px(text_size::BODY))
+                                .line_height(px(18.0))
                                 .text_color(Theme::accent_blue())
-                                .child(if terminal { "打开终端 →" } else { "登录 →" }),
+                                .child(labeled(Icon::Forward, if terminal { "打开终端" } else { "登录" })),
                         ),
                 );
             }
@@ -1236,16 +1592,18 @@ impl CodialApp {
         } else if busy {
             content = content.child(
                 div()
-                    .p(px(10.0))
-                    .text_size(px(11.5))
+                    .p(px(space::MD))
+                    .text_size(px(text_size::BODY))
+                    .line_height(px(18.0))
                     .text_color(Theme::text_secondary())
                     .child(format!("正在连接 {agent_name} 并读取登录方式…")),
             );
         } else {
             content = content.child(
                 div()
-                    .p(px(8.0))
-                    .text_size(px(11.0))
+                    .p(px(space::SM))
+                    .text_size(px(text_size::BODY))
+                    .line_height(px(18.0))
                     .text_color(Theme::text_muted())
                     .child("暂未获取到直接登录方式，可点击下方「重新获取」。"),
             );
@@ -1275,14 +1633,15 @@ impl CodialApp {
                     div()
                         .id("agent-login-dialog")
                         .w(px(430.0))
-                        .p(px(16.0))
-                        .rounded(px(8.0))
+                        .p(px(space::XL))
+                        .rounded(px(radius::MODAL))
                         .bg(Theme::bg_popover())
                         .border_1()
                         .border_color(Theme::border_strong())
+                        .shadow_lg()
                         .flex()
                         .flex_col()
-                        .gap(px(12.0))
+                        .gap(px(space::LG))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_click(|_, _, cx| cx.stop_propagation())
                         .child(
@@ -1290,9 +1649,14 @@ impl CodialApp {
                                 .flex()
                                 .items_center()
                                 .justify_between()
+                                .gap(px(space::SM))
                                 .child(
                                     div()
-                                        .text_size(px(13.5))
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(text_size::TITLE))
+                                        .line_height(px(18.0))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(Theme::text_primary())
                                         .child(format!("登录 {agent_name}")),
@@ -1300,21 +1664,21 @@ impl CodialApp {
                                 .child(
                                     div()
                                         .id("agent-login-close")
-                                        .px(px(6.0))
-                                        .py(px(2.0))
-                                        .rounded(px(4.0))
+                                        .p(px(space::XS))
+                                        .rounded(px(radius::SM))
                                         .cursor_pointer()
-                                        .text_size(px(13.0))
                                         .text_color(Theme::text_muted())
                                         .hover(|s| {
                                             s.bg(Theme::bg_hover())
                                                 .text_color(Theme::text_primary())
                                         })
+                                        .active(|s| s.opacity(0.75))
                                         .on_click(cx.listener(|s, _, _, cx| {
                                             s.agent.settings.login_modal = None;
                                             cx.notify();
                                         }))
-                                        .child("×"),
+                                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("common-close")))
+                                        .child(icon(Icon::Close)),
                                 ),
                         )
                         .child(content)
@@ -1323,20 +1687,26 @@ impl CodialApp {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .pt(px(4.0))
+                                .pt(px(space::SM))
                                 .child(
                                     div()
                                         .id("agent-login-refetch")
-                                        .px(px(8.0))
-                                        .py(px(4.0))
-                                        .rounded(px(4.0))
+                                        .px(px(space::MD))
+                                        .py(px(space::XS))
+                                        .rounded(px(radius::MD))
                                         .bg(Theme::bg_card())
-                                        .border_1()
-                                        .border_color(Theme::border())
-                                        .cursor_pointer()
-                                        .text_size(px(11.0))
+                                        .when(busy, |d| d.opacity(0.45).cursor_default())
+                                        .when(!busy, |d| {
+                                            d.cursor_pointer()
+                                                .hover(|s| {
+                                                    s.bg(Theme::bg_hover())
+                                                        .text_color(Theme::text_primary())
+                                                })
+                                                .active(|s| s.opacity(0.75))
+                                        })
+                                        .text_size(px(text_size::BODY))
+                                        .line_height(px(18.0))
                                         .text_color(Theme::text_secondary())
-                                        .hover(|s| s.bg(Theme::bg_hover()))
                                         .on_click(cx.listener(move |s, _, _, cx| {
                                             if !s.agent.task_running_for(&refetch_id) {
                                                 s.start_task(
@@ -1346,28 +1716,30 @@ impl CodialApp {
                                                 cx.notify();
                                             }
                                         }))
-                                        .child("↻ 重新获取"),
+                                        .child(labeled(Icon::Refresh, "重新获取")),
                                 )
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(6.0))
+                                        .gap(px(space::SM))
                                         .when(busy && task_seq.is_some(), |d| {
                                             let seq = task_seq.unwrap_or_default();
                                             d.child(
                                                 div()
                                                     .id("agent-login-cancel-task")
-                                                    .px(px(10.0))
-                                                    .py(px(4.0))
-                                                    .rounded(px(4.0))
-                                                    .bg(Theme::bg_card())
-                                                    .border_1()
-                                                    .border_color(Theme::border())
+                                                    .px(px(space::MD))
+                                                    .py(px(space::XS))
+                                                    .rounded(px(radius::MD))
                                                     .cursor_pointer()
-                                                    .text_size(px(11.0))
-                                                    .text_color(Theme::accent_red())
-                                                    .hover(|s| s.bg(Theme::bg_hover()))
+                                                    .text_size(px(text_size::BODY))
+                                                    .line_height(px(18.0))
+                                                    .text_color(Theme::text_muted())
+                                                    .hover(|s| {
+                                                        s.bg(Theme::bg_hover())
+                                                            .text_color(Theme::accent_red())
+                                                    })
+                                                    .active(|s| s.opacity(0.75))
                                                     .on_click(cx.listener(move |s, _, _, cx| {
                                                         s.agent_request(
                                                             Request::StopTask,
@@ -1383,16 +1755,19 @@ impl CodialApp {
                                         .child(
                                             div()
                                                 .id("agent-login-done")
-                                                .px(px(10.0))
-                                                .py(px(4.0))
-                                                .rounded(px(4.0))
+                                                .px(px(space::MD))
+                                                .py(px(space::XS))
+                                                .rounded(px(radius::MD))
                                                 .bg(Theme::bg_card())
-                                                .border_1()
-                                                .border_color(Theme::border())
                                                 .cursor_pointer()
-                                                .text_size(px(11.0))
+                                                .text_size(px(text_size::BODY))
+                                                .line_height(px(18.0))
                                                 .text_color(Theme::text_secondary())
-                                                .hover(|s| s.bg(Theme::bg_hover()))
+                                                .hover(|s| {
+                                                    s.bg(Theme::bg_hover())
+                                                        .text_color(Theme::text_primary())
+                                                })
+                                                .active(|s| s.opacity(0.75))
                                                 .on_click(cx.listener(|s, _, _, cx| {
                                                     s.agent.settings.login_modal = None;
                                                     cx.notify();
@@ -1410,20 +1785,19 @@ impl CodialApp {
         let st = &a.settings;
         let skill = st.section == Section::Skills;
         let key = if skill { "skills" } else { "servers" };
-        let mut head = line().justify_between().child(heading(if skill {
+        let items = rows(&st.caps, key);
+        let can_add = !ro && st.caps["revision"].is_number();
+        let mut head = action_line().justify_between().child(heading(if skill {
             "公共 Skills"
         } else {
             "公共 MCP"
         }));
-        if !ro && st.caps["revision"].is_number() {
-            head = head.child(button(
+        if can_add && !items.is_empty() {
+            head = head.child(settings_btn(
                 "add",
-                if skill {
-                    "＋ 新建技能"
-                } else {
-                    "＋ 添加服务"
-                },
-                false,
+                (Icon::Add, if skill { "新建技能" } else { "添加服务" }),
+                BtnKind::Primary,
+                a.loading,
                 cx,
                 move |s, cx| {
                     s.edit(
@@ -1434,124 +1808,225 @@ impl CodialApp {
                 },
             ));
         }
-        let mut d = column().child(head).child(caption(if skill {
-            "导入 SKILL.md 或编写说明。对话中选择后随消息发送，不自动运行脚本。"
-        } else {
-            "全局配置，在新会话生效。测试和注入会启动本机程序或连接远端，请只添加可信服务。"
-        }));
-        if let Some(err) = st.caps["error"].as_str() {
-            d = d.child(caption(err.to_owned()));
-        }
-        if rows(&st.caps, key).is_empty() {
-            d = d.child(caption(if skill {
-                "暂无公共技能"
+        let header_group = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap(px(space::SM))
+            .child(head)
+            .child(muted_text(if skill {
+                "导入 SKILL.md 或编写说明。对话中选择后随消息发送，不自动运行脚本。"
             } else {
-                "暂无公共 MCP 服务"
+                "全局配置，在新会话生效。测试和注入会启动本机程序或连接远端，请只添加可信服务。"
             }));
-        }
-        for item in rows(&st.caps, key) {
-            let name = field(item, "name").to_owned();
-            let enabled = item["enabled"] == true;
-            let ids = rows(item, "agents")
-                .iter()
-                .filter_map(Value::as_str)
-                .collect::<Vec<_>>()
-                .join(" · ");
-            let mut row = card()
-                .child(heading(format!(
-                    "{} · {}",
-                    name,
-                    if enabled { "已启用" } else { "已停用" }
-                )))
-                .child(caption(if ids.is_empty() {
-                    "全部 Agent".into()
-                } else {
-                    ids
-                }));
-            let mut actions = line();
-            if !ro {
-                if !skill {
-                    let n = name.clone();
-                    actions = actions.child(button(
-                        format!("probe-{n}"),
-                        "测试工具",
-                        false,
+        let mut d = div()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .gap(px(space::XL))
+            .child(header_group);
+        if let Some(err) = st.caps["error"].as_str() {
+            d = d.child(inline_alert(
+                err.to_owned(),
+                Theme::accent_red(),
+                Some(
+                    settings_btn(
+                        "retry-caps",
+                        "重试",
+                        BtnKind::Secondary { on_card: true },
+                        a.loading,
                         cx,
-                        move |s, _| {
-                            if s.agent.loading {
-                                return;
-                            }
-                            s.agent.settings.probe = n.clone();
-                            s.agent.settings.tools = Value::Null;
+                        |s, _| {
                             s.agent_request(
-                                Request::Probe,
+                                Request::Discover,
                                 "POST",
-                                endpoint("mcp", &n, "/test"),
-                                json!({}),
+                                "updates".into(),
+                                json!({"force":true}),
                             );
                         },
-                    ));
-                }
-                {
-                    let data = item.clone();
-                    let n = name.clone();
-                    let mut toggle = item.clone();
-                    toggle["enabled"] = json!(!enabled);
-                    actions = actions
-                        .child(button(
-                            format!("edit-{n}"),
-                            "编辑",
-                            false,
-                            cx,
-                            move |s, cx| {
-                                s.edit(
-                                    if skill { Form::Skill } else { Form::Server },
-                                    data.clone(),
-                                    cx,
-                                )
-                            },
-                        ))
-                        .child(button(
-                            format!("toggle-{n}"),
-                            if enabled { "停用" } else { "启用" },
-                            false,
-                            cx,
-                            move |s, _| s.save_entry(key, &n, Some(toggle.clone())),
-                        ));
-                    let n = name.clone();
-                    actions = actions.child(button(
-                        format!("del-{n}"),
-                        "删除",
-                        false,
+                    )
+                    .into_any_element(),
+                ),
+            ));
+        }
+        if items.is_empty() {
+            d = d.child(empty_state(
+                if skill {
+                    "暂无公共技能"
+                } else {
+                    "暂无公共 MCP 服务"
+                },
+                can_add.then(|| {
+                    settings_btn(
+                        "empty-add",
+                        (Icon::Add, if skill { "新建技能" } else { "添加服务" }),
+                        BtnKind::Primary,
+                        a.loading,
                         cx,
-                        move |s, _| {
-                            s.agent.settings.confirm = Some((key.into(), n.clone(), String::new()))
+                        move |s, cx| {
+                            s.edit(
+                                if skill { Form::Skill } else { Form::Server },
+                                json!({"enabled":true,"agents":[],"transport":"stdio"}),
+                                cx,
+                            )
                         },
-                    ));
+                    )
+                    .into_any_element()
+                }),
+            ));
+        } else {
+            let mut cards = div().flex().flex_col().min_w_0().gap(px(space::LG));
+            for item in items {
+                let name = field(item, "name").to_owned();
+                let enabled = item["enabled"] == true;
+                let ids = rows(item, "agents")
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                let title_group = div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .gap(px(space::XS))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(space::SM))
+                            .min_w_0()
+                            .child(heading(name.clone()))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(text_size::BODY))
+                                    .line_height(px(18.0))
+                                    .text_color(if enabled {
+                                        Theme::accent_green()
+                                    } else {
+                                        Theme::text_muted()
+                                    })
+                                    .child(if enabled { "已启用" } else { "已停用" }),
+                            ),
+                    )
+                    .child(muted_text(if ids.is_empty() {
+                        "全部 Agent".into()
+                    } else {
+                        ids
+                    }));
+                let mut row = card().child(title_group);
+                let mut actions = action_line();
+                if !ro {
+                    if !skill {
+                        let n = name.clone();
+                        actions = actions.child(settings_btn(
+                            format!("probe-{n}"),
+                            "测试工具",
+                            BtnKind::Secondary { on_card: true },
+                            a.loading,
+                            cx,
+                            move |s, _| {
+                                s.agent.settings.probe = n.clone();
+                                s.agent.settings.tools = Value::Null;
+                                s.agent_request(
+                                    Request::Probe,
+                                    "POST",
+                                    endpoint("mcp", &n, "/test"),
+                                    json!({}),
+                                );
+                            },
+                        ));
+                    }
+                    {
+                        let data = item.clone();
+                        let n = name.clone();
+                        let mut toggle = item.clone();
+                        toggle["enabled"] = json!(!enabled);
+                        actions = actions
+                            .child(settings_btn(
+                                format!("edit-{n}"),
+                                "编辑",
+                                BtnKind::Secondary { on_card: true },
+                                a.loading,
+                                cx,
+                                move |s, cx| {
+                                    s.edit(
+                                        if skill { Form::Skill } else { Form::Server },
+                                        data.clone(),
+                                        cx,
+                                    )
+                                },
+                            ))
+                            .child(settings_btn(
+                                format!("toggle-{n}"),
+                                if enabled { "停用" } else { "启用" },
+                                BtnKind::Secondary { on_card: true },
+                                a.loading,
+                                cx,
+                                move |s, _| s.save_entry(key, &n, Some(toggle.clone())),
+                            ));
+                        let n = name.clone();
+                        actions = actions.child(settings_btn(
+                            format!("del-{n}"),
+                            "删除",
+                            BtnKind::GhostDanger,
+                            a.loading,
+                            cx,
+                            move |s, _| {
+                                s.agent.settings.confirm = Some((key.into(), n.clone(), String::new()))
+                            },
+                        ));
+                    }
                 }
+                row = row.child(actions);
+                if st.probe == name && st.tools["tools"].is_array() {
+                    let list = rows(&st.tools, "tools");
+                    let summary = format!(
+                        "已发现 {} 个工具 · {}",
+                        list.len(),
+                        list.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(" · ")
+                    );
+                    let tip = summary.clone();
+                    row = row.child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "probe-tools-{name}"
+                            ))))
+                            .w_full()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(text_size::BODY))
+                            .line_height(px(18.0))
+                            .text_color(Theme::text_muted())
+                            .tooltip(crate::ui::tree_pane::tooltip(tip))
+                            .child(SharedString::from(summary)),
+                    );
+                }
+                cards = cards.child(row);
             }
-            row = row.child(actions);
-            if st.probe == name && st.tools["tools"].is_array() {
-                let list = rows(&st.tools, "tools");
-                row = row.child(caption(format!(
-                    "已发现 {} 个工具 · {}",
-                    list.len(),
-                    list.iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(" · ")
-                )));
-            }
-            d = d.child(row);
+            d = d.child(cards);
         }
         if !skill {
-            d = d.child(button(
-                "export",
-                "外部客户端接入 Codial MCP ▾",
-                st.export,
-                cx,
-                |s, _| s.agent.settings.export ^= true,
-            ));
+            let mut export_sec = div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap(px(space::MD))
+                .child(settings_btn(
+                    "export",
+                    (if st.export { Icon::Up } else { Icon::Down }, "外部客户端接入 Codial MCP"),
+                    if st.export {
+                        BtnKind::Soft
+                    } else {
+                        BtnKind::Secondary { on_card: false }
+                    },
+                    false,
+                    cx,
+                    |s, _| s.agent.settings.export ^= true,
+                ));
             if st.export {
                 let root = self
                     .workspace
@@ -1559,45 +2034,80 @@ impl CodialApp {
                     .map(|ws| ws.root.as_str())
                     .filter(|_| st.locked);
                 let data = export_config(root, &self.current_workspace_name(), st.launch);
-                let mut modes = line();
+                let mut modes = action_line();
                 for (i, label) in ["npx", "npx.cmd (Win)", "codial"].into_iter().enumerate() {
-                    modes = modes.child(button(label, label, st.launch == i, cx, move |s, _| {
-                        s.agent.settings.launch = i
-                    }));
+                    modes = modes.child(settings_btn(
+                        label,
+                        label,
+                        if st.launch == i {
+                            BtnKind::Soft
+                        } else {
+                            BtnKind::Secondary { on_card: true }
+                        },
+                        false,
+                        cx,
+                        move |s, _| s.agent.settings.launch = i,
+                    ));
                 }
-                d = d.child(
+                export_sec = export_sec.child(
                     card()
                         .child(
-                            line()
-                                .child(button("global", "全局通用", !st.locked, cx, |s, _| {
-                                    s.agent.settings.locked = false
-                                }))
+                            action_line()
+                                .child(settings_btn(
+                                    "global",
+                                    "全局通用",
+                                    if !st.locked {
+                                        BtnKind::Soft
+                                    } else {
+                                        BtnKind::Secondary { on_card: true }
+                                    },
+                                    false,
+                                    cx,
+                                    |s, _| s.agent.settings.locked = false,
+                                ))
                                 .when(self.workspace.is_some(), |d| {
-                                    d.child(button(
+                                    d.child(settings_btn(
                                         "lock",
                                         "锁定当前工作区",
-                                        st.locked,
+                                        if st.locked {
+                                            BtnKind::Soft
+                                        } else {
+                                            BtnKind::Secondary { on_card: true }
+                                        },
+                                        false,
                                         cx,
                                         |s, _| s.agent.settings.locked = true,
                                     ))
                                 }),
                         )
                         .child(modes)
-                        .child(div().text_size(px(12.)).child(data.clone()))
-                        .child(button(
+                        .child(
+                            div()
+                                .p(px(space::MD))
+                                .rounded(px(radius::MD))
+                                .bg(Theme::bg_panel())
+                                .font_family("Consolas")
+                                .text_size(px(text_size::BODY))
+                                .line_height(px(18.0))
+                                .text_color(Theme::text_secondary())
+                                .child(data.clone()),
+                        )
+                        .child(action_line().child(settings_btn(
                             "copy",
                             "一键复制 MCP 配置",
-                            true,
+                            BtnKind::Primary,
+                            false,
                             cx,
                             move |s, cx| {
                                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(
                                     data.clone(),
                                 ));
-                                s.agent.settings.notice = "已复制".into();
+                                s.agent.settings.notice = "已复制 MCP 配置到剪贴板".into();
                             },
-                        )),
+                        ))),
                 );
             }
+            d = d.child(export_sec);
         }
         d
     }
@@ -1662,11 +2172,15 @@ impl CodialApp {
     }
     fn edit_form(&self, ro: bool, cx: &mut Context<Self>) -> gpui::Div {
         let st = &self.agent.settings;
+        let busy = self.agent.loading;
         let form = st.form.unwrap();
         let input = |key: &str, label: &str| {
-            column()
-                .gap(px(4.))
-                .child(caption(label.to_string()))
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap(px(space::XS))
+                .child(muted_text(label.to_string()))
                 .child(st.inputs[key].clone())
         };
         let mut d = card().child(heading(match form {
@@ -1681,19 +2195,29 @@ impl CodialApp {
             d = d.child(input("name", "名称"));
             if form == Form::Skill {
                 d = d
-                    .child(button("import", "导入 SKILL.md", false, cx, |s, cx| {
-                        s.import_skill(cx)
-                    }))
+                    .child(action_line().child(settings_btn(
+                        "import",
+                        "导入 SKILL.md",
+                        BtnKind::Secondary { on_card: true },
+                        busy,
+                        cx,
+                        |s, cx| s.import_skill(cx),
+                    )))
                     .child(input("content", "技能说明"));
             } else {
                 let http = st.draft["transport"] == "http";
                 if form == Form::Server {
-                    let mut modes = line();
+                    let mut modes = action_line();
                     for (id, label) in [("stdio", "本机 stdio"), ("http", "Streamable HTTP")] {
-                        modes = modes.child(button(
+                        modes = modes.child(settings_btn(
                             id,
                             label,
-                            st.draft["transport"] == id,
+                            if st.draft["transport"] == id {
+                                BtnKind::Soft
+                            } else {
+                                BtnKind::Secondary { on_card: true }
+                            },
+                            busy,
                             cx,
                             move |s, cx| {
                                 let st = &mut s.agent.settings;
@@ -1725,29 +2249,40 @@ impl CodialApp {
             }
             if form == Form::Agent {
                 d = d
-                    .child(caption("保留已有环境变量。请勿在启动参数里填写密钥。"))
-                    .child(button(
+                    .child(muted_text("保留已有环境变量。请勿在启动参数里填写密钥。"))
+                    .child(action_line().child(settings_btn(
                         "enabled",
                         if st.draft["enabled"] == true {
                             "已启用"
                         } else {
                             "已停用"
                         },
-                        st.draft["enabled"] == true,
+                        if st.draft["enabled"] == true {
+                            BtnKind::Soft
+                        } else {
+                            BtnKind::Secondary { on_card: true }
+                        },
+                        busy,
                         cx,
                         |s, _| {
                             let v = &mut s.agent.settings.draft;
                             v["enabled"] = json!(v["enabled"] != true);
                         },
-                    ));
+                    )));
             } else {
-                let mut agents = line();
+                let mut agents = action_line();
                 for cfg in rows(&self.agent.catalog, "agents") {
                     let id = field(cfg, "id").to_owned();
-                    agents = agents.child(button(
+                    let active = rows(&st.draft, "agents").iter().any(|v| v == &id);
+                    agents = agents.child(settings_btn(
                         format!("cfg-{id}"),
                         field(cfg, "name").to_owned(),
-                        rows(&st.draft, "agents").iter().any(|v| v == &id),
+                        if active {
+                            BtnKind::Soft
+                        } else {
+                            BtnKind::Secondary { on_card: true }
+                        },
+                        busy,
                         cx,
                         move |s, _| {
                             let ids = s.agent.settings.draft["agents"].as_array_mut().unwrap();
@@ -1759,22 +2294,41 @@ impl CodialApp {
                         },
                     ));
                 }
-                d = d.child(caption("适用 Agent · 留空表示全部")).child(agents);
+                d = d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .gap(px(space::SM))
+                        .child(muted_text("适用 Agent · 留空表示全部"))
+                        .child(agents),
+                );
             }
         }
         d.child(
-            line()
+            action_line()
+                .pt(px(space::SM))
                 .when(!ro, |d| {
-                    d.child(button("submit-form", "保存", true, cx, |s, cx| {
-                        s.submit_form(cx)
-                    }))
+                    d.child(settings_btn(
+                        "submit-form",
+                        "保存",
+                        BtnKind::Primary,
+                        busy,
+                        cx,
+                        |s, cx| s.submit_form(cx),
+                    ))
                 })
-                .child(button("cancel-form", "取消", false, cx, |s, _| {
-                    if !s.agent.loading {
+                .child(settings_btn(
+                    "cancel-form",
+                    "取消",
+                    BtnKind::Secondary { on_card: true },
+                    busy,
+                    cx,
+                    |s, _| {
                         s.agent.settings.close();
                         s.agent.settings.notice.clear();
-                    }
-                })),
+                    },
+                )),
         )
     }
     fn submit_form(&mut self, cx: &mut Context<Self>) {

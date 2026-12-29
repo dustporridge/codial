@@ -1,4 +1,5 @@
 //! Left sidebar project explorer tree, workspace dropdown menu, and interface popover.
+use crate::ui::components::{Icon, icon, labeled};
 use super::*;
 
 impl CodialApp {
@@ -16,26 +17,28 @@ impl CodialApp {
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .when(self.health.as_ref().is_some_and(|h| !h.read_only), |d| d.child(
-                div()
-                    .id("ws-choose-directory")
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .px(px(8.0))
-                    .py(px(5.0))
-                    .rounded(px(4.0))
-                    .cursor_pointer()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(Theme::accent_blue())
-                    .hover(|s| s.bg(Theme::bg_hover()))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_directory_form(DirectoryMode::Workspace, cx);
-                        cx.notify();
-                    }))
-                    .child("＋ 新建或打开工作区…"),
-            ))
+            .when(self.health.as_ref().is_some_and(|h| !h.read_only), |d| {
+                d.child(
+                    div()
+                        .id("ws-choose-directory")
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .px(px(8.0))
+                        .py(px(5.0))
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(Theme::accent_blue())
+                        .hover(|s| s.bg(Theme::bg_hover()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_directory_form(DirectoryMode::Workspace, cx);
+                            cx.notify();
+                        }))
+                        .child(labeled(Icon::Add, "新建或打开工作区…")),
+                )
+            })
             .child(div().h(px(1.0)).w_full().my(px(2.0)).bg(Theme::border()));
 
         if self.workspaces.is_empty() {
@@ -44,7 +47,7 @@ impl CodialApp {
                     .p(px(8.0))
                     .text_size(px(11.0))
                     .text_color(Theme::text_muted())
-                    .child("暂无已注册工作区"),
+                    .child(crate::i18n::t("sidebar-no-workspaces")),
             );
         } else {
             for (idx, ws) in self.workspaces.iter().enumerate() {
@@ -134,7 +137,7 @@ impl CodialApp {
                                     this.trigger_remove_workspace(rm_id.clone(), rm_path.clone());
                                     cx.notify();
                                 }))
-                                .child("删除"),
+                                .child(crate::i18n::t("sidebar-delete")),
                         ),
                 );
             }
@@ -370,7 +373,7 @@ impl CodialApp {
                                 .min_w_0()
                                 .flex_1()
                                 .overflow_hidden()
-                                .child(tree::icon(
+                                .child(tree::symbol_badge(
                                     if unit.is_interface { "I" } else { "C" },
                                     if unit.is_interface {
                                         Theme::accent_purple()
@@ -438,7 +441,7 @@ impl CodialApp {
                             .bg(Theme::bg_card())
                             .text_size(px(9.0))
                             .text_color(Theme::text_muted())
-                            .child("无实现"),
+                            .child(crate::i18n::t("sidebar-no-implementation")),
                     );
                 }
 
@@ -484,7 +487,7 @@ impl CodialApp {
                                     this.focus_method_in_canvas(&uid, &ulabel, &mid);
                                     cx.notify();
                                 }))
-                                .child(tree::icon(
+                                .child(tree::symbol_badge(
                                     "ƒ",
                                     if is_helper {
                                         Theme::text_muted()
@@ -513,7 +516,7 @@ impl CodialApp {
                                             .flex_none()
                                             .text_size(px(9.5))
                                             .text_color(Theme::text_muted())
-                                            .child("辅"),
+                                            .child(crate::i18n::t("sidebar-secondary")),
                                     )
                                 }),
                         );
@@ -636,7 +639,8 @@ impl CodialApp {
                                 this.interface_popover = None;
                                 cx.notify();
                             }))
-                            .child("×"),
+                            .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("common-close")))
+                            .child(icon(Icon::Close)),
                     ),
             );
 
@@ -697,7 +701,7 @@ impl CodialApp {
                                 div()
                                     .text_size(px(10.0))
                                     .text_color(Theme::accent_blue())
-                                    .child("当前"),
+                                    .child(crate::i18n::t("sidebar-current")),
                             )
                         }),
                 );
@@ -709,7 +713,7 @@ impl CodialApp {
                         .mt(px(4.0))
                         .text_size(px(10.0))
                         .text_color(Theme::text_muted())
-                        .child("接口方法"),
+                        .child(crate::i18n::t("sidebar-methods")),
                 );
                 for (index, mname) in iface.methods.iter().enumerate() {
                     let id = format!("{}#{}", iface.interface_id, mname);
@@ -752,7 +756,7 @@ impl CodialApp {
                         this.interface_popover = None;
                         cx.notify();
                     }))
-                    .child("查看接口关系图 ↗"),
+                    .child(labeled(Icon::External, "查看接口关系图")),
             );
         }
 

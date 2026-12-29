@@ -80,6 +80,7 @@ rm -rf "$STAGE_DIR" "$ZIP_PATH" "$SHA_PATH"
 
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
+cp "$DESKTOP_DIR/assets/icons/LICENSE" "$APP_BUNDLE/Contents/Resources/LICENSE-Lucide"
 cp "$DESKTOP_BIN" "$APP_BUNDLE/Contents/MacOS/codial-desktop"
 cp "$SERVER_BIN"  "$APP_BUNDLE/Contents/MacOS/codial"
 chmod +x "$APP_BUNDLE/Contents/MacOS/codial-desktop" "$APP_BUNDLE/Contents/MacOS/codial"

@@ -132,3 +132,40 @@ impl Theme {
         crate::i18n::role_label(role)
     }
 }
+
+/// Logical pixel sizes. GPUI applies the display scale at paint time.
+pub(crate) mod icon_size {
+    pub const INLINE: f32 = 14.;
+    pub const TOOLBAR: f32 = 16.;
+    pub const PRIMARY: f32 = 18.;
+    pub const BUTTON: f32 = 26.;
+}
+
+/// Fixed spacing scale (px): 4 (micro) + 8 / 12 / 16 / 24 / 32 / 48.
+#[allow(dead_code)]
+pub(crate) mod space {
+    pub const XS: f32 = 4.;
+    pub const SM: f32 = 8.;
+    pub const MD: f32 = 12.;
+    pub const LG: f32 = 16.;
+    pub const XL: f32 = 24.;
+    pub const XXL: f32 = 32.;
+    pub const HUGE: f32 = 48.;
+}
+
+/// Fixed border radius scale (px).
+#[allow(dead_code)]
+pub(crate) mod radius {
+    pub const SM: f32 = 4.;
+    pub const MD: f32 = 6.;
+    pub const LG: f32 = 8.;
+    pub const XL: f32 = 10.;
+    pub const MODAL: f32 = 12.;
+}
+
+/// Constrained typography scale (px).
+#[allow(dead_code)]
+pub(crate) mod text_size {
+    pub const BODY: f32 = 12.;
+    pub const TITLE: f32 = 14.;
+}

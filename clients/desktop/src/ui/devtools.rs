@@ -1,3 +1,4 @@
+use crate::ui::components::{Icon, icon, labeled};
 use crate::{api::netlog, theme::Theme, ui::selectable::selectable_text};
 use gpui::{
     App, Context, DivInspectorState, ElementId, FontWeight, Inspector, InspectorElementId,
@@ -251,11 +252,14 @@ fn render_devtools(
                                 window.refresh();
                                 cx.notify();
                             }))
-                            .child(if is_picking {
-                                "拾取中…(点选锁定)"
-                            } else {
-                                "⌖ 拾取 (F12)"
-                            }),
+                            .child(labeled(
+                                Icon::Locate,
+                                if is_picking {
+                                    "拾取中…(点选锁定)"
+                                } else {
+                                    "拾取 (F12)"
+                                },
+                            )),
                     )
                 })
                 .when(tab == 1, |d| {
@@ -294,7 +298,8 @@ fn render_devtools(
                         .on_click(cx.listener(|_, _, window, cx| {
                             toggle(window, cx);
                         }))
-                        .child("×"),
+                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("common-close")))
+                        .child(icon(Icon::Close)),
                 ),
         );
 

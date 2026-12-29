@@ -1,4 +1,5 @@
 //! Window chrome: top bar, status bar, left explorer sidebar shell, and bottom Spec panel shell.
+use crate::ui::components::{Icon, glyph, icon, labeled};
 use super::*;
 
 impl CodialApp {
@@ -109,7 +110,12 @@ impl CodialApp {
                                 this.locale_menu_open = !this.locale_menu_open;
                                 cx.notify();
                             }))
-                            .child(crate::i18n::topbar_badge()),
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(icon(Icon::Language))
+                            .child(crate::i18n::topbar_badge())
+                            .child(icon(Icon::Down)),
                     )
                     .child(
                         div()
@@ -141,78 +147,8 @@ impl CodialApp {
         bar
     }
 
-    /// Crisp 14x14 vector sun (shown in dark mode to switch to light) or crescent moon (shown in light mode).
-    fn theme_toggle_icon(is_dark: bool, color: gpui::Rgba) -> gpui::Canvas<()> {
-        gpui::canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                let x = f32::from(bounds.origin.x);
-                let y = f32::from(bounds.origin.y);
-                let w = f32::from(bounds.size.width);
-                let h = f32::from(bounds.size.height);
-                let cx = x + w * 0.5;
-                let cy = y + h * 0.5;
-                let mut pb = gpui::PathBuilder::stroke(px(1.25));
-                if is_dark {
-                    // Sun: center circle (12-segment polygon) + 8 short rays.
-                    let r = w * 0.21;
-                    for i in 0..=12 {
-                        let a = (i as f32) * std::f32::consts::TAU / 12.0;
-                        let pt = gpui::point(px(cx + r * a.cos()), px(cy + r * a.sin()));
-                        if i == 0 {
-                            pb.move_to(pt);
-                        } else {
-                            pb.line_to(pt);
-                        }
-                    }
-                    let r_in = w * 0.33;
-                    let r_out = w * 0.44;
-                    for i in 0..8 {
-                        let a = (i as f32) * std::f32::consts::TAU / 8.0;
-                        pb.move_to(gpui::point(
-                            px(cx + r_in * a.cos()),
-                            px(cy + r_in * a.sin()),
-                        ));
-                        pb.line_to(gpui::point(
-                            px(cx + r_out * a.cos()),
-                            px(cy + r_out * a.sin()),
-                        ));
-                    }
-                } else {
-                    // Crescent moon: outer arc + inner cutout arc.
-                    let r = w * 0.38;
-                    let start = -0.35 * std::f32::consts::PI;
-                    let end = 0.85 * std::f32::consts::PI;
-                    let steps = 14;
-                    for i in 0..=steps {
-                        let t = i as f32 / steps as f32;
-                        let a = start + (end - start) * t;
-                        let pt = gpui::point(px(cx + r * a.cos()), px(cy + r * a.sin()));
-                        if i == 0 {
-                            pb.move_to(pt);
-                        } else {
-                            pb.line_to(pt);
-                        }
-                    }
-                    let icx = cx + w * 0.16;
-                    let icy = cy - h * 0.12;
-                    let ir = w * 0.30;
-                    let istart = 0.72 * std::f32::consts::PI;
-                    let iend = -0.22 * std::f32::consts::PI;
-                    for i in 0..=steps {
-                        let t = i as f32 / steps as f32;
-                        let a = istart + (iend - istart) * t;
-                        pb.line_to(gpui::point(px(icx + ir * a.cos()), px(icy + ir * a.sin())));
-                    }
-                    pb.close();
-                }
-                if let Ok(path) = pb.build() {
-                    window.paint_path(path, color);
-                }
-            },
-        )
-        .w(px(14.0))
-        .h(px(14.0))
+    fn theme_toggle_icon(is_dark: bool, color: gpui::Rgba) -> gpui::Svg {
+        glyph(if is_dark { Icon::Sun } else { Icon::Moon }, color)
     }
 
     pub(super) fn append_locale_dropdown(
@@ -300,7 +236,7 @@ impl CodialApp {
                             .w(px(12.0))
                             .text_size(px(11.0))
                             .text_color(Theme::accent_blue())
-                            .child(if selected { "✓" } else { "" }),
+                            .children(selected.then(|| icon(Icon::Check))),
                     ),
             );
         }
@@ -373,6 +309,11 @@ impl CodialApp {
                 .when_some(dot, |btn, color| {
                     btn.child(div().size(px(5.5)).rounded(px(99.0)).bg(color))
                 })
+                .child(icon(if tab == BottomPanelTab::Terminal {
+                    Icon::Terminal
+                } else {
+                    Icon::Spec
+                }))
                 .child(SharedString::from(label))
         };
 
@@ -395,8 +336,8 @@ impl CodialApp {
                     .child(status_tab_btn(
                         "statusbar-terminal-toggle",
                         BottomPanelTab::Terminal,
-                        ">_ 终端".to_owned(),
-                        "打开/收起终端 (Ctrl+Shift+`)".to_owned(),
+                        crate::i18n::t("chrome-terminal"),
+                        crate::i18n::t("chrome-toggle-terminal"),
                         term_running.then(Theme::accent_green),
                         cx,
                     ))
@@ -404,7 +345,7 @@ impl CodialApp {
                         "statusbar-spec-toggle",
                         BottomPanelTab::Spec,
                         "Spec".to_owned(),
-                        "打开/收起 Spec 与节点状态文档面板".to_owned(),
+                        crate::i18n::t("chrome-toggle-spec"),
                         None,
                         cx,
                     ))
@@ -422,36 +363,16 @@ impl CodialApp {
     }
     /// Unified sidebar collapse/expand icon for both left explorer and right tool pane.
     /// Expanded state shows a solid filled accent-blue sidebar bar; collapsed state shows a muted outline.
-    pub(super) fn sidebar_toggle_icon(is_left: bool, expanded: bool) -> gpui::Div {
-        let color = if expanded {
-            Theme::accent_blue()
-        } else {
-            Theme::text_muted()
-        };
-        let mut bar = div().absolute().top(px(0.0)).bottom(px(0.0)).bg(color);
-        if expanded {
-            bar = bar.w(px(4.0));
-            bar = if is_left {
-                bar.left(px(0.0))
-            } else {
-                bar.right(px(0.0))
-            };
-        } else {
-            bar = bar.w(px(1.0));
-            bar = if is_left {
-                bar.left(px(3.5))
-            } else {
-                bar.right(px(3.5))
-            };
-        }
-        div()
-            .relative()
-            .w(px(13.0))
-            .h(px(11.0))
-            .rounded(px(2.0))
-            .border_1()
-            .border_color(color)
-            .child(bar)
+    pub(super) fn sidebar_toggle_icon(is_left: bool, expanded: bool) -> gpui::Svg {
+        glyph(
+            match (is_left, expanded) {
+                (true, true) => Icon::LeftClose,
+                (true, false) => Icon::LeftOpen,
+                (false, true) => Icon::RightClose,
+                (false, false) => Icon::RightOpen,
+            },
+            Theme::text_secondary(),
+        )
     }
 
     pub(super) fn render_left_sidebar(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -480,7 +401,7 @@ impl CodialApp {
                         div()
                             .id("tree-ws-dropdownbtn")
                             .tooltip(tree::tooltip(self.workspace.as_ref().map(|w| w.root.clone())
-                                .filter(|r| !r.is_empty()).unwrap_or_else(|| "新建或打开工作区".into())))
+                                .filter(|r| !r.is_empty()).unwrap_or_else(|| crate::i18n::t("chrome-open-workspace"))))
                             .flex_1()
                             .min_w_0()
                             .h(px(20.0))
@@ -503,7 +424,7 @@ impl CodialApp {
                                 this.project_context_menu = None;
                                 cx.notify();
                             }))
-                            .child(div().flex_none().text_size(px(10.5)).text_color(Theme::text_muted()).child("工作区"))
+                            .child(div().flex_none().text_size(px(10.5)).text_color(Theme::text_muted()).child(crate::i18n::t("chrome-workspace")))
                             .child(
                                 div()
                                     .text_size(px(11.5))
@@ -514,15 +435,28 @@ impl CodialApp {
                             )
                             .child(tree::chevron(self.workspace_menu_open, Theme::text_muted())),
                     )
-                    .when(self.can_add_project(), |row| row.child(
-                        div().id("ws-add-project-btn").flex_none().w(px(20.)).h(px(20.))
-                            .flex().items_center().justify_center().rounded(px(4.))
-                            .cursor_pointer().text_size(px(15.)).text_color(Theme::text_secondary())
-                            .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::accent_blue()))
-                            .tooltip(tree::tooltip("导入或新建工程"))
-                            .on_click(cx.listener(|s, _, _, cx| s.open_directory_form(DirectoryMode::Import, cx)))
-                            .child("＋"),
-                    ))
+                    .when(self.can_add_project(), |row| {
+                        row.child(
+                            div()
+                                .id("ws-add-project-btn")
+                                .flex_none()
+                                .w(px(20.))
+                                .h(px(20.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(4.))
+                                .cursor_pointer()
+                                .text_size(px(15.))
+                                .text_color(Theme::text_secondary())
+                                .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::accent_blue()))
+                                .on_click(cx.listener(|s, _, _, cx| {
+                                    s.open_directory_form(DirectoryMode::Import, cx)
+                                }))
+                                .tooltip(tree::tooltip(crate::tr!("icon-add-project")))
+                                .child(icon(Icon::Add)),
+                        )
+                    })
                     .child(
                         div()
                             .id("collapse-left-sidebar-btn")
@@ -540,6 +474,7 @@ impl CodialApp {
                                 this.project_context_menu = None;
                                 cx.notify();
                             }))
+                            .tooltip(tree::tooltip(crate::tr!("icon-hide-left")))
                             .child(icon_collapse_left),
                     ),
             );
@@ -691,7 +626,7 @@ impl CodialApp {
                                     .justify_center()
                                     .text_size(px(12.0))
                                     .text_color(Theme::text_muted())
-                                    .child("✦ UI 设计模式")
+                                    .child(labeled(Icon::Sparkles, crate::i18n::t("chrome-design")))
                                     .into_any_element()
                             } else {
                                 self.render_design_pane(cx)
@@ -775,7 +710,7 @@ impl CodialApp {
                         this.exit_design_mode();
                         cx.notify();
                     }))
-                    .child("← 退出设计"),
+                    .child(labeled(Icon::Back, crate::i18n::t("uidesign-exit"))),
             )
             .child(
                 div()
@@ -791,7 +726,10 @@ impl CodialApp {
                         this.toggle_mode_picker(ModePickerMenu::Design);
                         cx.notify();
                     }))
-                    .child(format!("{} 工程 ▾", selected_pids.len())),
+                    .flex()
+                    .items_center()
+                    .child(crate::i18n::t_with("chrome-projects", &[("value", selected_pids.len().to_string())]))
+                    .child(icon(Icon::Down)),
             );
 
         let mut list = div()
@@ -810,7 +748,7 @@ impl CodialApp {
                     .p(px(12.0))
                     .text_size(px(11.5))
                     .text_color(Theme::text_muted())
-                    .child("尚未选择工程，请点击右上角选择工程。"),
+                    .child(crate::i18n::t("chrome-select-project")),
             );
         } else {
             for pid in &selected_pids {
@@ -867,7 +805,11 @@ impl CodialApp {
                                         div()
                                             .text_size(px(10.0))
                                             .text_color(Theme::text_muted())
-                                            .child(if expanded { "▾" } else { "▸" }),
+                                            .child(icon(if expanded {
+                                                Icon::Down
+                                            } else {
+                                                Icon::Right
+                                            })),
                                     )
                                     .child(
                                         div()
@@ -882,7 +824,7 @@ impl CodialApp {
                                 div()
                                     .text_size(px(10.0))
                                     .text_color(Theme::text_muted())
-                                    .child(format!("{} 模块", modules.len())),
+                                    .child(crate::i18n::t_with("chrome-modules", &[("value", modules.len().to_string())])),
                             ),
                     );
 
@@ -895,14 +837,14 @@ impl CodialApp {
                                 .py(px(4.0))
                                 .text_size(px(11.0))
                                 .text_color(Theme::text_muted())
-                                .child("暂无模块"),
+                                .child(crate::i18n::t("chrome-no-modules")),
                         );
                     } else {
                         for m in modules {
                             let mid = m.id.clone();
                             let mname = m.name.clone();
                             let c = self.ui_components_for_scope(pid, Some(&mid)).len();
-                            let badge_text = format!("{c} 组件");
+                            let badge_text = crate::i18n::t_with("chrome-components", &[("value", c.to_string())]);
                             let is_sel = active_design_mod == Some(mid.as_str());
                             let pid_c = pid.clone();
                             let mid_c = mid.clone();
@@ -1017,7 +959,7 @@ impl CodialApp {
                     .py(px(10.0))
                     .text_size(px(11.5))
                     .text_color(Theme::text_muted())
-                    .child("当前工作区暂无工程，请先导入工程。"),
+                    .child(crate::i18n::t("chrome-import-first")),
             );
         } else {
             for (pid, pname, mcnt) in &all_projects {
@@ -1059,7 +1001,11 @@ impl CodialApp {
                                         } else {
                                             Theme::text_muted()
                                         })
-                                        .child(if checked { "☑" } else { "☐" }),
+                                        .child(icon(if checked {
+                                            Icon::Checked
+                                        } else {
+                                            Icon::Unchecked
+                                        })),
                                 )
                                 .child(
                                     div()
@@ -1073,7 +1019,7 @@ impl CodialApp {
                             div()
                                 .text_size(px(10.5))
                                 .text_color(Theme::text_muted())
-                                .child(format!("{mcnt} 模块")),
+                                .child(crate::i18n::t_with("chrome-modules", &[("value", mcnt.to_string())])),
                         ),
                 );
             }
@@ -1105,7 +1051,7 @@ impl CodialApp {
                             .text_size(px(12.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(Theme::text_primary())
-                            .child("✦ UI 设计模式 · 选择工程"),
+                            .child(labeled(Icon::Sparkles, crate::i18n::t("chrome-design-select"))),
                     )
                     .when(!all_projects.is_empty(), |d| {
                         d.child(
@@ -1124,9 +1070,9 @@ impl CodialApp {
                                     cx.notify();
                                 }))
                                 .child(if sel_count == all_projects.len() {
-                                    "清空"
+                                    crate::i18n::t("chrome-clear")
                                 } else {
-                                    "全选"
+                                    crate::i18n::t("chrome-select-all")
                                 }),
                         )
                     }),
@@ -1152,9 +1098,9 @@ impl CodialApp {
                         cx.notify();
                     }))
                     .child(if sel_count > 0 {
-                        format!("确认进入 UI 设计模式 ({sel_count} 个工程)")
+                        crate::i18n::t_with("chrome-design-selected", &[("value", sel_count.to_string())])
                     } else {
-                        "确认进入 UI 设计模式 (全部工程)".to_string()
+                        crate::i18n::t("chrome-design-all")
                     }),
             )
             .when(in_current_mode, |d| {
@@ -1178,7 +1124,7 @@ impl CodialApp {
                             this.exit_design_mode();
                             cx.notify();
                         }))
-                        .child("退出 UI 设计模式"),
+                        .child(crate::i18n::t("chrome-exit-design")),
                 )
             });
 

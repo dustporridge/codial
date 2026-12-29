@@ -1,3 +1,4 @@
+use crate::ui::components::{Icon, icon};
 use crate::{
     theme::Theme,
     ui::selectable::{BlockFormat, selectable_styled_text_with_format},
@@ -533,7 +534,7 @@ pub fn render_markdown<T: 'static>(
                                                     left_handle.set_offset(point(px(next_x), cur.y));
                                                     cx.notify();
                                                 }))
-                                                .child("‹"),
+                                                .child(icon(Icon::Left)),
                                         )
                                         .child(
                                             div()
@@ -554,7 +555,7 @@ pub fn render_markdown<T: 'static>(
                                                     right_handle.set_offset(point(px(next_x), cur.y));
                                                     cx.notify();
                                                 }))
-                                                .child("›"),
+                                                .child(icon(Icon::Right)),
                                         ),
                                 ),
                         )

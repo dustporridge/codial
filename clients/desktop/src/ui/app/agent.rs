@@ -1,3 +1,4 @@
+use crate::ui::components::{Icon, glyph, icon, labeled, ButtonContent};
 mod management;
 mod conversation;
 mod popovers;
@@ -272,7 +273,7 @@ impl Agent {
             self.permission_mode = None;
         }
     }
-    fn active_tab_display_title(&self) -> String {
+    fn resolved_tab_title(&self) -> String {
         if !self.title.trim().is_empty() {
             return self.title.clone();
         }
@@ -292,10 +293,10 @@ impl Agent {
                 return line.chars().take(24).collect();
             }
         }
-        "新会话".to_owned()
+        String::new()
     }
     fn save_active_into_tabs(&mut self, current_draft: String) {
-        self.title = self.active_tab_display_title();
+        self.title = self.resolved_tab_title();
         self.draft = current_draft;
     }
     fn activate(&mut self, id: u64) -> String {
@@ -1395,12 +1396,12 @@ impl CodialApp {
 
 pub(super) fn button(
     id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
+    label: impl Into<ButtonContent>,
     active: bool,
     cx: &mut Context<CodialApp>,
     action: impl Fn(&mut CodialApp, &mut Context<CodialApp>) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
+    let button = div()
         .id(ElementId::Name(id.into()))
         .cursor_pointer()
         .px(px(7.))
@@ -1429,8 +1430,8 @@ pub(super) fn button(
             } else {
                 d.bg(Theme::bg_hover()).text_color(Theme::text_primary())
             }
-        })
-        .child(label.into())
+        });
+    label.into().render(button)
         .on_click(cx.listener(move |this, _, _, cx| {
             action(this, cx);
             cx.notify();
@@ -1496,19 +1497,12 @@ impl CodialApp {
             .bg(Theme::bg_panel());
 
         if !self.connected && !a.busy {
-            return root.p(px(12.)).gap(px(8.)).child("Agent 暂不可用").child(
-                caption("请从顶栏启动本机服务端，或重试连接。"),
-            ).child(button("retry-agent", "重新连接", true, cx, |s, _| {
+            return root.p(px(12.)).gap(px(8.)).child(crate::i18n::t("chat-unavailable")).child(
+                caption(crate::i18n::t("chat-connect")),
+            ).child(button("retry-agent", crate::i18n::t("chat-reconnect"), true, cx, |s, _| {
                 s.trigger_refresh()
             }));
         }
-
-        let title = a
-            .messages
-            .iter()
-            .find(|(role, _)| role == "user")
-            .map(|(_, t)| t.lines().next().unwrap_or_default())
-            .unwrap_or("新对话");
 
         let logged_in_agents: Vec<&Value> = rows(&a.catalog, "agents")
             .iter()
@@ -1523,16 +1517,7 @@ impl CodialApp {
 
         // Top header row: compact 28px bar with left-aligned history toggle, session tabs, and new-tab button.
         let ic = Theme::text_secondary();
-        let icon_history = div()
-            .flex()
-            .flex_col()
-            .justify_between()
-            .w(px(11.0))
-            .h(px(8.0))
-            .child(div().h(px(1.4)).w_full().rounded(px(0.5)).bg(ic))
-            .child(div().h(px(1.4)).w(px(8.0)).rounded(px(0.5)).bg(ic))
-            .child(div().h(px(1.4)).w_full().rounded(px(0.5)).bg(ic));
-
+        let icon_history = glyph(Icon::History, ic);
         let mut tab_strip = div()
             .id("agent-tab-strip")
             .flex_1()
@@ -1543,7 +1528,8 @@ impl CodialApp {
             .gap(px(3.0))
             .overflow_x_scroll();
 
-        let active_title = a.active_tab_display_title();
+        let active_title = a.resolved_tab_title();
+        let active_title = if active_title.is_empty() { crate::i18n::t("agent-new-session") } else { active_title };
         if a.tabs.is_empty() {
             tab_strip = tab_strip.child(
                 div()
@@ -1577,7 +1563,7 @@ impl CodialApp {
                 } else if !tab.title.trim().is_empty() {
                     tab.title.clone()
                 } else {
-                    "新会话".to_owned()
+                    crate::i18n::t("agent-new-session")
                 };
                 let tip_label = tab_label.clone();
                 tab_strip = tab_strip.child(
@@ -1660,7 +1646,8 @@ impl CodialApp {
                                     s.close_chat_tab(tid, cx);
                                     cx.notify();
                                 }))
-                                .child("×"),
+                                .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("common-close")))
+                                .child(icon(Icon::Close)),
                         ),
                 );
             }
@@ -1694,7 +1681,7 @@ impl CodialApp {
                     })
                     .cursor_pointer()
                     .hover(|s| s.bg(Theme::bg_hover()))
-                    .tooltip(tree::tooltip("历史会话"))
+                    .tooltip(tree::tooltip(crate::tr!("icon-history")))
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.agent.history_open = !s.agent.history_open;
                         s.agent.agent_menu_open = false;
@@ -1731,7 +1718,7 @@ impl CodialApp {
                     .text_size(px(14.0))
                     .text_color(Theme::text_secondary())
                     .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::accent_blue()))
-                    .tooltip(tree::tooltip("新建会话"))
+                    .tooltip(tree::tooltip(crate::tr!("icon-new-chat")))
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.open_new_chat_tab(
                             String::new(),
@@ -1741,10 +1728,10 @@ impl CodialApp {
                         );
                         cx.notify();
                     }))
-                    .child("＋"),
+                    .child(icon(Icon::NewChat)),
             );
 
-        let _ = title;
+
         root = root.child(header);
 
         let scroll_handle = (a.page == Page::Chat).then(|| a.scroll.clone());
@@ -1811,7 +1798,7 @@ impl CodialApp {
                                     );
                                     cx.notify();
                                 }))
-                                .child("+ 新增会话"),
+                                .child(labeled(Icon::Add, crate::i18n::t("agent-add-session"))),
                         ),
                 );
             let mut list = div()
@@ -1829,7 +1816,7 @@ impl CodialApp {
                         .p(px(8.0))
                         .text_size(px(11.0))
                         .text_color(Theme::text_muted())
-                        .child("暂无历史对话"),
+                        .child(crate::i18n::t("agent-no-history")),
                 );
             } else {
                 for (hi, chat) in a.history.iter().enumerate() {
@@ -1840,12 +1827,12 @@ impl CodialApp {
                         chat_title=format!("Spec · {chat_title}");
                     }
                     let display_title = if chat_title.is_empty() {
-                        "未命名对话".to_string()
+                        crate::i18n::t("agent-untitled-chat")
                     } else {
-                        chat_title
+                        chat_title.clone()
                     };
                     let tip_title = display_title.clone();
-                    let click_title = display_title.clone();
+                    let click_title = chat_title;
                     let delete_id = id.clone();
                     let selected = a.chat_id.as_ref() == Some(&id);
                     list = list.child(
@@ -1913,7 +1900,7 @@ impl CodialApp {
                                         s.bg(Theme::bg_card())
                                             .text_color(Theme::accent_red())
                                     })
-                                    .tooltip(tree::tooltip("删除会话"))
+                                    .tooltip(tree::tooltip(crate::tr!("icon-delete-chat")))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()
                                     })
@@ -1922,7 +1909,7 @@ impl CodialApp {
                                         s.delete_history_chat(delete_id.clone(), cx);
                                         cx.notify();
                                     }))
-                                    .child("×"),
+                                    .child(icon(Icon::Delete)),
                             ),
                     );
                 }
@@ -2014,7 +2001,7 @@ impl CodialApp {
                 return root.child(
                     div()
                         .p(px(10.0))
-                        .child(caption("此对话正在运行，请稍后从历史重新打开")),
+                        .child(caption(crate::i18n::t("agent-running-elsewhere"))),
                 );
             }
 
@@ -2104,7 +2091,7 @@ impl CodialApp {
                                                     }
                                                     cx.notify();
                                                 }))
-                                                .child("编辑"),
+                                                .tooltip(tree::tooltip(crate::tr!("common-edit"))).child(icon(Icon::Edit)),
                                         )
                                     })
                                     .child(
@@ -2121,7 +2108,7 @@ impl CodialApp {
                                                 s.agent.queued_messages.remove(del_idx);
                                                 cx.notify();
                                             }))
-                                            .child("×"),
+                                            .tooltip(tree::tooltip(crate::tr!("icon-remove"))).child(icon(Icon::Delete)),
                                     ),
                             ),
                     );
@@ -2141,7 +2128,7 @@ impl CodialApp {
                             s.interrupt_and_send_queued();
                             cx.notify();
                         }))
-                        .child("立即发送")
+                        .child(crate::i18n::t("agent-send-now"))
                 } else {
                     div()
                         .id("queued-send-next-btn")
@@ -2158,7 +2145,7 @@ impl CodialApp {
                             }
                             cx.notify();
                         }))
-                        .child("发送下一条")
+                        .child(crate::i18n::t("agent-send-next"))
                 };
 
                 root = root.child(
@@ -2211,7 +2198,7 @@ impl CodialApp {
                                                     s.agent.queued_messages.clear();
                                                     cx.notify();
                                                 }))
-                                                .child("清空"),
+                                                .child(labeled(Icon::Clear,crate::tr!("common-clear"))),
                                         ),
                                 ),
                         )
@@ -2253,37 +2240,15 @@ impl CodialApp {
 
             let perm_mode = a.effective_permission_mode();
             let (perm_icon, perm_label) = match perm_mode {
-                "review" => ("🔒", "Request Review"),
-                "turbo" => ("⚡", "Turbo"),
-                _ => ("🛡", "Auto"),
+                "review" => (Icon::Review, "Request Review"),
+                "turbo" => (Icon::Turbo, "Turbo"),
+                _ => (Icon::Auto, "Auto"),
             };
 
             let has_draft = !self.composer.read(cx).text.trim().is_empty() || !a.active_tools.is_empty();
             let fg = Theme::primary_fg();
-            // Upward arrow drawn with crisp vector PathBuilder (no rotated-border artifacts)
-            let icon_arrow_up = gpui::canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| {
-                    let cx = bounds.origin.x + bounds.size.width * 0.5;
-                    let cy = bounds.origin.y + bounds.size.height * 0.5;
-                    let mut p = PathBuilder::stroke(px(1.8));
-                    // Vertical shaft
-                    p.move_to(point(cx, cy + px(4.5)));
-                    p.line_to(point(cx, cy - px(4.0)));
-                    // Arrowhead wings
-                    p.move_to(point(cx - px(3.8), cy - px(0.5)));
-                    p.line_to(point(cx, cy - px(4.3)));
-                    p.line_to(point(cx + px(3.8), cy - px(0.5)));
-                    if let Ok(shape) = p.build() {
-                        window.paint_path(shape, fg);
-                    }
-                },
-            )
-            .w(px(14.0))
-            .h(px(14.0));
-            // Square stop icon
-            let icon_stop_square = div().w(px(9.0)).h(px(9.0)).rounded(px(2.0)).bg(fg);
-
+            let icon_arrow_up = glyph(Icon::Send, fg);
+            let icon_stop_square = glyph(Icon::Stop, fg);
             let (draft_text, draft_cursor) = {
                 let c = self.composer.read(cx);
                 (c.text.clone(), c.cursor)
@@ -2379,12 +2344,12 @@ impl CodialApp {
 
                 if stage != SlashStage::Root {
                     let sub_title = match stage {
-                        SlashStage::CodialTarget => "← 选择同步目标（Esc 返回）",
-                        SlashStage::SpecUpdateTarget => "← 选择要修改的 Spec（Esc 返回）",
-                        SlashStage::SpecRunTarget => "← 选择要执行的 Spec（Esc 返回）",
-                        SlashStage::SpecCheckTarget => "← 选择要核对的 Spec（Esc 返回）",
-                        SlashStage::UiDesignTarget => "← 选择 UI 设计变更快照（Esc 返回）",
-                        SlashStage::Root => "",
+                        SlashStage::CodialTarget => crate::i18n::t("slash-sync-target"),
+                        SlashStage::SpecUpdateTarget => crate::i18n::t("slash-update-target"),
+                        SlashStage::SpecRunTarget => crate::i18n::t("slash-run-target"),
+                        SlashStage::SpecCheckTarget => crate::i18n::t("slash-check-target"),
+                        SlashStage::UiDesignTarget => crate::i18n::t("agent-design-target"),
+                        SlashStage::Root => String::new(),
                     };
                     menu = menu.child(
                         div()
@@ -2403,7 +2368,7 @@ impl CodialApp {
                                 s.agent.slash_index = 0;
                                 cx.notify();
                             }))
-                            .child(sub_title),
+                            .child(labeled(Icon::Back,sub_title)),
                     );
                 }
 
@@ -2421,7 +2386,7 @@ impl CodialApp {
                             "暂无可核对的 Spec（仅显示执行中或已完成的 Spec）".to_owned()
                         }
                         SlashStage::UiDesignTarget => {
-                            "当前暂无 UI 设计快照，请在设计模式中拾取/批注/修改后保存快照".to_owned()
+                            crate::i18n::t("agent-no-snapshot")
                         }
                         _ => format!("无匹配 \"/{query}\"，按 Enter 仍会原样发送"),
                     };
@@ -2473,7 +2438,7 @@ impl CodialApp {
                                     } else {
                                         Theme::text_muted()
                                     })
-                                    .child(opt.icon),
+                                    .child(icon(opt.icon)),
                             )
                             .child(
                                 div()
@@ -2545,7 +2510,7 @@ impl CodialApp {
                             .p(px(6.0))
                             .text_size(px(11.0))
                             .text_color(Theme::text_muted())
-                            .child("暂无已登录 Agent"),
+                            .child(crate::i18n::t("chat-no-agents")),
                     );
                 } else {
                     for (ai, ag) in logged_in_agents.iter().enumerate() {
@@ -2592,7 +2557,7 @@ impl CodialApp {
                                         div()
                                             .text_size(px(10.5))
                                             .text_color(Theme::accent_blue())
-                                            .child("✓"),
+                                            .child(icon(Icon::Check)),
                                     )
                                 }),
                         );
@@ -2616,7 +2581,7 @@ impl CodialApp {
                                 s.open_settings(cx);
                                 cx.notify();
                             }))
-                            .child("管理 Agent ↗"),
+                            .child(labeled(Icon::External, "管理 Agent")),
                     );
                 dock = dock.child(
                     gpui::deferred(
@@ -2666,7 +2631,7 @@ impl CodialApp {
                     let name = field(skill, "name").to_owned();
                     options = options.child(button(
                         format!("skill-{name}"),
-                        format!("✦ {name}"),
+                        (Icon::Sparkles, name.clone()),
                         a.skill == name,
                         cx,
                         move |s, _| {
@@ -2723,7 +2688,7 @@ impl CodialApp {
                                     } else {
                                         Theme::text_muted()
                                     })
-                                    .child(chip.icon()),
+                                    .child(icon(chip.icon())),
                             )
                             .child(
                                 div()
@@ -2755,7 +2720,7 @@ impl CodialApp {
                                         }
                                         cx.notify();
                                     }))
-                                    .child("×"),
+                                    .tooltip(tree::tooltip(crate::tr!("icon-remove"))).child(icon(Icon::Close)),
                             ),
                     );
                 }
@@ -2766,7 +2731,6 @@ impl CodialApp {
             dock = dock.child(self.composer.clone());
 
             // Composer bottom action bar inside the unified input box:
-            // [/] [Agent ▾] [Model ▾]    [🛡 Perm ▾] [● ↑ / ■]
             let transparent = gpui::rgba(0x00000000);
             let mut right_actions = div().flex().items_center().gap(px(6.0)).flex_none();
             right_actions = right_actions.child(
@@ -2800,13 +2764,13 @@ impl CodialApp {
                         s.agent.slash_menu_open = false;
                         cx.notify();
                     }))
-                    .child(perm_icon)
+                    .child(icon(perm_icon))
                     .child(perm_label)
                     .child(
                         div()
                             .text_size(px(9.5))
                             .text_color(Theme::text_muted())
-                            .child("▾"),
+                            .child(icon(Icon::Down)),
                     ),
             );
             if a.busy && has_draft {
@@ -2827,6 +2791,7 @@ impl CodialApp {
                                 s.cancel_current_turn();
                                 cx.notify();
                             }))
+                            .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("agent-stop")))
                             .child(icon_stop_square),
                     )
                     .child(
@@ -2844,7 +2809,7 @@ impl CodialApp {
                                 s.submit_agent(cx);
                                 cx.notify();
                             }))
-                            .child(icon_arrow_up),
+                            .tooltip(tree::tooltip(crate::tr!("icon-queue-send"))).child(icon_arrow_up),
                     );
             } else if a.busy {
                 // Generating with empty draft: circular button shows square stop icon
@@ -2863,6 +2828,7 @@ impl CodialApp {
                             s.cancel_current_turn();
                             cx.notify();
                         }))
+                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("agent-stop")))
                         .child(icon_stop_square),
                 );
             } else {
@@ -2886,6 +2852,7 @@ impl CodialApp {
                             s.submit_agent(cx);
                             cx.notify();
                         }))
+                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("agent-send")))
                         .child(icon_arrow_up),
                 );
             }
@@ -2945,7 +2912,7 @@ impl CodialApp {
                                         } else {
                                             Theme::text_secondary()
                                         })
-                                        .child("/"),
+                                        .child(icon(Icon::Slash)),
                                 ),
                         )
                         .child(
@@ -2989,7 +2956,7 @@ impl CodialApp {
                                         .flex_none()
                                         .text_size(px(9.5))
                                         .text_color(Theme::text_muted())
-                                        .child("▾"),
+                                        .child(icon(Icon::Down)),
                                 ),
                         )
                         .child(
@@ -3032,7 +2999,7 @@ impl CodialApp {
                                         .flex_none()
                                         .text_size(px(9.5))
                                         .text_color(Theme::text_muted())
-                                        .child("▾"),
+                                        .child(icon(Icon::Down)),
                                 ),
                         ),
                 )

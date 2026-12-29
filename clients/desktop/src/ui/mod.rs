@@ -1,3 +1,4 @@
+pub(crate) mod components;
 pub mod app;
 pub mod canvas_pane;
 mod composer;

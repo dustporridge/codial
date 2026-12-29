@@ -1,9 +1,10 @@
+use crate::ui::components::{Icon, icon};
 use super::*;
-use crate::ui::terminal::TerminalView;
+use crate::ui::terminal::{TerminalLabel, TerminalView};
 use std::path::PathBuf;
 
 impl CodialApp {
-    pub(super) fn terminal_cwd_candidates(&self) -> Vec<(String, PathBuf)> {
+    pub(super) fn terminal_cwd_candidates(&self) -> Vec<(TerminalLabel, PathBuf)> {
         let mut out = Vec::new();
         if let Some(ws) = &self.workspace {
             if !ws.root.is_empty() {
@@ -17,32 +18,31 @@ impl CodialApp {
                         } else {
                             proj.name.clone()
                         };
-                        out.push((label, abs));
+                        out.push((TerminalLabel::Project(label), abs));
                     }
                 }
                 let ws_label = ws
                     .workspace
                     .as_ref()
                     .map(|c| c.name.clone())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| "工作区根目录".into());
-                out.push((format!("{ws_label} (工作区)"), ws_root));
+                    .filter(|n| !n.is_empty());
+                out.push((TerminalLabel::Workspace(ws_label), ws_root));
             }
         }
         if out.is_empty() {
             let fallback = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            out.push(("终端".into(), fallback));
+            out.push((TerminalLabel::Default, fallback));
         }
         out
     }
 
-    fn default_terminal_cwd(&self) -> (String, PathBuf) {
+    fn default_terminal_cwd(&self) -> (TerminalLabel, PathBuf) {
         let candidates = self.terminal_cwd_candidates();
         if let Some(first) = candidates.into_iter().next() {
             return first;
         }
         (
-            "终端".into(),
+            TerminalLabel::Default,
             std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
         )
     }
@@ -101,7 +101,7 @@ impl CodialApp {
 
     pub(super) fn spawn_terminal_tab(
         &mut self,
-        label: String,
+        label: TerminalLabel,
         cwd: PathBuf,
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
@@ -159,7 +159,7 @@ impl CodialApp {
             let tab = tab_entity.read(cx);
             let is_active = idx == active_idx;
             let exited = tab.is_exited();
-            let label = tab.label.clone();
+            let label = tab.label.display();
             let cwd_tip = tab.cwd_display();
             let tab_id = tab.id;
             let dot_color = if exited {
@@ -207,7 +207,7 @@ impl CodialApp {
                                     .text_size(px(10.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(dot_color)
-                                    .child(">_"),
+                                    .child(icon(Icon::Terminal)),
                             )
                             .child(
                                 div()
@@ -243,7 +243,8 @@ impl CodialApp {
                                 cx.stop_propagation();
                                 this.close_terminal_tab(idx, cx);
                             }))
-                            .child("×"),
+                            .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("common-close")))
+                            .child(icon(Icon::Close)),
                     ),
             );
         }
@@ -258,7 +259,7 @@ impl CodialApp {
         let filter = self.specs.list_filter;
 
         let make_mode_btn = |id: &'static str,
-                             label: &'static str,
+                             label: String,
                              target: specs::SpecSideMode,
                              cx: &mut Context<Self>| {
             let selected = side_mode == target;
@@ -314,13 +315,13 @@ impl CodialApp {
                     .gap(px(2.0))
                     .child(make_mode_btn(
                         "spec-side-mode-specs",
-                        "Spec",
+                        "Spec".into(),
                         specs::SpecSideMode::Specs,
                         cx,
                     ))
                     .child(make_mode_btn(
                         "spec-side-mode-nodes",
-                        "节点",
+                        crate::i18n::t("panel-nodes"),
                         specs::SpecSideMode::Nodes,
                         cx,
                     )),
@@ -339,9 +340,9 @@ impl CodialApp {
                     .text_color(Theme::text_muted())
                     .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
                     .tooltip(tree::tooltip(if side_mode == specs::SpecSideMode::Nodes {
-                        "刷新节点状态文档"
+                        crate::i18n::t("panel-refresh-nodes")
                     } else {
-                        "刷新 Spec 列表"
+                        crate::i18n::t("panel-refresh-spec")
                     }))
                     .on_click(cx.listener(|a, _, _, cx| {
                         if a.specs.side_mode == specs::SpecSideMode::Nodes {
@@ -353,7 +354,7 @@ impl CodialApp {
                         }
                         cx.notify();
                     }))
-                    .child("↻"),
+                    .child(icon(Icon::Refresh)),
             );
 
         if side_mode == specs::SpecSideMode::Nodes {
@@ -378,7 +379,7 @@ impl CodialApp {
                         .py(px(8.0))
                         .text_size(px(11.0))
                         .text_color(Theme::text_muted())
-                        .child("暂无节点状态文档"),
+                        .child(crate::i18n::t("panel-no-nodes")),
                 );
             } else {
                 for (idx, target) in targets.iter().enumerate() {
@@ -394,10 +395,10 @@ impl CodialApp {
                         }
                     };
                     let kind_badge = match kind {
-                        "workspace" => "工作台",
-                        "project" => "工程",
-                        "domain" => "域",
-                        _ => "节点",
+                        "workspace" => crate::i18n::t("panel-workbench"),
+                        "project" => crate::i18n::t("panel-project"),
+                        "domain" => crate::i18n::t("panel-domain"),
+                        _ => crate::i18n::t("panel-nodes"),
                     };
                     let dot_color = match status {
                         "clean" => Theme::accent_green(),
@@ -411,13 +412,13 @@ impl CodialApp {
                         },
                     };
                     let status_tip = match status {
-                        "clean" => " · 最新",
-                        "stale" => " · 已过期（需同步）",
-                        "missing" => " · 未生成",
-                        _ => "",
+                        "clean" => crate::i18n::t("panel-latest"),
+                        "stale" => crate::i18n::t("panel-stale"),
+                        "missing" => crate::i18n::t("panel-missing"),
+                        _ => String::new(),
                     };
                     let is_active = active_scope.as_ref() == Some(&scope);
-                    let tip = format!("{}{}", specs::label(target), status_tip);
+                    let tip = if status_tip.is_empty() { specs::label(target).to_string() } else { format!("{} · {status_tip}", specs::label(target)) };
                     node_scroll = node_scroll.child(
                         div()
                             .id(("bottom-node-doc-item", idx))
@@ -465,7 +466,7 @@ impl CodialApp {
                                         Theme::text_muted()
                                     })
                                     .child(if status == "stale" {
-                                        "STALE"
+                                        crate::i18n::t("panel-stale-badge")
                                     } else {
                                         kind_badge
                                     }),
@@ -490,7 +491,7 @@ impl CodialApp {
         }
 
         let make_filter_btn = |id: &'static str,
-                               label: &'static str,
+                               label: String,
                                target: specs::SpecListFilter,
                                cx: &mut Context<Self>| {
             let selected = filter == target;
@@ -530,19 +531,19 @@ impl CodialApp {
             .border_color(Theme::border())
             .child(make_filter_btn(
                 "spec-filter-all",
-                "全部",
+                crate::i18n::t("panel-all"),
                 specs::SpecListFilter::All,
                 cx,
             ))
             .child(make_filter_btn(
                 "spec-filter-incomplete",
-                "未完成",
+                crate::i18n::t("panel-incomplete"),
                 specs::SpecListFilter::Incomplete,
                 cx,
             ))
             .child(make_filter_btn(
                 "spec-filter-done",
-                "已完成",
+                crate::i18n::t("panel-done"),
                 specs::SpecListFilter::Done,
                 cx,
             ));
@@ -565,9 +566,9 @@ impl CodialApp {
 
         if filtered.is_empty() {
             let empty_msg = match filter {
-                specs::SpecListFilter::All => "暂无 Spec",
-                specs::SpecListFilter::Incomplete => "暂无未完成 Spec",
-                specs::SpecListFilter::Done => "暂无已完成 Spec",
+                specs::SpecListFilter::All => crate::i18n::t("panel-empty"),
+                specs::SpecListFilter::Incomplete => crate::i18n::t("panel-empty-open"),
+                specs::SpecListFilter::Done => crate::i18n::t("panel-empty-done"),
             };
             list_scroll = list_scroll.child(
                 div()
@@ -669,7 +670,7 @@ impl CodialApp {
                                                 s.bg(Theme::bg_card())
                                                     .text_color(Theme::accent_amber())
                                             })
-                                            .tooltip(tree::tooltip("归档 Spec"))
+                                            .tooltip(tree::tooltip(crate::i18n::t("panel-archive")))
                                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                 cx.stop_propagation()
                                             })
@@ -678,7 +679,7 @@ impl CodialApp {
                                                 this.archive_spec_entry(&id_archive, rev);
                                                 cx.notify();
                                             }))
-                                            .child("⤓"),
+                                            .child(icon(Icon::Archive)),
                                     )
                                 })
                                 .child(
@@ -698,7 +699,7 @@ impl CodialApp {
                                             s.bg(Theme::bg_card())
                                                 .text_color(Theme::accent_red())
                                         })
-                                        .tooltip(tree::tooltip("删除 Spec"))
+                                        .tooltip(tree::tooltip(crate::i18n::t("panel-delete")))
                                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                             cx.stop_propagation()
                                         })
@@ -712,7 +713,7 @@ impl CodialApp {
                                                 });
                                             cx.notify();
                                         }))
-                                        .child("×"),
+                                        .child(icon(Icon::Delete)),
                                 ),
                         ),
                 );
@@ -753,7 +754,7 @@ impl CodialApp {
 
         let make_tab_btn = |id: &'static str,
                             tab: BottomPanelTab,
-                            label: &'static str,
+                            label: String,
                             dot: Option<gpui::Rgba>,
                             cx: &mut Context<Self>| {
             let is_active = active_tab == tab;
@@ -789,6 +790,11 @@ impl CodialApp {
                 .when_some(dot, |d, c| {
                     d.child(div().size(px(5.5)).rounded(px(99.0)).bg(c))
                 })
+                .child(icon(if tab == BottomPanelTab::Terminal {
+                    Icon::Terminal
+                } else {
+                    Icon::Spec
+                }))
                 .child(label)
         };
 
@@ -812,14 +818,14 @@ impl CodialApp {
                     .child(make_tab_btn(
                         "bottom-tab-terminal",
                         BottomPanelTab::Terminal,
-                        "终端",
+                        crate::i18n::t("chrome-terminal"),
                         term_running.then(Theme::accent_green),
                         cx,
                     ))
                     .child(make_tab_btn(
                         "bottom-tab-spec",
                         BottomPanelTab::Spec,
-                        "Spec",
+                        "Spec".into(),
                         None,
                         cx,
                     )),
@@ -861,12 +867,12 @@ impl CodialApp {
                                 .hover(|s| {
                                     s.bg(Theme::bg_hover()).text_color(Theme::text_primary())
                                 })
-                                .tooltip(tree::tooltip("新建终端"))
+                                .tooltip(tree::tooltip(crate::i18n::t("panel-new-terminal")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     let (label, cwd) = this.default_terminal_cwd();
                                     this.spawn_terminal_tab(label, cwd, Some(window), cx);
                                 }))
-                                .child("+"),
+                                .child(icon(Icon::Add)),
                         )
                         .when(show_cwd_picker, |r| {
                             r.child(
@@ -889,12 +895,12 @@ impl CodialApp {
                                     .hover(|s| {
                                         s.bg(Theme::bg_hover()).text_color(Theme::text_primary())
                                     })
-                                    .tooltip(tree::tooltip("选择工程目录新建终端"))
+                                    .tooltip(tree::tooltip(crate::i18n::t("panel-choose-directory")))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.terminal_cwd_menu_open = !this.terminal_cwd_menu_open;
                                         cx.notify();
                                     }))
-                                    .child("▾"),
+                                    .child(icon(Icon::Down)),
                             )
                         })
                         .child(
@@ -911,7 +917,7 @@ impl CodialApp {
                                 .hover(|s| {
                                     s.bg(Theme::bg_hover()).text_color(Theme::text_primary())
                                 })
-                                .tooltip(tree::tooltip("清屏 (Ctrl+L)"))
+                                .tooltip(tree::tooltip(crate::i18n::t("panel-clear")))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if let Some(t) =
                                         this.terminal_tabs.get(this.terminal_active_tab).cloned()
@@ -922,7 +928,7 @@ impl CodialApp {
                                         });
                                     }
                                 }))
-                                .child("清屏"),
+                                .child(icon(Icon::Clear)),
                         )
                         .child(div().w(px(1.0)).h(px(12.0)).bg(Theme::border()).mx(px(2.0)))
                     })
@@ -940,15 +946,19 @@ impl CodialApp {
                             .cursor_pointer()
                             .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
                             .tooltip(tree::tooltip(if maximized {
-                                "还原高度"
+                                crate::i18n::t("panel-restore")
                             } else {
-                                "最大化面板"
+                                crate::i18n::t("panel-maximize")
                             }))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.bottom_panel_maximized = !this.bottom_panel_maximized;
                                 cx.notify();
                             }))
-                            .child(if maximized { "⤡" } else { "⤢" }),
+                            .child(icon(if maximized {
+                                Icon::Minimize
+                            } else {
+                                Icon::Maximize
+                            })),
                     )
                     .child(
                         div()
@@ -963,13 +973,13 @@ impl CodialApp {
                             .text_color(Theme::text_secondary())
                             .cursor_pointer()
                             .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
-                            .tooltip(tree::tooltip("收起面板 (Ctrl+Shift+`)"))
+                            .tooltip(tree::tooltip(crate::i18n::t("panel-collapse")))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.bottom_panel_open = false;
                                 this.terminal_cwd_menu_open = false;
                                 cx.notify();
                             }))
-                            .child("×"),
+                            .child(icon(Icon::Close)),
                     ),
             )
             .when(cwd_menu_open, |bar| {
@@ -991,6 +1001,7 @@ impl CodialApp {
                 for (idx, (label, path)) in candidates.into_iter().enumerate() {
                     let path_str = path.to_string_lossy().into_owned();
                     let label_clone = label.clone();
+                    let label = label.display();
                     menu = menu.child(
                         div()
                             .id(("term-cwd-opt", idx))

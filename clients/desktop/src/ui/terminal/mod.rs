@@ -4,6 +4,24 @@ pub mod view;
 use gpui::{App, Keystroke};
 pub use view::TerminalView;
 
+#[derive(Clone)]
+pub enum TerminalLabel {
+    Project(String),
+    Workspace(Option<String>),
+    Default,
+}
+
+impl TerminalLabel {
+    pub fn display(&self) -> String {
+        match self {
+            Self::Project(name) => name.clone(),
+            Self::Workspace(Some(name)) => crate::i18n::t_with("panel-workspace", &[("value", name.clone())]),
+            Self::Workspace(None) => crate::i18n::t("panel-root"),
+            Self::Default => crate::i18n::t("chrome-terminal"),
+        }
+    }
+}
+
 pub fn install(_cx: &mut App) {}
 
 /// Matches Ctrl+Shift+` (and Cmd+Shift+` on macOS), accounting for Windows/IME

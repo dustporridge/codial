@@ -1,3 +1,4 @@
+use crate::ui::components::{Icon, UiAction};
 use super::*;
 use crate::ui::app::{
     agent::button,
@@ -71,7 +72,7 @@ impl CodialApp {
                 |a, _| a.linked.mode = Mode::Review,
             ));
         if !l.waiting() {
-            controls = controls.child(button("reload-link", "刷新", false, cx, |a, _| {
+            controls = controls.child(button("reload-link", UiAction::Refresh, false, cx, |a, _| {
                 a.link_action("load")
             }))
         }
@@ -341,7 +342,7 @@ impl CodialApp {
                 for (id, name) in self.agent.available_for_spec() {
                     pane = pane.child(row().mt(px(7.)).child(button(
                         format!("new-{id}"),
-                        format!("＋ {name}"),
+                        (Icon::Add,format!("{name}")),
                         false,
                         cx,
                         move |s, _| {

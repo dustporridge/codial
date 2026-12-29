@@ -1,3 +1,4 @@
+use crate::ui::components::{Icon, glyph, icon, labeled};
 use super::*;
 use crate::api::types::{BoardModule, Workbench};
 use std::collections::BTreeMap;
@@ -933,7 +934,7 @@ impl CodialApp {
                 div()
                     .p(px(36.))
                     .text_color(Theme::text_secondary())
-                    .child("正在加载工程业务模块…"),
+                    .child(crate::i18n::t("workbench-loading-modules")),
             );
         };
         let board_key = Some(format!("project-board:{project_id}"));
@@ -963,16 +964,16 @@ impl CodialApp {
             let mut empty = div().size_full().flex().flex_col().items_center().justify_center()
                 .gap(px(12.)).text_color(Theme::text_secondary()).text_size(px(13.));
             if self.connected && !self.loading {
-                empty = empty.child("选择一个目录作为工作区根目录。")
+                empty = empty.child(crate::i18n::t("bench-choose-root"))
                     .child(agent::button("empty-choose-root", "新建或打开工作区", true, cx,
                         |s, cx| s.open_directory_form(DirectoryMode::Workspace, cx)));
             } else {
-                empty = empty.child("正在加载工作区…");
+                empty = empty.child(crate::i18n::t("bench-loading"));
             }
             return surface.child(empty);
         }
         let Some(g) = self.facts.workbench.as_ref() else {
-            return surface.child("正在加载项目工作台…");
+            return surface.child(crate::i18n::t("bench-loading-projects"));
         };
         if g.projects.is_empty() {
             let empty_view = div()
@@ -989,7 +990,7 @@ impl CodialApp {
                     div()
                         .text_size(px(11.5))
                         .text_color(Theme::text_muted())
-                        .child("可先导入或新建工程，也可直接打开 Spec 规划方案并交由 Agent 创建工程"),
+                        .child(crate::i18n::t("bench-get-started")),
                 )
                 .child(
                     div()
@@ -1142,7 +1143,7 @@ impl CodialApp {
                     .justify_center()
                     .text_size(px(13.))
                     .text_color(Theme::text_muted())
-                    .child("当前工程暂无业务模块，可点击右侧「✦ 分类」进行规划"),
+                    .child(crate::i18n::t("workbench-empty-modules")),
             );
         }
         for (col, &orig_idx) in scene.lane_order.iter().enumerate() {
@@ -1200,7 +1201,7 @@ impl CodialApp {
                             } else {
                                 Theme::accent_blue()
                             })
-                            .child(if in_design { "✦" } else { "◇" })
+                            .child(icon(if in_design { Icon::Design } else { Icon::Package }))
                             .child(
                                 div()
                                     .flex_1()
@@ -1249,7 +1250,7 @@ impl CodialApp {
                                         }
                                         cx.notify();
                                     }))
-                                    .child(if in_design { "退出设计" } else { "✦ 设计" }),
+                                    .child(labeled(Icon::Design,if in_design { crate::i18n::t("uidesign-exit") } else { crate::i18n::t("workbench-design") })),
                             ),
                     )
                     .when(n == 0, |d| {
@@ -1258,7 +1259,7 @@ impl CodialApp {
                                 .p(px(26. * z))
                                 .text_size(px(12. * z))
                                 .text_color(Theme::text_muted())
-                                .child("当前范围内暂无模块"),
+                                .child(crate::i18n::t("bench-no-modules")),
                         )
                     }),
             );
@@ -1458,7 +1459,7 @@ impl CodialApp {
                                 .rounded(px(4.))
                                 .text_color(Theme::accent_blue())
                                 .hover(|s| s.bg(Theme::bg_selected()))
-                                .child(if open { "▾" } else { "▸" })
+                                .child(icon(if open { Icon::Down } else { Icon::Right }))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
                                     this.board.toggle_card(&key);
@@ -1500,7 +1501,7 @@ impl CodialApp {
                                 .bg(Theme::bg_selected())
                                 .text_color(Theme::accent_blue())
                                 .text_size(px(11. * z))
-                                .child("文档")
+                                .child(crate::i18n::t("bench-docs"))
                                 .on_click(cx.listener(move |s, _, _, cx| {
                                     cx.stop_propagation();
                                     s.selected_node_id = Some(format!("module:{docs_id}"));
@@ -1751,7 +1752,7 @@ impl CodialApp {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .when(project_view.is_none() && domain.is_some(), |v| {
-                v.child(button("‹ 全部", false).flex_none().on_click(cx.listener(
+                v.child(button("全部", false).flex().items_center().child(icon(Icon::Left)).flex_none().on_click(cx.listener(
                     |this, _, _, cx| {
                         this.enter_workbench_domain(None);
                         cx.notify();
@@ -1820,7 +1821,7 @@ impl CodialApp {
                             this.toggle_mode_picker(ModePickerMenu::Design);
                             cx.notify();
                         }))
-                        .child(crate::tr!("workbench-enter-ui-design")),
+                        .flex().items_center().gap(px(4.)).child(labeled(Icon::Design,crate::tr!("workbench-enter-ui-design"))).child(icon(Icon::Down)),
                 )
             });
 
@@ -1897,7 +1898,8 @@ impl CodialApp {
                         );
                         cx.notify();
                     }))
-                    .child(super::canvas_icon_minus(ic)),
+                    .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("canvas-zoom-out")))
+                    .child(glyph(Icon::ZoomOut, ic)),
             )
             .child(
                 div()
@@ -1930,7 +1932,8 @@ impl CodialApp {
                         );
                         cx.notify();
                     }))
-                    .child(super::canvas_icon_plus(ic)),
+                    .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("canvas-zoom-in")))
+                    .child(glyph(Icon::ZoomIn, ic)),
             )
             .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
             .child(
@@ -1961,7 +1964,8 @@ impl CodialApp {
                         }
                         cx.notify();
                     }))
-                    .child(super::canvas_icon_fit(if vp.auto_fit {
+                    .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("canvas-fit-view")))
+                    .child(glyph(Icon::FitView, if vp.auto_fit {
                         Theme::accent_blue()
                     } else {
                         ic

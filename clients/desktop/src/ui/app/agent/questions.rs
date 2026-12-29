@@ -1,4 +1,5 @@
 //! Interactive multiple-choice question card parsing and rendering for Agent replies.
+use crate::ui::components::{Icon, icon, labeled};
 use super::*;
 use crate::ui::composer::Composer;
 use std::collections::BTreeMap;
@@ -491,11 +492,15 @@ impl CodialApp {
                 let is_sel = selected.contains(&oi);
                 let q_clone = q.clone();
                 let indicator = if q.multi_select {
-                    if is_sel { "☑" } else { "☐" }
+                    if is_sel {
+                        Icon::Checked
+                    } else {
+                        Icon::Unchecked
+                    }
                 } else if is_sel {
-                    "●"
+                    Icon::Dot
                 } else {
-                    "○"
+                    Icon::Circle
                 };
                 let mut row_el = div()
                     .id(SharedString::from(format!("q-opt-{msg_idx}-{qi}-{oi}")))
@@ -535,7 +540,7 @@ impl CodialApp {
                             } else {
                                 Theme::text_muted()
                             })
-                            .child(indicator),
+                            .child(icon(indicator)),
                     );
 
                 let mut label_col = div().flex_1().min_w_0().flex().flex_col().gap(px(2.0)).child(
@@ -601,7 +606,7 @@ impl CodialApp {
                                 .insert(qi, input);
                             cx.notify();
                         }))
-                        .child("+ 补充说明"),
+                        .child(labeled(Icon::Add, "补充说明")),
                 );
             }
 

@@ -1,3 +1,4 @@
+use crate::ui::components::{Icon, icon, labeled, UiAction, ButtonContent};
 use super::*;
 use crate::api::encode_path_segment as encode;
 
@@ -61,7 +62,7 @@ fn card() -> gpui::Div {
         .bg(Theme::bg_card())
 }
 fn copy(id: String, text: String, cx: &mut Context<CodialApp>) -> impl IntoElement {
-    button(id, "复制 ID", false, cx, move |s, cx| {
+    button(id, UiAction::CopyId, false, cx, move |s, cx| {
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
         s.agent.management.notice = "已复制会话 ID".into();
     })
@@ -293,13 +294,13 @@ impl CodialApp {
         let m = &self.agent.management;
         let mut header = line();
         if m.selected.is_some() {
-            header = header.child(button("rel-back", "‹ 返回", false, cx, |s, _| {
+            header = header.child(button("rel-back", UiAction::Back, false, cx, |s, _| {
                 s.select_relation(None, String::new())
             }));
         }
         header = header.child(div().flex_1().child("会话管理")).child(button(
             "rel-refresh",
-            if m.loading { "加载中…" } else { "刷新" },
+            if m.loading { ButtonContent::from((Icon::Loading,"加载中…")) } else { UiAction::Refresh.into() },
             false,
             cx,
             |s, _| {
@@ -444,13 +445,12 @@ impl CodialApp {
             }
             let key = id.to_string();
             let label = format!(
-                "{}  {name}   ·   {} 个关联",
-                if expanded { "▾" } else { "›" },
+                "{name}   ·   {} 个关联",
                 bound.len()
             );
             groups = groups.child(button(
                 format!("group-{id}"),
-                label,
+                (if expanded { Icon::Down } else { Icon::Right },label),
                 expanded,
                 cx,
                 move |s, _| {
@@ -470,7 +470,7 @@ impl CodialApp {
                     line()
                         .child(button(
                             "probe-agent",
-                            "刷新原生列表",
+                            (Icon::Refresh,"刷新原生列表"),
                             false,
                             cx,
                             move |s, _| s.probe_children(key.clone(), false),
@@ -563,7 +563,7 @@ impl CodialApp {
             .child(
                 div()
                     .mt(px(6.))
-                    .child(format!("◆  主会话   ·   {total} 条")),
+                    .child(labeled(Icon::Chat,format!("主会话   ·   {total} 条"))),
             );
         for (i, c) in children.iter().enumerate() {
             let agent = field(c, "agentId").to_owned();
@@ -576,9 +576,8 @@ impl CodialApp {
                 .cursor_pointer()
                 .child(
                     line()
-                        .child(format!(
-                            "{}  {}{}",
-                            if selected { "▾" } else { "›" },
+                        .child(icon(if selected { Icon::Down } else { Icon::Right })).child(format!(
+                            "{}{}",
                             m.name(&agent),
                             if current { "  · 当前使用" } else { "" }
                         ))
@@ -801,7 +800,7 @@ impl CodialApp {
                         .mt(px(8.))
                         .child(button(
                             "rel-rename",
-                            "重命名",
+                            UiAction::Rename,
                             false,
                             cx,
                             move |s, cx| {

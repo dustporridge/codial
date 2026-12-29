@@ -4,11 +4,28 @@
 
 本篇说明桌面端自维护的日夜主题色阶、Fluent 国际化体系、嵌入式 Sidecar 服务端拉起机制，以及便携版一键打包流程。
 
-[主题系统](../../clients/desktop/src/theme.rs) 定义 L0–L3 配色阶梯；[国际化模块](../../clients/desktop/src/i18n/mod.rs) 与 [locale.rs](../../clients/desktop/src/i18n/locale.rs) 管理语言检测与持久化；[主入口](../../clients/desktop/src/main.rs) 与 [api/mod.rs](../../clients/desktop/src/api/mod.rs) 负责 Sidecar 生命周期。
+[主题系统](../../clients/desktop/src/foundation/theme.rs) 定义 L0–L3 配色阶梯；[国际化模块](../../clients/desktop/src/foundation/i18n/mod.rs) 与 [locale.rs](../../clients/desktop/src/foundation/i18n/locale.rs) 管理语言检测与持久化；[主入口](../../clients/desktop/src/main.rs) 与 [api/mod.rs](../../clients/desktop/src/api/mod.rs) 负责 Sidecar 生命周期。
+
+## 桌面端 UI 基础设施
+
+[foundation](../../clients/desktop/src/foundation/mod.rs) 管理主题、语言和图标。界面通过 [components.rs](../../clients/desktop/src/ui/components.rs) 组合图标、按钮和文案。保留原有的 `crate::theme`、`crate::i18n` 导入路径和 `tr!` 宏。
+
+### 图标与操作
+
+- 桌面端采用 Lucide Static 0.468.0。原始 SVG 位于 [assets/icons/lucide](../../clients/desktop/assets/icons/lucide)，随 Windows 和 macOS 包分发 [许可证](../../clients/desktop/assets/icons/LICENSE)。
+- [manifest.json](../../clients/desktop/assets/icons/manifest.json) 将操作语义映射到文件名。新增图标时按需复制同版本 SVG，在清单里添加名称。多个操作可以共用一张图，如 `Add` 和 `ZoomIn`。
+- [build.rs](../../clients/desktop/build.rs) 生成 Rust 枚举、路径和去重后的嵌入资源表。[Assets](../../clients/desktop/src/foundation/icons.rs) 在应用启动时提供给 GPUI。运行时无需网络、图标字体或外部 SVG 目录。
+- 普通图标使用 `icon(Icon::Close)`，指定主题色使用 `glyph(Icon::Module, Theme::accent_purple())`，带文案使用 `labeled`。行内、工具栏、主操作默认分别为 14、16、18 个逻辑像素。点击区域由按钮控制。
+- 在多个页面复用的操作通过 `UiAction` 关联图标和 `tr!` 文案。纯图标按钮应提供本地化提示。权限、确认、危险决策保留明确文字。翻译资源只存文案。
+- 工程树的类、接口、函数使用 `symbol_badge` 保留 C、I、ƒ。连线、泳道、Markdown 正文与历史消息协议由各自模块处理。
+
+### 验证
+
+在 `clients/desktop` 下执行 `cargo test foundation::` 可验证中英文键和变量一致性，并用 GPUI 将每个 SVG 分别渲染为 12、14、16、18、24、32 像素的图像，检查输出是否包含可见像素。发布前还应在两种主题及语言下检查工具栏、窄面板、弹窗与不同系统缩放比例。
 
 ## 1. 日夜主题与 L0–L3 视觉层级
 
-桌面端默认启用**夜间主题**，顶栏提供图标按钮一键即时切换日间 / 夜间（无需重启）。[theme.rs](../../clients/desktop/src/theme.rs) 统一按四级明度层级定义色板：
+桌面端默认启用**夜间主题**，顶栏提供图标按钮一键即时切换日间 / 夜间（无需重启）。[theme.rs](../../clients/desktop/src/foundation/theme.rs) 统一按四级明度层级定义色板：
 
 | 层级 | 对应区域 | 夜间色值 | 日间色值 | 设计意图 |
 |---|---|---|---|---|

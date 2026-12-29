@@ -1,4 +1,5 @@
 //! Floating model / effort / speed and permission popovers for the Agent dock.
+use crate::ui::components::{Icon, icon};
 use super::*;
 
 impl CodialApp {
@@ -177,13 +178,9 @@ impl CodialApp {
                                 } else {
                                     Theme::text_muted()
                                 })
-                                .child(if selected {
-                                    "✓"
-                                } else if has_effort {
-                                    "›"
-                                } else {
-                                    ""
-                                }),
+                                .children((selected || has_effort).then(|| {
+                                    icon(if selected { Icon::Check } else { Icon::Right })
+                                })),
                         ),
                 );
             }
@@ -327,7 +324,7 @@ impl CodialApp {
                                 div()
                                     .text_size(px(10.5))
                                     .text_color(Theme::accent_blue())
-                                    .child("✓"),
+                                    .child(icon(Icon::Check)),
                             )
                         }),
                 );
@@ -366,10 +363,10 @@ impl CodialApp {
                 "review",
                 "Request Review",
                 "敏感或受限操作前询问确认",
-                "🔒",
+                Icon::Review,
             ),
-            ("auto", "Auto", "只读自动放行，写入与命令前询问", "🛡"),
-            ("turbo", "Turbo", "无限制自动执行全部命令", "⚡"),
+            ("auto", "Auto", "只读自动放行，写入与命令前询问", Icon::Auto),
+            ("turbo", "Turbo", "无限制自动执行全部命令", Icon::Turbo),
         ] {
             let selected = current == id;
             pop = pop.child(
@@ -411,7 +408,7 @@ impl CodialApp {
                                     } else {
                                         Theme::text_muted()
                                     })
-                                    .child(glyph),
+                                    .child(icon(glyph)),
                             )
                             .child(
                                 div()
@@ -440,7 +437,7 @@ impl CodialApp {
                             div()
                                 .text_size(px(11.0))
                                 .text_color(Theme::accent_blue())
-                                .child("✓"),
+                                .child(icon(Icon::Check)),
                         )
                     }),
             );

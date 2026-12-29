@@ -9,25 +9,25 @@ use std::sync::OnceLock;
 use super::locale::ActiveLocale;
 
 const ZH_CN_FILES: &[(&str, &str)] = &[
-    ("common.ftl", include_str!("../../locales/zh-CN/common.ftl")),
-    ("chrome.ftl", include_str!("../../locales/zh-CN/chrome.ftl")),
-    ("canvas.ftl", include_str!("../../locales/zh-CN/canvas.ftl")),
-    ("code_view.ftl", include_str!("../../locales/zh-CN/code_view.ftl")),
-    ("agent.ftl", include_str!("../../locales/zh-CN/agent.ftl")),
-    ("spec.ftl", include_str!("../../locales/zh-CN/spec.ftl")),
-    ("ui_design.ftl", include_str!("../../locales/zh-CN/ui_design.ftl")),
-    ("errors.ftl", include_str!("../../locales/zh-CN/errors.ftl")),
+    ("common.ftl", include_str!("../../../locales/zh-CN/common.ftl")),
+    ("chrome.ftl", include_str!("../../../locales/zh-CN/chrome.ftl")),
+    ("canvas.ftl", include_str!("../../../locales/zh-CN/canvas.ftl")),
+    ("code_view.ftl", include_str!("../../../locales/zh-CN/code_view.ftl")),
+    ("agent.ftl", include_str!("../../../locales/zh-CN/agent.ftl")),
+    ("spec.ftl", include_str!("../../../locales/zh-CN/spec.ftl")),
+    ("ui_design.ftl", include_str!("../../../locales/zh-CN/ui_design.ftl")),
+    ("errors.ftl", include_str!("../../../locales/zh-CN/errors.ftl")),
 ];
 
 const EN_US_FILES: &[(&str, &str)] = &[
-    ("common.ftl", include_str!("../../locales/en-US/common.ftl")),
-    ("chrome.ftl", include_str!("../../locales/en-US/chrome.ftl")),
-    ("canvas.ftl", include_str!("../../locales/en-US/canvas.ftl")),
-    ("code_view.ftl", include_str!("../../locales/en-US/code_view.ftl")),
-    ("agent.ftl", include_str!("../../locales/en-US/agent.ftl")),
-    ("spec.ftl", include_str!("../../locales/en-US/spec.ftl")),
-    ("ui_design.ftl", include_str!("../../locales/en-US/ui_design.ftl")),
-    ("errors.ftl", include_str!("../../locales/en-US/errors.ftl")),
+    ("common.ftl", include_str!("../../../locales/en-US/common.ftl")),
+    ("chrome.ftl", include_str!("../../../locales/en-US/chrome.ftl")),
+    ("canvas.ftl", include_str!("../../../locales/en-US/canvas.ftl")),
+    ("code_view.ftl", include_str!("../../../locales/en-US/code_view.ftl")),
+    ("agent.ftl", include_str!("../../../locales/en-US/agent.ftl")),
+    ("spec.ftl", include_str!("../../../locales/en-US/spec.ftl")),
+    ("ui_design.ftl", include_str!("../../../locales/en-US/ui_design.ftl")),
+    ("errors.ftl", include_str!("../../../locales/en-US/errors.ftl")),
 ];
 
 static ZH_CN_CATALOG: OnceLock<HashMap<String, String>> = OnceLock::new();
@@ -174,6 +174,26 @@ mod tests {
                 zh_vars, en_vars,
                 "variable mismatch for key `{k}`: zh={zh_vars:?} vs en={en_vars:?}"
             );
+        }
+    }
+
+    #[test]
+    fn desktop_labels_resolve_in_both_languages() {
+        for key in [
+            "explorer-business-modules", "explorer-base-categories", "chrome-terminal",
+            "agent-new-session", "agent-add-session", "agent-empty-title", "agent-empty-hint",
+            "agent-input-placeholder", "chrome-design", "uidesign-inspect-hint",
+        ] {
+            let zh = translate(ActiveLocale::ZhCn, key, &[]);
+            let en = translate(ActiveLocale::EnUs, key, &[]);
+            assert_ne!(zh, key);
+            assert_ne!(en, key);
+            assert_ne!(zh, en, "{key}");
+        }
+        let args = [("selected", "2".into()), ("total", "5".into())];
+        for locale in [ActiveLocale::ZhCn, ActiveLocale::EnUs] {
+            let text = translate(locale, "uidesign-snapshot-selection", &args);
+            assert!(text.contains("2/5"), "{text}");
         }
     }
 

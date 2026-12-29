@@ -1,4 +1,5 @@
 //! Workspace catalog. Scope keys are stable IDs, never display names or tree paths.
+use crate::ui::components::{UiAction};
 use super::*;
 
 const ROLES: [(&str, &str); 3] = [
@@ -341,7 +342,7 @@ impl CodialApp {
                             .text_color(Theme::text_secondary())
                             .child("Spec 列表"),
                     )
-                    .child(button("spec-reload", "刷新", false, cx, |a, _| {
+                    .child(button("spec-reload", UiAction::Refresh, false, cx, |a, _| {
                         a.spec_request("list", String::new(), Value::Null)
                     })),
             )

@@ -1,4 +1,5 @@
 //! Line-start / slash command picker, 2-level target menus, and Tool Chips.
+use crate::ui::components::Icon;
 use super::*;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,14 +22,14 @@ pub(super) enum ToolChip {
 }
 
 impl ToolChip {
-    pub(super) fn icon(&self) -> &'static str {
+    pub(super) fn icon(&self) -> Icon {
         match self {
-            Self::CodialWorkspace | Self::CodialProject { .. } | Self::SyncNotes => "✦",
+            Self::CodialWorkspace | Self::CodialProject { .. } | Self::SyncNotes => Icon::Sparkles,
             Self::SpecCreate
             | Self::SpecUpdate { .. }
             | Self::SpecRun { .. }
-            | Self::SpecCheck { .. } => "✦",
-            Self::UiDesign { .. } => "◈",
+            | Self::SpecCheck { .. } => Icon::Sparkles,
+            Self::UiDesign { .. } => Icon::Design,
             Self::Native { name } => native_cmd_icon(name),
         }
     }
@@ -58,17 +59,17 @@ impl ToolChip {
     }
 }
 
-pub(super) fn native_cmd_icon(name: &str) -> &'static str {
+pub(super) fn native_cmd_icon(name: &str) -> Icon {
     match name.to_ascii_lowercase().as_str() {
-        "compact" => "⇕",
-        "goal" => "⏱",
-        "browser" => "🌐",
-        "plan" => "☰",
-        "schedule" => "◔",
-        "teamwork" => "⌘",
-        "grill-me" => "💬",
-        "btw" => "✎",
-        _ => "/",
+        "compact" => Icon::Compact,
+        "goal" => Icon::Goal,
+        "browser" => Icon::Browser,
+        "plan" => Icon::Menu,
+        "schedule" => Icon::Schedule,
+        "teamwork" => Icon::Command,
+        "grill-me" => Icon::Chat,
+        "btw" => Icon::Edit,
+        _ => Icon::Command,
     }
 }
 
@@ -91,7 +92,7 @@ pub(super) enum SlashOptionAction {
 
 #[derive(Clone, Debug)]
 pub(super) struct SlashOption {
-    pub(super) icon: &'static str,
+    pub(super) icon: Icon,
     pub(super) name: String,
     pub(super) description: String,
     pub(super) badge: Option<String>,
@@ -168,7 +169,7 @@ impl CodialApp {
                 let note_pending = self.note_sync_pending_count();
                 let platform = [
                     SlashOption {
-                        icon: "✦",
+                        icon: Icon::Sparkles,
                         name: "codial".into(),
                         description: "按需增量同步工作台或指定工程（L1/L3/L5）".into(),
                         badge: (wb_pending > 0).then(|| format!("{wb_pending}")),
@@ -176,7 +177,7 @@ impl CodialApp {
                         action: SlashOptionAction::EnterStage(SlashStage::CodialTarget),
                     },
                     SlashOption {
-                        icon: "✦",
+                        icon: Icon::Sparkles,
                         name: "sync-docs".into(),
                         description: "按需增量同步三层节点（工作台/工程/业务域）状态文档".into(),
                         badge: (note_pending > 0).then(|| format!("{note_pending}")),
@@ -184,7 +185,7 @@ impl CodialApp {
                         action: SlashOptionAction::AttachChip(ToolChip::SyncNotes),
                     },
                     SlashOption {
-                        icon: "✦",
+                        icon: Icon::Sparkles,
                         name: "spec-create".into(),
                         description: "新建 Spec 需求与开发草稿（按标准 5 节格式）".into(),
                         badge: None,
@@ -192,7 +193,7 @@ impl CodialApp {
                         action: SlashOptionAction::AttachChip(ToolChip::SpecCreate),
                     },
                     SlashOption {
-                        icon: "✦",
+                        icon: Icon::Sparkles,
                         name: "spec-update".into(),
                         description: "选择 Spec 按意见修订需求、开发或选配文档".into(),
                         badge: None,
@@ -200,7 +201,7 @@ impl CodialApp {
                         action: SlashOptionAction::EnterStage(SlashStage::SpecUpdateTarget),
                     },
                     SlashOption {
-                        icon: "✦",
+                        icon: Icon::Sparkles,
                         name: "spec-run".into(),
                         description: "选择 Spec 按开发文档与任务清单执行落地".into(),
                         badge: None,
@@ -208,7 +209,7 @@ impl CodialApp {
                         action: SlashOptionAction::EnterStage(SlashStage::SpecRunTarget),
                     },
                     SlashOption {
-                        icon: "✦",
+                        icon: Icon::Sparkles,
                         name: "spec-check".into(),
                         description: "选择 Spec 执行只读验收核对与差距分析".into(),
                         badge: None,
@@ -216,7 +217,7 @@ impl CodialApp {
                         action: SlashOptionAction::EnterStage(SlashStage::SpecCheckTarget),
                     },
                     SlashOption {
-                        icon: "◈",
+                        icon: Icon::Design,
                         name: "ui-design".into(),
                         description: "选择 UI 设计变更快照（批注/拾取/临时修改）参照修改源码".into(),
                         badge: (!self.ui_design.snapshots.is_empty())
@@ -256,7 +257,7 @@ impl CodialApp {
                 let mut opts = Vec::new();
                 let (wb_pending, _) = self.workspace_sync_badge();
                 opts.push(SlashOption {
-                    icon: "◈",
+                    icon: Icon::Design,
                     name: "全部工作台".into(),
                     description: "自底向上按需同步全部工程与跨工程业务域".into(),
                     badge: Some(if wb_pending > 0 {
@@ -270,7 +271,7 @@ impl CodialApp {
                 for proj in &self.tree {
                     let (p_pending, _) = self.project_sync_badge(&proj.project_id);
                     opts.push(SlashOption {
-                        icon: "▪",
+                        icon: Icon::Package,
                         name: proj.project_name.clone(),
                         description: format!("同步工程 {} 的 L1 基础分类与 L3 业务模块", proj.project_id),
                         badge: Some(if p_pending > 0 {
@@ -326,21 +327,21 @@ impl CodialApp {
                     };
                     let (icon, chip) = match stage {
                         SlashStage::SpecUpdateTarget => (
-                            "✎",
+                            Icon::Edit,
                             ToolChip::SpecUpdate {
                                 spec_id: sid.clone(),
                                 title: title.clone(),
                             },
                         ),
                         SlashStage::SpecRunTarget => (
-                            "▶",
+                            Icon::Play,
                             ToolChip::SpecRun {
                                 spec_id: sid.clone(),
                                 title: title.clone(),
                             },
                         ),
                         _ => (
-                            "✓",
+                            Icon::Check,
                             ToolChip::SpecCheck {
                                 spec_id: sid.clone(),
                                 title: title.clone(),
@@ -370,7 +371,7 @@ impl CodialApp {
                         _ => format!("{selected_count}/{total_count} · 草稿"),
                     };
                     opts.push(SlashOption {
-                        icon: "◈",
+                        icon: Icon::Design,
                         name: format!("{} · {}", snap.component_name, snap.title),
                         description: format!("{} ({})", snap.file, snap.viewport),
                         badge: Some(status_badge),
@@ -467,7 +468,9 @@ impl CodialApp {
         }
         // Platform tool chip takes priority
         if let Some(platform) = chips.iter().find(|c| c.is_platform()) {
-            let header = format!("{} {}", platform.icon(), platform.label());
+            // Keep legacy message content stable for stored and queued turns.
+            let marker = if matches!(platform, ToolChip::UiDesign { .. }) { "◈" } else { "✦" };
+            let header = format!("{marker} {}", platform.label());
             let display = if trimmed.is_empty() {
                 header.clone()
             } else {
@@ -570,7 +573,7 @@ impl CodialApp {
             .join(" ");
         let display_prefix = chips
             .iter()
-            .map(|c| format!("{} {}", c.icon(), c.label()))
+            .map(|c| c.label())
             .collect::<Vec<_>>()
             .join("  ");
         let content = if trimmed.is_empty() {

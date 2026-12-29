@@ -1,4 +1,5 @@
 //! The inspector follows selection. Only an explicit edit creates a draft or opens a chat.
+use crate::ui::components::{Icon, icon};
 use super::*;
 use crate::ui::markdown::render_markdown;
 
@@ -360,7 +361,7 @@ impl CodialApp {
                                 div()
                                     .text_size(px(10.5))
                                     .text_color(Theme::accent_blue())
-                                    .child("✓"),
+                                    .child(icon(Icon::Check)),
                             )
                         }),
                 );
@@ -551,7 +552,7 @@ impl CodialApp {
                                                 .flex_none()
                                                 .text_size(px(9.5))
                                                 .text_color(Theme::text_muted())
-                                                .child("▾"),
+                                                .child(icon(Icon::Down)),
                                         ),
                                 )
                                 .when_some(view_popover, |wrap, pop| wrap.child(pop)),

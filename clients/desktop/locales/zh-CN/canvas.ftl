@@ -15,13 +15,13 @@ canvas-zoom-out = 缩小
 canvas-zoom-reset = 重置缩放
 canvas-toggle-inspector = 节点详情
 
-workbench-enter-spec = 📐 Spec ▾
-workbench-enter-ui-design = ✦ UI 设计 ▾
+workbench-enter-spec = Spec
+workbench-enter-ui-design = UI 设计
 workbench-pick-projects-spec = 选择进入 Spec 模式的工程
 workbench-pick-projects-ui = 选择进入 UI 设计模式的工程
 workbench-pick-confirm = 进入模式 ({ $count })
 workbench-pick-empty = 请至少选择一个工程
-workbench-exit-mode = ← 退出模式
+workbench-exit-mode = 退出模式
 
 inspector-title = 节点详情
 inspector-empty = 点击画布节点查看详情

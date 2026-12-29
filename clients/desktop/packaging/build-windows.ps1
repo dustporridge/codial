@@ -78,6 +78,7 @@ if (Test-Path $ShaPath)  { Remove-Item -Force $ShaPath }
 
 $BinDir = Join-Path $StageDir "bin"
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
+Copy-Item (Join-Path $DesktopDir "assets/icons/LICENSE") (Join-Path $StageDir "LICENSE-Lucide")
 Copy-Item $DesktopBin (Join-Path $StageDir "Codial.exe")
 Copy-Item $ServerBin  (Join-Path $BinDir   "codial.exe")
 

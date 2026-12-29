@@ -1,3 +1,4 @@
+use crate::ui::components::{Icon, labeled};
 use super::session::{TerminalSession, TerminalSnapshot, resolve_color};
 use crate::theme::Theme;
 use alacritty_terminal::{
@@ -75,7 +76,7 @@ impl Default for GridMetrics {
 
 pub struct TerminalView {
     pub id: u64,
-    pub label: String,
+    pub label: super::TerminalLabel,
     session: Option<Arc<TerminalSession>>,
     spawn_error: Option<String>,
     focus: FocusHandle,
@@ -88,7 +89,7 @@ pub struct TerminalView {
 }
 
 impl TerminalView {
-    pub fn new(id: u64, label: String, cwd: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(id: u64, label: super::TerminalLabel, cwd: PathBuf, cx: &mut Context<Self>) -> Self {
         let (wakeup_tx, wakeup_rx) = mpsc::channel::<()>();
         let (session, spawn_error) = match TerminalSession::spawn(cwd, 100, 18, wakeup_tx) {
             Ok(s) => (Some(Arc::new(s)), None),
@@ -817,7 +818,7 @@ impl Render for TerminalView {
                 .p(px(12.0))
                 .text_size(px(12.0))
                 .text_color(Theme::accent_red())
-                .child(format!("终端启动失败: {err}"))
+                .child(crate::i18n::t_with("panel-start-error", &[("error", err.to_string())]))
                 .into_any_element();
         }
 
@@ -985,7 +986,7 @@ impl Render for TerminalView {
                                 cx.notify();
                             }
                         }))
-                        .child(format!("↑ {display_offset} · 回到底部")),
+                        .child(labeled(Icon::Down,crate::i18n::t_with("panel-bottom", &[("offset", display_offset.to_string())]))),
                 )
             })
             .when(exited, |d| {
@@ -1002,7 +1003,7 @@ impl Render for TerminalView {
                         .border_color(Theme::border())
                         .text_size(px(11.0))
                         .text_color(Theme::text_muted())
-                        .child("进程已退出"),
+                        .child(crate::i18n::t("panel-exited")),
                 )
             })
             .into_any_element()

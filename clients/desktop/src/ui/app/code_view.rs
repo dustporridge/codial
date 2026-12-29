@@ -1,3 +1,4 @@
+use crate::ui::components::{Icon, glyph, icon_button, UiAction};
 use super::*;
 use crate::api::types::{ProjectFileContent, ProjectFileEntry};
 use gpui::{ClipboardItem, ScrollHandle};
@@ -67,32 +68,8 @@ pub(super) enum CodeViewMsg {
     },
 }
 
-/// Crisp vector `</>` icon drawn with `PathBuilder` (14x14).
-pub(super) fn code_toggle_icon(color: gpui::Rgba) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let cx = bounds.origin.x + bounds.size.width * 0.5;
-            let cy = bounds.origin.y + bounds.size.height * 0.5;
-            let mut p = PathBuilder::stroke(px(1.3));
-            // `<`
-            p.move_to(point(cx - px(2.5), cy - px(3.0)));
-            p.line_to(point(cx - px(5.5), cy));
-            p.line_to(point(cx - px(2.5), cy + px(3.0)));
-            // `/`
-            p.move_to(point(cx + px(1.0), cy - px(3.8)));
-            p.line_to(point(cx - px(1.0), cy + px(3.8)));
-            // `>`
-            p.move_to(point(cx + px(2.5), cy - px(3.0)));
-            p.line_to(point(cx + px(5.5), cy));
-            p.line_to(point(cx + px(2.5), cy + px(3.0)));
-            if let Ok(shape) = p.build() {
-                window.paint_path(shape, color);
-            }
-        },
-    )
-    .w(px(14.0))
-    .h(px(14.0))
+pub(super) fn code_toggle_icon(color: gpui::Rgba) -> gpui::Svg {
+    glyph(Icon::Code, color)
 }
 
 impl CodialApp {
@@ -504,7 +481,7 @@ impl CodialApp {
                 )
             })
             .child(
-                div()
+                icon_button(div()
                     .id(ElementId::Name(SharedString::from(format!(
                         "code-copy-path-{tab_id}"
                     ))))
@@ -520,12 +497,11 @@ impl CodialApp {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy_path_val.clone()));
                         this.status_message = crate::tr!("code-copied-path", path = copy_path_val);
                         cx.notify();
-                    }))
-                    .child(crate::tr!("code-copy-path")),
+                    })), UiAction::CopyPath),
             )
             .when_some(copy_content_val, |d, content| {
                 d.child(
-                    div()
+                    icon_button(div()
                         .id(ElementId::Name(SharedString::from(format!(
                             "code-copy-src-{tab_id}"
                         ))))
@@ -541,12 +517,11 @@ impl CodialApp {
                             cx.write_to_clipboard(ClipboardItem::new_string(content.clone()));
                             this.status_message = crate::tr!("code-copied-source", path = rel_path_for_copy);
                             cx.notify();
-                        }))
-                        .child(crate::tr!("code-copy-source")),
+                        })), UiAction::CopySource),
                 )
             })
             .child(
-                div()
+                icon_button(div()
                     .id(ElementId::Name(SharedString::from(format!(
                         "code-reload-{tab_id}"
                     ))))
@@ -561,8 +536,7 @@ impl CodialApp {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.fetch_source_file_if_needed(&reload_pid, &reload_rel, true);
                         cx.notify();
-                    }))
-                    .child(format!("↻ {}", crate::tr!("common-refresh"))),
+                    })), UiAction::Refresh),
             );
 
         let body: AnyElement = if loading && file.is_none() {
@@ -746,6 +720,8 @@ fn format_bytes(bytes: u64) -> String {
 
 #[derive(Clone, Copy)]
 enum FileGlyph {
+    Image,
+    Json,
     Code,
     Config,
     Markup,
@@ -769,7 +745,9 @@ fn classify_file_icon(name: &str) -> (FileGlyph, gpui::Rgba) {
         "go" => (FileGlyph::Code, Theme::accent_cyan()),
         "c" | "h" | "cc" | "cpp" | "hpp" | "cs" => (FileGlyph::Code, Theme::accent_blue()),
         "sql" | "sh" | "bash" | "ps1" => (FileGlyph::Code, Theme::accent_purple()),
-        "json" | "jsonc" | "toml" | "yaml" | "yml" | "properties" | "ini" => {
+        "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "ico" => (FileGlyph::Image, Theme::accent_purple()),
+        "json" | "jsonc" => (FileGlyph::Json, Theme::accent_purple()),
+        "toml" | "yaml" | "yml" | "properties" | "ini" => {
             (FileGlyph::Config, Theme::accent_purple())
         }
         "html" | "htm" | "xml" | "svg" => (FileGlyph::Markup, Theme::accent_amber()),
@@ -779,127 +757,21 @@ fn classify_file_icon(name: &str) -> (FileGlyph, gpui::Rgba) {
     }
 }
 
-/// Crisp 14x14 vector folder icon (JetBrains / Zed New UI style).
-fn folder_icon(open: bool) -> impl IntoElement {
-    let color = if open {
-        Theme::accent_amber()
-    } else {
-        Theme::text_muted()
-    };
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let x = bounds.origin.x;
-            let y = bounds.origin.y;
-            let mut p = PathBuilder::stroke(px(1.2));
-            if open {
-                // Folder back + tab
-                p.move_to(point(x + px(1.8), y + px(10.8)));
-                p.line_to(point(x + px(1.8), y + px(3.2)));
-                p.line_to(point(x + px(5.6), y + px(3.2)));
-                p.line_to(point(x + px(6.8), y + px(4.6)));
-                p.line_to(point(x + px(11.6), y + px(4.6)));
-                p.line_to(point(x + px(11.6), y + px(6.2)));
-                // Open front flap
-                p.move_to(point(x + px(1.8), y + px(10.8)));
-                p.line_to(point(x + px(3.3), y + px(6.4)));
-                p.line_to(point(x + px(12.6), y + px(6.4)));
-                p.line_to(point(x + px(11.1), y + px(10.8)));
-                p.line_to(point(x + px(1.8), y + px(10.8)));
-            } else {
-                p.move_to(point(x + px(1.8), y + px(3.2)));
-                p.line_to(point(x + px(5.6), y + px(3.2)));
-                p.line_to(point(x + px(6.8), y + px(4.6)));
-                p.line_to(point(x + px(12.2), y + px(4.6)));
-                p.line_to(point(x + px(12.2), y + px(10.8)));
-                p.line_to(point(x + px(1.8), y + px(10.8)));
-                p.line_to(point(x + px(1.8), y + px(3.2)));
-            }
-            if let Ok(shape) = p.build() {
-                window.paint_path(shape, color);
-            }
-        },
-    )
-    .flex_none()
-    .w(px(14.0))
-    .h(px(14.0))
+fn folder_icon(open: bool) -> gpui::Svg {
+    glyph(if open { Icon::FolderOpen } else { Icon::Folder }, Theme::accent_amber())
 }
 
-/// Crisp 14x14 vector file icon (folded page / braces / angle brackets + brand color).
-fn file_icon(name: &str) -> impl IntoElement {
-    let (glyph, color) = classify_file_icon(name);
-    canvas(
-        |_, _, _| {},
-        move |bounds, _, window, _| {
-            let x = bounds.origin.x;
-            let y = bounds.origin.y;
-            let mut p = PathBuilder::stroke(px(1.2));
-            match glyph {
-                FileGlyph::Config => {
-                    // Left `{`
-                    p.move_to(point(x + px(5.4), y + px(2.6)));
-                    p.line_to(point(x + px(4.0), y + px(3.8)));
-                    p.line_to(point(x + px(4.0), y + px(6.0)));
-                    p.line_to(point(x + px(2.6), y + px(7.0)));
-                    p.line_to(point(x + px(4.0), y + px(8.0)));
-                    p.line_to(point(x + px(4.0), y + px(10.2)));
-                    p.line_to(point(x + px(5.4), y + px(11.4)));
-                    // Right `}`
-                    p.move_to(point(x + px(8.6), y + px(2.6)));
-                    p.line_to(point(x + px(10.0), y + px(3.8)));
-                    p.line_to(point(x + px(10.0), y + px(6.0)));
-                    p.line_to(point(x + px(11.4), y + px(7.0)));
-                    p.line_to(point(x + px(10.0), y + px(8.0)));
-                    p.line_to(point(x + px(10.0), y + px(10.2)));
-                    p.line_to(point(x + px(8.6), y + px(11.4)));
-                }
-                FileGlyph::Markup => {
-                    // `< >`
-                    p.move_to(point(x + px(5.4), y + px(3.8)));
-                    p.line_to(point(x + px(2.2), y + px(7.0)));
-                    p.line_to(point(x + px(5.4), y + px(10.2)));
-                    p.move_to(point(x + px(8.6), y + px(3.8)));
-                    p.line_to(point(x + px(11.8), y + px(7.0)));
-                    p.line_to(point(x + px(8.6), y + px(10.2)));
-                }
-                FileGlyph::Code | FileGlyph::Doc | FileGlyph::Plain => {
-                    // Folded-corner page outline
-                    p.move_to(point(x + px(3.0), y + px(2.0)));
-                    p.line_to(point(x + px(8.2), y + px(2.0)));
-                    p.line_to(point(x + px(11.2), y + px(5.0)));
-                    p.line_to(point(x + px(11.2), y + px(12.0)));
-                    p.line_to(point(x + px(3.0), y + px(12.0)));
-                    p.line_to(point(x + px(3.0), y + px(2.0)));
-                    // Corner fold crease
-                    p.move_to(point(x + px(8.0), y + px(2.2)));
-                    p.line_to(point(x + px(8.0), y + px(5.2)));
-                    p.line_to(point(x + px(11.0), y + px(5.2)));
-
-                    if matches!(glyph, FileGlyph::Code) {
-                        // Two short indented code lines
-                        p.move_to(point(x + px(4.8), y + px(7.6)));
-                        p.line_to(point(x + px(8.6), y + px(7.6)));
-                        p.move_to(point(x + px(5.8), y + px(9.8)));
-                        p.line_to(point(x + px(9.4), y + px(9.8)));
-                    } else if matches!(glyph, FileGlyph::Doc) {
-                        // Three clean text lines
-                        p.move_to(point(x + px(4.6), y + px(6.8)));
-                        p.line_to(point(x + px(9.4), y + px(6.8)));
-                        p.move_to(point(x + px(4.6), y + px(8.6)));
-                        p.line_to(point(x + px(9.4), y + px(8.6)));
-                        p.move_to(point(x + px(4.6), y + px(10.4)));
-                        p.line_to(point(x + px(7.6), y + px(10.4)));
-                    }
-                }
-            }
-            if let Ok(shape) = p.build() {
-                window.paint_path(shape, color);
-            }
-        },
-    )
-    .flex_none()
-    .w(px(14.0))
-    .h(px(14.0))
+fn file_icon(name: &str) -> gpui::Svg {
+    let (kind,color) = classify_file_icon(name);
+    glyph(match kind {
+        FileGlyph::Code => Icon::FileCode,
+        FileGlyph::Config => Icon::Config,
+        FileGlyph::Markup => Icon::Markup,
+        FileGlyph::Doc => Icon::Document,
+        FileGlyph::Image => Icon::Image,
+        FileGlyph::Json => Icon::Json,
+        FileGlyph::Plain => Icon::File,
+    }, color)
 }
 
 fn is_keyword(word: &str, lang: &str) -> bool {

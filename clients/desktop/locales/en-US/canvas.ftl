@@ -15,13 +15,13 @@ canvas-zoom-out = Zoom Out
 canvas-zoom-reset = Reset Zoom
 canvas-toggle-inspector = Inspector
 
-workbench-enter-spec = 📐 Spec ▾
-workbench-enter-ui-design = ✦ UI Design ▾
+workbench-enter-spec = Spec
+workbench-enter-ui-design = UI Design
 workbench-pick-projects-spec = Select projects for Spec mode
 workbench-pick-projects-ui = Select projects for UI Design mode
 workbench-pick-confirm = Enter ({ $count })
 workbench-pick-empty = Select at least one project
-workbench-exit-mode = ← Exit Mode
+workbench-exit-mode = Exit Mode
 
 inspector-title = Inspector
 inspector-empty = Select a node on the canvas to inspect

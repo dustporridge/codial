@@ -40,6 +40,7 @@ pub struct Composer {
     max_height: f32,
     measured_height: Rc<Cell<f32>>,
     hint: String,
+    hint_key: Option<&'static str>,
     focus: FocusHandle,
     pub text: String,
     pub cursor: usize,
@@ -72,7 +73,8 @@ impl Composer {
             min_height: 82.,
             max_height: 82.,
             measured_height: Rc::new(Cell::new(82.)),
-            hint: "输入消息或 / 调用命令，Enter 发送 · Shift+Enter 换行".into(),
+            hint: String::new(),
+            hint_key: Some("agent-input-placeholder"),
             focus: cx.focus_handle(),
             text: String::new(),
             cursor: 0,
@@ -100,10 +102,17 @@ impl Composer {
         input.multiline_field = height > 42.;
         input
     }
+    pub fn localized_field(text: String, key: &'static str, height: f32, cx: &mut Context<Self>) -> Self {
+        let mut input = Self::field(text, "", height, cx);
+        input.hint_key = Some(key);
+        input
+    }
+
     pub fn field(text: String, hint: &str, height: f32, cx: &mut Context<Self>) -> Self {
         let mut input = Self::new(cx);
         input.set(text, cx);
         input.height = height;
+        input.hint_key = None;
         input.hint = hint.into();
         input
     }
@@ -550,7 +559,7 @@ impl Render for Composer {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus.is_focused(w);
         let mut text = StyledText::new(if self.text.is_empty() {
-            self.hint.clone()
+            self.hint_key.map(crate::i18n::t).unwrap_or_else(|| self.hint.clone())
         } else {
             format!("{} ", self.text)
         });

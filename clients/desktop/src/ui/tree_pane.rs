@@ -1,7 +1,8 @@
+use crate::ui::components::{Icon, glyph};
 use crate::{domain::project_tree::TreeInterfaceRef, theme::Theme};
 use gpui::{
-    AnyView, App, AppContext, Context, Div, InteractiveElement, IntoElement, ParentElement,
-    PathBuilder, Render, Rgba, SharedString, Styled, Window, canvas, div, point, px,
+    AnyView, App, AppContext, Context, Div, InteractiveElement, IntoElement, ParentElement, Render,
+    Rgba, SharedString, Styled, Window, div, px,
 };
 
 struct LabelTooltip(SharedString);
@@ -79,32 +80,11 @@ fn slot() -> Div {
         .items_center()
         .justify_center()
 }
-pub(super) fn icon(label: &'static str, color: Rgba) -> Div {
+pub(super) fn symbol_badge(label: &'static str, color: Rgba) -> Div {
     slot().text_size(px(11.)).text_color(color).child(label)
 }
 pub(super) fn chevron(open: bool, color: Rgba) -> Div {
-    slot().child(
-        canvas(
-            |_, _, _| (),
-            move |b, _, window, _| {
-                let mut path = PathBuilder::stroke(px(1.45));
-                let pos = |x, y| b.origin + point(px(x), px(y));
-                if open {
-                    path.move_to(pos(3., 5.));
-                    path.line_to(pos(7., 9.));
-                    path.line_to(pos(11., 5.));
-                } else {
-                    path.move_to(pos(5., 3.));
-                    path.line_to(pos(9., 7.));
-                    path.line_to(pos(5., 11.));
-                }
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, color)
-                }
-            },
-        )
-        .size_full(),
-    )
+    slot().child(glyph(if open { Icon::Down } else { Icon::Right }, color))
 }
 
 /// Active interface navigation popover state shown in the project tree pane.

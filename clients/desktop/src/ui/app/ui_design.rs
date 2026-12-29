@@ -1,4 +1,5 @@
 #![allow(dead_code)]
+use crate::ui::components::{Icon, glyph, icon, labeled};
 use super::*;
 use crate::api::types::{
     UiApiMockRule, UiComponentPreset, UiDesignDetail, UiDesignPin, UiDesignSummary,
@@ -148,38 +149,38 @@ pub(super) struct UiDesignState {
 
 impl UiDesignState {
     pub(super) fn new(cx: &mut Context<CodialApp>) -> Self {
-        let title_input = cx.new(|cx| Composer::field(String::new(), "页面或组件名称（如：订单列表页）…", 30.0, cx));
-        let url_input = cx.new(|cx| Composer::field(String::new(), "可选：墨刀 / Figma / 蓝湖分享链接…", 30.0, cx));
-        let pin_input = cx.new(|cx| Composer::field(String::new(), "添加一条 UI 修改批注…", 30.0, cx));
-        let unit_filter = cx.new(|cx| Composer::field(String::new(), "筛选页面或组件…", 28.0, cx));
+        let title_input = cx.new(|cx| Composer::localized_field(String::new(), "uidesign-name-hint", 30.0, cx));
+        let url_input = cx.new(|cx| Composer::localized_field(String::new(), "uidesign-link-hint", 30.0, cx));
+        let pin_input = cx.new(|cx| Composer::localized_field(String::new(), "uidesign-pin-hint", 30.0, cx));
+        let unit_filter = cx.new(|cx| Composer::localized_field(String::new(), "uidesign-filter-hint", 28.0, cx));
         let props_input = cx.new(|cx| {
-            Composer::field(
+            Composer::localized_field(
                 "{}".to_string(),
-                "输入自定义 Props JSON，例如 {\"rows\": [{\"id\": 1, \"name\": \"任务A\"}]}",
+                "uidesign-props-hint",
                 64.0,
                 cx,
             )
         });
         let preset_name_input =
-            cx.new(|cx| Composer::field(String::new(), "场景名称（如：空数据态 / 管理员态）…", 28.0, cx));
+            cx.new(|cx| Composer::localized_field(String::new(), "uidesign-scene-hint", 28.0, cx));
         let route_params_input = cx.new(|cx| {
-            Composer::field(
+            Composer::localized_field(
                 "{}".to_string(),
-                "路由参数 JSON，例如 {\"symbol\": \"000001.SZ\"}",
+                "uidesign-route-hint",
                 32.0,
                 cx,
             )
         });
         let api_mocks_input = cx.new(|cx| {
-            Composer::field(
+            Composer::localized_field(
                 "[]".to_string(),
-                "API Mock 数组 JSON，例如 [{\"method\":\"GET\",\"urlPattern\":\"/api/list\",\"status\":200,\"body\":[]}]",
+                "uidesign-api-hint",
                 56.0,
                 cx,
             )
         });
         let snapshot_title_input =
-            cx.new(|cx| Composer::field(String::new(), "快照名称（留空自动命名）…", 28.0, cx));
+            cx.new(|cx| Composer::localized_field(String::new(), "uidesign-snapshot-hint", 28.0, cx));
         Self {
             show_lane: true,
             designs: Vec::new(),
@@ -284,19 +285,19 @@ impl UiDesignState {
     }
 }
 
-pub(super) fn source_label(src: &str) -> &'static str {
+pub(super) fn source_label(src: &str) -> String {
     match src {
-        "external_link" => "外链",
-        "image" => "截图",
-        _ => "原型",
+        "external_link" => crate::i18n::t("uidesign-link"),
+        "image" => crate::i18n::t("uidesign-image"),
+        _ => crate::i18n::t("uidesign-prototype"),
     }
 }
 
-pub(super) fn status_label(status: &str) -> &'static str {
+pub(super) fn status_label(status: &str) -> String {
     match status {
-        "approved" => "已定稿",
-        "synced" => "已同步",
-        _ => "草稿",
+        "approved" => crate::i18n::t("uidesign-approved"),
+        "synced" => crate::i18n::t("uidesign-synced"),
+        _ => crate::i18n::t("uidesign-draft"),
     }
 }
 
@@ -318,57 +319,8 @@ fn open_in_browser(url: &str) {
     }
 }
 
-fn device_toggle_icon(is_mobile: bool) -> gpui::Div {
-    let color = if is_mobile {
-        Theme::accent_blue()
-    } else {
-        Theme::text_secondary()
-    };
-    let phone_bg = if is_mobile {
-        Theme::bg_selected()
-    } else {
-        Theme::bg_panel()
-    };
-    div()
-        .relative()
-        .w(px(16.))
-        .h(px(13.))
-        // Back monitor / tablet outline (top-left L-shape + bottom stand)
-        .child(
-            div()
-                .absolute()
-                .left(px(1.5))
-                .top(px(1.))
-                .w(px(10.))
-                .h(px(8.5))
-                .rounded_tl(px(2.))
-                .border_t(px(1.5))
-                .border_l(px(1.5))
-                .border_color(color),
-        )
-        .child(
-            div()
-                .absolute()
-                .left(px(0.))
-                .bottom(px(1.5))
-                .w(px(6.5))
-                .h(px(1.5))
-                .rounded(px(1.))
-                .bg(color),
-        )
-        // Front phone outline (bottom-right overlapping rectangle)
-        .child(
-            div()
-                .absolute()
-                .right(px(0.5))
-                .bottom(px(1.))
-                .w(px(7.))
-                .h(px(9.5))
-                .rounded(px(1.5))
-                .border(px(1.5))
-                .border_color(color)
-                .bg(phone_bg),
-        )
+fn device_toggle_icon(is_mobile: bool) -> gpui::Svg {
+    glyph(if is_mobile { Icon::Mobile } else { Icon::Desktop }, Theme::text_secondary())
 }
 
 pub(super) fn shot_cache_key(project_id: &str, file: &str, mobile: bool) -> String {
@@ -468,7 +420,7 @@ impl CodialApp {
     fn submit_create_ui_design(&mut self, cx: &mut Context<Self>) {
         let title = self.ui_design.title_input.read(cx).text.trim().to_string();
         if title.is_empty() {
-            self.ui_design.error = Some("请输入页面或组件名称".to_string());
+            self.ui_design.error = Some(crate::i18n::t("uidesign-name-required"));
             return;
         }
         let external_url = self.ui_design.url_input.read(cx).text.trim().to_string();
@@ -663,7 +615,9 @@ impl CodialApp {
                     let fw = val["framework"].as_str().unwrap_or("vite");
                     let port = val["port"].as_u64().unwrap_or(0);
                     self.ui_design.preview_notice =
-                        Some(format!("单组件沙箱已就绪 ({fw} · :{port})"));
+                        Some(crate::i18n::t_with("uidesign-sandbox-ready", &[
+                            ("framework", fw.to_owned()), ("port", port.to_string()),
+                        ]));
                     open_in_browser(url);
                 }
             }
@@ -687,7 +641,7 @@ impl CodialApp {
                 } else {
                     self.ui_design.shots.insert(
                         key,
-                        ComponentShotEntry::Error("服务端未返回有效预览图路径".to_string()),
+                        ComponentShotEntry::Error(crate::i18n::t("uidesign-invalid-image")),
                     );
                 }
             }
@@ -709,7 +663,7 @@ impl CodialApp {
                 } else {
                     self.ui_design.live_urls.insert(
                         key,
-                        LiveSandboxEntry::Error("服务端未返回有效沙箱地址".to_string()),
+                        LiveSandboxEntry::Error(crate::i18n::t("uidesign-invalid-url")),
                     );
                 }
             }
@@ -994,7 +948,7 @@ impl CodialApp {
             .trim()
             .to_string();
         let title = if custom_title.is_empty() {
-            format!("快照 #{}", self.ui_design.snapshots.len() + 1)
+            crate::i18n::t_with("uidesign-default-snapshot", &[("number", (self.ui_design.snapshots.len() + 1).to_string())])
         } else {
             custom_title
         };
@@ -1165,7 +1119,7 @@ impl CodialApp {
         }
         self.ui_design.preview_busy = true;
         self.ui_design.error = None;
-        self.ui_design.preview_notice = Some("正在启动虚拟 Vite 单组件沙箱…".to_string());
+        self.ui_design.preview_notice = Some(crate::i18n::t("uidesign-starting-vite"));
         let client = self.client.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -1269,7 +1223,7 @@ impl CodialApp {
                 .justify_center()
                 .text_size(px(11.5))
                 .text_color(Theme::text_muted())
-                .child("正在虚拟 Vite 沙箱中渲染组件预览…")
+                .child(crate::i18n::t("uidesign-rendering-vite"))
                 .into_any_element(),
             Some(ComponentShotEntry::Error(err)) => div()
                 .w_full()
@@ -1280,7 +1234,7 @@ impl CodialApp {
                 .bg(Theme::bg_card())
                 .text_size(px(11.))
                 .text_color(Theme::accent_red())
-                .child(format!("预览渲染失败：{err}"))
+                .child(crate::i18n::t_with("uidesign-render-error", &[("value", err.to_string())]))
                 .into_any_element(),
             None => {
                 let p_load = pid.clone();
@@ -1304,7 +1258,7 @@ impl CodialApp {
                         this.request_component_screenshot(p_load.clone(), f_load.clone(), mobile, false);
                         cx.notify();
                     }))
-                    .child("▶ 点击在当前面板内渲染组件预览")
+                    .child(labeled(Icon::Play, crate::i18n::t("uidesign-render-here")))
                     .into_any_element()
             }
         };
@@ -1332,7 +1286,7 @@ impl CodialApp {
                                 .text_size(px(11.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(Theme::text_primary())
-                                .child("✦ 组件预览"),
+                                .child(labeled(Icon::Preview, crate::i18n::t("uidesign-preview-component"))),
                         )
                         .child(
                             div()
@@ -1370,7 +1324,7 @@ impl CodialApp {
                                             }
                                             cx.notify();
                                         }))
-                                        .child("⚙ Props"),
+                                        .child(labeled(Icon::Settings, "Props")),
                                 )
                                 .child(
                                     div()
@@ -1395,7 +1349,8 @@ impl CodialApp {
                                             );
                                             cx.notify();
                                         }))
-                                        .child(if mobile { "Mobile" } else { "Desktop" }),
+                                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("icon-device")))
+                                        .child(device_toggle_icon(mobile)),
                                 )
                                 .child(
                                     div()
@@ -1419,7 +1374,7 @@ impl CodialApp {
                                             );
                                             cx.notify();
                                         }))
-                                        .child("↻ 刷新"),
+                                        .child(labeled(Icon::Refresh, crate::i18n::t("uidesign-refresh"))),
                                 ),
                         ),
                 )
@@ -1439,7 +1394,7 @@ impl CodialApp {
                                 div()
                                     .text_size(px(10.5))
                                     .text_color(Theme::text_secondary())
-                                    .child("自定义 Props (JSON，保存后将覆盖自动推断的默认值)"),
+                                    .child(crate::i18n::t("uidesign-props-help")),
                             )
                             .child(
                                 div()
@@ -1512,16 +1467,16 @@ impl CodialApp {
                                                     }
                                                     Ok(_) => {
                                                         this.ui_design.props_error =
-                                                            Some("Props 必须是 JSON 对象（例如 {\"rows\": []}）".to_string());
+                                                            Some(crate::i18n::t("uidesign-invalid-props"));
                                                     }
                                                     Err(e) => {
                                                         this.ui_design.props_error =
-                                                            Some(format!("JSON 格式错误：{e}"));
+                                                            Some(crate::i18n::t_with("uidesign-invalid-json", &[("value", e.to_string())]));
                                                     }
                                                 }
                                                 cx.notify();
                                             }))
-                                            .child("保存 Props 并重新渲染"),
+                                            .child(crate::i18n::t("uidesign-save-render")),
                                     )
                                     .child(
                                         div()
@@ -1568,7 +1523,7 @@ impl CodialApp {
                                                 });
                                                 cx.notify();
                                             }))
-                                            .child("恢复默认"),
+                                            .child(crate::i18n::t("uidesign-restore")),
                                     ),
                             ),
                     )
@@ -1602,7 +1557,7 @@ impl CodialApp {
                                     );
                                     cx.notify();
                                 }))
-                                .child("✦ Agent 设计 / 改版"),
+                                .child(labeled(Icon::Sparkles, crate::i18n::t("uidesign-redesign"))),
                         )
                         .child(
                             div()
@@ -1621,7 +1576,7 @@ impl CodialApp {
                                     this.trigger_component_preview(pid_ext.clone(), file_ext.clone());
                                     cx.notify();
                                 }))
-                                .child("交互调试 ↗"),
+                                .child(labeled(Icon::External, crate::i18n::t("uidesign-debug"))),
                         ),
                 ),
         )
@@ -1731,7 +1686,7 @@ impl CodialApp {
                     .justify_center()
                     .text_size(px(11.))
                     .text_color(Theme::text_muted())
-                    .child("正在渲染预览…")
+                    .child(crate::i18n::t("uidesign-rendering"))
                     .into_any_element(),
                 Some(ComponentShotEntry::Error(err)) => div()
                     .w_full()
@@ -1767,7 +1722,7 @@ impl CodialApp {
                         );
                         cx.notify();
                     }))
-                    .child("▶ 点击加载组件预览")
+                    .child(labeled(Icon::Play, crate::i18n::t("uidesign-load-preview")))
                     .into_any_element(),
             };
 
@@ -1822,7 +1777,8 @@ impl CodialApp {
                                         );
                                         cx.notify();
                                     }))
-                                    .child("↻"),
+                                    .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("common-refresh")))
+                                    .child(icon(Icon::Refresh)),
                             ),
                     )
                     .child(
@@ -1865,8 +1821,8 @@ impl CodialApp {
                                     this.ui_design.module_preview_open ^= true;
                                     cx.notify();
                                 }))
-                                .child(if open { "▾" } else { "▸" })
-                                .child(format!("✦ 组件预览 ({count})")),
+                                .child(icon(if open { Icon::Down } else { Icon::Right }))
+                                .child(labeled(Icon::Preview,crate::i18n::t_with("uidesign-previews", &[("value", count.to_string())]))),
                         )
                         .when(open, |d| {
                             d.child(
@@ -1890,7 +1846,7 @@ impl CodialApp {
                                         }
                                         cx.notify();
                                     }))
-                                    .child("全部预览"),
+                                    .child(crate::i18n::t("uidesign-preview-all")),
                             )
                         }),
                 )
@@ -2194,7 +2150,7 @@ impl CodialApp {
                 .gap(px(8.))
                 .text_size(px(12.5))
                 .text_color(Theme::text_muted())
-                .child("在项目工作台的任意工程泳道上右键，选择「进入设计模式」")
+                .child(crate::i18n::t("uidesign-enter-hint"))
                 .into_any_element();
         };
 
@@ -2251,7 +2207,7 @@ impl CodialApp {
                 .text_color(Theme::accent_purple())
                 .text_size(px(11.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(format!("✦ {}", crate::tr!("uidesign-title", project = pname))),
+                .child(labeled(Icon::Design,crate::tr!("uidesign-title", project = pname))),
         );
         if let Some(mname) = module_name.clone() {
             left_info = left_info.child(
@@ -2326,7 +2282,7 @@ impl CodialApp {
                                 }
                                 cx.notify();
                             }))
-                            .child(format!("🎭 {}", crate::tr!("uidesign-mock-panel"))),
+                            .child(labeled(Icon::Mask,crate::tr!("uidesign-mock-panel"))),
                     )
                     .child(
                         div()
@@ -2353,11 +2309,11 @@ impl CodialApp {
                                 this.refresh_ui_snapshots();
                                 cx.notify();
                             }))
-                            .child(if working_count > 0 {
-                                format!("📋快照({working_count})")
+                            .child(labeled(Icon::Clipboard, if working_count > 0 {
+                                crate::i18n::t_with("uidesign-snapshots", &[("count", working_count.to_string())])
                             } else {
-                                "📋快照".to_string()
-                            }),
+                                crate::i18n::t("uidesign-snapshot")
+                            })),
                     )
                     .child(
                         div()
@@ -2381,7 +2337,8 @@ impl CodialApp {
                                     cx.notify();
                                 }
                             }))
-                            .child("↶"),
+                            .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("icon-undo")))
+                            .child(icon(Icon::Undo)),
                     )
                     .child(
                         div()
@@ -2400,7 +2357,8 @@ impl CodialApp {
                                 this.request_live_sandbox(p_ref.clone(), f_ref.clone(), true);
                                 cx.notify();
                             }))
-                            .child("↻"),
+                            .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("common-refresh")))
+                            .child(icon(Icon::Refresh)),
                     )
                     .child(
                         div()
@@ -2426,7 +2384,8 @@ impl CodialApp {
                                 this.ui_design.more_menu_open ^= true;
                                 cx.notify();
                             }))
-                            .child("⋯"),
+                            .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("icon-more")))
+                            .child(icon(Icon::More)),
                     );
             }
             let p_ag = pid.clone();
@@ -2455,11 +2414,11 @@ impl CodialApp {
                         }
                         cx.notify();
                     }))
-                    .child(if working_count > 0 {
+                    .child(labeled(Icon::SendAgent, if working_count > 0 {
                         crate::tr!("uidesign-send-to-agent", count = working_count)
                     } else {
-                        "✦ Agent".to_string()
-                    }),
+                        "Agent".to_string()
+                    })),
             );
         }
         right_actions = right_actions.child(
@@ -2506,7 +2465,7 @@ impl CodialApp {
                             div()
                                 .text_size(px(10.5))
                                 .text_color(Theme::text_muted())
-                                .child("提示：在预览画布任意元素上右键可「批注 / 改文案 / 拾取源码」，按住 Alt 悬停看盒模型间距，Shift+右键显示浏览器原生菜单。"),
+                                .child(crate::i18n::t("uidesign-inspect-hint")),
                         )
                         .child(
                             div()
@@ -2531,7 +2490,7 @@ impl CodialApp {
                                             this.ui_design.more_menu_open = false;
                                             cx.notify();
                                         }))
-                                        .child("🛠 DevTools"),
+                                        .child(labeled(Icon::Tools, "DevTools")),
                                 )
                                 .child(
                                     div()
@@ -2553,7 +2512,7 @@ impl CodialApp {
                                             this.ui_design.more_menu_open = false;
                                             cx.notify();
                                         }))
-                                        .child("↗ 浏览器打开"),
+                                        .child(labeled(Icon::External, crate::i18n::t("uidesign-open-browser"))),
                                 )
                                 .child(
                                     div()
@@ -2572,7 +2531,7 @@ impl CodialApp {
                                             this.ui_design.more_menu_open = false;
                                             cx.notify();
                                         }))
-                                        .child("⟲ 重置修改"),
+                                        .child(labeled(Icon::Reset,crate::i18n::t("uidesign-reset-edits"))),
                                 ),
                         ),
                 )
@@ -2607,7 +2566,7 @@ impl CodialApp {
                                 div()
                                     .text_size(px(11.))
                                     .text_color(Theme::text_secondary())
-                                    .child("组件 Props (JSON，已自动推断默认值，保存后自动重绘)"),
+                                    .child(crate::i18n::t("uidesign-props-info")),
                             )
                             .child(
                                 div()
@@ -2656,17 +2615,17 @@ impl CodialApp {
                                                     }
                                                     Ok(_) => {
                                                         this.ui_design.props_error = Some(
-                                                            "Props 必须是 JSON 对象".to_string(),
+                                                            crate::i18n::t("uidesign-invalid-props"),
                                                         );
                                                     }
                                                     Err(e) => {
                                                         this.ui_design.props_error =
-                                                            Some(format!("JSON 格式错误：{e}"));
+                                                            Some(crate::i18n::t_with("uidesign-invalid-json", &[("value", e.to_string())]));
                                                     }
                                                 }
                                                 cx.notify();
                                             }))
-                                            .child("保存并重绘"),
+                                            .child(crate::i18n::t("uidesign-save-render")),
                                     )
                                     .child(
                                         div()
@@ -2711,7 +2670,7 @@ impl CodialApp {
                                                 });
                                                 cx.notify();
                                             }))
-                                            .child("恢复默认"),
+                                            .child(crate::i18n::t("uidesign-restore")),
                                     ),
                             ),
                     )
@@ -2821,7 +2780,7 @@ impl CodialApp {
                                                 });
                                                 cx.notify();
                                             }))
-                                            .child("×"),
+                                            .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("icon-remove"))).child(icon(Icon::Delete)),
                                     ),
                             );
                         }
@@ -2907,7 +2866,7 @@ impl CodialApp {
                                                 div()
                                                     .text_size(px(11.))
                                                     .text_color(Theme::text_secondary())
-                                                    .child("场景预设："),
+                                                    .child(crate::i18n::t("uidesign-presets")),
                                             )
                                             .child(preset_row),
                                     )
@@ -2958,7 +2917,7 @@ impl CodialApp {
                                                         );
                                                         cx.notify();
                                                     }))
-                                                    .child("实时应用"),
+                                                    .child(crate::i18n::t("uidesign-apply-live")),
                                             )
                                             .child(
                                                 div()
@@ -2980,7 +2939,7 @@ impl CodialApp {
                                                             .to_string();
                                                         if name.is_empty() {
                                                             this.ui_design.props_error =
-                                                                Some("请先输入场景名称".into());
+                                                                Some(crate::i18n::t("uidesign-scene-required"));
                                                             cx.notify();
                                                             return;
                                                         }
@@ -3019,7 +2978,7 @@ impl CodialApp {
                                                         });
                                                         cx.notify();
                                                     }))
-                                                    .child("存为预设"),
+                                                    .child(crate::i18n::t("uidesign-save-preset")),
                                             ),
                                     ),
                             )
@@ -3058,7 +3017,7 @@ impl CodialApp {
                                             div()
                                                 .text_size(px(10.5))
                                                 .text_color(Theme::text_muted())
-                                                .child("API 预览（点击生成 Mock）："),
+                                                .child(crate::i18n::t("uidesign-api-preview")),
                                         )
                                         .child(api_log_row),
                                 )
@@ -3090,14 +3049,14 @@ impl CodialApp {
                         div()
                             .text_size(px(11.))
                             .text_color(Theme::text_muted())
-                            .child("暂无变更项。在预览画面任意元素上右键即可「批注 / 改文案 / 拾取源码」（按住 Alt 悬停可查看尺寸与间距）。"),
+                            .child(crate::i18n::t("uidesign-no-edits")),
                     );
                 } else {
                     for (idx, it) in self.ui_design.working_items.iter().enumerate() {
                         let badge = match it.kind.as_str() {
-                            "pin" => "📌批注",
-                            "text_edit" => "✎文案",
-                            _ => "🎯拾取",
+                            "pin" => labeled(Icon::Pin, crate::i18n::t("uidesign-comment")),
+                            "text_edit" => labeled(Icon::Edit, crate::i18n::t("uidesign-text")),
+                            _ => labeled(Icon::Target, crate::i18n::t("uidesign-inspect")),
                         };
                         let summary = if let (Some(b), Some(a)) = (&it.before_text, &it.after_text) {
                             format!("「{}」→「{}」", b.chars().take(24).collect::<String>(), a.chars().take(24).collect::<String>())
@@ -3155,7 +3114,7 @@ impl CodialApp {
                                                     }
                                                     cx.notify();
                                                 }))
-                                                .child(if it.selected { "☑" } else { "☐" }),
+                                                .child(icon(if it.selected { Icon::Checked } else { Icon::Unchecked })),
                                         )
                                         .child(
                                             div()
@@ -3192,7 +3151,7 @@ impl CodialApp {
                                             }
                                             cx.notify();
                                         }))
-                                        .child("×"),
+                                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("icon-remove"))).child(icon(Icon::Delete)),
                                 ),
                         );
                     }
@@ -3218,15 +3177,10 @@ impl CodialApp {
                                     .text_size(px(11.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(Theme::text_primary())
-                                    .child(format!(
-                                        "修改快照（勾选需要发给 Agent 的项，当前已选 {}/{}）",
-                                        self.ui_design
-                                            .working_items
-                                            .iter()
-                                            .filter(|i| i.selected)
-                                            .count(),
-                                        self.ui_design.working_items.len()
-                                    )),
+                                    .child(crate::i18n::t_with("uidesign-snapshot-selection", &[
+                                        ("selected", self.ui_design.working_items.iter().filter(|i| i.selected).count().to_string()),
+                                        ("total", self.ui_design.working_items.len().to_string()),
+                                    ])),
                             )
                             .child(
                                 div()
@@ -3249,7 +3203,7 @@ impl CodialApp {
                                                 this.design_undo();
                                                 cx.notify();
                                             }))
-                                            .child("↶ 撤回"),
+                                            .child(labeled(Icon::Undo, crate::i18n::t("uidesign-undo"))),
                                     )
                                     .child(
                                         div()
@@ -3267,7 +3221,7 @@ impl CodialApp {
                                                 this.design_reset_all();
                                                 cx.notify();
                                             }))
-                                            .child("⟲ 清空"),
+                                            .child(labeled(Icon::Clear,crate::tr!("common-clear"))),
                                     )
                                     .child(
                                         div()
@@ -3301,7 +3255,7 @@ impl CodialApp {
                                                 );
                                                 cx.notify();
                                             }))
-                                            .child("保存快照"),
+                                            .child(crate::i18n::t("uidesign-save-snapshot")),
                                     )
                                     .child(
                                         div()
@@ -3324,7 +3278,7 @@ impl CodialApp {
                                                 );
                                                 cx.notify();
                                             }))
-                                            .child("✦ 发给 Agent (/ui-design)"),
+                                            .child(labeled(Icon::Sparkles, crate::i18n::t("uidesign-send"))),
                                     ),
                             ),
                     )
@@ -3350,8 +3304,8 @@ impl CodialApp {
                     .p(px(24.))
                     .text_size(px(12.5))
                     .text_color(Theme::text_muted())
-                    .child("当前工程/模块暂未扫描到页面或组件文件（.vue / .tsx / .jsx / .html / .jsp 等）")
-                    .child("你可以在左侧切换其他业务模块，或点击右上角 Agent 对话为该模块设计新界面。")
+                    .child(crate::i18n::t("uidesign-no-files"))
+                    .child(crate::i18n::t("uidesign-switch-module"))
                     .into_any_element()
             }
             Some((_, uname, file)) if !is_previewable_frontend_file(&file) => {
@@ -3377,7 +3331,7 @@ impl CodialApp {
                         div()
                             .text_size(px(12.))
                             .text_color(Theme::text_muted())
-                            .child("该页面为服务端模板/静态模板（非 Vite 单组件），可点击右上角「✦ Agent 设计」生成原型或直接编辑模板源码。"),
+                            .child(crate::i18n::t("uidesign-template")),
                     )
                     .into_any_element()
             }
@@ -3502,7 +3456,7 @@ impl CodialApp {
                                             div()
                                                 .text_size(px(11.5))
                                                 .text_color(Theme::text_muted())
-                                                .child("松开鼠标应用尺寸"),
+                                                .child(crate::i18n::t("uidesign-resize")),
                                         )
                                         .into_any_element()
                                 } else {
@@ -3683,6 +3637,7 @@ impl CodialApp {
                                             this.ui_design.stage_custom_height = None;
                                             cx.notify();
                                         }))
+                                        .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("icon-device")))
                                         .child(device_toggle_icon(is_mobile)),
                                 )
                                 .child(
@@ -3712,14 +3667,14 @@ impl CodialApp {
                                                 this.ui_design.stage_custom_height = None;
                                                 cx.notify();
                                             }))
-                                            .child(format!("↺ {}", crate::tr!("uidesign-reset-size"))),
+                                            .child(labeled(Icon::Reset,crate::tr!("uidesign-reset-size"))),
                                     )
                                 })
                                 .child(
                                     div()
                                         .text_size(px(10.))
                                         .text_color(Theme::text_muted())
-                                        .child("· 右键元素可批注 / 改文案 / 拾取 · 拖拽边缘调尺寸"),
+                                        .child(crate::i18n::t("uidesign-stage-hint")),
                                 );
 
                             div()
@@ -3790,7 +3745,7 @@ impl CodialApp {
                                 .justify_center()
                                 .text_size(px(13.))
                                 .text_color(Theme::text_muted())
-                                .child(format!("正在启动 {uname} 实时交互沙箱…"))
+                                .child(crate::i18n::t_with("uidesign-live-start", &[("value", uname.to_string())]))
                                 .into_any_element()
                         }
                         Some(LiveSandboxEntry::Error(err)) => {
@@ -3814,7 +3769,7 @@ impl CodialApp {
                                         .bg(Theme::bg_panel())
                                         .text_size(px(12.))
                                         .text_color(Theme::accent_red())
-                                        .child(format!("启动组件交互沙箱失败：{err}")),
+                                        .child(crate::i18n::t_with("uidesign-live-error", &[("value", err.to_string())])),
                                 )
                                 .into_any_element()
                         }
@@ -3844,7 +3799,7 @@ impl CodialApp {
                                         .bg(Theme::bg_selected())
                                         .text_color(Theme::accent_blue())
                                         .text_size(px(12.5))
-                                        .child(format!("▶ 启动 {uname} 实时交互预览")),
+                                        .child(labeled(Icon::Play,crate::i18n::t_with("uidesign-live-preview", &[("value", uname.to_string())]))),
                                 )
                                 .into_any_element()
                         }
@@ -3869,7 +3824,7 @@ impl CodialApp {
                 div()
                     .text_size(px(11.5))
                     .text_color(Theme::text_muted())
-                    .child("暂无可切换组件"),
+                    .child(crate::i18n::t("uidesign-no-options")),
             );
         } else {
             for (uid, uname, ufile) in comps {
@@ -3953,9 +3908,9 @@ impl CodialApp {
                     .text_size(px(11.))
                     .text_color(Theme::text_secondary())
                     .child(if using_project_fallback {
-                        "工程组件："
+                        crate::i18n::t("uidesign-project-components")
                     } else {
-                        "模块组件："
+                        crate::i18n::t("uidesign-module-components")
                     }),
             )
             .child(strip_row);
@@ -4017,7 +3972,7 @@ impl CodialApp {
                 .justify_center()
                 .text_size(px(13.))
                 .text_color(Theme::text_muted())
-                .child("正在重新渲染高清预览…")
+                .child(crate::i18n::t("uidesign-hd-preview"))
                 .into_any_element(),
             Some(ComponentShotEntry::Error(err)) => div()
                 .p(px(14.))
@@ -4036,7 +3991,7 @@ impl CodialApp {
                 .justify_center()
                 .text_size(px(12.))
                 .text_color(Theme::text_muted())
-                .child("暂无预览图")
+                .child(crate::i18n::t("uidesign-no-image"))
                 .into_any_element(),
         };
 
@@ -4130,7 +4085,8 @@ impl CodialApp {
                                                     );
                                                     cx.notify();
                                                 }))
-                                                .child(if mobile { "Mobile" } else { "Desktop" }),
+                                                .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("icon-device")))
+                                                .child(device_toggle_icon(mobile)),
                                         )
                                         .child(
                                             div()
@@ -4154,7 +4110,7 @@ impl CodialApp {
                                                     );
                                                     cx.notify();
                                                 }))
-                                                .child("↻ 刷新"),
+                                                .child(labeled(Icon::Refresh, crate::i18n::t("uidesign-refresh"))),
                                         )
                                         .child(
                                             div()
@@ -4173,7 +4129,7 @@ impl CodialApp {
                                                     );
                                                     cx.notify();
                                                 }))
-                                                .child("交互调试 ↗"),
+                                                .child(labeled(Icon::External, crate::i18n::t("uidesign-debug"))),
                                         )
                                         .child(
                                             div()
@@ -4189,7 +4145,8 @@ impl CodialApp {
                                                     this.ui_design.lightbox = None;
                                                     cx.notify();
                                                 }))
-                                                .child("✕"),
+                                                .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("common-close")))
+                                                .child(icon(Icon::Close)),
                                         ),
                                 ),
                         )
@@ -4254,7 +4211,7 @@ impl CodialApp {
             .map(|d| d.design.clone())
             .or_else(|| self.ui_design.designs.iter().find(|d| d.id == sel_id).cloned());
         let Some(design) = summary else {
-            return specs::hint("正在加载 UI 设计详情…").p(px(12.)).into_any_element();
+            return specs::hint(crate::i18n::t("uidesign-loading-detail")).p(px(12.)).into_any_element();
         };
 
         let detail = self
@@ -4269,7 +4226,7 @@ impl CodialApp {
         let id_for_url = id.clone();
         let id_for_pin = id.clone();
 
-        let status_chip = |value: &'static str, label: &'static str| {
+        let status_chip = |value: &'static str, label: String| {
             let active = design.status == value;
             let did = id.clone();
             div()
@@ -4327,7 +4284,7 @@ impl CodialApp {
                         );
                         cx.notify();
                     }))
-                    .child("未绑定"),
+                    .child(crate::i18n::t("uidesign-unbound")),
             );
         }
         for p in &self.tree {
@@ -4384,7 +4341,7 @@ impl CodialApp {
                     div()
                         .text_size(px(11.))
                         .text_color(Theme::text_muted())
-                        .child("该工程暂无可选页面/组件（可先扫描工程）"),
+                        .child(crate::i18n::t("uidesign-scan-first")),
                 );
             } else {
                 for (uid, uname, ufile) in units {
@@ -4444,10 +4401,10 @@ impl CodialApp {
                         div()
                             .text_size(px(11.))
                             .text_color(Theme::text_secondary())
-                            .child(format!(
-                                "绑定页面 / 组件：{}",
-                                design.target_unit_name.as_deref().unwrap_or("（未指定）")
-                            )),
+                            .child(crate::i18n::t_with("uidesign-bound-unit", &[(
+                                "name",
+                                design.target_unit_name.clone().unwrap_or_else(|| crate::i18n::t("uidesign-unbound")),
+                            )])),
                     )
                     .child(
                         div()
@@ -4471,7 +4428,7 @@ impl CodialApp {
                     div()
                         .text_size(px(11.))
                         .text_color(Theme::text_muted())
-                        .child("暂无批注，可在下方直接输入或打开交互预览页点击画面打点。"),
+                        .child(crate::i18n::t("uidesign-no-comments")),
                 );
             } else {
                 for (idx, pin) in d.pins.iter().enumerate() {
@@ -4515,7 +4472,7 @@ impl CodialApp {
                                                         this.toggle_ui_pin_resolved(did.clone(), pid.clone(), next_res);
                                                         cx.notify();
                                                     }))
-                                                    .child(if pin.resolved { "已解决" } else { "标记解决" }),
+                                                    .child(if pin.resolved { crate::i18n::t("uidesign-resolved") } else { crate::i18n::t("uidesign-resolve") }),
                                             )
                                             .child(
                                                 div()
@@ -4527,7 +4484,7 @@ impl CodialApp {
                                                         this.remove_ui_pin(did2.clone(), pid2.clone());
                                                         cx.notify();
                                                     }))
-                                                    .child("删除"),
+                                                    .child(crate::i18n::t("uidesign-delete")),
                                             ),
                                     ),
                             )
@@ -4553,7 +4510,7 @@ impl CodialApp {
                     div()
                         .text_size(px(11.))
                         .text_color(Theme::text_muted())
-                        .child("暂无版本，点击上方「用 Agent 设计」即可生成 v1 原型。"),
+                        .child(crate::i18n::t("uidesign-no-versions")),
                 );
             } else {
                 for rev in d.revisions.iter().take(6) {
@@ -4590,7 +4547,7 @@ impl CodialApp {
                                 div()
                                     .text_size(px(10.5))
                                     .text_color(Theme::accent_blue())
-                                    .child("预览 ↗"),
+                                    .child(labeled(Icon::External, crate::i18n::t("uidesign-preview"))),
                             ),
                     );
                 }
@@ -4652,7 +4609,7 @@ impl CodialApp {
                                 this.delete_selected_ui_design(id_for_del.clone());
                                 cx.notify();
                             }))
-                            .child("删除"),
+                            .child(crate::i18n::t("uidesign-delete")),
                     ),
             )
             .when_some(self.ui_design.error.clone(), |d, err| {
@@ -4688,7 +4645,7 @@ impl CodialApp {
                             .flex()
                             .justify_center()
                             .on_click(move |_, _, _| open_in_browser(&preview_url_click))
-                            .child("打开交互预览 ↗"),
+                            .child(labeled(Icon::External, crate::i18n::t("uidesign-interactive"))),
                     )
                     .child(
                         div()
@@ -4711,7 +4668,7 @@ impl CodialApp {
                                 this.launch_agent_for_ui_design(&design_for_agent, cx);
                                 cx.notify();
                             }))
-                            .child("✦ 用 Agent 设计"),
+                            .child(labeled(Icon::Sparkles, crate::i18n::t("uidesign-agent"))),
                     ),
             )
             // Status row
@@ -4724,11 +4681,11 @@ impl CodialApp {
                         div()
                             .text_size(px(11.))
                             .text_color(Theme::text_secondary())
-                            .child("状态"),
+                            .child(crate::i18n::t("uidesign-status")),
                     )
-                    .child(status_chip("draft", "草稿"))
-                    .child(status_chip("approved", "已定稿"))
-                    .child(status_chip("synced", "已同步")),
+                    .child(status_chip("draft", crate::i18n::t("uidesign-draft")))
+                    .child(status_chip("approved", crate::i18n::t("uidesign-approved")))
+                    .child(status_chip("synced", crate::i18n::t("uidesign-synced"))),
             )
             // Binding section
             .child(
@@ -4745,7 +4702,7 @@ impl CodialApp {
                             .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(Theme::text_primary())
-                            .child("绑定工程与页面/组件"),
+                            .child(crate::i18n::t("uidesign-binding")),
                     )
                     .child(project_chips)
                     .when_some(unit_picker, |d, picker| d.child(picker)),
@@ -4765,7 +4722,7 @@ impl CodialApp {
                             .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(Theme::text_primary())
-                            .child("外部设计链接（墨刀 / Figma / 蓝湖）"),
+                            .child(crate::i18n::t("uidesign-external")),
                     )
                     .child(
                         div()
@@ -4803,7 +4760,7 @@ impl CodialApp {
                                         this.patch_ui_design(id_for_url.clone(), body);
                                         cx.notify();
                                     }))
-                                    .child("保存"),
+                                    .child(crate::i18n::t("uidesign-save")),
                             ),
                     ),
             )
@@ -4818,7 +4775,7 @@ impl CodialApp {
                             .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(Theme::text_primary())
-                            .child("版本历史"),
+                            .child(crate::i18n::t("uidesign-versions")),
                     )
                     .child(rev_box),
             )
@@ -4833,7 +4790,7 @@ impl CodialApp {
                             .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(Theme::text_primary())
-                            .child(format!("修改批注 ({})", design.total_pin_count)),
+                            .child(crate::i18n::t_with("uidesign-comments", &[("value", design.total_pin_count.to_string())])),
                     )
                     .child(
                         div()
@@ -4863,7 +4820,7 @@ impl CodialApp {
                                         this.submit_ui_pin(id_for_pin.clone(), cx);
                                         cx.notify();
                                     }))
-                                    .child("添加"),
+                                    .child(crate::i18n::t("uidesign-add")),
                             ),
                     )
                     .child(pins_box),
@@ -4872,7 +4829,7 @@ impl CodialApp {
     }
 
     fn render_ui_design_create_form(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let kind_btn = |value: &'static str, label: &'static str| {
+        let kind_btn = |value: &'static str, label: String| {
             let active = self.ui_design.draft_kind == value;
             div()
                 .id(SharedString::from(format!("ui-new-kind-{value}")))
@@ -4899,7 +4856,7 @@ impl CodialApp {
                 .child(label)
         };
 
-        let source_btn = |value: &'static str, label: &'static str| {
+        let source_btn = |value: &'static str, label: String| {
             let active = self.ui_design.draft_source == value;
             div()
                 .id(SharedString::from(format!("ui-new-src-{value}")))
@@ -5028,14 +4985,12 @@ impl CodialApp {
                         div()
                             .text_size(px(11.5))
                             .text_color(Theme::text_secondary())
-                            .child(format!(
-                                "可选：绑定具体页面/组件 {}",
-                                self.ui_design
-                                    .draft_unit_name
-                                    .as_deref()
-                                    .map(|s| format!("（已选：{s}）"))
-                                    .unwrap_or_default()
-                            )),
+                            .child(crate::i18n::t_with("uidesign-optional-binding", &[(
+                                "selection",
+                                self.ui_design.draft_unit_name.as_ref()
+                                    .map(|name| crate::i18n::t_with("uidesign-selected", &[("value", name.clone())]))
+                                    .unwrap_or_default(),
+                            )])),
                     )
                     .child(
                         div()
@@ -5071,7 +5026,7 @@ impl CodialApp {
                             .text_size(px(14.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(Theme::text_primary())
-                            .child("✦ 新建 UI 设计"),
+                            .child(labeled(Icon::Sparkles, crate::i18n::t("uidesign-new"))),
                     )
                     .child(
                         div()
@@ -5085,7 +5040,7 @@ impl CodialApp {
                                 this.ui_design.error = None;
                                 cx.notify();
                             }))
-                            .child("取消"),
+                            .child(crate::i18n::t("uidesign-cancel")),
                     ),
             )
             .when_some(self.ui_design.error.clone(), |d, err| {
@@ -5105,7 +5060,7 @@ impl CodialApp {
                     .flex()
                     .flex_col()
                     .gap(px(5.))
-                    .child(div().text_size(px(11.5)).text_color(Theme::text_secondary()).child("名称"))
+                    .child(div().text_size(px(11.5)).text_color(Theme::text_secondary()).child(crate::i18n::t("uidesign-name")))
                     .child(
                         div()
                             .rounded(px(5.))
@@ -5121,26 +5076,26 @@ impl CodialApp {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(div().text_size(px(11.5)).text_color(Theme::text_secondary()).child("类型"))
-                    .child(kind_btn("page", "页面"))
-                    .child(kind_btn("component", "组件")),
+                    .child(div().text_size(px(11.5)).text_color(Theme::text_secondary()).child(crate::i18n::t("uidesign-type")))
+                    .child(kind_btn("page", crate::i18n::t("uidesign-page")))
+                    .child(kind_btn("component", crate::i18n::t("uidesign-component"))),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(div().text_size(px(11.5)).text_color(Theme::text_secondary()).child("来源"))
-                    .child(source_btn("prototype", "AI 原型"))
-                    .child(source_btn("external_link", "墨刀/Figma 外链"))
-                    .child(source_btn("image", "截图")),
+                    .child(div().text_size(px(11.5)).text_color(Theme::text_secondary()).child(crate::i18n::t("uidesign-source")))
+                    .child(source_btn("prototype", crate::i18n::t("uidesign-ai")))
+                    .child(source_btn("external_link", crate::i18n::t("uidesign-figma")))
+                    .child(source_btn("image", crate::i18n::t("uidesign-image"))),
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(5.))
-                    .child(div().text_size(px(11.5)).text_color(Theme::text_secondary()).child("外部设计链接（可选）"))
+                    .child(div().text_size(px(11.5)).text_color(Theme::text_secondary()).child(crate::i18n::t("uidesign-optional-link")))
                     .child(
                         div()
                             .rounded(px(5.))
@@ -5156,7 +5111,7 @@ impl CodialApp {
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(div().text_size(px(11.5)).text_color(Theme::text_secondary()).child("绑定工程"))
+                    .child(div().text_size(px(11.5)).text_color(Theme::text_secondary()).child(crate::i18n::t("uidesign-project")))
                     .child(proj_row),
             )
             .when_some(unit_picker, |d, picker| d.child(picker))
@@ -5178,7 +5133,7 @@ impl CodialApp {
                         this.submit_create_ui_design(cx);
                         cx.notify();
                     }))
-                    .child(if self.ui_design.busy { "创建中…" } else { "创建并加入 UI 泳道" }),
+                    .child(if self.ui_design.busy { crate::i18n::t("uidesign-creating") } else { crate::i18n::t("uidesign-create") }),
             )
             .into_any_element()
     }

@@ -1,4 +1,5 @@
 //! Conversation message stream rendering (collapsible tool groups, 6-line user bubbles, Markdown).
+use crate::ui::components::{Icon, icon, labeled};
 use super::*;
 
 impl CodialApp {
@@ -15,10 +16,10 @@ impl CodialApp {
                     div()
                         .text_size(px(15.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(if linked{"讨论当前 Spec"}else{"围绕代码提问"}),
+                        .child(if linked{crate::i18n::t("agent-spec-title")}else{crate::i18n::t("agent-empty-title")}),
                 )
                 .child(caption(
-                    if linked{"先输入需求，再生成文档提案。这里不会执行开发任务。"}else{"可从工程目录点击「✦ 智能规划」发起整体分类与规划，或直接输入问题按 Enter 发送。"},
+                    if linked{crate::i18n::t("agent-spec-help")}else{crate::i18n::t("agent-empty-hint")},
                 ));
         }
         let mut i = 0;
@@ -67,11 +68,14 @@ impl CodialApp {
                     }
                 }
                 let audit_text = if codial_calls > 0 || excerpt_calls > 0 || ext_reads > 0 {
-                    format!(
-                        "已调用 {count} 个工具 · Codial {codial_calls} · 摘录 {excerpt_calls} · 外部读源码 {ext_reads}"
-                    )
+                    crate::i18n::t_with("conversation-audit", &[
+                        ("count", count.to_string()),
+                        ("codial", codial_calls.to_string()),
+                        ("excerpts", excerpt_calls.to_string()),
+                        ("reads", ext_reads.to_string()),
+                    ])
                 } else {
-                    format!("已调用 {count} 个工具")
+                    crate::i18n::t_with("conversation-tool-count", &[("value", count.to_string())])
                 };
                 let expanded = a.expanded_tool_groups.contains(&group_start);
                 let mut group_box = div()
@@ -109,7 +113,7 @@ impl CodialApp {
                                 }
                                 cx.notify();
                             }))
-                            .child(if expanded { "▼" } else { "▶" })
+                            .child(icon(if expanded { Icon::Down } else { Icon::Right }))
                             .child(audit_text),
                     );
                 if expanded {
@@ -250,7 +254,7 @@ impl CodialApp {
                                 }
                                 cx.notify();
                             }))
-                            .child(if expanded { "收起 ▴" } else { "展开 ▾" }),
+                            .child(labeled(if expanded { Icon::Up } else { Icon::Down },if expanded { crate::i18n::t("conversation-collapse") } else { crate::i18n::t("conversation-expand") })),
                     );
                 }
                 log = log.child(
@@ -312,7 +316,7 @@ impl CodialApp {
                                 .border_color(Theme::border())
                                 .text_size(px(11.5))
                                 .text_color(Theme::text_muted())
-                                .child("正在整理待确认选项…"),
+                                .child(crate::i18n::t("conversation-preparing")),
                         );
                     } else {
                         reply = reply.child(self.render_question_card(
