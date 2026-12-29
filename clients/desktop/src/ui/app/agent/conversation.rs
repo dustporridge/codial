@@ -262,29 +262,83 @@ impl CodialApp {
                         .child(bubble),
                 );
             } else {
-                // Agent reply: full-width left-aligned native Markdown (cross-block selectable via Ctrl+C)
-                let md_view = crate::ui::selectable::with_selection_group(
-                    format!("msg-{msg_idx}"),
-                    || crate::ui::markdown::render_markdown(msg_idx, text, cx),
-                );
-                log = log.child(
-                    div()
-                        .w_full()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .px(px(2.0))
-                        .py(px(2.0))
-                        .child(
+                // Agent reply: full-width left-aligned native Markdown + optional interactive question card
+                let parsed = questions::parse_question_message(text);
+                let has_later_user = a.messages[i..].iter().any(|(r, _)| r == "user");
+                let resolved = has_later_user
+                    || a.question_answers
+                        .get(&msg_idx)
+                        .and_then(|d| d.submitted.as_ref())
+                        .is_some();
+
+                let mut reply = div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .px(px(2.0))
+                    .py(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::text_muted())
+                            .child("Agent"),
+                    );
+
+                if parsed.questions.is_empty() && !parsed.streaming_block {
+                    let md_view = crate::ui::selectable::with_selection_group(
+                        format!("msg-{msg_idx}"),
+                        || crate::ui::markdown::render_markdown(msg_idx, text, cx),
+                    );
+                    reply = reply.child(md_view);
+                } else {
+                    if !parsed.before.is_empty() {
+                        let md_before = crate::ui::selectable::with_selection_group(
+                            format!("msg-{msg_idx}-pre"),
+                            || crate::ui::markdown::render_markdown(msg_idx, &parsed.before, cx),
+                        );
+                        reply = reply.child(md_before);
+                    }
+                    if parsed.streaming_block {
+                        reply = reply.child(
                             div()
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
+                                .px(px(8.0))
+                                .py(px(6.0))
+                                .rounded(px(5.0))
+                                .bg(Theme::bg_panel_header())
+                                .border_1()
+                                .border_color(Theme::border())
+                                .text_size(px(11.5))
                                 .text_color(Theme::text_muted())
-                                .child("Agent"),
-                        )
-                        .child(md_view),
-                );
+                                .child("正在整理待确认选项…"),
+                        );
+                    } else {
+                        reply = reply.child(self.render_question_card(
+                            a,
+                            linked,
+                            msg_idx,
+                            &parsed.questions,
+                            resolved,
+                            cx,
+                        ));
+                    }
+                    if !parsed.after.is_empty() {
+                        let md_after = crate::ui::selectable::with_selection_group(
+                            format!("msg-{msg_idx}-post"),
+                            || {
+                                crate::ui::markdown::render_markdown(
+                                    msg_idx.saturating_add(5_000_000),
+                                    &parsed.after,
+                                    cx,
+                                )
+                            },
+                        );
+                        reply = reply.child(md_after);
+                    }
+                }
+                log = log.child(reply);
             }
         }
         log

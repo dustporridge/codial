@@ -57,27 +57,6 @@ impl PaneGroup {
     pub fn active_mut(&mut self) -> Option<&mut PaneTab> {
         self.tabs.get_mut(self.active_tab)
     }
-
-    /// Primary canvas tabs (Workbench + the first project/module Canvas in the same pane)
-    /// stay pinned at the front and cannot be closed.
-    pub fn is_tab_pinned(&self, idx: usize) -> bool {
-        let Some(tab) = self.tabs.get(idx) else {
-            return false;
-        };
-        match tab.kind {
-            TabKind::Workbench => true,
-            TabKind::Canvas { .. } => {
-                let has_workbench = self.tabs.iter().any(|t| t.kind == TabKind::Workbench);
-                has_workbench
-                    && self
-                        .tabs
-                        .iter()
-                        .position(|t| matches!(t.kind, TabKind::Canvas { .. }))
-                        == Some(idx)
-            }
-            _ => false,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -243,9 +222,6 @@ impl PaneLayout {
         let mut remove_pane = false;
         if let Some(group) = find_pane_mut(&mut self.root, pane_id) {
             if tab_index < group.tabs.len() {
-                if group.is_tab_pinned(tab_index) {
-                    return;
-                }
                 group.tabs.remove(tab_index);
                 if group.tabs.is_empty() {
                     remove_pane = true;
@@ -750,6 +726,14 @@ fn workbench_is_reused_and_can_return_from_module() {
     assert_eq!(layout.active_canvas_center(), None);
     layout.focus_canvas_center("project:a".into(), "工程".into());
     layout.show_workbench();
+    assert_eq!(count_tabs(&layout.root), count);
+    // Workbench tab can be closed normally when other tabs exist, and reopened via show_workbench.
+    let wb_pane = layout.active_pane_id;
+    layout.close_tab(wb_pane, 0);
+    assert!(!layout.workbench_active());
+    assert_eq!(count_tabs(&layout.root), count - 1);
+    layout.show_workbench();
+    assert!(layout.workbench_active());
     assert_eq!(count_tabs(&layout.root), count);
 }
 

@@ -3,10 +3,7 @@ use super::*;
 use crate::ui::markdown::render_markdown;
 
 fn active(item: &Value) -> bool {
-    matches!(
-        text(&item["stage"]),
-        "draft" | "confirmed" | "running" | "review"
-    )
+    matches!(text(&item["stage"]), "draft" | "running")
 }
 
 pub(super) fn preferred<'a>(items: &'a [Value], scope: &Value) -> Option<&'a Value> {
@@ -201,6 +198,7 @@ impl CodialApp {
         }
     }
 
+    #[allow(dead_code)]
     pub(in crate::ui::app) fn bottom_panel_spec_summary(&self) -> String {
         let m = &self.specs;
         if !m.record.is_null() {
@@ -250,402 +248,362 @@ impl CodialApp {
             return root.child(hint("打开工作区后可查看 Spec").p(px(12.)));
         }
 
-        // Left sidebar inside bottom panel: unified Spec catalog (current node / all workspace Specs)
-        let left_col = self.bottom_spec_catalog(cx);
+        if m.side_mode == SpecSideMode::Nodes {
+            return root.child(self.inspector_note_section(cx));
+        }
 
-        // Right main content inside bottom panel: Two-tab dropdown bar (Spec docs / Linked node status docs)
+        // Single minimalist header row: Title + unified stage indicator + view selector dropdown + MD toggle
         let r = &m.record;
         let d = &r["definition"];
-        let links = if r.is_null() { Vec::new() } else { nodes(d) };
-        let on_nodes_tab = m.pane_mode == "nodes";
-        let docs_dropdown_open = m.dropdown == "docs";
-        let nodes_dropdown_open = m.dropdown == "nodes";
+        let spec_nodes = if !r.is_null() { nodes(d) } else { Vec::new() };
+        let view_menu_open = !r.is_null() && m.dropdown == "view";
 
-        let active_doc_label = if m.tab == "trace" {
-            "追踪".to_owned()
+        let active_spec_label = if !r.is_null() {
+            let t = text(&d["title"]);
+            if t.is_empty() {
+                "当前 Spec".to_owned()
+            } else {
+                t.to_owned()
+            }
+        } else {
+            "暂无 Spec".to_owned()
+        };
+
+        let current_view_label = if m.pane_mode == "nodes" {
+            let active_scope = if !self.notes.pin.is_null() {
+                &self.notes.pin
+            } else {
+                &self.notes.scope
+            };
+            format!("节点 · {}", m.name(active_scope))
+        } else if m.tab == "trace" {
+            "Spec 追踪".to_owned()
         } else {
             m.title(m.tab)
         };
 
-        let active_node_scope = if !self.notes.pin.is_null() {
-            Some(self.notes.pin.clone())
-        } else if !self.notes.scope.is_null() {
-            Some(self.notes.scope.clone())
-        } else {
-            links.first().map(|n| n["scope"].clone())
-        };
-        let active_node_label = active_node_scope
-            .as_ref()
-            .map(|s| m.name(s))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| format!("{} 个节点", links.len()));
-
-        let first_link_scope = links.first().map(|n| n["scope"].clone());
-
-        let tab_pill = |id: &'static str,
-                        title: String,
-                        active: bool,
-                        dropdown_open: bool| {
-            let full_title = title.clone();
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(px(3.))
-                .max_w(px(180.))
-                .px(px(6.))
-                .py(px(2.))
-                .rounded(px(4.))
-                .cursor_pointer()
+        let view_popover = if view_menu_open {
+            let mut menu = div()
+                .id("bottom-spec-view-popover")
+                .absolute()
+                .top(px(26.0))
+                .left(px(0.0))
+                .min_w(px(210.0))
+                .max_w(px(300.0))
+                .max_h(px(320.0))
+                .overflow_y_scroll()
+                .py(px(4.0))
+                .rounded(px(6.0))
+                .bg(Theme::bg_popover())
                 .border_1()
-                .border_color(if dropdown_open {
-                    Theme::border_active()
-                } else if active {
-                    Theme::border_strong()
-                } else {
-                    gpui::rgba(0x00000000)
-                })
-                .bg(if active {
-                    Theme::bg_selected()
-                } else {
-                    Theme::bg_panel()
-                })
-                .text_size(px(11.))
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if active {
-                    Theme::accent_blue()
-                } else {
-                    Theme::text_secondary()
-                })
-                .hover(|s| s.bg(Theme::bg_hover()))
-                .tooltip(tree::tooltip(full_title))
-                .child(div().min_w_0().truncate().child(title))
-                .child(tree::chevron(true, Theme::text_muted()))
-        };
+                .border_color(Theme::border_strong())
+                .shadow_md()
+                .flex()
+                .flex_col()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
-        let mut nav = div()
-            .relative()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .px(px(8.))
-            .py(px(3.))
-            .border_b_1()
-            .border_color(Theme::border())
-            .child(
-                tab_pill(
-                    "bottom-spec-tab-docs",
-                    if r.is_null() {
-                        "Spec 文档".to_owned()
-                    } else {
-                        format!("Spec 文档 · {active_doc_label}")
-                    },
-                    !on_nodes_tab,
-                    docs_dropdown_open,
-                )
-                .on_click(cx.listener(|a, _, _, cx| {
-                    if a.specs.pane_mode == "nodes" {
-                        a.specs.pane_mode = "docs";
-                        a.specs.dropdown = "";
-                    } else {
-                        a.specs.dropdown = if a.specs.dropdown == "docs" {
-                            ""
-                        } else {
-                            "docs"
-                        };
-                    }
-                    cx.notify();
-                })),
-            )
-            .child(
-                tab_pill(
-                    "bottom-spec-tab-nodes",
-                    if links.is_empty() && !on_nodes_tab {
-                        "节点状态文档".to_owned()
-                    } else {
-                        format!("节点状态文档 · {active_node_label}")
-                    },
-                    on_nodes_tab,
-                    nodes_dropdown_open,
-                )
-                .on_click(cx.listener(move |a, _, _, cx| {
-                    if a.specs.pane_mode != "nodes" {
-                        a.specs.pane_mode = "nodes";
-                        a.specs.dropdown = "";
-                        if let Some(scope) = first_link_scope.clone() {
-                            let in_links = !a.notes.pin.is_null()
-                                && nodes(&a.specs.record["definition"])
-                                    .iter()
-                                    .any(|n| n["scope"] == a.notes.pin);
-                            if !in_links {
-                                a.show_note(scope);
-                            }
-                        }
-                    } else {
-                        a.specs.dropdown = if a.specs.dropdown == "nodes" {
-                            ""
-                        } else {
-                            "nodes"
-                        };
-                    }
-                    cx.notify();
-                })),
+            menu = menu.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(3.0))
+                    .text_size(px(10.0))
+                    .text_color(Theme::text_muted())
+                    .child("Spec 与文档"),
             );
 
-        if !r.is_null() {
-            nav = nav.child(hint(format!("{} · v{}", stage(r), r["revision"])).ml(px(4.)));
-        }
-        nav = nav.child(div().flex_1());
+            // Spec trace first, followed by spec / execution / supplement docs
+            let view_keys: Vec<(&'static str, String)> =
+                std::iter::once(("trace", "Spec 追踪".to_owned()))
+                    .chain(documents::enabled(d).map(|key| {
+                        let label = match key {
+                            "spec" => "需求文档".to_owned(),
+                            "execution" => "开发文档".to_owned(),
+                            _ => m.title(key),
+                        };
+                        (key, label)
+                    }))
+                    .collect();
 
-        let has_structured_doc = !on_nodes_tab
-            && !r.is_null()
-            && m.tab != "trace"
-            && !documents::body(d, m.tab).trim().is_empty();
-        if has_structured_doc {
-            let doc_id = text(&r["id"]).to_owned();
-            let doc_tab = m.tab;
-            let parsed_for_bar = documents::markdown::parse_structured(documents::body(d, m.tab));
-            let has_sections = !parsed_for_bar.sections.is_empty();
-            if has_sections && !m.raw_mode {
-                let all_item_keys: Vec<String> = parsed_for_bar
-                    .sections
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(si, sec)| {
-                        let did = doc_id.clone();
-                        sec.items
-                            .iter()
-                            .enumerate()
-                            .map(move |(ii, _)| format!("{did}:{doc_tab}:s{si}:i{ii}"))
-                    })
-                    .collect();
-                let all_sec_keys: Vec<String> = (0..parsed_for_bar.sections.len())
-                    .map(|si| format!("{doc_id}:{doc_tab}:s{si}"))
-                    .collect();
-                let any_collapsed = all_sec_keys
-                    .iter()
-                    .any(|k| m.collapsed_sections.contains(k))
-                    || all_item_keys
-                        .iter()
-                        .any(|k| !m.expanded_items.contains(k));
-                let sec_keys_click = all_sec_keys.clone();
-                let item_keys_click = all_item_keys.clone();
-                nav = nav.child(
+            for (key, label) in view_keys {
+                let selected = m.pane_mode != "nodes" && m.tab == key;
+                menu = menu.child(
                     div()
-                        .id("bottom-spec-expand-all")
-                        .px(px(6.))
-                        .py(px(2.))
-                        .rounded(px(4.))
+                        .id(SharedString::from(format!("bottom-view-opt-{key}")))
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .bg(if selected {
+                            Theme::bg_selected()
+                        } else {
+                            gpui::rgba(0x00000000)
+                        })
                         .cursor_pointer()
-                        .text_size(px(10.5))
-                        .text_color(Theme::text_secondary())
-                        .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                        .text_size(px(11.5))
+                        .text_color(if selected {
+                            Theme::accent_blue()
+                        } else {
+                            Theme::text_primary()
+                        })
+                        .hover(|s| s.bg(Theme::bg_hover()))
                         .on_click(cx.listener(move |a, _, _, cx| {
-                            if any_collapsed {
-                                for k in &sec_keys_click {
-                                    a.specs.collapsed_sections.remove(k);
-                                }
-                                for k in &item_keys_click {
-                                    a.specs.expanded_items.insert(k.clone());
-                                }
-                            } else {
-                                for k in &item_keys_click {
-                                    a.specs.expanded_items.remove(k);
-                                }
-                            }
+                            a.specs.tab = key;
+                            a.specs.pane_mode = "docs";
+                            a.specs.dropdown = "";
                             cx.notify();
                         }))
-                        .child(if any_collapsed {
-                            "展开详情"
-                        } else {
-                            "收起详情"
+                        .child(label)
+                        .when(selected, |row| {
+                            row.child(
+                                div()
+                                    .text_size(px(10.5))
+                                    .text_color(Theme::accent_blue())
+                                    .child("✓"),
+                            )
                         }),
                 );
             }
-            if has_sections {
-                let is_raw = m.raw_mode;
-                nav = nav.child(
+
+            menu = menu
+                .child(div().w_full().h(px(1.0)).bg(Theme::border()).my(px(4.0)))
+                .child(
                     div()
-                        .id("bottom-spec-view-mode")
-                        .flex()
-                        .items_center()
-                        .rounded(px(4.))
-                        .border_1()
-                        .border_color(Theme::border())
-                        .bg(Theme::bg_panel())
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .id("bottom-spec-mode-structured")
-                                .px(px(6.))
-                                .py(px(2.))
-                                .cursor_pointer()
-                                .text_size(px(10.5))
-                                .bg(if !is_raw {
-                                    Theme::bg_selected()
-                                } else {
-                                    Theme::bg_panel()
-                                })
-                                .text_color(if !is_raw {
-                                    Theme::accent_blue()
-                                } else {
-                                    Theme::text_muted()
-                                })
-                                .on_click(cx.listener(|a, _, _, cx| {
-                                    a.specs.raw_mode = false;
-                                    cx.notify();
-                                }))
-                                .child("结构"),
-                        )
-                        .child(
-                            div()
-                                .id("bottom-spec-mode-raw")
-                                .px(px(6.))
-                                .py(px(2.))
-                                .cursor_pointer()
-                                .text_size(px(10.5))
-                                .bg(if is_raw {
-                                    Theme::bg_selected()
-                                } else {
-                                    Theme::bg_panel()
-                                })
-                                .text_color(if is_raw {
-                                    Theme::accent_blue()
-                                } else {
-                                    Theme::text_muted()
-                                })
-                                .on_click(cx.listener(|a, _, _, cx| {
-                                    a.specs.raw_mode = true;
-                                    cx.notify();
-                                }))
-                                .child("原始 MD"),
-                        ),
+                        .px(px(10.0))
+                        .py(px(3.0))
+                        .text_size(px(10.0))
+                        .text_color(Theme::text_muted())
+                        .child("关联节点"),
                 );
-            }
-        }
 
-        if !m.busy && !m.message.is_empty() {
-            nav = nav.child(button("bottom-reload-doc", "刷新", false, cx, |a, _| {
-                a.spec_request("index", String::new(), Value::Null)
-            }));
-        }
-
-        // Dropdown menus anchored to `nav`
-        if docs_dropdown_open {
-            let mut menu = div()
-                .absolute()
-                .top(px(28.))
-                .left(px(8.))
-                .w(px(184.))
-                .p(px(4.))
-                .rounded(px(6.))
-                .bg(Theme::bg_popover())
-                .border_1()
-                .border_color(Theme::border_strong())
-                .flex()
-                .flex_col()
-                .gap(px(2.));
-            if r.is_null() {
-                menu = menu.child(hint("请先在左侧选择一个 Spec").p(px(6.)));
+            if spec_nodes.is_empty() {
+                menu = menu.child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(5.0))
+                        .text_size(px(11.0))
+                        .text_color(Theme::text_muted())
+                        .child("暂无关联节点"),
+                );
             } else {
-                for key in documents::enabled(d).chain(["trace"]) {
-                    let title = if key == "trace" {
-                        "追踪".to_owned()
-                    } else {
-                        m.title(key)
-                    };
-                    let selected = key == m.tab;
+                let active_node_scope = if !self.notes.pin.is_null() {
+                    &self.notes.pin
+                } else {
+                    &self.notes.scope
+                };
+                for (idx, node) in spec_nodes.iter().enumerate() {
+                    let scope = node["scope"].clone();
+                    let name = m.name(&scope);
+                    let role_txt = role_label(text(&node["role"]));
+                    let selected = m.pane_mode == "nodes" && *active_node_scope == scope;
                     menu = menu.child(
                         div()
-                            .id(SharedString::from(format!("bottom-doc-pick-{key}")))
-                            .px(px(8.))
-                            .py(px(5.))
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .when(selected, |el| {
-                                el.bg(Theme::bg_selected()).text_color(Theme::accent_blue())
-                            })
-                            .hover(|s| s.bg(Theme::bg_hover()))
-                            .on_click(cx.listener(move |a, _, _, cx| {
-                                a.specs.tab = key;
-                                a.specs.pane_mode = "docs";
-                                a.specs.dropdown = "";
-                                cx.notify();
-                            }))
-                            .child(title),
-                    );
-                }
-            }
-            nav = nav.child(
-                gpui::deferred(
-                    menu.occlude()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-                )
-                .with_priority(5),
-            );
-        } else if nodes_dropdown_open {
-            let mut menu = div()
-                .absolute()
-                .top(px(28.))
-                .left(px(110.))
-                .w(px(240.))
-                .max_h(px(220.))
-                .id("bottom-nodes-dropdown-scroll")
-                .overflow_y_scroll()
-                .p(px(4.))
-                .rounded(px(6.))
-                .bg(Theme::bg_popover())
-                .border_1()
-                .border_color(Theme::border_strong())
-                .flex()
-                .flex_col()
-                .gap(px(2.));
-            if links.is_empty() {
-                menu = menu.child(hint("当前 Spec 暂无关联节点").p(px(6.)));
-            } else {
-                for (i, n) in links.iter().enumerate() {
-                    let scope = n["scope"].clone();
-                    let selected = active_node_scope.as_ref() == Some(&scope);
-                    let role_str = role_label(text(&n["role"]));
-                    let name_str = m.name(&scope);
-                    menu = menu.child(
-                        div()
-                            .id(SharedString::from(format!("bottom-node-pick-{i}")))
+                            .id(("bottom-view-node-opt", idx))
+                            .px(px(10.0))
+                            .py(px(5.0))
                             .flex()
                             .items_center()
                             .justify_between()
-                            .gap(px(6.))
-                            .px(px(8.))
-                            .py(px(5.))
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .text_size(px(12.))
-                            .when(selected, |el| {
-                                el.bg(Theme::bg_selected()).text_color(Theme::accent_blue())
+                            .gap(px(8.0))
+                            .bg(if selected {
+                                Theme::bg_selected()
+                            } else {
+                                gpui::rgba(0x00000000)
                             })
+                            .cursor_pointer()
                             .hover(|s| s.bg(Theme::bg_hover()))
                             .on_click(cx.listener(move |a, _, _, cx| {
                                 a.show_note(scope.clone());
                                 cx.notify();
                             }))
-                            .child(div().flex_1().min_w_0().truncate().child(name_str))
-                            .child(hint(role_str).text_size(px(10.5))),
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(if selected {
+                                        Theme::accent_blue()
+                                    } else {
+                                        Theme::text_primary()
+                                    })
+                                    .child(SharedString::from(name)),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(10.0))
+                                    .text_color(Theme::text_muted())
+                                    .child(role_txt),
+                            ),
                     );
                 }
             }
-            nav = nav.child(
-                gpui::deferred(
-                    menu.occlude()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()),
-                )
-                .with_priority(5),
+
+            Some(gpui::deferred(menu).with_priority(9).into_any_element())
+        } else {
+            None
+        };
+
+        let mut nav_row = div()
+            .w_full()
+            .min_w_0()
+            .h(px(30.0))
+            .px(px(10.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .border_b_1()
+            .border_color(Theme::border())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .max_w(px(320.0))
+                            .truncate()
+                            .text_size(px(12.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if r.is_null() {
+                                Theme::text_muted()
+                            } else {
+                                Theme::text_primary()
+                            })
+                            .child(active_spec_label),
+                    )
+                    .when(!r.is_null(), |left| {
+                        let st = text(&r["stage"]);
+                        let stage_color = match st {
+                            "done" => Theme::accent_green(),
+                            "running" => Theme::accent_blue(),
+                            "archived" => Theme::text_muted(),
+                            _ => Theme::accent_amber(),
+                        };
+                        left.child(
+                            div()
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(4.0))
+                                .text_size(px(10.5))
+                                .text_color(stage_color)
+                                .child(
+                                    div()
+                                        .size(px(5.5))
+                                        .rounded(px(99.0))
+                                        .bg(stage_color),
+                                )
+                                .child(stage(r)),
+                        )
+                        .child(div().w(px(1.0)).h(px(12.0)).bg(Theme::border()))
+                        .child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .child(
+                                    div()
+                                        .id("bottom-spec-view-selector")
+                                        .max_w(px(180.0))
+                                        .px(px(7.0))
+                                        .py(px(2.0))
+                                        .rounded(px(4.0))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .bg(if view_menu_open {
+                                            Theme::bg_selected()
+                                        } else {
+                                            gpui::rgba(0x00000000)
+                                        })
+                                        .cursor_pointer()
+                                        .text_size(px(11.0))
+                                        .text_color(if view_menu_open {
+                                            Theme::text_primary()
+                                        } else {
+                                            Theme::text_secondary()
+                                        })
+                                        .hover(|s| {
+                                            s.bg(Theme::bg_hover())
+                                                .text_color(Theme::text_primary())
+                                        })
+                                        .tooltip(tree::tooltip("切换 Spec 追踪、文档与关联节点"))
+                                        .on_click(cx.listener(|a, _, _, cx| {
+                                            a.specs.dropdown = if a.specs.dropdown == "view" {
+                                                ""
+                                            } else {
+                                                "view"
+                                            };
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .child(SharedString::from(current_view_label)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .text_size(px(9.5))
+                                                .text_color(Theme::text_muted())
+                                                .child("▾"),
+                                        ),
+                                )
+                                .when_some(view_popover, |wrap, pop| wrap.child(pop)),
+                        )
+                    }),
             );
+
+        let has_structured_doc = !r.is_null()
+            && m.pane_mode != "nodes"
+            && m.tab != "trace"
+            && !documents::body(d, m.tab).trim().is_empty();
+        if has_structured_doc {
+            let parsed_for_bar = documents::markdown::parse_structured(documents::body(d, m.tab));
+            if !parsed_for_bar.sections.is_empty() {
+                let is_raw = m.raw_mode;
+                nav_row = nav_row.child(
+                    div()
+                        .id("bottom-spec-mode-toggle")
+                        .flex_none()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(if is_raw {
+                            Theme::bg_selected()
+                        } else {
+                            gpui::rgba(0x00000000)
+                        })
+                        .cursor_pointer()
+                        .text_size(px(10.5))
+                        .font_weight(if is_raw {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if is_raw {
+                            Theme::accent_blue()
+                        } else {
+                            Theme::text_muted()
+                        })
+                        .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                        .tooltip(tree::tooltip(if is_raw {
+                            "当前：Markdown 格式（点击切回结构化视图）"
+                        } else {
+                            "打开 Markdown 格式"
+                        }))
+                        .on_click(cx.listener(|a, _, _, cx| {
+                            a.specs.raw_mode = !a.specs.raw_mode;
+                            cx.notify();
+                        }))
+                        .child("MD"),
+                );
+            }
         }
 
         let mut right_col = div()
@@ -657,48 +615,25 @@ impl CodialApp {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(nav);
+            .child(nav_row);
 
-        if docs_dropdown_open || nodes_dropdown_open {
+        if view_menu_open {
             right_col = right_col.child(
-                gpui::deferred(
-                    div()
-                        .id("bottom-spec-dropdown-backdrop")
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|a, _, _, cx| {
-                                cx.stop_propagation();
-                                a.specs.dropdown = "";
-                                cx.notify();
-                            }),
-                        ),
-                )
-                .with_priority(4),
+                div()
+                    .id("bottom-spec-view-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|a, _, _, cx| {
+                        a.specs.dropdown = "";
+                        cx.notify();
+                    })),
             );
-        }
-
-        if on_nodes_tab {
-            if links.is_empty() && self.notes.pin.is_null() {
-                right_col = right_col.child(hint("当前 Spec 暂无关联节点").p(px(14.)));
-            } else {
-                right_col = right_col.child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .child(self.notes_panel(cx)),
-                );
-            }
-            return root.child(left_col).child(right_col);
         }
 
         if m.busy {
             right_col = right_col.child(hint("正在读取文档…").p(px(12.)));
-            return root.child(left_col).child(right_col);
+            return root.child(right_col);
         }
         if !m.message.is_empty() {
             right_col = right_col.child(
@@ -708,24 +643,35 @@ impl CodialApp {
                     .text_color(Theme::accent_amber()),
             );
         }
+        if !r.is_null() && m.pane_mode == "nodes" {
+            return root.child(
+                right_col.child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(self.notes_panel(cx)),
+                ),
+            );
+        }
         let mut body = div()
             .id(SharedString::from(format!(
                 "bottom-node-doc-{}-{}",
                 text(&r["id"]),
                 m.tab
             )))
+            .w_full()
+            .min_w_0()
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .px(px(14.))
-            .py(px(10.));
+            .px(px(10.))
+            .py(px(6.));
         if r.is_null() {
-            body = body.child(hint("暂无关联文档，可在左侧选择已有 Spec 查看"));
+            body = body.child(hint("暂无关联 Spec，可在右侧列表选择工作区 Spec"));
         } else {
             if m.tab == "trace" {
-                return root
-                    .child(left_col)
-                    .child(right_col.child(body.child(documents::trace(r))));
+                return root.child(right_col.child(body.child(documents::trace(r))));
             }
             let doc = documents::body(d, m.tab);
             if doc.trim().is_empty() {
@@ -735,7 +681,7 @@ impl CodialApp {
                     } else {
                         "暂无需求设计文档"
                     })
-                    .mt(px(8.)),
+                    .mt(px(6.)),
                 );
             } else {
                 let parsed = documents::markdown::parse_structured(doc);
@@ -743,7 +689,7 @@ impl CodialApp {
                     body = body.child(render_markdown(usize::MAX / 3, doc, cx));
                 } else {
                     body = body.child(self.render_structured_spec_doc(
-                        text(&r["id"]),
+                        r,
                         m.tab,
                         &parsed,
                         cx,
@@ -752,114 +698,386 @@ impl CodialApp {
             }
         }
         right_col = right_col.child(body);
-        root.child(left_col).child(right_col)
+        root.child(right_col)
+    }
+
+    fn resolve_test_project_id(&self, entry_project: Option<&str>, r: &Value) -> Option<String> {
+        if let Some(pid) = entry_project {
+            if self.tree.iter().any(|p| p.project_id == pid) {
+                return Some(pid.to_owned());
+            }
+            if let Some(p) = self.tree.iter().find(|p| p.project_name == pid) {
+                return Some(p.project_id.clone());
+            }
+        }
+        for n in nodes(&r["definition"]) {
+            if let Some(pid) = n["scope"]["projectId"].as_str() {
+                if !pid.is_empty() {
+                    return Some(pid.to_owned());
+                }
+            }
+        }
+        self.tree.first().map(|p| p.project_id.clone())
     }
 
     fn render_structured_spec_doc(
         &self,
-        spec_id: &str,
+        r: &Value,
         tab: &str,
         parsed: &documents::markdown::StructuredDoc,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let m = &self.specs;
-        let mut wrap = div().flex().flex_col().gap(px(8.)).pb(px(12.));
+        let spec_id = text(&r["id"]);
+        let mut wrap = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .pb(px(8.));
 
         if !parsed.preamble.is_empty() {
             wrap = wrap.child(render_markdown(usize::MAX / 3 - 10_000, &parsed.preamble, cx));
         }
 
-        for (si, sec) in parsed.sections.iter().enumerate() {
-            let sec_key = format!("{spec_id}:{tab}:s{si}");
-            let sec_open = !m.collapsed_sections.contains(&sec_key);
-            let sec_key_click = sec_key.clone();
+        let tests_list = list(&r["trace"]["tests"]);
+        let done_set: HashSet<&str> = list(&r["done"]).iter().map(text).collect();
 
-            let badge = if !sec.checklist.is_empty() {
+        for (si, sec) in parsed.sections.iter().enumerate() {
+            let badge = if !sec.entries.is_empty() {
+                if sec.entries.iter().all(|e| e.kind == "T") {
+                    let done = sec
+                        .entries
+                        .iter()
+                        .filter(|e| e.checked == Some(true) || done_set.contains(e.id.as_str()))
+                        .count();
+                    Some(format!("{done}/{}", sec.entries.len()))
+                } else if sec.entries.iter().all(|e| e.kind == "V") {
+                    let pass = sec.entries.iter().filter(|e| e.status == "pass").count();
+                    Some(format!("{pass}/{}", sec.entries.len()))
+                } else {
+                    Some(format!("{}", sec.entries.len()))
+                }
+            } else if !sec.checklist.is_empty() {
                 let done = sec.checklist.iter().filter(|(d, _)| *d).count();
                 Some(format!("{done}/{}", sec.checklist.len()))
             } else if !sec.items.is_empty() {
-                Some(format!("{} 项", sec.items.len()))
+                Some(format!("{}", sec.items.len()))
             } else {
                 None
             };
 
-            let mut card = div()
-                .rounded(px(6.))
-                .border_1()
-                .border_color(Theme::border())
-                .bg(Theme::bg_card())
-                .overflow_hidden()
-                .flex()
-                .flex_col();
+            let mut block = div().w_full().min_w_0().flex().flex_col();
 
-            card = card.child(
+            // Fixed primary section header (no collapse/expand; only sub-items collapse)
+            block = block.child(
                 div()
-                    .id(SharedString::from(format!("spec-sec-{si}")))
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(6.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .bg(Theme::bg_panel_header())
-                    .when(sec_open, |d| d.border_b_1().border_color(Theme::border()))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(Theme::bg_hover()))
-                    .on_click(cx.listener(move |a, _, _, cx| {
-                        if !a.specs.collapsed_sections.remove(&sec_key_click) {
-                            a.specs.collapsed_sections.insert(sec_key_click.clone());
-                        }
-                        cx.notify();
-                    }))
+                    .py(px(3.))
+                    .px(px(2.))
+                    .border_b_1()
+                    .border_color(Theme::border())
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
                             .min_w_0()
                             .flex_1()
-                            .child(tree::chevron(sec_open, Theme::accent_blue()))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(Theme::text_primary())
-                                    .child(sec.title.clone()),
-                            ),
+                            .truncate()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::text_primary())
+                            .child(sec.title.clone()),
                     )
                     .when_some(badge, |d, b| {
                         d.child(
                             div()
                                 .flex_none()
-                                .px(px(6.))
-                                .py(px(1.))
-                                .rounded(px(4.))
-                                .bg(Theme::bg_panel())
-                                .text_size(px(10.))
+                                .text_size(px(10.5))
                                 .text_color(Theme::text_muted())
                                 .child(b),
                         )
                     }),
             );
 
-            if sec_open {
-                let mut content = div().flex().flex_col().gap(px(5.)).px(px(10.)).py(px(8.));
+            {
+                let mut content = div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .pt(px(4.))
+                    .pb(px(2.))
+                    .pl(px(4.));
 
+                if !sec.intro.is_empty() && sec.checklist.is_empty() {
+                    content = content.child(render_markdown(
+                        usize::MAX / 3 - 20_000 - si * 1000,
+                        &sec.intro,
+                        cx,
+                    ));
+                }
+
+                // Structured FR / AC / T / V entries: 1-line collapsible title, click to expand details
+                for (ei, entry) in sec.entries.iter().enumerate() {
+                    let entry_key = format!("{spec_id}:{tab}:s{si}:e{ei}");
+                    let entry_open = m.expanded_items.contains(&entry_key);
+                    let has_detail = entry.has_detail();
+                    let entry_key_click = entry_key.clone();
+
+                    let (show_check, sym, sym_color, is_done) = match entry.kind {
+                        "V" => {
+                            let (s, c) = match entry.status {
+                                "pass" => ("✓", Theme::accent_green()),
+                                "fail" => ("✗", Theme::accent_red()),
+                                _ => ("○", Theme::text_muted()),
+                            };
+                            (true, s, c, entry.status == "pass")
+                        }
+                        "T" => {
+                            let done = entry.checked == Some(true)
+                                || done_set.contains(entry.id.as_str());
+                            (
+                                true,
+                                if done { "✓" } else { "○" },
+                                if done {
+                                    Theme::accent_green()
+                                } else {
+                                    Theme::text_muted()
+                                },
+                                done,
+                            )
+                        }
+                        "AC" => {
+                            let done = tests_list.iter().any(|t| {
+                                text(&t["status"]) == "pass"
+                                    && list(&t["acRefs"])
+                                        .iter()
+                                        .any(|a| text(a) == entry.id.as_str())
+                            });
+                            (
+                                true,
+                                if done { "✓" } else { "○" },
+                                if done {
+                                    Theme::accent_green()
+                                } else {
+                                    Theme::text_muted()
+                                },
+                                done,
+                            )
+                        }
+                        _ => (false, "", Theme::text_muted(), false),
+                    };
+
+                    let title_text = if !entry.summary.is_empty() {
+                        entry.summary.clone()
+                    } else if let Some(fp) = &entry.file {
+                        fp.clone()
+                    } else {
+                        entry.id.clone()
+                    };
+
+                    let mut header = div()
+                        .id(SharedString::from(format!("spec-entry-{si}-{ei}")))
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .px(px(3.))
+                        .py(px(2.5))
+                        .rounded(px(3.))
+                        .text_size(px(11.5))
+                        .when(has_detail, |d| {
+                            d.cursor_pointer()
+                                .hover(|s| s.bg(Theme::bg_hover()))
+                                .on_click(cx.listener(move |a, _, _, cx| {
+                                    if !a.specs.expanded_items.remove(&entry_key_click) {
+                                        a.specs.expanded_items.insert(entry_key_click.clone());
+                                    }
+                                    cx.notify();
+                                }))
+                        })
+                        .child(div().flex_none().child(if has_detail {
+                            tree::chevron(entry_open, Theme::text_muted()).into_any_element()
+                        } else {
+                            div()
+                                .w(px(10.))
+                                .text_size(px(10.))
+                                .text_color(Theme::text_muted())
+                                .child("·")
+                                .into_any_element()
+                        }));
+
+                    if show_check {
+                        header = header.child(
+                            div()
+                                .w(px(11.))
+                                .flex_none()
+                                .text_color(sym_color)
+                                .child(sym),
+                        );
+                    }
+
+                    header = header
+                        .child(
+                            div()
+                                .flex_none()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(Theme::accent_blue())
+                                .child(entry.id.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_color(Theme::text_primary())
+                                .when(is_done && entry.kind == "T", |d| d.opacity(0.68))
+                                .child(title_text),
+                        );
+
+                    if entry.kind == "V" {
+                        let (status_label, status_color) = match entry.status {
+                            "pass" => ("PASS", Theme::accent_green()),
+                            "fail" => ("FAIL", Theme::accent_red()),
+                            _ => ("PENDING", Theme::text_muted()),
+                        };
+                        header = header.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(10.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(status_color)
+                                .child(status_label),
+                        );
+                    } else if !entry.refs.is_empty() {
+                        header = header.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(10.))
+                                .text_color(Theme::text_muted())
+                                .child(entry.refs.join(" · ")),
+                        );
+                    }
+
+                    let mut entry_wrap = div().w_full().min_w_0().flex().flex_col().child(header);
+
+                    if entry_open && has_detail {
+                        let mut detail_box = div()
+                            .w_full()
+                            .min_w_0()
+                            .ml(px(7.))
+                            .pl(px(8.))
+                            .py(px(3.))
+                            .border_l_2()
+                            .border_color(Theme::border())
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.));
+
+                        if let Some(file_path) = &entry.file {
+                            let display_path = match &entry.case {
+                                Some(c) => format!("{file_path}#{c}"),
+                                None => file_path.clone(),
+                            };
+                            let resolved_pid =
+                                self.resolve_test_project_id(entry.project_id.as_deref(), r);
+                            if let Some(pid) = resolved_pid {
+                                let fp = file_path.clone();
+                                detail_box = detail_box.child(
+                                    div()
+                                        .id(SharedString::from(format!(
+                                            "spec-test-file-{si}-{ei}"
+                                        )))
+                                        .cursor_pointer()
+                                        .text_size(px(11.))
+                                        .text_color(Theme::accent_blue())
+                                        .hover(|s| s.underline())
+                                        .tooltip(tree::tooltip(format!("打开测试源码：{fp}")))
+                                        .on_click(cx.listener(move |a, _, _, cx| {
+                                            a.open_source_file(pid.clone(), fp.clone(), false);
+                                            cx.notify();
+                                        }))
+                                        .child(display_path),
+                                );
+                            } else {
+                                detail_box = detail_box.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(Theme::text_secondary())
+                                        .child(display_path),
+                                );
+                            }
+                        }
+
+                        if !entry.detail.trim().is_empty() {
+                            detail_box = detail_box.child(render_markdown(
+                                usize::MAX / 3 - 40_000 - si * 1000 - ei,
+                                &entry.detail,
+                                cx,
+                            ));
+                        }
+
+                        if let Some(cmd) = &entry.cmd {
+                            detail_box = detail_box.child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .text_size(px(10.5))
+                                    .text_color(Theme::text_secondary())
+                                    .child(format!("cmd: {cmd}")),
+                            );
+                        }
+
+                        if let Some(res) = &entry.result {
+                            detail_box = detail_box.child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .text_size(px(10.5))
+                                    .text_color(match entry.status {
+                                        "pass" => Theme::accent_green(),
+                                        "fail" => Theme::accent_red(),
+                                        _ => Theme::text_muted(),
+                                    })
+                                    .child(format!("result: {res}")),
+                            );
+                        }
+
+                        if entry.kind == "V" && !entry.refs.is_empty() {
+                            detail_box = detail_box.child(
+                                div()
+                                    .text_size(px(10.))
+                                    .text_color(Theme::text_muted())
+                                    .child(format!("关联：{}", entry.refs.join(" · "))),
+                            );
+                        }
+
+                        entry_wrap = entry_wrap.child(detail_box);
+                    }
+
+                    content = content.child(entry_wrap);
+                }
+
+                // Plain checklists (for non-numbered checklist sections)
                 if !sec.checklist.is_empty() {
-                    let mut cl = div().flex().flex_col().gap(px(4.));
                     for (done, label) in &sec.checklist {
-                        cl = cl.child(
+                        content = content.child(
                             div()
                                 .flex()
                                 .items_start()
-                                .gap(px(6.))
-                                .text_size(px(12.))
+                                .gap(px(5.))
+                                .py(px(1.))
+                                .text_size(px(11.5))
                                 .child(
                                     div()
+                                        .w(px(11.))
                                         .flex_none()
                                         .mt(px(1.))
-                                        .text_size(px(11.))
                                         .text_color(if *done {
                                             Theme::accent_green()
                                         } else {
@@ -880,41 +1098,26 @@ impl CodialApp {
                                 ),
                         );
                     }
-                    content = content.child(cl);
-                } else if !sec.intro.is_empty() {
-                    content = content.child(render_markdown(
-                        usize::MAX / 3 - 20_000 - si * 1000,
-                        &sec.intro,
-                        cx,
-                    ));
                 }
 
+                // Minimalist `###` / titled-bullet collapsible items: unified 1-line style matching FR/AC/T/V
                 for (ii, item) in sec.items.iter().enumerate() {
                     let item_key = format!("{spec_id}:{tab}:s{si}:i{ii}");
                     let item_open = m.expanded_items.contains(&item_key);
                     let has_detail = !item.detail.trim().is_empty();
                     let item_key_click = item_key.clone();
 
-                    let mut item_box = div()
-                        .rounded(px(5.))
-                        .border_1()
-                        .border_color(if item_open {
-                            Theme::border_active()
-                        } else {
-                            Theme::border()
-                        })
-                        .bg(Theme::bg_panel())
-                        .overflow_hidden()
-                        .flex()
-                        .flex_col();
-
                     let mut header = div()
                         .id(SharedString::from(format!("spec-item-{si}-{ii}")))
+                        .w_full()
+                        .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(6.))
-                        .px(px(8.))
-                        .py(px(5.))
+                        .gap(px(5.))
+                        .px(px(3.))
+                        .py(px(2.5))
+                        .rounded(px(3.))
+                        .text_size(px(11.5))
                         .when(has_detail, |d| {
                             d.cursor_pointer()
                                 .hover(|s| s.bg(Theme::bg_hover()))
@@ -925,53 +1128,57 @@ impl CodialApp {
                                     cx.notify();
                                 }))
                         })
-                        .child(if has_detail {
+                        .child(div().flex_none().child(if has_detail {
                             tree::chevron(item_open, Theme::text_muted()).into_any_element()
                         } else {
                             div()
-                                .w(px(12.))
+                                .w(px(10.))
                                 .text_size(px(10.))
                                 .text_color(Theme::text_muted())
                                 .child("·")
                                 .into_any_element()
-                        })
-                        .child(
-                            div()
-                                .flex_none()
-                                .px(px(5.))
-                                .py(px(1.))
-                                .rounded(px(3.))
-                                .bg(Theme::bg_card())
-                                .text_size(px(11.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(Theme::accent_blue())
-                                .child(item.tag.clone()),
-                        );
+                        }));
 
                     if !item.summary.is_empty() {
+                        header = header
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(Theme::accent_blue())
+                                    .child(item.tag.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(Theme::text_primary())
+                                    .child(item.summary.clone()),
+                            );
+                    } else {
                         header = header.child(
                             div()
-                                .id(SharedString::from(format!("spec-item-sum-{si}-{ii}")))
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(11.5))
                                 .text_color(Theme::text_primary())
-                                .tooltip(tree::tooltip(item.summary.clone()))
-                                .child(item.summary.clone()),
+                                .child(item.tag.clone()),
                         );
                     }
 
-                    item_box = item_box.child(header);
+                    let mut item_wrap = div().w_full().min_w_0().flex().flex_col().child(header);
 
                     if item_open && has_detail {
-                        item_box = item_box.child(
+                        item_wrap = item_wrap.child(
                             div()
-                                .px(px(10.))
-                                .py(px(8.))
-                                .border_t_1()
+                                .w_full()
+                                .min_w_0()
+                                .ml(px(7.))
+                                .pl(px(8.))
+                                .py(px(3.))
+                                .border_l_2()
                                 .border_color(Theme::border())
-                                .bg(Theme::bg_card())
                                 .child(render_markdown(
                                     usize::MAX / 3 - 50_000 - si * 1000 - ii * 10,
                                     &item.detail,
@@ -980,13 +1187,13 @@ impl CodialApp {
                         );
                     }
 
-                    content = content.child(item_box);
+                    content = content.child(item_wrap);
                 }
 
-                card = card.child(content);
+                block = block.child(content);
             }
 
-            wrap = wrap.child(card);
+            wrap = wrap.child(block);
         }
 
         wrap
@@ -1001,7 +1208,7 @@ mod tests {
         let s = project_scope("p");
         let items = json!([
             {"id":"other","stage":"draft","owner":{"scope":project_scope("q")},"updated":30},
-            {"id":"old","stage":"accepted","owner":{"scope":s},"updated":20},
+            {"id":"old","stage":"done","owner":{"scope":s},"updated":20},
             {"id":"related","stage":"running","impacts":[{"scope":s}],"updated":19},
             {"id":"draft1","stage":"draft","owner":{"scope":s},"updated":1},
             {"id":"draft2","stage":"draft","owner":{"scope":s},"updated":2}

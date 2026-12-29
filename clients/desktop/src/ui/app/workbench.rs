@@ -975,18 +975,74 @@ impl CodialApp {
             return surface.child("正在加载项目工作台…");
         };
         if g.projects.is_empty() {
-            return surface.child(
-                div().size_full().flex().flex_col().items_center().justify_center().gap(px(12.))
-                    .text_color(Theme::text_secondary()).text_size(px(13.))
-                    .child(format!("「{}」还没有工程", self.current_workspace_name()))
-                    .when(self.can_add_project(), |v| {
-                        v.child(div().flex().gap(px(8.))
-                            .child(agent::button("empty-import", "导入工程", true, cx,
-                                |s, cx| s.open_directory_form(DirectoryMode::Import, cx)))
-                            .child(agent::button("empty-create", "新建工程", false, cx,
-                                |s, cx| s.open_directory_form(DirectoryMode::Create, cx))))
-                    }),
-            );
+            let empty_view = div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(12.))
+                .text_color(Theme::text_secondary())
+                .text_size(px(13.))
+                .child(format!("「{}」还没有工程", self.current_workspace_name()))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(Theme::text_muted())
+                        .child("可先导入或新建工程，也可直接打开 Spec 规划方案并交由 Agent 创建工程"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(8.))
+                        .when(self.can_add_project(), |v| {
+                            v.child(agent::button(
+                                "empty-import",
+                                "导入工程",
+                                true,
+                                cx,
+                                |s, cx| s.open_directory_form(DirectoryMode::Import, cx),
+                            ))
+                            .child(agent::button(
+                                "empty-create",
+                                "新建工程",
+                                false,
+                                cx,
+                                |s, cx| s.open_directory_form(DirectoryMode::Create, cx),
+                            ))
+                        })
+                        .child(agent::button(
+                            "empty-open-spec",
+                            "打开 Spec",
+                            false,
+                            cx,
+                            |s, _| {
+                                s.open_canvas_spec();
+                                s.spec_request("list", String::new(), serde_json::Value::Null);
+                            },
+                        )),
+                );
+            return surface.child(empty_view).when(!(self.bottom_panel_open && self.bottom_panel_tab == BottomPanelTab::Spec), |s| {
+                s.child(
+                    div()
+                        .absolute()
+                        .top(px(10.))
+                        .right(px(10.))
+                        .flex()
+                        .items_center()
+                        .p(px(3.))
+                        .rounded(px(7.))
+                        .bg(Theme::bg_popover())
+                        .border_1()
+                        .border_color(Theme::border())
+                        .shadow_sm()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(self.render_canvas_inspector_toggle_btn(tab, cx)),
+                )
+            });
         }
         let source = g;
         if let Some(dm) = self.ui_design.design_mode.as_ref() {
@@ -1554,7 +1610,7 @@ impl CodialApp {
                                             s.selected_node_id = Some(format!("module:{id}"));
                                             s.specs.tab = "spec";
                                             s.specs.pane_mode = "docs";
-                                            s.open_spec_mode_default();
+                                            s.open_canvas_spec();
                                             cx.notify();
                                         })),
                                 )
@@ -1568,7 +1624,7 @@ impl CodialApp {
                                             s.selected_node_id = Some(format!("module:{dev}"));
                                             s.specs.tab = "execution";
                                             s.specs.pane_mode = "docs";
-                                            s.open_spec_mode_default();
+                                            s.open_canvas_spec();
                                             cx.notify();
                                         })),
                                 ),
@@ -1735,65 +1791,37 @@ impl CodialApp {
                 )
             })
             .when(project_view.is_none(), |v| {
-                let spec_open = self.mode_picker_menu == Some(ModePickerMenu::Spec);
                 let design_open = self.mode_picker_menu == Some(ModePickerMenu::Design);
                 v.when(domain.is_some(), |d| {
                     d.child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
                 })
                 .child(
                     div()
-                        .id("wb-hud-mode-spec")
-                            .flex_none()
-                            .px(px(7.))
-                            .py(px(2.))
-                            .rounded(px(4.))
-                            .bg(if spec_open {
-                                Theme::bg_selected()
-                            } else {
-                                gpui::rgba(0x00000000)
-                            })
-                            .text_size(px(11.))
-                            .text_color(if spec_open {
-                                Theme::accent_blue()
-                            } else {
-                                Theme::text_secondary()
-                            })
-                            .cursor_pointer()
-                            .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle_mode_picker(ModePickerMenu::Spec);
-                                cx.notify();
-                            }))
-                            .child(crate::tr!("workbench-enter-spec")),
-                    )
-                    .child(
-                        div()
-                            .id("wb-hud-mode-design")
-                            .flex_none()
-                            .px(px(7.))
-                            .py(px(2.))
-                            .rounded(px(4.))
-                            .bg(if design_open {
-                                Theme::accent_purple_dim()
-                            } else {
-                                gpui::rgba(0x00000000)
-                            })
-                            .text_size(px(11.))
-                            .text_color(if design_open {
-                                Theme::accent_purple()
-                            } else {
-                                Theme::text_secondary()
-                            })
-                            .cursor_pointer()
-                            .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.toggle_mode_picker(ModePickerMenu::Design);
-                                cx.notify();
-                            }))
-                            .child(crate::tr!("workbench-enter-ui-design")),
-                    )
+                        .id("wb-hud-mode-design")
+                        .flex_none()
+                        .px(px(7.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(if design_open {
+                            Theme::accent_purple_dim()
+                        } else {
+                            gpui::rgba(0x00000000)
+                        })
+                        .text_size(px(11.))
+                        .text_color(if design_open {
+                            Theme::accent_purple()
+                        } else {
+                            Theme::text_secondary()
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.toggle_mode_picker(ModePickerMenu::Design);
+                            cx.notify();
+                        }))
+                        .child(crate::tr!("workbench-enter-ui-design")),
+                )
             });
 
         let ic = Theme::text_secondary();
@@ -1941,7 +1969,7 @@ impl CodialApp {
             )
             .child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
             .child(self.render_node_mode_picker_btn(tab, cur_board_mode, cx))
-            .when(!self.canvas_inspector_open, |d| {
+            .when(!(self.bottom_panel_open && self.bottom_panel_tab == BottomPanelTab::Spec), |d| {
                 d.child(div().w(px(1.)).h(px(14.)).mx(px(2.)).bg(Theme::border()))
                     .child(self.render_canvas_inspector_toggle_btn(tab, cx))
             });

@@ -230,7 +230,10 @@ async fn paired_documents_and_local_acp() {
     let sid = session["sessionId"].as_str().unwrap();
     let active = state.acp.get_session(sid).await.unwrap();
     let permission = format!("/api/acp/sessions/{sid}/permission-mode");
-    assert_eq!(request(&api, &permission, json!({"mode":"turbo"})).await.0, 400);
+    assert_eq!(
+        ok(&api, &permission, json!({"mode":"turbo"})).await["permissionMode"],
+        "turbo"
+    );
     let mut rx = active.subscribe();
     let endpoint = format!("/api/acp/sessions/{sid}/prompt");
     assert_ne!(
@@ -283,9 +286,6 @@ async fn paired_documents_and_local_acp() {
     );
     assert_eq!(request(&api, link, req.clone()).await.0, 409);
     req["revision"] = json!(2);
-    req["action"] = json!("confirm");
-    ok(&api, link, req.clone()).await;
-    req["revision"] = json!(3);
     req["action"] = json!("propose");
     req["section"] = Value::Null;
     req["document"] = json!("execution");
@@ -294,9 +294,9 @@ async fn paired_documents_and_local_acp() {
     req["action"] = json!("adopt");
     req["proposalId"] = p["proposal"]["id"].clone();
     let applied = ok(&api, link, req.clone()).await;
-    assert_eq!(applied["record"]["stage"], "confirmed");
+    assert_eq!(applied["record"]["stage"], "draft");
     assert_eq!(applied["record"]["definition"]["execution"], "- T1 task");
-    req["revision"] = json!(4);
+    req["revision"] = json!(3);
     req["action"] = json!("propose");
     req["replacement"] = json!("- T1 changed");
     let pending = ok(&api, link, req.clone()).await;
@@ -316,9 +316,9 @@ async fn paired_documents_and_local_acp() {
     req["action"] = json!("propose");
     let stale = ok(&api, link, req.clone()).await;
     req["proposalId"] = stale["proposal"]["id"].clone();
-    let edit = json!({"action":"save","workspace":key,"id":r["id"],"revision":4,"owner":scope,"title":"edited","impacts":[],"spec":"- AC1 manually changed","execution":""});
+    let edit = json!({"action":"save","workspace":key,"id":r["id"],"revision":3,"owner":scope,"title":"edited","impacts":[],"spec":"- AC1 manually changed","execution":""});
     ok(&api, specs, edit).await;
-    req["revision"] = json!(5);
+    req["revision"] = json!(4);
     req["action"] = json!("adopt");
     assert_eq!(request(&api, link, req.clone()).await.0, 409);
     req["action"] = json!("reject");
@@ -330,7 +330,7 @@ async fn paired_documents_and_local_acp() {
     assert!(state.acp.get_session(sid).await.is_err());
     verify_notes(&api, &key, root, &scope).await;
     let planning = ok(&api, "/api/acp/sessions", json!({"agentId":"spec-fixture","scope":"workspace","profile":"spec-plan","permissionMode":"turbo"})).await;
-    assert_eq!(planning["permissionMode"], "review");
+    assert_eq!(planning["permissionMode"], "turbo");
     state.acp.close_session(planning["sessionId"].as_str().unwrap()).await;
     let ordinary = ok(&api, "/api/acp/sessions", json!({"agentId":"spec-fixture","scope":"workspace","permissionMode":"review"})).await;
     assert_eq!(ordinary["permissionMode"], "review");
@@ -363,16 +363,24 @@ async fn verify_notes(api: &Router, key: &Value, root: &std::path::Path, scope: 
     assert_eq!(saved["content"], "# Draft");
     assert_eq!(ok(api, &url, Value::Null).await["content"], "# Draft");
     assert_eq!(request(api, path, body.clone()).await.0, 409);
-    let mut r=ok(api,"/api/specs",json!({"workspace":key,"action":"create","associations":[{"scope":scope,"role":"core"}],"title":"accepted update","spec":"- AC1 check","execution":"- T1 fix"})).await;
+    let mut r = ok(
+        api,
+        "/api/specs",
+        json!({"workspace":key,"action":"create","associations":[{"scope":scope,"role":"core"}],"title":"accepted update","spec":"- AC1 check","execution":"- T1 fix verified-note"}),
+    )
+    .await;
     body["action"] = json!("generate");
     body["specId"] = r["id"].clone();
     body["revision"] = r["revision"].clone();
     body["base"] = saved["base"].clone();
     assert_eq!(request(api, path, body.clone()).await.0, 409);
-    for op in [
-        "confirm", "start", "progress", "review", "progress", "accept",
-    ] {
-        r=ok(api,"/api/specs",json!({"action":op,"id":r["id"],"revision":r["revision"],"workspace":key,"done":["T1"],"evidence":{"AC1":"verified-note"}})).await;
+    for op in ["run", "progress", "done"] {
+        r = ok(
+            api,
+            "/api/specs",
+            json!({"action":op,"id":r["id"],"revision":r["revision"],"workspace":key,"done":["T1"]}),
+        )
+        .await;
     }
     body["revision"] = r["revision"].clone();
     let proposal = ok(api, path, body.clone()).await;

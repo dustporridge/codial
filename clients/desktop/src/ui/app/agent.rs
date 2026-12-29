@@ -1,6 +1,7 @@
 mod management;
 mod conversation;
 mod popovers;
+mod questions;
 mod settings;
 mod slash;
 mod storage;
@@ -65,6 +66,7 @@ pub(super) struct Agent {
     pub(super) slash_index: usize,
     active_model_hover: Option<String>,
     spec_refresh_tabs: HashSet<u64>,
+    spec_auto_open_tabs: HashSet<u64>,
     inflight: HashMap<u64, QueuedTurn>,
     prefs: HashMap<String, AgentPrefEntry>,
     prefs_loaded: bool,
@@ -97,6 +99,7 @@ impl Default for Agent {
             slash_index: Default::default(),
             active_model_hover: Default::default(),
             spec_refresh_tabs: Default::default(),
+            spec_auto_open_tabs: Default::default(),
             inflight: Default::default(),
             prefs: Default::default(),
             prefs_loaded: Default::default(),
@@ -442,6 +445,7 @@ impl Agent {
         self.user_stopped = false;
         self.expanded_tool_groups.clear();
         self.expanded_user_messages.clear();
+        self.question_answers.clear();
         self.history_open = false;
         self.agent_menu_open = false;
         self.model_menu_open = false;
@@ -1104,8 +1108,23 @@ impl CodialApp {
             }
             Update::Stream(tid, v) => {
                 let event_type = field(&v, "type").to_owned();
+                if event_type == "tool_call" {
+                    let tool_title = field(&v, "title").to_ascii_lowercase();
+                    if tool_title.contains("spec_create")
+                        || tool_title.contains("spec_update")
+                        || tool_title.contains("spec_confirm")
+                    {
+                        a.spec_refresh_tabs.insert(tid);
+                        if tool_title.contains("spec_create") {
+                            a.spec_auto_open_tabs.insert(tid);
+                        }
+                    }
+                }
                 let terminal = matches!(event_type.as_str(), "done" | "error");
                 let refresh_specs = terminal && a.spec_refresh_tabs.remove(&tid);
+                let auto_open_spec = terminal
+                    && event_type == "done"
+                    && a.spec_auto_open_tabs.remove(&tid);
                 if terminal && v["notExecuted"] == true {
                     if let Some(tab) = a.tabs.iter_mut().find(|tab| tab.id == tid) {
                         tab.accepted = false;
@@ -1121,12 +1140,16 @@ impl CodialApp {
                     self.dispatch_turn_for_tab(tid, next);
                 }
                 if refresh_specs {
+                    if auto_open_spec {
+                        self.open_canvas_spec();
+                    }
                     self.spec_request("list", String::new(), Value::Null);
                 }
             }
             Update::Failure(tid, e) => {
                 let pending = a.inflight.remove(&tid);
                 a.spec_refresh_tabs.remove(&tid);
+                a.spec_auto_open_tabs.remove(&tid);
                 let visible = tid == a.active_tab_id;
                 let Some(tab) = a.tabs.iter_mut().find(|t| t.id == tid) else { return };
                 tab.busy = false;
@@ -1252,7 +1275,7 @@ impl CodialApp {
         a.inflight.insert(tab_id, turn.clone());
         if matches!(
             turn.action.as_deref(),
-            Some("spec_create" | "spec_run" | "spec_check")
+            Some("spec_create" | "spec_update" | "spec_run" | "spec_check")
         ) {
             a.spec_refresh_tabs.insert(tab_id);
         }
@@ -1354,8 +1377,11 @@ impl CodialApp {
             return;
         }
         let Some(turn) = self.build_turn_from_chips(text, &chips) else {
-            if chips.iter().any(|c| matches!(c, ToolChip::SpecCreate)) {
-                self.agent.notice = "请先输入需求描述再发送".into();
+            if chips
+                .iter()
+                .any(|c| matches!(c, ToolChip::SpecCreate | ToolChip::SpecUpdate { .. }))
+            {
+                self.agent.notice = "请先输入需求或修改意见再发送".into();
             }
             return;
         };
@@ -2354,6 +2380,7 @@ impl CodialApp {
                 if stage != SlashStage::Root {
                     let sub_title = match stage {
                         SlashStage::CodialTarget => "← 选择同步目标（Esc 返回）",
+                        SlashStage::SpecUpdateTarget => "← 选择要修改的 Spec（Esc 返回）",
                         SlashStage::SpecRunTarget => "← 选择要执行的 Spec（Esc 返回）",
                         SlashStage::SpecCheckTarget => "← 选择要核对的 Spec（Esc 返回）",
                         SlashStage::UiDesignTarget => "← 选择 UI 设计变更快照（Esc 返回）",
@@ -2382,8 +2409,16 @@ impl CodialApp {
 
                 if options.is_empty() {
                     let empty_msg = match stage {
-                        SlashStage::SpecRunTarget | SlashStage::SpecCheckTarget => {
-                            "当前工作区暂无 Spec，可先使用 /spec-create 新建".to_owned()
+                        SlashStage::SpecUpdateTarget => {
+                            "暂无可修改的未完成 Spec（已完成 Spec 可在面板点击「重开」后再修改）"
+                                .to_owned()
+                        }
+                        SlashStage::SpecRunTarget => {
+                            "暂无待执行的 Spec（可先使用 /spec-create 新建，或在面板「重开」已完成 Spec）"
+                                .to_owned()
+                        }
+                        SlashStage::SpecCheckTarget => {
+                            "暂无可核对的 Spec（仅显示执行中或已完成的 Spec）".to_owned()
                         }
                         SlashStage::UiDesignTarget => {
                             "当前暂无 UI 设计快照，请在设计模式中拾取/批注/修改后保存快照".to_owned()

@@ -4,6 +4,7 @@ use crate::api::types::{BusinessModule, Feature};
 use std::collections::HashSet;
 
 impl CodialApp {
+    #[allow(dead_code)]
     pub(super) fn render_inspector_panel(
         &self,
         _tab: u64,

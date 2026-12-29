@@ -52,8 +52,14 @@ pub(super) fn trace(r: &Value) -> gpui::Div {
     let mut v = div()
         .flex()
         .flex_col()
-        .gap(px(5.))
-        .child("需求 → 验收 → 任务 → 节点");
+        .gap(px(4.))
+        .child(
+            div()
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(Theme::text_secondary())
+                .child("需求 → 验收 → 任务 / 测试 → 节点"),
+        );
     if let Some(nodes) = t["nodes"].as_object() {
         for (id, n) in nodes {
             v = v.child(hint(format!("{id} · {}", label(n))))
@@ -61,8 +67,16 @@ pub(super) fn trace(r: &Value) -> gpui::Div {
     }
     for k in ["errors", "gaps"] {
         for issue in list(&t[k]) {
-            v = v.child(hint(text(issue).to_owned()).text_color(Theme::accent_amber()))
+            let color = if k == "errors" {
+                Theme::accent_red()
+            } else {
+                Theme::accent_amber()
+            };
+            v = v.child(hint(text(issue).to_owned()).text_color(color))
         }
+    }
+    for warn in list(&t["warnings"]) {
+        v = v.child(hint(text(warn).to_owned()).text_color(Theme::text_muted()));
     }
     for prefix in ["FR", "AC", "T"] {
         for (id, title) in specs::lines(r, prefix) {
@@ -77,12 +91,6 @@ pub(super) fn trace(r: &Value) -> gpui::Div {
                 } else {
                     "未完成"
                 }
-            } else if prefix == "AC" {
-                if text(&r["evidence"][id]).trim().is_empty() {
-                    "待验证"
-                } else {
-                    "有证据"
-                }
             } else {
                 ""
             };
@@ -93,8 +101,33 @@ pub(super) fn trace(r: &Value) -> gpui::Div {
             );
         }
     }
+    for test in list(&t["tests"]) {
+        let id = text(&test["id"]);
+        let status = match text(&test["status"]) {
+            "pass" => "PASS",
+            "fail" => "FAIL",
+            _ => "PENDING",
+        };
+        let file = text(&test["file"]);
+        let res = text(&test["result"]);
+        let acs = list(&test["acRefs"])
+            .iter()
+            .map(text)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let detail = if !res.is_empty() {
+            res.to_owned()
+        } else {
+            text(&test["title"]).to_owned()
+        };
+        v = v.child(
+            row()
+                .child(format!("{id}  {file}"))
+                .child(hint(format!("{status}  {acs}  {detail}"))),
+        );
+    }
     v.child(hint(
-        "用 - FR1 需求、- AC1 [FR1] 验收条件、- T1 [AC1] [N1] 任务 建立引用。",
+        "规范：- FR1 需求 · - AC1 [FR1] 验收 · - [ ] T1 [AC1] [N1] 任务 · - [x] V1 [AC1] `测试文件`",
     ))
 }
 pub(super) fn difference(before: &str, after: &str) -> gpui::Div {
@@ -111,7 +144,7 @@ pub(super) fn difference(before: &str, after: &str) -> gpui::Div {
 }
 impl CodialApp {
     pub(super) fn preview_doc(&mut self, record: Value, key: &'static str, cx: &mut Context<Self>) {
-        self.open_spec_mode_default();
+        self.open_canvas_spec();
         if self.specs.editing() || self.specs.busy {
             return;
         }

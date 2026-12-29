@@ -60,6 +60,9 @@ impl Profile {
                 "relations",
             ],
             Self::Plan => &[
+                "spec_targets",
+                "spec_get",
+                "spec_context",
                 "layer_status",
                 "sync_state",
                 "classify_queue",
@@ -121,6 +124,7 @@ impl Profile {
             Self::Dev => &[
                 "layer_status",
                 "sync_state",
+                "spec_targets",
                 "spec_get",
                 "spec_context",
                 "change_summary",
@@ -190,8 +194,10 @@ impl Profile {
     fn write_tools(self) -> &'static [&'static str] {
         match self {
             Self::Spec => &[],
-            Self::SpecPlan => &["spec_create"],
+            Self::SpecPlan => &["spec_create", "spec_update"],
             Self::Plan => &[
+                "spec_create",
+                "spec_update",
                 "review_responsibility",
                 "classify_units",
                 "classify_revert",
@@ -219,6 +225,8 @@ impl Profile {
                 "layer_feedback",
             ],
             Self::Dev => &[
+                "spec_create",
+                "spec_update",
                 "scan",
                 "doc_create",
                 "skill_create",
@@ -229,6 +237,7 @@ impl Profile {
             ],
             Self::All => &[
                 "spec_create",
+                "spec_update",
                 "ui_save_revision",
                 "ui_update",
                 "scan",
@@ -407,13 +416,25 @@ fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
             let targets = spec::scopes(&ws, &ws.load()?)
                 .into_iter()
                 .filter(|t| t.label.to_lowercase().contains(&query))
+                .map(|t| {
+                    let mut item = serde_json::to_value(&t.scope).unwrap_or_else(|_| json!({}));
+                    if let Some(map) = item.as_object_mut() {
+                        map.insert("label".to_owned(), json!(t.label));
+                    }
+                    item
+                })
                 .collect::<Vec<_>>();
-            json!({"workspaceKey":spec::key(&ws),"targets":targets})
+            json!({"workspaceId":spec::key(&ws),"targets":targets})
         }
         "spec_create" => {
             use codial_app::workflows::spec_bridge as spec;
             let r = spec::create_draft(&ws, args)?;
             json!({"specId":r["id"],"title":r["definition"]["title"],"stage":r["stage"],"revision":r["revision"],"nodes":r["trace"]["nodes"]})
+        }
+        "spec_update" => {
+            use codial_app::workflows::spec_bridge as spec;
+            let r = spec::update_draft(&ws, args)?;
+            json!({"specId":r["id"],"title":r["definition"]["title"],"stage":r["stage"],"revision":r["revision"],"done":r["done"],"nodes":r["trace"]["nodes"]})
         }
         "layer_status" => ws.layer_status(&ws.load()?, args["projectId"].as_str())?,
         "sync_state" => ws.sync_state(&ws.load()?, args["projectId"].as_str())?,
@@ -449,11 +470,20 @@ fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
             codial_app::workflows::business_domains::context(&graph, name, &args)?
         }
         "business_domain_plan_propose" => {
-            ws.configure("business-domains/propose", args, &ws.load()?)?
-                .1
+            ws.configure(
+                "business-domains/propose",
+                normalize_domain_plan_args(args),
+                &ws.load()?,
+            )?
+            .1
         }
         "business_domain_plan_patch" => {
-            ws.configure("business-domains/patch", args, &ws.load()?)?.1
+            ws.configure(
+                "business-domains/patch",
+                normalize_domain_plan_args(args),
+                &ws.load()?,
+            )?
+            .1
         }
         "business_domain_plan_apply" => {
             ws.configure("business-domains/apply", args, &ws.load()?)?.1
@@ -615,6 +645,39 @@ pub fn run(ws: &Workspace, read_only: bool, profile: Profile) -> anyhow::Result<
     Ok(())
 }
 
+fn normalize_domain_member(member: &mut Value) {
+    let Some(map) = member.as_object_mut() else {
+        return;
+    };
+    if let Some(cov) = map.remove("coverage") {
+        map.entry("scope".to_owned()).or_insert(cov);
+    } else if !map.contains_key("scope") {
+        map.insert("scope".to_owned(), json!("all"));
+    }
+}
+
+fn normalize_domain_plan_args(mut args: Value) -> Value {
+    for key in ["domains", "upsertDomains"] {
+        if let Some(domains) = args.get_mut(key).and_then(Value::as_array_mut) {
+            for domain in domains.iter_mut() {
+                if let Some(members) = domain.get_mut("members").and_then(Value::as_array_mut) {
+                    for member in members.iter_mut() {
+                        normalize_domain_member(member);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(adds) = args.get_mut("addMembers").and_then(Value::as_array_mut) {
+        for add in adds.iter_mut() {
+            if let Some(member) = add.get_mut("member") {
+                normalize_domain_member(member);
+            }
+        }
+    }
+    args
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -641,11 +704,18 @@ mod tests {
         let profile = Profile::parse("spec-plan");
         let targets = call(&ws, "spec_targets", json!({})).unwrap();
         let draft = json!({
-            "workspaceKey":targets["workspaceKey"],
-            "title":"任务中断",
-            "associations":[{"role":"core","scope":targets["targets"][0]["scope"]}],
-            "spec":"- FR1 中断任务\n- AC1 [FR1] 重复中断不报错",
-            "execution":"- T1 [AC1] [N1] 检查中断状态"
+            "workspaceId": targets["workspaceId"],
+            "title": "任务中断",
+            "associations": [{"role": "core", "kind": targets["targets"][0]["kind"]}],
+            "spec": "- FR1 中断任务\n- AC1 [FR1] 重复中断不报错",
+            "execution": "- T1 [AC1] [N1] 检查中断状态"
+        });
+        let legacy_draft = json!({
+            "workspaceKey": targets["workspaceId"],
+            "title": "任务中断",
+            "associations": [{"role": "core", "scope": {"kind": targets["targets"][0]["kind"]}}],
+            "spec": "- FR1 中断任务\n- AC1 [FR1] 重复中断不报错",
+            "execution": "- T1 [AC1] [N1] 检查中断状态"
         });
         let send = |p, ro, args: Value| {
             execute(
@@ -659,10 +729,10 @@ mod tests {
         assert!(send(profile, true, draft.clone()).is_err());
         for (k, v) in [
             ("action", json!("start")),
-            ("workspaceKey", json!("other")),
+            ("workspaceId", json!("other")),
             (
                 "associations",
-                json!([{"role":"core","scope":{"kind":"project","projectId":"gone"}}]),
+                json!([{"role":"core","kind":"project","projectId":"gone"}]),
             ),
             ("associations", json!([])),
             ("spec", json!("no FR")),
@@ -674,6 +744,7 @@ mod tests {
         }
         let first = send(profile, false, draft.clone()).unwrap();
         assert_eq!(first, send(profile, false, draft.clone()).unwrap());
+        assert_eq!(first, send(profile, false, legacy_draft).unwrap());
         let created: Value =
             serde_json::from_str(first["content"][0]["text"].as_str().unwrap()).unwrap();
         assert_eq!(created["stage"], "draft");
@@ -700,6 +771,88 @@ mod tests {
         )
         .unwrap();
         assert_eq!(detail["history"].as_array().unwrap().len(), 1);
+
+        // Verify codial_spec_update transitions draft -> running while tests are pending,
+        // and auto-transitions to done once all tasks and tests pass.
+        let running = call(
+            &ws,
+            "spec_update",
+            json!({
+                "specId": created["specId"],
+                "markRunning": true,
+                "execution": "## 任务清单\n- [x] T1 [AC1] [N1] 检查中断状态\n\n## 测试\n- [ ] V1 [AC1] `tests/cancel.rs` — 幂等取消\n  - result: PENDING"
+            }),
+        )
+        .unwrap();
+        assert_eq!(running["stage"], "running");
+        assert_eq!(running["done"], json!(["T1"]));
+        assert_eq!(running["revision"], 2);
+
+        let completed = call(
+            &ws,
+            "spec_update",
+            json!({
+                "specId": created["specId"],
+                "execution": "## 任务清单\n- [x] T1 [AC1] [N1] 检查中断状态\n\n## 测试\n- [x] V1 [AC1] `tests/cancel.rs` — 幂等取消\n  - result: PASS (1/1)"
+            }),
+        )
+        .unwrap();
+        assert_eq!(completed["stage"], "done");
+        assert_eq!(completed["done"], json!(["T1"]));
+        assert_eq!(completed["revision"], 3);
+    }
+
+    #[test]
+    fn mcp_schemas_avoid_sensitive_redaction_field_names() {
+        fn is_sensitive(field: &str) -> bool {
+            let low = field.to_ascii_lowercase();
+            matches!(
+                low.as_str(),
+                "scope"
+                    | "secret"
+                    | "token"
+                    | "password"
+                    | "passwd"
+                    | "credential"
+                    | "credentials"
+                    | "cookie"
+                    | "auth"
+                    | "authorization"
+                    | "session"
+                    | "sessionid"
+            ) || low.ends_with("key")
+                || low.ends_with("secret")
+                || low.ends_with("token")
+        }
+        fn walk(tool: &str, node: &Value, path: &str, bad: &mut Vec<String>) {
+            if let Some(props) = node.get("properties").and_then(Value::as_object) {
+                for (k, v) in props {
+                    let next = if path.is_empty() {
+                        k.clone()
+                    } else {
+                        format!("{path}.{k}")
+                    };
+                    if is_sensitive(k) {
+                        bad.push(format!("{tool}:{next}"));
+                    }
+                    walk(tool, v, &next, bad);
+                }
+            }
+            if let Some(items) = node.get("items") {
+                walk(tool, items, &format!("{path}[]"), bad);
+            }
+        }
+        let (_tmp, ws) = test_workspace();
+        let listed = execute(&ws, &json!({"method": "tools/list"}), false, Profile::All).unwrap();
+        let mut violations = Vec::new();
+        for tool in listed["tools"].as_array().unwrap() {
+            let name = tool["name"].as_str().unwrap();
+            walk(name, &tool["inputSchema"], "", &mut violations);
+        }
+        assert!(
+            violations.is_empty(),
+            "MCP schemas contain fields prone to upstream CLI redaction: {violations:?}"
+        );
     }
 
     #[test]
@@ -734,6 +887,14 @@ mod tests {
         assert!(domain.contains(&"codial_business_domain_plan_context".to_owned()));
         assert!(!domain.contains(&"codial_source_excerpt".to_owned()));
         assert!(!domain.contains(&"codial_unit_digest".to_owned()));
+
+        let plan = list(Profile::Plan, false);
+        assert!(plan.contains(&"codial_spec_targets".to_owned()));
+        assert!(plan.contains(&"codial_spec_create".to_owned()));
+        assert!(plan.contains(&"codial_spec_get".to_owned()));
+        let dev = list(Profile::Dev, false);
+        assert!(dev.contains(&"codial_spec_targets".to_owned()));
+        assert!(dev.contains(&"codial_spec_create".to_owned()));
     }
 
     #[test]

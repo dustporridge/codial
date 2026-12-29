@@ -28,14 +28,14 @@ pub const TYPES: &[DocumentType] = &[
         "需求",
         "requirements.md",
         true,
-        "## 背景\n\n## 目标\n\n## 功能需求\n- FR1 \n\n## 验收标准\n- AC1 \n\n## 不做什么\n",
+        "## 背景\n\n## 目标\n\n## 功能需求\n- FR1 \n\n## 验收标准\n- AC1 [FR1] \n\n## 非目标\n",
     ),
     doc(
         "execution",
         "开发",
         "development.md",
         true,
-        "## 设计方案\n\n## 任务清单\n- T1 \n\n## 测试标准\n\n## 风险\n\n## 回滚\n",
+        "## 设计\n\n## 改造方案\n\n## 任务清单\n- [ ] T1 [AC1] [N1] \n\n## 测试\n- [ ] V1 [AC1] `path/to/test` — 测试说明\n  - result: PENDING\n\n## 风险与回滚\n",
     ),
     doc(
         "ui",
@@ -82,8 +82,8 @@ pub fn lookup(key: &str) -> Result<&'static DocumentType, &'static str> {
 pub fn template_for_lang(key: &str, lang: &str) -> Option<&'static str> {
     if lang.to_ascii_lowercase().starts_with("en") {
         return match key {
-            "spec" => Some("## Background\n\n## Goals\n\n## Functional Requirements\n- FR1 \n\n## Acceptance Criteria\n- AC1 \n\n## Non-goals\n"),
-            "execution" => Some("## Architecture Design\n\n## Tasks\n- T1 \n\n## Test Plan\n\n## Risks\n\n## Rollback\n"),
+            "spec" => Some("## Background\n\n## Goals\n\n## Functional Requirements\n- FR1 \n\n## Acceptance Criteria\n- AC1 [FR1] \n\n## Non-goals\n"),
+            "execution" => Some("## Design\n\n## Implementation Plan\n\n## Tasks\n- [ ] T1 [AC1] [N1] \n\n## Tests\n- [ ] V1 [AC1] `path/to/test` — Test description\n  - result: PENDING\n\n## Risks & Rollback\n"),
             "ui" => Some("## Page Structure\n\n## Interactions & States\n\n## Visual References\n"),
             "api" => Some("## API Definitions\n\n## Request & Response Fields\n\n## Error Codes\n\n## Compatibility\n"),
             "data" => Some("## Schema Changes\n\n## Migration Scripts\n\n## Backfill\n\n## Verification & Rollback\n"),

@@ -11,7 +11,11 @@ pub fn prepare(root: &Path) -> Result<()> {
 fn known_folder(root: &Path, name: &str) -> Result<std::path::PathBuf> {
     ensure!(!root.as_os_str().is_empty(), "请先打开工作区");
     let root = root.canonicalize()?;
-    let base = root.join("codial").canonicalize()?;
+    let codial_dir = root.join("codial");
+    if !codial_dir.try_exists()? {
+        fs::create_dir(&codial_dir)?;
+    }
+    let base = codial_dir.canonicalize()?;
     ensure!(base.starts_with(&root), "工作区数据目录已重定向");
     let dir = base.join(name);
     if !dir.try_exists()? {

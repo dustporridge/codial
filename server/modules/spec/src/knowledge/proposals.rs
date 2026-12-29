@@ -4,8 +4,8 @@ use codial_shared::Scope;
 use serde_json::{json, Value};
 pub fn accepted(r: &Record, scope: &Scope, rev: &Value) -> Result<Value> {
     ensure!(
-        matches!(r.stage, Stage::Accepted | Stage::Archived) && *rev == r.revision,
-        "请选择最新的已验收 Spec"
+        matches!(r.stage, Stage::Done | Stage::Archived) && *rev == r.revision,
+        "请选择最新的已完成或已归档 Spec"
     );
     ensure!(
         r.definition

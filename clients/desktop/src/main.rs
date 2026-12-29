@@ -25,6 +25,7 @@ fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         ui::devtools::install(cx);
         ui::selectable::install(cx);
+        ui::terminal::install(cx);
         cx.on_app_quit(|_cx| {
             api::shutdown_managed_server();
             async {}

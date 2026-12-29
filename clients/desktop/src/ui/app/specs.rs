@@ -2,6 +2,38 @@ use super::{agent::button, *};
 use crate::api::encode_path_segment;
 use serde_json::{Value, json};
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SpecSideMode {
+    #[default]
+    Specs,
+    Nodes,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SpecListFilter {
+    #[default]
+    All,
+    Incomplete,
+    Done,
+}
+
+impl SpecListFilter {
+    pub(super) fn matches(self, stage: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Incomplete => matches!(stage, "draft" | "running"),
+            Self::Done => matches!(stage, "done" | "archived"),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct PendingSpecDelete {
+    pub(super) id: String,
+    pub(super) title: String,
+    pub(super) revision: u64,
+}
+
 #[derive(Default)]
 pub(super) struct Manager {
     serial: u64,
@@ -29,10 +61,11 @@ pub(super) struct Manager {
     pub(super) pane_mode: &'static str,
     pub(super) dropdown: &'static str,
     pub(super) raw_mode: bool,
-    pub(super) collapsed_sections: HashSet<String>,
     pub(super) expanded_items: HashSet<String>,
-    evidence: Option<(String, gpui::Entity<Composer>)>,
     pub(super) confirm: String,
+    pub(super) side_mode: SpecSideMode,
+    pub(super) list_filter: SpecListFilter,
+    pub(super) pending_delete: Option<PendingSpecDelete>,
 }
 struct Form {
     title: gpui::Entity<Composer>,
@@ -70,13 +103,10 @@ pub(super) fn label(t: &Value) -> String {
 }
 pub(super) fn stage(r: &Value) -> &'static str {
     match text(&r["stage"]) {
-        "draft" => "草稿",
-        "confirmed" => "已确认",
+        "draft" => "未执行",
         "running" => "执行中",
-        "review" => "待验收",
-        "accepted" => "已验收",
+        "done" => "已完成",
         "archived" => "已归档",
-        "cancelled" => "已取消",
         _ => "未知",
     }
 }
@@ -90,7 +120,7 @@ pub(super) fn lines<'a>(
         .map(|row| (text(&row["id"]), text(&row["title"])))
 }
 impl Manager {
-    fn name(&self, s: &Value) -> String {
+    pub(super) fn name(&self, s: &Value) -> String {
         if s.is_null() {
             return "全部记录".into();
         }
@@ -109,7 +139,6 @@ impl CodialApp {
         if !m.busy
             && m.editor.is_none()
             && m.form.is_none()
-            && m.evidence.is_none()
             && m.associations.is_none()
             && m.record["id"] == data["record"]["id"]
             && m.record["revision"].as_u64() <= data["record"]["revision"].as_u64()
@@ -189,7 +218,36 @@ impl CodialApp {
                 }
             }
             "write" => {
+                if v["deleted"] == true {
+                    let deleted_id = text(&v["id"]).to_owned();
+                    m.pending_delete = None;
+                    if let Some(rows) = m.index["list"].as_array_mut() {
+                        rows.retain(|s| text(&s["id"]) != deleted_id);
+                    }
+                    let was_current = text(&m.record["id"]) == deleted_id;
+                    if was_current {
+                        m.record = Value::Null;
+                        m.history = Value::Null;
+                        m.pane_mode = "docs";
+                        m.tab = "spec";
+                        m.dropdown = "";
+                    }
+                    self.sync_agent_spec();
+                    if was_current {
+                        self.read_preferred_spec();
+                    }
+                    return;
+                }
+                let writing_other_item = m.form.is_none()
+                    && m.associations.is_none()
+                    && m.editor.is_none()
+                    && !m.record.is_null()
+                    && m.record["id"] != v["id"];
                 m.sync_summary(&v);
+                if writing_other_item {
+                    self.sync_agent_spec();
+                    return;
+                }
                 if m.form.is_some() || m.associations.is_some() || m.picker == "attach" {
                     m.managing = false;
                     if !associated(&v["definition"], &m.scope) {
@@ -205,7 +263,6 @@ impl CodialApp {
                 }
                 m.associations = None;
                 m.form = None;
-                m.evidence = None;
                 m.record = v;
                 m.preview = Value::Null;
                 m.legacy = Value::Null;
@@ -272,15 +329,17 @@ impl CodialApp {
     fn apply_change(&mut self, action: &str, cx: &mut Context<Self>) {
         let m = &mut self.specs;
         let r = &m.record;
-        if matches!(action, "accept" | "archive" | "cancel" | "return")
-            || action == "save" && !r.is_null() && r["stage"] != "draft"
-        {
-            if m.confirm != action {
-                m.confirm = action.into();
-                return;
-            }
+        if action == "archive" && m.confirm != action {
+            m.confirm = action.into();
+            return;
         }
-        let mut body = json!({"workspace":m.index["workspace"],"id":r["id"],"revision":r["revision"],"action":action,"done":r["done"],"evidence":r["evidence"]});
+        let mut body = json!({
+            "workspace": m.index["workspace"],
+            "id": r["id"],
+            "revision": r["revision"],
+            "action": action,
+            "done": r["done"]
+        });
         if let Some(f) = &m.form {
             body["action"] = json!(if r.is_null() { "create" } else { "save" });
             body["title"] = json!(f.title.read(cx).text);
@@ -290,10 +349,130 @@ impl CodialApp {
             body["sourceScope"] = m.scope.clone();
             body["source"] = f.source.clone();
         }
-        if let Some((k, e)) = &m.evidence {
-            body["evidence"][k] = json!(e.read(cx).text)
-        }
         self.spec_request("write", String::new(), body)
+    }
+
+    pub(super) fn archive_spec_entry(&mut self, id: &str, revision: u64) {
+        let body = json!({
+            "workspace": self.specs.index["workspace"],
+            "id": id,
+            "revision": revision,
+            "action": "archive",
+        });
+        self.spec_request("write", String::new(), body);
+    }
+
+    pub(super) fn delete_spec_entry(&mut self, id: &str, revision: u64) {
+        let body = json!({
+            "workspace": self.specs.index["workspace"],
+            "id": id,
+            "revision": revision,
+            "action": "delete",
+        });
+        self.spec_request("write", String::new(), body);
+    }
+
+    pub(super) fn render_spec_delete_modal(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let pending = self.specs.pending_delete.clone()?;
+        let id = pending.id.clone();
+        let rev = pending.revision;
+        let title = pending.title.clone();
+
+        Some(
+            div()
+                .id("spec-delete-modal-backdrop")
+                .absolute()
+                .inset_0()
+                .bg(gpui::rgba(0x00000088))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.specs.pending_delete = None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .id("spec-delete-modal-card")
+                        .w(px(360.0))
+                        .p(px(16.0))
+                        .rounded(px(8.0))
+                        .bg(Theme::bg_panel())
+                        .border_1()
+                        .border_color(Theme::border_strong())
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.0))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(|_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(Theme::text_primary())
+                                .child("删除 Spec"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(Theme::text_secondary())
+                                .child(format!(
+                                    "确定要永久删除「{title}」吗？该操作不可撤销，关联的文档与记录将被彻底移除。"
+                                )),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(8.0))
+                                .mt(px(4.0))
+                                .child(
+                                    div()
+                                        .id("spec-delete-cancel")
+                                        .px(px(12.0))
+                                        .py(px(5.0))
+                                        .rounded(px(5.0))
+                                        .border_1()
+                                        .border_color(Theme::border())
+                                        .text_size(px(11.5))
+                                        .text_color(Theme::text_secondary())
+                                        .cursor_pointer()
+                                        .hover(|s| {
+                                            s.bg(Theme::bg_hover())
+                                                .text_color(Theme::text_primary())
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.specs.pending_delete = None;
+                                            cx.notify();
+                                        }))
+                                        .child("取消"),
+                                )
+                                .child(
+                                    div()
+                                        .id("spec-delete-confirm")
+                                        .px(px(12.0))
+                                        .py(px(5.0))
+                                        .rounded(px(5.0))
+                                        .bg(Theme::accent_red())
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(gpui::rgb(0xffffff))
+                                        .cursor_pointer()
+                                        .hover(|s| s.opacity(0.9))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.specs.pending_delete = None;
+                                            this.delete_spec_entry(&id, rev);
+                                            cx.notify();
+                                        }))
+                                        .child("确认删除"),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
     fn manage_records(&self, cx: &mut Context<Self>) -> gpui::Div {
         let m = &self.specs;
@@ -357,11 +536,7 @@ impl CodialApp {
                 }))
                 .child(button(
                     "save",
-                    if m.confirm == "save" {
-                        "确认重置进度并保存"
-                    } else {
-                        "保存草稿"
-                    },
+                    "保存",
                     true,
                     cx,
                     |a, cx| a.apply_change("save", cx),

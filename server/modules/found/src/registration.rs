@@ -76,7 +76,6 @@ pub fn initialize(root: &Path, defaults: &WorkspaceConfig) -> Result<()> {
 }
 
 fn insert_config(root: &Path, config: &WorkspaceConfig) -> Result<()> {
-    std::fs::create_dir_all(root.join("codial"))?;
     let mut db = open_rw(&codial_shared::sqlite::state_path(root))?;
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS workspace_config(id INTEGER PRIMARY KEY CHECK(id=1),body TEXT NOT NULL)")?;

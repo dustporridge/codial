@@ -1965,7 +1965,6 @@ impl CodialApp {
         };
         let from_ratio = match self.canvas_side_pane {
             Some(CanvasSidePane::Design) => self.canvas_design_ratio,
-            Some(CanvasSidePane::Spec) => self.canvas_spec_ratio,
             None => 0.0,
         };
         self.ensure_webview_ipc_wired();
@@ -1982,13 +1981,7 @@ impl CodialApp {
         self.mode_picker_menu = None;
         let (prev_left, prev_side) = match &self.ui_design.design_mode {
             Some(existing) => (existing.prev_left_collapsed, existing.prev_sidebar_width),
-            None => {
-                if let Some(sm) = self.spec_mode.take() {
-                    (sm.prev_left_collapsed, self.sidebar_width)
-                } else {
-                    (self.left_sidebar_collapsed, self.sidebar_width)
-                }
-            }
+            None => (self.left_sidebar_collapsed, self.sidebar_width),
         };
         self.left_sidebar_collapsed = true;
         self.ui_design.props_editor_open = false;

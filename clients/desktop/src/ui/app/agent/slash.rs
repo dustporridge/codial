@@ -6,6 +6,7 @@ pub(super) enum ToolChip {
     CodialWorkspace,
     CodialProject { project_id: String, name: String },
     SpecCreate,
+    SpecUpdate { spec_id: String, title: String },
     SpecRun { spec_id: String, title: String },
     SpecCheck { spec_id: String, title: String },
     UiDesign {
@@ -22,7 +23,10 @@ impl ToolChip {
     pub(super) fn icon(&self) -> &'static str {
         match self {
             Self::CodialWorkspace | Self::CodialProject { .. } => "✦",
-            Self::SpecCreate | Self::SpecRun { .. } | Self::SpecCheck { .. } => "✦",
+            Self::SpecCreate
+            | Self::SpecUpdate { .. }
+            | Self::SpecRun { .. }
+            | Self::SpecCheck { .. } => "✦",
             Self::UiDesign { .. } => "◈",
             Self::Native { name } => native_cmd_icon(name),
         }
@@ -33,6 +37,7 @@ impl ToolChip {
             Self::CodialWorkspace => "codial · 工作台".into(),
             Self::CodialProject { name, .. } => format!("codial · {name}"),
             Self::SpecCreate => "spec-create".into(),
+            Self::SpecUpdate { title, .. } => format!("spec-update · {title}"),
             Self::SpecRun { title, .. } => format!("spec-run · {title}"),
             Self::SpecCheck { title, .. } => format!("spec-check · {title}"),
             Self::UiDesign {
@@ -70,6 +75,7 @@ pub(super) enum SlashStage {
     #[default]
     Root,
     CodialTarget,
+    SpecUpdateTarget,
     SpecRunTarget,
     SpecCheckTarget,
     UiDesignTarget,
@@ -176,6 +182,14 @@ impl CodialApp {
                     },
                     SlashOption {
                         icon: "✦",
+                        name: "spec-update".into(),
+                        description: "选择 Spec 按意见修订需求、开发或选配文档".into(),
+                        badge: None,
+                        is_platform: true,
+                        action: SlashOptionAction::EnterStage(SlashStage::SpecUpdateTarget),
+                    },
+                    SlashOption {
+                        icon: "✦",
                         name: "spec-run".into(),
                         description: "选择 Spec 按开发文档与任务清单执行落地".into(),
                         badge: None,
@@ -224,7 +238,7 @@ impl CodialApp {
                         action: SlashOptionAction::AttachChip(ToolChip::Native { name: cmd.name }),
                     });
                 }
-                let total = 5 + native_all.len();
+                let total = 6 + native_all.len();
                 Some((stage, query, opts, total))
             }
             SlashStage::CodialTarget => {
@@ -263,12 +277,26 @@ impl CodialApp {
                 let total = opts.len();
                 Some((stage, query, opts, total))
             }
-            SlashStage::SpecRunTarget | SlashStage::SpecCheckTarget => {
-                let is_run = stage == SlashStage::SpecRunTarget;
+            SlashStage::SpecUpdateTarget
+            | SlashStage::SpecRunTarget
+            | SlashStage::SpecCheckTarget => {
                 let mut opts = Vec::new();
                 for entry in self.specs.entries() {
                     let sid = entry["id"].as_str().unwrap_or_default().to_owned();
                     if sid.is_empty() {
+                        continue;
+                    }
+                    let raw_stage = entry["stage"].as_str().unwrap_or_default();
+                    let visible = match stage {
+                        SlashStage::SpecUpdateTarget | SlashStage::SpecRunTarget => {
+                            matches!(raw_stage, "draft" | "running")
+                        }
+                        SlashStage::SpecCheckTarget => {
+                            matches!(raw_stage, "running" | "done")
+                        }
+                        _ => true,
+                    };
+                    if !visible {
                         continue;
                     }
                     let title = entry["title"]
@@ -276,20 +304,40 @@ impl CodialApp {
                         .filter(|s| !s.trim().is_empty())
                         .unwrap_or(&sid)
                         .to_owned();
-                    let st = specs::stage(entry).to_owned();
-                    let chip = if is_run {
-                        ToolChip::SpecRun {
-                            spec_id: sid.clone(),
-                            title: title.clone(),
-                        }
+                    let done_cnt = entry["done"].as_u64().unwrap_or(0);
+                    let total_tasks = entry["totalTasks"].as_u64().unwrap_or(0);
+                    let st = if raw_stage == "running" && total_tasks > 0 {
+                        format!("执行中 {done_cnt}/{total_tasks}")
+                    } else if raw_stage == "running" && done_cnt > 0 {
+                        format!("执行中 · 已完成 {done_cnt}")
                     } else {
-                        ToolChip::SpecCheck {
-                            spec_id: sid.clone(),
-                            title: title.clone(),
-                        }
+                        specs::stage(entry).to_owned()
+                    };
+                    let (icon, chip) = match stage {
+                        SlashStage::SpecUpdateTarget => (
+                            "✎",
+                            ToolChip::SpecUpdate {
+                                spec_id: sid.clone(),
+                                title: title.clone(),
+                            },
+                        ),
+                        SlashStage::SpecRunTarget => (
+                            "▶",
+                            ToolChip::SpecRun {
+                                spec_id: sid.clone(),
+                                title: title.clone(),
+                            },
+                        ),
+                        _ => (
+                            "✓",
+                            ToolChip::SpecCheck {
+                                spec_id: sid.clone(),
+                                title: title.clone(),
+                            },
+                        ),
                     };
                     opts.push(SlashOption {
-                        icon: if is_run { "▶" } else { "✓" },
+                        icon,
                         name: title,
                         description: sid,
                         badge: Some(st),
@@ -344,7 +392,9 @@ impl CodialApp {
                 self.agent.slash_index = 0;
                 if matches!(
                     next_stage,
-                    SlashStage::SpecRunTarget | SlashStage::SpecCheckTarget
+                    SlashStage::SpecUpdateTarget
+                        | SlashStage::SpecRunTarget
+                        | SlashStage::SpecCheckTarget
                 ) && self.specs.entries().is_empty()
                 {
                     self.spec_request("index", String::new(), Value::Null);
@@ -431,6 +481,18 @@ impl CodialApp {
                         action: Some("spec_create".into()),
                         action_project_id: None,
                         action_spec_id: None,
+                    })
+                }
+                ToolChip::SpecUpdate { spec_id, .. } => {
+                    if trimmed.is_empty() {
+                        return None;
+                    }
+                    Some(QueuedTurn {
+                        display,
+                        content: trimmed,
+                        action: Some("spec_update".into()),
+                        action_project_id: None,
+                        action_spec_id: Some(spec_id.clone()),
                     })
                 }
                 ToolChip::SpecRun { spec_id, .. } => Some(QueuedTurn {

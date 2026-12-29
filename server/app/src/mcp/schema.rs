@@ -20,13 +20,35 @@ pub(super) fn schema(name: &str) -> Value {
     match name {
         "spec_targets" => fields["query"] = string.clone(),
         "spec_create" => {
-            required.extend(["workspaceKey", "title", "spec", "execution", "associations"]);
-            fields["associations"] = json!({"type":"array","minItems":1,"items":{
-                "type":"object","additionalProperties":false,"required":["role","scope"],
-                "properties":{"role":{"type":"string","enum":["core","collaborator","reference"]},
-                "scope":{"type":"object","required":["kind"],"additionalProperties":false,"properties":{
-                    "kind":{"type":"string","enum":["workspace","project","domain","module"]},
-                    "projectId":string,"domainId":string,"moduleId":string}}}}});
+            required.extend(["workspaceId", "title", "spec", "execution", "associations"]);
+            fields["associations"] = json!({
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["role", "kind"],
+                    "properties": {
+                        "role": {"type": "string", "enum": ["core", "collaborator", "reference"]},
+                        "kind": {"type": "string", "enum": ["workspace", "project", "domain", "module"]},
+                        "projectId": string,
+                        "domainId": string,
+                        "moduleId": string
+                    }
+                }
+            });
+        }
+        "spec_update" => {
+            required.push("specId");
+            fields["specId"] = string.clone();
+            fields["revision"] = json!({"type": "integer", "minimum": 1, "description": "可选，传入最新 revision 防止并发覆盖"});
+            fields["title"] = string.clone();
+            fields["spec"] = json!({"type": "string", "description": "更新后的完整需求文档 Markdown"});
+            fields["execution"] = json!({"type": "string", "description": "更新后的完整开发文档 Markdown（可勾选 T* 任务并回写 V* 测试结果）"});
+            fields["supplementId"] = json!({"type": "string", "description": "可选，需更新的选配文档类型（如 migration/api/ui）"});
+            fields["supplementContent"] = json!({"type": "string", "description": "与 supplementId 配套的选配文档正文"});
+            fields["done"] = json!({"type": "array", "items": string, "description": "可选，已完成任务编号列表，如 [\"T1\",\"T2\"]"});
+            fields["markRunning"] = json!({"type": "boolean", "description": "设为 true 时自动将待执行 Spec 推进为执行中（running）"});
         }
         "spec_get" | "spec_context" => {
             fields["specId"] = string.clone();
@@ -134,11 +156,11 @@ pub(super) fn schema(name: &str) -> Value {
                             "type":"array","minItems":1,
                             "items":{
                                 "type":"object","additionalProperties":false,
-                                "required":["projectId","moduleId","scope"],
+                                "required":["projectId","moduleId","coverage"],
                                 "properties":{
                                     "projectId":string,
                                     "moduleId":string,
-                                    "scope":{"enum":["all","selected"]},
+                                    "coverage":{"enum":["all","selected"]},
                                     "role":{"enum":["core","support"]},
                                     "chainIds":{"type":"array","items":string}
                                 }
@@ -159,11 +181,11 @@ pub(super) fn schema(name: &str) -> Value {
                         "domainId":string,
                         "member":{
                             "type":"object","additionalProperties":false,
-                            "required":["projectId","moduleId","scope"],
+                            "required":["projectId","moduleId","coverage"],
                             "properties":{
                                 "projectId":string,
                                 "moduleId":string,
-                                "scope":{"enum":["all","selected"]},
+                                "coverage":{"enum":["all","selected"]},
                                 "role":{"enum":["core","support"]},
                                 "chainIds":{"type":"array","items":string}
                             }
@@ -336,9 +358,10 @@ pub(super) fn schema(name: &str) -> Value {
         "source_excerpt" => "受控按需源码摘录：仅在结构化摘要不足以判断时调用。按 unitId + method 返回最多 80 行精确方法切片，必填 reason，禁止用于批量扫描源码。",
         "layer_feedback" => "上行反馈：上层分析发现下层分类/链路/模块错误时提交结构化反馈，进入下层复核队列，不在上层强行绕过。",
         "change_summary" => "读取最近一次代码扫描的单元、链路、模块、契约变化及受影响的业务域，按需复核新增功能归属。",
-        "spec_targets" => "查询当前工作区的 workspaceKey 和可绑定的真实节点 scope，可用 query 按节点标签筛选。",
-        "spec_create" => "仅新建独立草稿，严禁执行。用 spec_targets 的 workspaceKey 与 scope，至少一个 core。需求文档 spec 必须包含标准 5 个一级目录（## 背景与现状、## 目标、## 功能需求、## 验收标准、## 非目标），开发文档 execution 必须包含标准 5 个一级目录（## 总体设计、## 改造方案、## 风险与兼容、## 测试方案、## 任务清单）。每个一级目录下按模块/端拆分二级条目时使用「### 主题」紧跟「> 概括：一句话摘要」再写详情（或「### 主题：一句话摘要」）。同时保留追踪行：需求含 - FR1 内容 与 - AC1 [FR1] 内容，开发任务清单含 - [ ] T1 [AC1] [N1] 内容（N1 起按 associations 顺序，逐项覆盖）。相同草稿重试返回原 ID。",
-        "spec_get" => "读取 Spec 当前版本、确认状态、需求、开发与选配文档及 FR、AC、任务、节点之间的引用。",
+        "spec_targets" => "查询当前工作区的 workspaceId 和可绑定的真实节点列表（每项含 kind 及对应 projectId/domainId/moduleId，空工作区也始终返回工作区自身 kind=workspace 节点），可用 query 按节点标签筛选。",
+        "spec_create" => "仅新建独立草稿，严禁执行。用 spec_targets 返回的 workspaceId 与节点字段（associations 每项传 role、kind 及对应 projectId/domainId/moduleId），至少一个 core（全新空工作区可直接传 {\"role\":\"core\",\"kind\":\"workspace\"}）。需求文档 spec 包含标准 5 节（## 背景、## 目标、## 功能需求、## 验收标准、## 非目标），开发文档 execution 包含标准 5 节（## 设计、## 改造方案、## 任务清单、## 测试、## 风险与回滚）。二级条目可使用「### 主题：一句话摘要」或「### 主题」紧跟「> 概括：一句话摘要」。保留追踪行：- FR1 内容、- AC1 [FR1] 内容、- [ ] T1 [AC1] [N1] 内容、- [ ] V1 [AC1] `测试文件路径` — 说明。相同草稿重试返回原 ID。",
+        "spec_update" => "更新已有 Spec 的需求文档、开发文档、补充文档或执行进度（勾选 T* 任务、在 ## 测试 回写 V* 的 PASS/FAIL 结果，并在需要时通过 markRunning: true 推进为 running）。不可将 Spec 设为 done 或 archived，由人工收尾。",
+        "spec_get" => "读取 Spec 当前版本、状态、需求、开发与选配文档及 FR、AC、任务、测试、节点之间的引用。",
         "spec_context" => "按独立 specId 读取关联工程知识与功能摘要，仅供设计讨论。",
         "business_domains" => "列出跨工程业务域、各工程 L3 完成度及待审核草案。人工业务域不可覆盖。",
         "business_domain_context" => "按业务域 id 查看工程、成员、域内功能关系及失效引用。",

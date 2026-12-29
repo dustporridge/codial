@@ -28,6 +28,7 @@ pub(in super::super) struct TabState {
     pub(super) user_stopped: bool,
     pub(super) expanded_tool_groups: HashSet<usize>,
     pub(super) expanded_user_messages: HashSet<usize>,
+    pub(super) question_answers: HashMap<usize, questions::QuestionDraft>,
     pub(super) external_busy: bool,
     pub(super) skill: String,
     pub(super) draft: String,

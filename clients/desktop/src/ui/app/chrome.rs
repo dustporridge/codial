@@ -335,7 +335,47 @@ impl CodialApp {
             .child(gpui::deferred(menu).with_priority(9))
     }
 
-    pub(super) fn render_statusbar(&self) -> impl IntoElement {
+    pub(super) fn render_statusbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel_open = self.bottom_panel_open;
+        let panel_tab = self.bottom_panel_tab;
+        let term_running = self.has_running_terminal(cx);
+        let status_tab_btn = |id: &'static str,
+                              tab: BottomPanelTab,
+                              label: String,
+                              tip: String,
+                              dot: Option<gpui::Rgba>,
+                              cx: &mut Context<Self>| {
+            let active = panel_open && panel_tab == tab;
+            div()
+                .id(id)
+                .h(px(18.0))
+                .px(px(6.0))
+                .rounded(px(3.0))
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .bg(if active {
+                    Theme::bg_selected()
+                } else {
+                    gpui::rgba(0x00000000)
+                })
+                .text_color(if active {
+                    Theme::accent_blue()
+                } else {
+                    Theme::text_secondary()
+                })
+                .cursor_pointer()
+                .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                .tooltip(tree::tooltip(tip))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.toggle_bottom_panel_tab(tab, window, cx);
+                }))
+                .when_some(dot, |btn, color| {
+                    btn.child(div().size(px(5.5)).rounded(px(99.0)).bg(color))
+                })
+                .child(SharedString::from(label))
+        };
+
         div()
             .flex()
             .items_center()
@@ -347,7 +387,33 @@ impl CodialApp {
             .border_color(Theme::border())
             .text_size(px(11.0))
             .text_color(Theme::text_muted())
-            .child(SharedString::from(self.status_message.clone()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.0))
+                    .child(status_tab_btn(
+                        "statusbar-terminal-toggle",
+                        BottomPanelTab::Terminal,
+                        ">_ 终端".to_owned(),
+                        "打开/收起终端 (Ctrl+Shift+`)".to_owned(),
+                        term_running.then(Theme::accent_green),
+                        cx,
+                    ))
+                    .child(status_tab_btn(
+                        "statusbar-spec-toggle",
+                        BottomPanelTab::Spec,
+                        "Spec".to_owned(),
+                        "打开/收起 Spec 与节点状态文档面板".to_owned(),
+                        None,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .pl(px(6.0))
+                            .child(SharedString::from(self.status_message.clone())),
+                    ),
+            )
             .child(SharedString::from(
                 self.selected_node_id
                     .clone()
@@ -542,7 +608,7 @@ impl CodialApp {
             .canvas_side_pane
             .or_else(|| tr_vals.and_then(|(_, _, ex)| ex));
 
-        match effective_pane {
+        let stage = match effective_pane {
             None => div()
                 .size_full()
                 .min_w_0()
@@ -580,7 +646,7 @@ impl CodialApp {
                             .when(!animating, |d| d.min_w(px(200.0)))
                             .min_h_0()
                             .overflow_hidden()
-                            .child(self.render_mode_project_directory(false, cx)),
+                            .child(self.render_mode_project_directory(cx)),
                     )
                     .child(
                         div()
@@ -633,178 +699,52 @@ impl CodialApp {
                     )
                     .into_any_element()
             }
-            Some(CanvasSidePane::Spec) => {
-                let animating = tr_vals.is_some();
-                let ratio = tr_vals
-                    .map(|(_, sr, _)| sr.clamp(0.01, 0.84))
-                    .unwrap_or_else(|| self.canvas_spec_ratio.clamp(0.40, 0.84));
-                let left_flex = (1.0 - ratio).max(0.16);
-                let spec_summary = self.bottom_panel_spec_summary();
-                div()
-                    .relative()
-                    .size_full()
-                    .min_w_0()
-                    .min_h_0()
-                    .flex()
-                    .flex_row()
-                    .overflow_hidden()
-                    .child(
-                        canvas(
-                            move |b, _, _| center_w_rc.set(b.size.width.into()),
-                            |_, _, _, _| {},
-                        )
-                        .absolute()
-                        .inset_0(),
-                    )
-                    .child(
-                        div()
-                            .flex_grow(left_flex)
-                            .flex_shrink(1.0)
-                            .flex_basis(px(0.0))
-                            .when(!animating, |d| d.min_w(px(200.0)))
-                            .min_h_0()
-                            .overflow_hidden()
-                            .child(self.render_mode_project_directory(true, cx)),
-                    )
-                    .child(
-                        div()
-                            .id("canvas-spec-divider")
-                            .w(px(5.0))
-                            .h_full()
-                            .flex_none()
-                            .flex()
-                            .justify_center()
-                            .cursor_col_resize()
-                            .group("spec-div")
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                                    cx.stop_propagation();
-                                    this.canvas_side_resizing =
-                                        Some((ev.position.x.into(), ratio, true));
-                                }),
-                            )
-                            .child(
-                                div()
-                                    .w(px(1.0))
-                                    .h_full()
-                                    .bg(Theme::border())
-                                    .group_hover("spec-div", |s| s.bg(Theme::accent_blue())),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_grow(ratio)
-                            .flex_shrink(1.0)
-                            .flex_basis(px(0.0))
-                            .when(!animating, |d| d.min_w(px(360.0)))
-                            .min_h_0()
-                            .flex()
-                            .flex_col()
-                            .overflow_hidden()
-                            .bg(Theme::bg_stage())
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .h(px(36.0))
-                                    .px(px(12.0))
-                                    .border_b_1()
-                                    .border_color(Theme::border())
-                                    .bg(Theme::bg_stage())
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(8.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(8.0))
-                                            .min_w_0()
-                                            .child(
-                                                div()
-                                                    .px(px(7.0))
-                                                    .py(px(2.0))
-                                                    .rounded(px(4.0))
-                                                    .bg(Theme::bg_selected())
-                                                    .text_color(Theme::accent_blue())
-                                                    .text_size(px(11.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .child("📐 Spec 模式"),
-                                            )
-                                            .when(!spec_summary.is_empty(), |d| {
-                                                d.child(
-                                                    div()
-                                                        .text_size(px(11.5))
-                                                        .text_color(Theme::text_secondary())
-                                                        .truncate()
-                                                        .child(spec_summary),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("spec-pane-exit-btn")
-                                            .px(px(8.0))
-                                            .py(px(3.0))
-                                            .rounded(px(4.0))
-                                            .border_1()
-                                            .border_color(Theme::border())
-                                            .text_size(px(11.0))
-                                            .text_color(Theme::text_secondary())
-                                            .cursor_pointer()
-                                            .hover(|s| {
-                                                s.bg(Theme::bg_hover())
-                                                    .text_color(Theme::text_primary())
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.exit_spec_mode();
-                                                cx.notify();
-                                            }))
-                                            .child("退出 Spec"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .min_h_0()
-                                    .overflow_hidden()
-                                    .child(self.render_spec_bottom_panel(cx)),
-                            ),
-                    )
-                    .into_any_element()
-            }
+        };
+
+        if !self.bottom_panel_open {
+            return stage;
         }
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .when(!self.bottom_panel_maximized, |col| {
+                col.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .child(stage),
+                )
+            })
+            .child(self.render_bottom_panel_drawer(cx))
+            .into_any_element()
     }
 
-    /// Unified left project canvas directory for Spec / UI Design modes:
+    /// Left project canvas directory for UI Design mode:
     /// Top bar holds the Exit Mode button + project scope selector;
     /// Below lists selected projects top-to-bottom with their module cards.
     fn render_mode_project_directory(
         &self,
-        is_spec: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
-        let selected_pids: Vec<String> = if is_spec {
-            self.spec_mode
-                .as_ref()
-                .map(|sm| sm.project_ids.clone())
-                .unwrap_or_default()
-        } else {
-            self.ui_design
-                .design_mode
-                .as_ref()
-                .map(|dm| dm.project_ids.clone())
-                .unwrap_or_default()
-        };
+        let selected_pids: Vec<String> = self
+            .ui_design
+            .design_mode
+            .as_ref()
+            .map(|dm| dm.project_ids.clone())
+            .unwrap_or_default();
 
         let active_design_mod = self
             .ui_design
             .design_mode
             .as_ref()
             .and_then(|dm| dm.selected_module_id.as_deref());
-        let selected_node = self.selected_node_id.as_deref();
 
         let top_exit_bar = div()
             .flex_none()
@@ -832,18 +772,10 @@ impl CodialApp {
                     .cursor_pointer()
                     .hover(|s| s.bg(Theme::bg_hover()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if is_spec {
-                            this.exit_spec_mode();
-                        } else {
-                            this.exit_design_mode();
-                        }
+                        this.exit_design_mode();
                         cx.notify();
                     }))
-                    .child(if is_spec {
-                        "← 退出 Spec"
-                    } else {
-                        "← 退出设计"
-                    }),
+                    .child("← 退出设计"),
             )
             .child(
                 div()
@@ -856,11 +788,7 @@ impl CodialApp {
                     .cursor_pointer()
                     .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::accent_blue()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_mode_picker(if is_spec {
-                            ModePickerMenu::Spec
-                        } else {
-                            ModePickerMenu::Design
-                        });
+                        this.toggle_mode_picker(ModePickerMenu::Design);
                         cx.notify();
                     }))
                     .child(format!("{} 工程 ▾", selected_pids.len())),
@@ -899,19 +827,13 @@ impl CodialApp {
                     .iter()
                     .filter(|m| &m.project_id == pid)
                     .collect();
-                let proj_selected =
-                    is_spec && selected_node == Some(format!("project:{pid}").as_str());
                 let expanded = self.mode_dir_expanded_projects.contains(pid);
                 let pid_hdr = pid.clone();
 
                 let mut proj_card = div()
                     .rounded(px(8.0))
                     .border_1()
-                    .border_color(if proj_selected {
-                        Theme::accent_blue()
-                    } else {
-                        Theme::border()
-                    })
+                    .border_color(Theme::border())
                     .bg(Theme::bg_panel())
                     .flex()
                     .flex_col()
@@ -922,11 +844,7 @@ impl CodialApp {
                             .px(px(10.0))
                             .py(px(7.0))
                             .when(expanded, |d| d.border_b_1().border_color(Theme::border()))
-                            .bg(if proj_selected {
-                                Theme::bg_selected()
-                            } else {
-                                Theme::bg_panel_header()
-                            })
+                            .bg(Theme::bg_panel_header())
                             .flex()
                             .items_center()
                             .justify_between()
@@ -936,10 +854,6 @@ impl CodialApp {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !this.mode_dir_expanded_projects.remove(&pid_hdr) {
                                     this.mode_dir_expanded_projects.insert(pid_hdr.clone());
-                                }
-                                if is_spec {
-                                    this.selected_node_id = Some(format!("project:{pid_hdr}"));
-                                    this.specs.pane_mode = "docs";
                                 }
                                 cx.notify();
                             }))
@@ -959,11 +873,7 @@ impl CodialApp {
                                         div()
                                             .text_size(px(12.0))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(if proj_selected {
-                                                Theme::accent_blue()
-                                            } else {
-                                                Theme::text_primary()
-                                            })
+                                            .text_color(Theme::text_primary())
                                             .truncate()
                                             .child(pname),
                                     ),
@@ -991,17 +901,9 @@ impl CodialApp {
                         for m in modules {
                             let mid = m.id.clone();
                             let mname = m.name.clone();
-                            let badge_text = if is_spec {
-                                format!("{} 链", m.chain_ids.len())
-                            } else {
-                                let c = self.ui_components_for_scope(pid, Some(&mid)).len();
-                                format!("{c} 组件")
-                            };
-                            let is_sel = if is_spec {
-                                selected_node == Some(format!("module:{mid}").as_str())
-                            } else {
-                                active_design_mod == Some(mid.as_str())
-                            };
+                            let c = self.ui_components_for_scope(pid, Some(&mid)).len();
+                            let badge_text = format!("{c} 组件");
+                            let is_sel = active_design_mod == Some(mid.as_str());
                             let pid_c = pid.clone();
                             let mid_c = mid.clone();
                             mods_col = mods_col.child(
@@ -1012,20 +914,12 @@ impl CodialApp {
                                     .rounded(px(5.0))
                                     .border_1()
                                     .border_color(if is_sel {
-                                        if is_spec {
-                                            Theme::accent_blue()
-                                        } else {
-                                            Theme::accent_purple()
-                                        }
+                                        Theme::accent_purple()
                                     } else {
                                         Theme::border()
                                     })
                                     .bg(if is_sel {
-                                        if is_spec {
-                                            Theme::bg_selected()
-                                        } else {
-                                            Theme::accent_purple_dim()
-                                        }
+                                        Theme::accent_purple_dim()
                                     } else {
                                         Theme::bg_card()
                                     })
@@ -1036,11 +930,7 @@ impl CodialApp {
                                     .justify_between()
                                     .gap(px(6.0))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        if is_spec {
-                                            this.selected_node_id = Some(format!("module:{mid_c}"));
-                                        } else {
-                                            this.select_design_module(&pid_c, &mid_c);
-                                        }
+                                        this.select_design_module(&pid_c, &mid_c);
                                         cx.notify();
                                     }))
                                     .child(
@@ -1052,11 +942,7 @@ impl CodialApp {
                                                 FontWeight::NORMAL
                                             })
                                             .text_color(if is_sel {
-                                                if is_spec {
-                                                    Theme::accent_blue()
-                                                } else {
-                                                    Theme::accent_purple()
-                                                }
+                                                Theme::accent_purple()
                                             } else {
                                                 Theme::text_primary()
                                             })
@@ -1094,12 +980,8 @@ impl CodialApp {
         &self,
         cx: &mut Context<Self>,
     ) -> Option<gpui::AnyElement> {
-        let menu = self.mode_picker_menu?;
-        let is_spec = menu == ModePickerMenu::Spec;
-        let in_current_mode = match menu {
-            ModePickerMenu::Spec => self.canvas_side_pane == Some(CanvasSidePane::Spec),
-            ModePickerMenu::Design => self.canvas_side_pane == Some(CanvasSidePane::Design),
-        };
+        let _menu = self.mode_picker_menu?;
+        let in_current_mode = self.canvas_side_pane == Some(CanvasSidePane::Design);
         let all_projects: Vec<(String, String, usize)> = self
             .tree
             .iter()
@@ -1123,22 +1005,10 @@ impl CodialApp {
             .flex_col()
             .gap(px(3.0));
 
-        let current_sel: &[String] = if is_spec {
-            &self.spec_picker_selection
-        } else {
-            &self.design_picker_selection
-        };
+        let current_sel: &[String] = &self.design_picker_selection;
         let sel_count = current_sel.len();
-        let accent = if is_spec {
-            Theme::accent_blue()
-        } else {
-            Theme::accent_purple()
-        };
-        let accent_bg = if is_spec {
-            Theme::bg_selected()
-        } else {
-            Theme::accent_purple_dim()
-        };
+        let accent = Theme::accent_purple();
+        let accent_bg = Theme::accent_purple_dim();
 
         if all_projects.is_empty() {
             rows = rows.child(
@@ -1167,11 +1037,7 @@ impl CodialApp {
                         .justify_between()
                         .gap(px(8.0))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            let target = if is_spec {
-                                &mut this.spec_picker_selection
-                            } else {
-                                &mut this.design_picker_selection
-                            };
+                            let target = &mut this.design_picker_selection;
                             if let Some(pos) = target.iter().position(|x| x == &pid_c) {
                                 target.remove(pos);
                             } else {
@@ -1239,11 +1105,7 @@ impl CodialApp {
                             .text_size(px(12.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(Theme::text_primary())
-                            .child(if is_spec {
-                                "📐 Spec 模式 · 选择工程"
-                            } else {
-                                "✦ UI 设计模式 · 选择工程"
-                            }),
+                            .child("✦ UI 设计模式 · 选择工程"),
                     )
                     .when(!all_projects.is_empty(), |d| {
                         d.child(
@@ -1253,11 +1115,7 @@ impl CodialApp {
                                 .text_color(accent)
                                 .cursor_pointer()
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let target = if is_spec {
-                                        &mut this.spec_picker_selection
-                                    } else {
-                                        &mut this.design_picker_selection
-                                    };
+                                    let target = &mut this.design_picker_selection;
                                     if target.len() == all_ids_btn.len() {
                                         target.clear();
                                     } else {
@@ -1289,22 +1147,11 @@ impl CodialApp {
                     .justify_center()
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if is_spec {
-                            let ids = this.spec_picker_selection.clone();
-                            this.enter_spec_mode(ids);
-                        } else {
-                            let ids = this.design_picker_selection.clone();
-                            this.enter_design_mode_projects(ids);
-                        }
+                        let ids = this.design_picker_selection.clone();
+                        this.enter_design_mode_projects(ids);
                         cx.notify();
                     }))
-                    .child(if is_spec {
-                        if sel_count > 0 {
-                            format!("确认进入 Spec 模式 ({sel_count} 个工程)")
-                        } else {
-                            "确认进入 Spec 模式 (全部工程)".to_string()
-                        }
-                    } else if sel_count > 0 {
+                    .child(if sel_count > 0 {
                         format!("确认进入 UI 设计模式 ({sel_count} 个工程)")
                     } else {
                         "确认进入 UI 设计模式 (全部工程)".to_string()
@@ -1328,18 +1175,10 @@ impl CodialApp {
                         .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.mode_picker_menu = None;
-                            if is_spec {
-                                this.exit_spec_mode();
-                            } else {
-                                this.exit_design_mode();
-                            }
+                            this.exit_design_mode();
                             cx.notify();
                         }))
-                        .child(if is_spec {
-                            "退出 Spec 模式"
-                        } else {
-                            "退出 UI 设计模式"
-                        }),
+                        .child("退出 UI 设计模式"),
                 )
             });
 

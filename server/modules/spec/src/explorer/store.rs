@@ -233,7 +233,15 @@ impl SpecStore for LocalSpecs {
             );
         }
         let d = &r.definition;
-        let summary = json!({"id":r.id,"title":d.title,"associations":d.nodes.associations(),"stage":r.stage,"updated":r.updated,"revision":r.revision,"action":r.action,"source":r.source,"done":r.done.len()});
+        let total_tasks = entries_with_meta(&d.execution)
+            .into_iter()
+            .filter(|item| {
+                item.id.starts_with('T')
+                    && item.id.len() > 1
+                    && item.id[1..].bytes().all(|b| b.is_ascii_digit())
+            })
+            .count();
+        let summary = json!({"id":r.id,"title":d.title,"associations":d.nodes.associations(),"stage":r.stage,"updated":r.updated,"revision":r.revision,"action":r.action,"source":r.source,"done":r.done.len(),"totalTasks":total_tasks});
         let tx = self.db.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO spec_revisions VALUES (?,?,?,?,?,?)",
@@ -266,6 +274,19 @@ impl SpecStore for LocalSpecs {
         }
         tx.commit()?;
         self.apply(r, old)
+    }
+    fn delete(&self, id: &str) -> Result<()> {
+        let dir = self.directory(id)?;
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute("DELETE FROM spec_revisions WHERE id=?", [id])?;
+        tx.execute("DELETE FROM spec_links WHERE spec=?", [id])?;
+        tx.execute("DELETE FROM spec_proposals WHERE spec=?", [id])?;
+        tx.execute("DELETE FROM spec_pending WHERE id=?", [id])?;
+        tx.commit()?;
+        if dir.try_exists()? {
+            fs::remove_dir_all(&dir)?;
+        }
+        Ok(())
     }
 }
 

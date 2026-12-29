@@ -9,6 +9,7 @@ pub enum PlatformAction {
     Workspace,
     Project,
     Create,
+    Update,
     Run,
     Check,
 }
@@ -18,6 +19,7 @@ impl PlatformAction {
             "sync_workspace" => Self::Workspace,
             "sync_project" => Self::Project,
             "spec_plan" | "spec_create" => Self::Create,
+            "spec_update" => Self::Update,
             "spec_run" => Self::Run,
             "spec_check" => Self::Check,
             _ => return None,
@@ -75,28 +77,44 @@ pub fn expand_action_prompt(
         }
         PlatformAction::Create => format!(
             "请根据以下需求和工程事实规划一份独立 Spec 草稿，等待人工审核，不要直接执行开发或修改业务代码：\n\
-1. 需求存在关键歧义时先向我确认；\n\
-2. 明确后调用 codial_spec_targets 获取真实的 workspaceKey 与关联节点 scope（至少包含一个 core 节点），再调用 codial_spec_create 提交一份独立草稿；\n\
-3. 文档需遵循标准 5 节 Markdown 结构：需求文档（spec）包含 5 个一级目录（背景与现状、目标、功能需求、验收标准、非目标），开发文档（execution）包含 5 个一级目录（总体设计、改造方案、风险与兼容、测试方案、任务清单）；二级条目使用「### 主题」紧跟「> 概括：一句话摘要」；保留追踪行（- FR1 ...、- AC1 [FR1] ...、- [ ] T1 [AC1] [N1] ...）；\n\
+1. 仅当需求存在影响架构或边界的关键歧义时先向我确认（最多 3~4 题，次要细节直接按合理默认处理并在 Spec 中注明假设）。提问时请直接输出一个 ```codial-questions JSON 代码块供界面渲染为交互选择卡片（不要再重复输出纯文本选项列表），格式示例：\n\
+```codial-questions\n\
+{{\"questions\":[{{\"question\":\"问题标题\",\"multiSelect\":false,\"options\":[{{\"label\":\"精炼选项名\",\"description\":\"一句话说明\",\"recommended\":true}},{{\"label\":\"备选方案\"}}]}}]}}\n\
+```\n\
+2. 明确后调用 codial_spec_targets 获取真实的 workspaceId 与关联节点（每项含 kind 及对应 ID，至少包含一个 core 节点；若工作区尚无工程，可直接传 `{{\"role\":\"core\",\"kind\":\"workspace\"}}`），再调用 codial_spec_create 提交一份独立草稿；\n\
+3. 文档需遵循标准 5 节 Markdown 规范（桌面端会固定展示 5 个二级目录，并将子项默认折叠为单行标题、点击展开详情）：\n\
+   - 需求文档（spec）包含 5 个二级标题：`## 背景`、`## 目标`、`## 功能需求`（`- FR1 一句话标题` + 2 空格缩进子行写细节）、`## 验收标准`（`- AC1 [FR1] 一句话标题` + 缩进子行写边界条件）、`## 非目标`；\n\
+   - 开发文档（execution）包含 5 个二级标题：`## 设计`、`## 改造方案`、`## 任务清单`（`- [ ] T1 [AC1] [N1] 一句话标题` + 2 空格缩进子行写涉及文件与具体改动）、`## 测试`（`- [ ] V1 [AC1] [projectId] \\`path/to/test\\` — 一句话说明` 及缩进子行 `- cmd:` / `- result: PENDING`）、`## 风险与回滚`；\n\
+   - **严格保持主行精炼（≤25 字）**：`FR* / AC* / T* / V*` 主行只写一句话标题，禁止把大段实现细节、多个文件路径堆在主行，细节统一写在 2 空格缩进子行；\n\
+   - 概述类章节（背景/目标/设计/改造方案/风险与回滚/非目标）按要点使用 `### 简短标题` + 下方正文详情，便于折叠浏览；\n\
 4. 提交后汇报返回的 Spec ID 并停下等待人工审核。\n\n需求描述：\n{}",
             extra
         ),
+        PlatformAction::Update => {
+            let sid = spec_id.unwrap_or_default();
+            format!(
+                "请先调用 codial_spec_get(specId: \"{sid}\") 读取该 Spec 的最新需求文档、开发文档与选配文档，根据以下修改意见修订 Spec（不要修改业务源码）：\n\
+1. 若修改意见存在关键歧义，先通过 ```codial-questions JSON 代码块向我确认；\n\
+2. 明确后保持标准 5 节 Markdown 结构、`FR*` / `AC*` / `T*` / `V*` 追踪编号完整，并保持「主行一句话标题 + 缩进子行写详情 / 概述章节用 ### 标题」的可折叠格式，调用 codial_spec_update(specId: \"{sid}\", ...) 提交更新后的文档；\n\
+3. 更新完成后简洁汇报本次修改要点。{extra_note}"
+            )
+        }
         PlatformAction::Run => {
             let sid = spec_id.unwrap_or_default();
             format!(
-                "请先调用 codial_spec_get(specId: \"{sid}\") 读取该 Spec 的最新需求文档、开发文档与任务清单，然后按已确认的方案执行未完成的任务：\n\
-1. 若 Spec 尚未确认或需求存在明显歧义，先停下与我确认；\n\
-2. 按开发文档任务清单逐项落地代码修改，每完成一项运行相关测试并更新任务勾选状态；\n\
-3. 完成后调用 codial_change_summary 核对实际影响范围，必要时更新对应节点的状态文档；不要代替人工验收或归档。{extra_note}"
+                "请先调用 codial_spec_get(specId: \"{sid}\") 读取该 Spec 的最新需求文档、开发文档与任务清单，直接按方案执行未完成的任务（即使当前状态为 draft 也直接开工，无需因未确认而暂停；仅当遇到无法自行决策的严重阻塞时再向我确认）：\n\
+1. 开始执行时或每完成阶段性任务后，调用 codial_spec_update(specId: \"{sid}\", markRunning: true, execution: \"...\", done: [...]) 同步更新状态与进度；\n\
+2. 按开发文档任务清单逐项落地代码修改，每完成一项运行相关测试，并在 `execution` 的 `## 任务清单` 勾选 `- [x] T*`（保留主行标题与缩进子行格式），在 `## 测试` 章节按 `- [x] V1 [AC1] [projectId] \\`测试文件路径\\` — 一句话说明` 与 `- result: PASS/FAIL (...) @ 日期` 格式登记关联测试文件及真实结果，并通过 codial_spec_update 写回（全部 `T*` 完成且全部 `V*` 通过时服务端将自动流转为 `done`）；\n\
+3. 完成后调用 codial_change_summary 核对实际影响范围，简洁汇报完成情况与测试结果。{extra_note}"
             )
         }
         PlatformAction::Check => {
             let sid = spec_id.unwrap_or_default();
             format!(
                 "请对 Spec（specId: \"{sid}\"）执行只读验收核对：\n\
-1. 调用 codial_spec_get(specId: \"{sid}\") 读取全部 FR、AC 验收标准与任务清单；\n\
-2. 结合 codial_spec_context、codial_change_summary 及必要源码核对每条需求、设计、测试证据与跨工程依赖；\n\
-3. 清晰输出「已实现 / 缺失 / 待验证」清单与证据，禁止修改任何文件，不要代替人工验收或归档。{extra_note}"
+1. 调用 codial_spec_get(specId: \"{sid}\") 读取全部 FR、AC 验收标准、任务清单与 `## 测试` 记录（`V*`）；\n\
+2. 结合 codial_spec_context、codial_change_summary 及必要源码核对每条需求、设计、测试文件与执行结果、跨工程依赖；\n\
+3. 清晰输出「已实现 / 缺失 / 待验证」清单与证据，禁止修改任何文件，不要代替人工标记完成或归档。{extra_note}"
             )
         }
 

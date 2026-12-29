@@ -66,8 +66,8 @@ fn toggle(nodes: &mut Vec<Value>, scope: &Value, role: &str) {
 
 fn group(item: &Value) -> usize {
     match text(&item["stage"]) {
-        "accepted" => 1,
-        "archived" | "cancelled" => 2,
+        "done" => 1,
+        "archived" => 2,
         _ => 0,
     }
 }
@@ -77,7 +77,6 @@ impl Manager {
         self.writing
             || self.editor.is_some()
             || self.form.is_some()
-            || self.evidence.is_some()
             || self.associations.is_some()
     }
     pub(super) fn sync_summary(&mut self, r: &Value) {
@@ -91,7 +90,8 @@ impl Manager {
             return;
         }
         rows.retain(|s| s["id"] != r["id"]);
-        rows.push(json!({"id":r["id"],"stage":r["stage"],"updated":r["updated"],"revision":r["revision"],"title":d["title"],"associations":nodes(d),"source":r["source"],"done":list(&r["done"]).len()}));
+        let total_tasks = lines(r, "T").count();
+        rows.push(json!({"id":r["id"],"stage":r["stage"],"updated":r["updated"],"revision":r["revision"],"title":d["title"],"associations":nodes(d),"source":r["source"],"done":list(&r["done"]).len(),"totalTasks":total_tasks}));
         rows.sort_by_key(|s| std::cmp::Reverse(s["updated"].as_i64().unwrap_or_default()));
     }
 
@@ -157,7 +157,7 @@ impl CodialApp {
         m.picker = "nodes";
     }
     fn focus_details(&mut self) {
-        self.open_spec_mode_default();
+        self.open_canvas_spec();
     }
     pub(in crate::ui::app) fn select_spec(&mut self, id: &str, directory: bool) {
         self.focus_details();
@@ -205,6 +205,7 @@ impl CodialApp {
         m.bind_after_save = chat;
         self.edit_change(Value::Null, cx)
     }
+    #[allow(dead_code)]
     pub(super) fn bottom_spec_catalog(&self, cx: &mut Context<Self>) -> gpui::Div {
         let m = &self.specs;
 

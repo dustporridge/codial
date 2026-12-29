@@ -8,6 +8,9 @@ pub trait SpecStore {
     fn list(&self) -> Result<Vec<Value>>;
     fn history(&self, id: &str) -> Result<Vec<Value>>;
     fn commit(&self, r: &Record, previous: Option<&Record>) -> Result<()>;
+    fn delete(&self, _id: &str) -> Result<()> {
+        anyhow::bail!("当前存储不支持删除 Spec")
+    }
 }
 fn resolve(targets: &[Target], key: &Value) -> Result<Target> {
     let scope: Scope = serde_json::from_value(key.clone())?;
@@ -96,6 +99,104 @@ pub fn agent_draft(
     command_inner(store, targets, body, new_id, true)
 }
 
+/// Update an existing Spec via MCP (for user-requested revisions or `/spec-run` progress/test updates).
+/// Agents cannot mark a Spec as `done` or `archived` on behalf of the human user.
+pub fn agent_update(store: &dyn SpecStore, body: Value) -> Result<Value> {
+    let id = body["specId"]
+        .as_str()
+        .or_else(|| body["id"].as_str())
+        .context("缺少 specId")?;
+    let previous = store.current(id)?;
+    ensure!(
+        previous.stage != Stage::Archived,
+        "已归档的 Spec 不可修改，请先重新打开"
+    );
+    if let Some(rev) = body.get("revision").and_then(Value::as_u64) {
+        ensure!(rev == previous.revision, "Spec 版本已变化，请先调用 spec_get 刷新");
+    }
+    let mut r = previous.clone();
+    let mut touched = false;
+
+    if let Some(title) = body.get("title").and_then(Value::as_str) {
+        let trimmed = title.trim();
+        ensure!(
+            !trimmed.is_empty() && trimmed.len() <= 512,
+            "请填写标题（最多 512 字节）"
+        );
+        r.definition.title = trimmed.into();
+        touched = true;
+    }
+    if let Some(spec) = body.get("spec").and_then(Value::as_str) {
+        r.definition
+            .change_document("spec", Some(spec.to_owned()))
+            .map_err(anyhow::Error::msg)?;
+        touched = true;
+    }
+    if let Some(execution) = body.get("execution").and_then(Value::as_str) {
+        r.definition
+            .change_document("execution", Some(execution.to_owned()))
+            .map_err(anyhow::Error::msg)?;
+        touched = true;
+    }
+    if let Some(doc_key) = body.get("supplementId").and_then(Value::as_str) {
+        let content = body
+            .get("supplementContent")
+            .and_then(Value::as_str)
+            .context("缺少补充文档正文 supplementContent")?;
+        ensure!(
+            !document::lookup(doc_key).map_err(anyhow::Error::msg)?.required,
+            "基础文档请直接通过 spec 或 execution 字段更新"
+        );
+        r.definition
+            .change_document(doc_key, Some(content.to_owned()))
+            .map_err(anyhow::Error::msg)?;
+        touched = true;
+    }
+    if let Some(done_val) = body.get("done") {
+        let done: BTreeSet<String> = serde_json::from_value(done_val.clone())
+            .context("done 必须为任务编号字符串数组，例如 [\"T1\"]")?;
+        r.done = done;
+        touched = true;
+    }
+
+    r.definition.number_nodes();
+    r.sync_checked_tasks();
+
+    let trace = r.trace();
+    ensure!(
+        trace.errors.is_empty(),
+        "文档存在无效编号或引用：{}",
+        trace.errors.join("；")
+    );
+
+    let total_tasks = trace.rows.iter().filter(|row| row.kind == "T").count();
+    let all_tasks_done = total_tasks > 0 && r.done.len() >= total_tasks;
+    let tests_all_clear = trace.tests.iter().all(|t| t.status == "pass");
+
+    let start_running = body
+        .get("markRunning")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || body.get("done").is_some()
+        || !r.done.is_empty();
+
+    if all_tasks_done && tests_all_clear && matches!(r.stage, Stage::Draft | Stage::Running) {
+        r.stage = Stage::Done;
+        touched = true;
+    } else if start_running && r.stage == Stage::Draft {
+        r.stage = Stage::Running;
+        touched = true;
+    }
+
+    ensure!(touched, "请至少提供一项需要更新的内容");
+
+    r.revision += 1;
+    r.updated = chrono::Utc::now().timestamp_millis();
+    r.action = "agent_update".to_owned();
+    store.commit(&r, Some(&previous))?;
+    Ok(r.view())
+}
+
 fn command_inner(
     store: &dyn SpecStore,
     targets: &[Target],
@@ -110,14 +211,13 @@ fn command_inner(
             "create"
                 | "save"
                 | "associate"
-                | "progress"
-                | "confirm"
+                | "run"
                 | "start"
-                | "accept"
-                | "review"
-                | "return"
+                | "progress"
+                | "done"
                 | "archive"
-                | "cancel"
+                | "reopen"
+                | "delete"
                 | "document"
                 | "removeDocument"
         ),
@@ -133,6 +233,11 @@ fn command_inner(
         );
         Some(r)
     };
+    if action == "delete" {
+        let old = previous.context("Spec 不存在")?;
+        store.delete(&old.id)?;
+        return Ok(serde_json::json!({"deleted": true, "id": old.id}));
+    }
     let now = chrono::Utc::now().timestamp_millis();
     let mut r = if matches!(action, "create" | "save") {
         let title = body["title"].as_str().unwrap_or("").trim();
@@ -186,6 +291,7 @@ fn command_inner(
             record.id = old.id.clone();
             record.revision = old.revision;
             record.stage = old.stage;
+            record.done = old.done.clone();
             record.source = old.source.clone();
         }
         record
@@ -204,27 +310,21 @@ fn command_inner(
         }
     }
     if action == "associate" {
-        ensure!(
-            !matches!(r.stage, Stage::Archived | Stage::Cancelled),
-            "已归档或已取消的记录不可修改"
-        );
+        ensure!(r.stage != Stage::Archived, "已归档的记录不可修改");
         ensure!(body.get("associations").is_some(), "缺少节点列表");
         r.definition.nodes = resolve_nodes(targets, &body)?;
     }
     r.definition.number_nodes();
-    if action == "associate" && !matches!(r.stage, Stage::Draft | Stage::Confirmed) {
+    if action == "associate" && r.stage != Stage::Draft {
         ensure!(r.trace().errors.is_empty(), "仍有任务引用该节点");
     }
     if action == "progress" {
-        r.evidence = serde_json::from_value(body["evidence"].clone())?;
-        let done = serde_json::from_value(body["done"].clone())?;
-        if done != r.done {
-            ensure!(r.stage == Stage::Running, "请退回执行后再修改任务");
-            r.evidence.clear();
+        if let Some(ev) = body.get("evidence").filter(|v| !v.is_null()) {
+            r.evidence = serde_json::from_value(ev.clone())?;
         }
-        r.done = done;
+        r.done = serde_json::from_value(body["done"].clone())?;
     }
-    if matches!(action, "confirm" | "start" | "accept") {
+    if matches!(action, "run" | "start") {
         for t in r.definition.nodes.associations().iter() {
             ensure!(
                 targets.iter().any(|x| x.scope == t.target.scope),
@@ -243,8 +343,7 @@ fn command_inner(
             .change_document(key, content)
             .map_err(anyhow::Error::msg)?;
         r.advance(match key {
-            "spec" => "save",
-            "execution" if r.stage == Stage::Confirmed => "plan",
+            "spec" | "execution" => "save",
             _ => "supplement",
         })
         .map_err(anyhow::Error::msg)?;
@@ -260,9 +359,7 @@ fn command_inner(
         );
         // The local store holds its writer lock throughout lookup and commit.
         for item in store.list()? {
-            if item["title"] != r.definition.title
-                || matches!(item["stage"].as_str(), Some("cancelled" | "archived"))
-            {
+            if item["title"] != r.definition.title || item["stage"].as_str() == Some("archived") {
                 continue;
             }
             let saved = store.current(item["id"].as_str().context("缺少 Spec ID")?)?;

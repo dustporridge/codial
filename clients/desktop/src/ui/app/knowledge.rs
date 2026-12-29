@@ -24,13 +24,14 @@ pub(super) struct Notes {
     pub(super) busy: bool,
     message: String,
     pub(super) editor: Option<gpui::Entity<Composer>>,
+    #[allow(dead_code)]
     choose: bool,
     source: Value,
     agents: bool,
 }
 impl CodialApp {
     pub(super) fn show_note(&mut self, scope: Value) {
-        self.open_spec_mode_default();
+        self.open_canvas_spec();
         self.specs.pane_mode = "nodes";
         self.specs.dropdown = "";
         let n = &mut self.notes;
@@ -57,7 +58,8 @@ impl CodialApp {
     }
     pub(super) fn follow_note(&mut self) {
         if !self.connected
-            || self.canvas_side_pane != Some(CanvasSidePane::Spec)
+            || !self.bottom_panel_open
+            || self.bottom_panel_tab != BottomPanelTab::Spec
             || self.specs.pane_mode != "nodes"
             || self.specs.workspace().is_empty()
         {
@@ -98,11 +100,33 @@ impl CodialApp {
             NoteSlot::Inspector => &mut self.inspector_note,
         }
     }
+    pub(super) fn active_node_doc_scope(&self) -> Option<Value> {
+        if !self.inspector_note.pin.is_null() {
+            return Some(self.inspector_note.pin.clone());
+        }
+        self.inspector_selection()
+            .direct_scope(&self.facts)
+            .or_else(|| {
+                list(&self.specs.index["targets"])
+                    .first()
+                    .map(|t| t["scope"].clone())
+            })
+    }
+    pub(super) fn select_node_doc(&mut self, scope: Value) {
+        self.specs.side_mode = specs::SpecSideMode::Nodes;
+        self.specs.dropdown = "";
+        self.inspector_note.pin = scope;
+        self.follow_inspector_note();
+    }
     pub(super) fn follow_inspector_note(&mut self) {
-        if !self.connected || self.sidebar_collapsed || self.specs.workspace().is_empty() {
+        if !self.connected
+            || !self.bottom_panel_open
+            || self.bottom_panel_tab != BottomPanelTab::Spec
+            || self.specs.workspace().is_empty()
+        {
             return;
         }
-        let Some(scope) = self.inspector_selection().direct_scope(&self.facts) else {
+        let Some(scope) = self.active_node_doc_scope() else {
             return;
         };
         let n = &mut self.inspector_note;
@@ -195,13 +219,15 @@ impl CodialApp {
         }
     }
 
-    /// Compact collapsible status document section rendered in the lower half of the Right Pane
-    /// Inspector for Workbench / Project / Domain / Module nodes.
+    /// Status document panel rendered inside the bottom Spec drawer when viewing Node docs.
     pub(super) fn inspector_note_section(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let key = "insp:section:note:closed";
-        let open = !self.expanded_nodes.contains(key);
         let n = &self.inspector_note;
-        let synced = self.inspector_selection().direct_scope(&self.facts).as_ref() == Some(&n.scope);
+        let active_scope = self.active_node_doc_scope();
+        let synced = active_scope.as_ref() == Some(&n.scope);
+        let node_title = active_scope
+            .as_ref()
+            .map(|s| self.specs.name(s))
+            .unwrap_or_else(|| "节点状态文档".to_owned());
         let v = &n.data;
         let p = &v["proposal"];
         let writable = self.health.as_ref().is_some_and(|h| !h.read_only);
@@ -209,40 +235,26 @@ impl CodialApp {
 
         let mut bar = div()
             .flex_none()
+            .h(px(30.0))
             .flex()
             .items_center()
             .justify_between()
-            .gap(px(6.))
-            .px(px(12.))
-            .py(px(6.))
-            .bg(Theme::bg_panel_header())
+            .gap(px(8.))
+            .px(px(10.))
             .border_b_1()
             .border_color(Theme::border())
             .child(
                 div()
-                    .id("insp-toggle-note")
                     .flex_1()
                     .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.toggle_expand(key.to_owned());
-                        cx.notify();
-                    }))
-                    .child(tree::chevron(open, Theme::text_muted()))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(Theme::text_primary())
-                            .child("状态文档"),
-                    ),
+                    .truncate()
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(Theme::text_primary())
+                    .child(SharedString::from(node_title)),
             );
 
-        if open && synced {
+        if synced {
             let mut actions = div()
                 .flex_none()
                 .flex()
@@ -314,10 +326,6 @@ impl CodialApp {
                 }
             }
             bar = bar.child(actions);
-        }
-
-        if !open {
-            return div().flex_none().flex().flex_col().child(bar);
         }
 
         if !synced {

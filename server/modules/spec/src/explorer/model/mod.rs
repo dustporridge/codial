@@ -60,16 +60,29 @@ pub struct Definition {
     #[serde(default)]
     pub node_keys: Vec<Scope>,
 }
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum Stage {
     Draft,
-    Confirmed,
     Running,
-    Review,
-    Accepted,
+    Done,
     Archived,
-    Cancelled,
+}
+
+impl<'de> Deserialize<'de> for Stage {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        match raw.as_str() {
+            "draft" | "confirmed" => Ok(Self::Draft),
+            "running" | "review" => Ok(Self::Running),
+            "done" | "accepted" => Ok(Self::Done),
+            "archived" | "cancelled" => Ok(Self::Archived),
+            other => Err(serde::de::Error::unknown_variant(
+                other,
+                &["draft", "running", "done", "archived"],
+            )),
+        }
+    }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,24 +98,78 @@ pub struct Record {
     #[serde(default)]
     pub source: Option<String>,
 }
-pub fn entries(body: &str) -> Vec<(String, String)> {
+#[derive(Debug, Clone)]
+pub struct EntryItem {
+    pub checked: Option<bool>,
+    pub id: String,
+    pub text: String,
+    pub sublines: Vec<String>,
+}
+
+fn parse_list_header(line: &str) -> Option<(Option<bool>, String, String)> {
+    let trimmed = line.trim();
+    let rest = trimmed
+        .strip_prefix("- ")
+        .or_else(|| trimmed.strip_prefix("* "))?;
+    let (checked, content) = if let Some(r) = rest.strip_prefix("[ ] ") {
+        (Some(false), r.trim())
+    } else if let Some(r) = rest
+        .strip_prefix("[x] ")
+        .or_else(|| rest.strip_prefix("[X] "))
+    {
+        (Some(true), r.trim())
+    } else {
+        (None, rest.trim())
+    };
+    let (key, text) = content.split_once(' ')?;
+    Some((checked, key.to_owned(), text.trim().to_owned()))
+}
+
+pub fn entries_with_meta(body: &str) -> Vec<EntryItem> {
     let mut fence = None;
-    body.lines()
-        .filter(|line| {
-            let s = line.trim_start();
-            if let Some(f) = fence {
-                if s.starts_with(f) {
-                    fence = None
-                }
-                return false;
+    let mut out: Vec<EntryItem> = Vec::new();
+    let mut current_indent: Option<usize> = None;
+
+    for line in body.lines() {
+        let s = line.trim_start();
+        if let Some(f) = fence {
+            if s.starts_with(f) {
+                fence = None;
             }
-            fence = ["```", "~~~"].into_iter().find(|f| s.starts_with(f));
-            fence.is_none()
-        })
-        .filter_map(|s| {
-            let (key, text) = s.trim().strip_prefix("- ")?.split_once(' ')?;
-            Some((key.to_owned(), text.trim().to_owned()))
-        })
+            continue;
+        }
+        if let Some(f) = ["```", "~~~"].into_iter().find(|f| s.starts_with(f)) {
+            fence = Some(f);
+            continue;
+        }
+        let indent = line.len() - s.len();
+        if let Some(base_indent) = current_indent {
+            if !s.is_empty() && indent > base_indent {
+                if let Some(last) = out.last_mut() {
+                    last.sublines.push(s.to_owned());
+                }
+                continue;
+            }
+        }
+        if let Some((checked, id, text)) = parse_list_header(line) {
+            current_indent = Some(indent);
+            out.push(EntryItem {
+                checked,
+                id,
+                text,
+                sublines: Vec::new(),
+            });
+        } else if !s.is_empty() {
+            current_indent = None;
+        }
+    }
+    out
+}
+
+pub fn entries(body: &str) -> Vec<(String, String)> {
+    entries_with_meta(body)
+        .into_iter()
+        .map(|item| (item.id, item.text))
         .collect()
 }
 fn ids(body: &str, prefix: &str) -> Result<BTreeSet<String>, &'static str> {
@@ -127,77 +194,47 @@ fn ids(body: &str, prefix: &str) -> Result<BTreeSet<String>, &'static str> {
     Ok(seen)
 }
 impl Record {
+    pub fn sync_checked_tasks(&mut self) {
+        let mut valid_tasks = BTreeSet::new();
+        for item in entries_with_meta(&self.definition.execution) {
+            if item.id.starts_with('T')
+                && item.id.len() > 1
+                && item.id[1..].bytes().all(|b| b.is_ascii_digit())
+            {
+                valid_tasks.insert(item.id.clone());
+                if item.checked == Some(true) {
+                    self.done.insert(item.id);
+                }
+            }
+        }
+        self.done.retain(|id| valid_tasks.contains(id));
+    }
+
     pub fn advance(&mut self, action: &str) -> Result<(), &'static str> {
         use Stage::*;
         let d = &self.definition;
-        if matches!(action, "plan" | "start" | "accept") && !self.trace().errors.is_empty() {
+        if matches!(action, "run" | "start") && !self.trace().errors.is_empty() {
             return Err("存在无效编号、内容或引用，请检查追踪页");
         }
-        if action == "confirm" && self.trace().invalid_requirements {
-            return Err("请检查需求编号、内容与引用");
-        }
         self.stage = match (self.stage, action) {
-            (Draft | Confirmed, "supplement") => self.stage,
-            (Draft, "confirm") => {
-                ids(&d.spec, "AC")?;
-                Confirmed
+            (Draft | Running, "save" | "supplement") => {
+                self.sync_checked_tasks();
+                self.stage
             }
-            (Confirmed, "plan") => {
-                ids(&d.execution, "T")?;
-                Confirmed
-            }
-            (Confirmed, "start") => {
+            (Draft | Running, "run" | "start") => {
                 ids(&d.execution, "T")?;
                 Running
             }
-            (Running, "progress")
-            | (Review, "progress")
-            | (Running, "review")
-            | (Review, "accept") => {
+            (Draft | Running, "progress") => {
                 let tasks = ids(&d.execution, "T")?;
-                let ac = ids(&d.spec, "AC")?;
-                if !self.done.is_subset(&tasks)
-                    || self
-                        .evidence
-                        .iter()
-                        .any(|(k, v)| !ac.contains(k) || v.len() > 8192)
-                {
-                    return Err("任务或证据无效");
+                if !self.done.is_subset(&tasks) {
+                    return Err("存在无效的任务编号");
                 }
-                if action == "progress" {
-                    self.stage
-                } else {
-                    if tasks != self.done {
-                        return Err("仍有未完成的任务");
-                    }
-                    if action == "accept" {
-                        if ac
-                            .iter()
-                            .any(|k| self.evidence.get(k).is_none_or(|v| v.trim().is_empty()))
-                        {
-                            return Err("请为每项验收标准填写人工验证证据");
-                        }
-                        Accepted
-                    } else {
-                        Review
-                    }
-                }
-            }
-            (Review, "return") => {
-                self.evidence.clear();
                 Running
             }
-            (Accepted, "archive") => Archived,
-            (Draft | Confirmed | Running | Review, "cancel") => Cancelled,
-            (Draft | Confirmed | Running | Review, "save") => {
-                if self.stage == Draft {
-                    Draft
-                } else {
-                    self.done.clear();
-                    self.evidence.clear();
-                    Draft
-                }
-            }
+            (Draft | Running, "done") => Done,
+            (Draft | Running | Done, "archive") => Archived,
+            (Done | Archived, "reopen") => Running,
             _ => return Err("当前状态不允许此操作"),
         };
         Ok(())

@@ -5,6 +5,7 @@ pub mod devtools;
 pub mod inspector_pane;
 pub mod markdown;
 pub mod selectable;
+pub mod terminal;
 pub mod tree_pane;
 pub mod webview;
 

@@ -358,7 +358,7 @@ impl AcpManager {
             }
 
             // 2. Claim a warm session if available for the same (agent_id, cwd) or (agent_id, ws.root).
-            let claimed = if target.effective_profile() != "plan" {
+            let claimed = if target.effective_profile() != "all" {
                 None
             } else {
                 let mut guard = self.warm_sessions.write().await;

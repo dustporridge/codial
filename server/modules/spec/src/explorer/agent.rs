@@ -22,9 +22,8 @@ impl Proposal {
             "提案基于旧版本，请重新生成"
         );
         ensure!(
-            matches!(record.stage, Stage::Draft | Stage::Confirmed)
-                && (self.document != "execution" || record.stage == Stage::Confirmed),
-            "开发文档请先确认需求，执行阶段不能提案"
+            matches!(record.stage, Stage::Draft | Stage::Running),
+            "已完成或已归档的 Spec 不能提案"
         );
         let before = record
             .definition
@@ -51,8 +50,7 @@ impl Proposal {
             .change_document(&self.document, Some(changed))
             .map_err(anyhow::Error::msg)?;
         let op = match self.document.as_str() {
-            "spec" => "save",
-            "execution" => "plan",
+            "spec" | "execution" => "save",
             _ => "supplement",
         };
         next.advance(op).map_err(anyhow::Error::msg)?;
@@ -93,18 +91,15 @@ pub fn collaborate(
     }
     match action {
         "load" => {}
-        "confirm" | "start" => {
+        "run" | "start" => {
             ensure!(store.proposal(id)?.is_none(), "请先处理待审提案");
             let mut request = body.clone();
-            request["action"] = serde_json::json!(action);
+            request["action"] = serde_json::json!("run");
             super::commands::command(store, targets, request, String::new())?;
             r = store.current(id)?;
         }
         "bind" => {
-            ensure!(
-                !matches!(r.stage, Stage::Archived | Stage::Cancelled),
-                "归档或已取消的 Spec 不接受新会话"
-            );
+            ensure!(r.stage != Stage::Archived, "已归档的 Spec 不接受新会话");
             if cid.is_empty() {
                 let new = store.new_chat(&r, body["agentId"].as_str().context("请选择 Agent")?)?;
                 store.bind(id, &new)?;

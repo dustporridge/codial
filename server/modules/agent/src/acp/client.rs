@@ -227,9 +227,6 @@ impl AcpSession {
     }
 
     pub fn set_permission_mode(&self, mode: PermissionMode) {
-        if self.profile == "spec-plan" || self.profile == "spec" {
-            return;
-        }
         *self
             .permission_mode
             .lock()
@@ -1156,11 +1153,6 @@ async fn spawn_session_inner(
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<SessionCommand>();
     let (event_tx, _) = broadcast::channel::<StreamEvent>(256);
     let pending_permissions: PendingPermissions = Arc::new(Mutex::new(HashMap::new()));
-    let permission_mode = if planning {
-        PermissionMode::Review
-    } else {
-        permission_mode
-    };
     let perm_mode_state = Arc::new(std::sync::Mutex::new(permission_mode));
     let perm_mode_for_cb = perm_mode_state.clone();
     let busy = Arc::new(AtomicBool::new(false));

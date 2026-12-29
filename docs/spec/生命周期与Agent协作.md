@@ -12,8 +12,8 @@
 
 | 类型 Key | 镜像文件 | 是否必选 | 用途 |
 |---|---|---|---|
-| `spec` | `requirements.md` | **必选** | 背景、目标、功能需求（`FR`）、验收标准（`AC`）、不做什么 |
-| `execution` | `development.md` | **必选** | 设计方案、任务清单（`T`）、测试标准、风险、回滚 |
+| `spec` | `requirements.md` | **必选** | 背景、目标、功能需求（`FR`）、验收标准（`AC`）、非目标 |
+| `execution` | `development.md` | **必选** | 设计、改造方案、任务清单（`T`）、测试（`V`）、风险与回滚 |
 | `ui` | `ui.md` | 选配 | 页面结构、交互与状态、视觉规范引用 |
 | `api` | `api.md` | 选配 | API 定义、请求与返回字段、错误码、兼容策略 |
 | `data` | `data.md` | 选配 | 表结构变更、迁移脚本、历史数据处理、校验和回滚 |
@@ -22,21 +22,18 @@
 
 必选文档不可移除；选配文档按需增删，且任何文档写入内容不能为空白。
 
-## 2. 七阶段状态机与门禁
+## 2. 极简四阶段状态机
 
-`Record.stage` 定义 7 个阶段，所有跃迁均经 [Record::advance](../../server/modules/spec/src/explorer/model/mod.rs#L118) 与 [trace.rs](../../server/modules/spec/src/explorer/model/trace.rs) 校验：
+`Record.stage` 收口为 4 个阶段，围绕「创建 / 修改 / 执行」三个核心动作运转（反序列化边界自动兼容旧记录的 `confirmed` / `review` / `accepted` / `cancelled`）：
 
-| 阶段 | 进入动作 | 前置校验门禁 |
-|---|---|---|
-| `Draft` | 创建草稿 | 标题、基础文档与节点关联有效；Agent 创建要求 `trace.errors` 与 `trace.gaps` 均为空且含至少一个核心节点 |
-| `Confirmed` | `confirm` | 需求文档无非法编号/引用，且至少包含一条 `- AC1 ...` 验收标准 |
-| `Running` | `start`（可先 `plan`） | 追踪无错误，且开发文档至少包含一条 `- T1 ...` 任务 |
-| `Review` | `review` | 所有任务 `T*` 均已标记完成（`done`） |
-| `Accepted` | `accept` | 追踪无错误，且每条 `AC*` 均具备非空人工验证证据（`evidence`） |
-| `Archived` | `archive` | 已验收后归档封存 |
-| `Cancelled` | `cancel` | 终止不再执行的 Spec |
+| 阶段 | 展示标签 | 进入方式 | 说明 |
+|---|---|---|---|
+| `Draft` | 待执行 | 创建草稿 | 随时可修改文档与关联节点，可直接触发 `/spec-run` 执行，无需前置确认门槛 |
+| `Running` | 执行中 | `run` / `start` 或 Agent `codial_spec_update(markRunning: true)` | 开发与测试阶段，随时可微调文档并实时回写 `T*` 任务勾选与 `V*` 测试结果（`PASS/FAIL`） |
+| `Done` | 已完成 | 人工点击「标记完成」，或 `codial_spec_update` 写回全部 `T*` 完成且全部 `V*` 通过时自动流转 | 不再出现在 `/spec-run` 与 `/spec-update` 列表中；支持随时 `reopen` 重开 |
+| `Archived` | 已归档 | `archive` | 归档封存不再占活跃列表；支持随时 `reopen` 重新打开 |
 
-若验收阶段发现问题，可执行 `return` 退回 `Running`——退回动作会**清空既有验收证据**，确保返工后重新实测取证。所有修改均需携带当前 `revision` 做乐观锁并发校验。
+所有写入均携带当前 `revision` 做乐观锁并发校验。
 
 ## 3. 与 Agent 会话和斜杠指令的协作
 
@@ -45,8 +42,9 @@
 | 触发方式 | 对应动作模板 | 典型 MCP 工具链路 | 行为特点 |
 |---|---|---|---|
 | `/spec-create` | `spec_create`（[actions.rs](../../server/app/src/workflows/actions.rs)） | `codial_spec_targets` → `codial_spec_create` | 查真实节点并生成完整 5 节结构草稿，只起草不改业务代码 |
-| `/spec-run` | `spec_run` | `codial_spec_get` / `codial_spec_context` → 实施代码与测试 | 按 Spec 任务清单在当前会话权限下实施修改 |
-| `/spec-check` | `spec_check` | `codial_spec_get` → 核对任务进度与 AC 证据缺口 | 对照代码与证据给出验收检查报告，最终仍由人工点击验收 |
+| `/spec-update` | `spec_update` | `codial_spec_get` → `codial_spec_update` | 仅列出 `draft`/`running` Spec，按用户意见修订需求、开发或选配文档 |
+| `/spec-run` | `spec_run` | `codial_spec_get` → 实施代码与测试 → `codial_spec_update` | 仅列出 `draft`/`running` Spec；即使 `draft` 也直接开工，全部任务勾选且测试全通过时自动流转为 `done` |
+| `/spec-check` | `spec_check` | `codial_spec_get` → `codial_spec_context` / `codial_change_summary` | 列出 `running`/`done` Spec 执行只读核对，不修改业务文件 |
 
 - 桌面端在当前会话触发 `spec_create` / `spec_run` / `spec_check` 时，会记录 `spec_refresh_tabs`，轮次完成后自动刷新 Spec 列表与详情，不切换当前会话标签。
 - `LocalSpecs` 的 `spec_links` 与 `spec_proposals` 表（[collaboration.rs](../../server/modules/spec/src/explorer/collaboration.rs)）仍支持将一个会话与某份 Spec 绑定及暂存文档修改提案，供用户在 Spec 面板审阅采纳。

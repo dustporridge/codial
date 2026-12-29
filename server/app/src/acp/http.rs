@@ -249,12 +249,6 @@ async fn set_session_permission_mode(
         .get_session(&id)
         .await
         .map_err(|e| error(StatusCode::NOT_FOUND, &e.to_string()))?;
-    if matches!(session.profile, "spec-plan" | "spec") && session.permission_mode() != body.mode {
-        return Err(error(
-            StatusCode::BAD_REQUEST,
-            "Spec 会话权限由当前任务固定",
-        ));
-    }
     session.set_permission_mode(body.mode);
     Ok(Json(
         json!({ "ok": true, "permissionMode": session.permission_mode() }),
@@ -640,25 +634,7 @@ async fn send_prompt(
         None => codial_agent::managed::chat_sync::nonce().map_err(bad_request)?,
     };
     let is_slash = codial_agent::acp::client::is_slash_command(&body.content);
-    if session.profile == "spec-plan"
-        || target
-            .as_ref()
-            .is_some_and(|t| t.effective_profile() == "spec-plan")
-    {
-        if ws.root != session.workspace_root
-            || session.profile != "spec-plan"
-            || !target
-                .as_ref()
-                .is_some_and(|t| t.effective_profile() == "spec-plan")
-            || is_slash
-            || body.skill.is_some()
-        {
-            return Err(error(
-                StatusCode::CONFLICT,
-                "请使用当前工作区的 Spec 规划会话，仅支持发送需求文本",
-            ));
-        }
-    }
+    let _ = is_slash;
     let context_prefix = if is_slash {
         None
     } else if session.spec_mode {

@@ -325,11 +325,56 @@ pub fn note(
 
     Ok(updated)
 }
+fn normalize_agent_draft_args(mut args: Value) -> Value {
+    if let Some(obj) = args.as_object_mut() {
+        if let Some(ws_id) = obj.remove("workspaceId") {
+            obj.entry("workspaceKey".to_owned()).or_insert(ws_id);
+        }
+        if let Some(assocs) = obj.get_mut("associations").and_then(Value::as_array_mut) {
+            for item in assocs.iter_mut() {
+                let Some(map) = item.as_object_mut() else {
+                    continue;
+                };
+                if map.contains_key("scope") {
+                    continue;
+                }
+                if let Some(target) = map.remove("target") {
+                    map.insert("scope".to_owned(), target);
+                    continue;
+                }
+                if let Some(kind) = map.remove("kind") {
+                    let mut scope = serde_json::Map::new();
+                    scope.insert("kind".to_owned(), kind);
+                    for id_key in ["projectId", "domainId", "moduleId"] {
+                        if let Some(val) = map.remove(id_key) {
+                            scope.insert(id_key.to_owned(), val);
+                        }
+                    }
+                    map.insert("scope".to_owned(), Value::Object(scope));
+                }
+            }
+        }
+    }
+    args
+}
+
 pub fn create_draft(ws: &Workspace, args: Value) -> Result<Value> {
     let targets = spec::scopes(ws, &ws.load()?);
     let store = LocalSpecs::open(&ws.root)?;
-    let r = commands::agent_draft(&spec::key(ws), &store, &targets, args, store.new_id()?)?;
+    let normalized = normalize_agent_draft_args(args);
+    let r = commands::agent_draft(
+        &spec::key(ws),
+        &store,
+        &targets,
+        normalized,
+        store.new_id()?,
+    )?;
     Ok(r)
+}
+
+pub fn update_draft(ws: &Workspace, args: Value) -> Result<Value> {
+    let store = LocalSpecs::open(&ws.root)?;
+    commands::agent_update(&store, args)
 }
 pub fn current(root: &Path, id: &str) -> Result<Record> {
     LocalSpecs::read_only(root)?
