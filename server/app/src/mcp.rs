@@ -42,6 +42,7 @@ impl Profile {
                 "spec_targets",
                 "spec_get",
                 "spec_context",
+                "note_sync_state",
                 "project_profile",
                 "functional_chains",
                 "business_domains",
@@ -53,6 +54,7 @@ impl Profile {
             Self::Spec => &[
                 "spec_get",
                 "spec_context",
+                "note_sync_state",
                 "project_profile",
                 "functional_chains",
                 "business_domain_context",
@@ -63,6 +65,7 @@ impl Profile {
                 "spec_targets",
                 "spec_get",
                 "spec_context",
+                "note_sync_state",
                 "layer_status",
                 "sync_state",
                 "classify_queue",
@@ -114,6 +117,7 @@ impl Profile {
             Self::Domain => &[
                 "layer_status",
                 "sync_state",
+                "note_sync_state",
                 "business_domains",
                 "business_domain_context",
                 "business_domain_plan_context",
@@ -127,6 +131,7 @@ impl Profile {
                 "spec_targets",
                 "spec_get",
                 "spec_context",
+                "note_sync_state",
                 "change_summary",
                 "relations",
                 "functional_chains",
@@ -149,6 +154,7 @@ impl Profile {
                 "spec_targets",
                 "spec_get",
                 "spec_context",
+                "note_sync_state",
                 "ui_list",
                 "ui_get",
                 "layer_status",
@@ -194,10 +200,11 @@ impl Profile {
     fn write_tools(self) -> &'static [&'static str] {
         match self {
             Self::Spec => &[],
-            Self::SpecPlan => &["spec_create", "spec_update"],
+            Self::SpecPlan => &["spec_create", "spec_update", "note_save"],
             Self::Plan => &[
                 "spec_create",
                 "spec_update",
+                "note_save",
                 "review_responsibility",
                 "classify_units",
                 "classify_revert",
@@ -219,6 +226,7 @@ impl Profile {
             Self::Classify => &["review_responsibility", "classify_units", "classify_revert"],
             Self::Module => &["module_plan_propose", "module_plan_apply", "layer_feedback"],
             Self::Domain => &[
+                "note_save",
                 "business_domain_plan_propose",
                 "business_domain_plan_patch",
                 "business_domain_plan_apply",
@@ -227,6 +235,7 @@ impl Profile {
             Self::Dev => &[
                 "spec_create",
                 "spec_update",
+                "note_save",
                 "scan",
                 "doc_create",
                 "skill_create",
@@ -238,6 +247,7 @@ impl Profile {
             Self::All => &[
                 "spec_create",
                 "spec_update",
+                "note_save",
                 "ui_save_revision",
                 "ui_update",
                 "scan",
@@ -435,6 +445,14 @@ fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
             use codial_app::workflows::spec_bridge as spec;
             let r = spec::update_draft(&ws, args)?;
             json!({"specId":r["id"],"title":r["definition"]["title"],"stage":r["stage"],"revision":r["revision"],"done":r["done"],"nodes":r["trace"]["nodes"]})
+        }
+        "note_sync_state" => {
+            use codial_app::workflows::spec_bridge as spec;
+            spec::note_sync_state(&ws, &ws.load()?, &args)?
+        }
+        "note_save" => {
+            use codial_app::workflows::spec_bridge as spec;
+            spec::note_save(&ws, &ws.load()?, args)?
         }
         "layer_status" => ws.layer_status(&ws.load()?, args["projectId"].as_str())?,
         "sync_state" => ws.sync_state(&ws.load()?, args["projectId"].as_str())?,

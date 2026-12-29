@@ -24,10 +24,12 @@ pub(in crate::ui::app) struct StructuredItem {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::ui::app) struct SpecLineEntry {
-    pub kind: &'static str, // "FR" | "AC" | "T" | "V"
+    pub kind: &'static str, // "FR" | "AC" | "T" | "V" | "CH"
     pub id: String,
     pub checked: Option<bool>,
     pub refs: Vec<String>,
+    pub spec_ref: Option<String>,
+    pub source_tag: Option<String>,
     pub project_id: Option<String>,
     pub file: Option<String>,
     pub case: Option<String>,
@@ -52,6 +54,8 @@ fn classify_entry_id(id: &str) -> Option<&'static str> {
         Some("T")
     } else if ["V", "TC", "TEST"].iter().any(|p| numbered(id, p)) {
         Some("V")
+    } else if numbered(id, "CH") {
+        Some("CH")
     } else {
         None
     }
@@ -77,8 +81,21 @@ fn parse_spec_list_header(line: &str) -> Option<(Option<bool>, &'static str, Str
     Some((checked, kind, id.to_owned(), text.trim().to_owned()))
 }
 
-fn parse_entry_body(kind: &'static str, raw: &str) -> (Vec<String>, Option<String>, Option<String>, Option<String>, String) {
+fn parse_entry_body(
+    kind: &'static str,
+    raw: &str,
+) -> (
+    Vec<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+) {
     let mut refs = Vec::new();
+    let mut spec_ref = None;
+    let mut source_tag = None;
     let mut project_id = None;
     let mut file = None;
     let mut case = None;
@@ -90,8 +107,17 @@ fn parse_entry_body(kind: &'static str, raw: &str) -> (Vec<String>, Option<Strin
             if let Some((inside, after)) = rest.split_once(']') {
                 if !after.starts_with('(') {
                     let tag = inside.trim();
-                    if ["FR", "AC", "T", "N"].iter().any(|p| numbered(tag, p)) {
+                    if let Some(sid) = tag
+                        .strip_prefix("spec:")
+                        .or_else(|| tag.strip_prefix("SPEC:"))
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                    {
+                        spec_ref = Some(sid.to_owned());
+                    } else if ["FR", "AC", "T", "N"].iter().any(|p| numbered(tag, p)) {
                         refs.push(tag.to_owned());
+                    } else if kind == "CH" && !tag.is_empty() && !tag.contains(char::is_whitespace) {
+                        source_tag = Some(tag.to_owned());
                     } else if kind == "V"
                         && project_id.is_none()
                         && !tag.is_empty()
@@ -142,7 +168,15 @@ fn parse_entry_body(kind: &'static str, raw: &str) -> (Vec<String>, Option<Strin
         }
     }
 
-    (refs, project_id, file, case, s.to_owned())
+    (
+        refs,
+        spec_ref,
+        source_tag,
+        project_id,
+        file,
+        case,
+        s.to_owned(),
+    )
 }
 
 fn parse_subline_kv<'a>(line: &'a str, keys: &[&str]) -> Option<&'a str> {
@@ -183,9 +217,83 @@ fn infer_test_status(checked: Option<bool>, result: Option<&str>) -> &'static st
 impl SpecLineEntry {
     pub(in crate::ui::app) fn has_detail(&self) -> bool {
         !self.detail.trim().is_empty()
+            || !self.refs.is_empty()
             || self.file.is_some()
             || self.cmd.is_some()
             || self.result.is_some()
+    }
+}
+
+/// Strips inline Markdown emphasis/code markers (`**`, `__`, `` ` ``) for clean 1-line titles.
+pub(in crate::ui::app) fn clean_inline_markdown(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.trim().chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '*' if chars.peek() == Some(&'*') => {
+                chars.next();
+            }
+            '_' if chars.peek() == Some(&'_') => {
+                chars.next();
+            }
+            '`' => {}
+            _ => out.push(c),
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Maps a primary section title to a compact short prefix (matching FR/AC/T/V style).
+pub(in crate::ui::app) fn section_prefix(title: &str) -> &'static str {
+    let t = title.trim();
+    if t.contains("非目标") {
+        "NG"
+    } else if t.contains("定位") {
+        "OV"
+    } else if t.contains("变更") {
+        "CH"
+    } else if t.contains("背景") {
+        "BG"
+    } else if t.contains("目标") {
+        "G"
+    } else if t.contains("范围") {
+        "SC"
+    } else if t.contains("约束") || t.contains("边界") {
+        "CS"
+    } else if t.contains("风险") || t.contains("假设") {
+        "RK"
+    } else if t.contains("设计") {
+        "D"
+    } else if t.contains("改造") || t.contains("方案") {
+        "P"
+    } else if t.contains("架构") || t.contains("结构") {
+        "ST"
+    } else if t.contains("契约") || t.contains("依赖") || t.contains("接口") || t.to_ascii_uppercase().contains("API") {
+        "CT"
+    } else if t.contains("数据") || t.contains("模型") {
+        "DM"
+    } else if t.contains("安全") || t.contains("脱敏") {
+        "SEC"
+    } else if t.contains("职责") {
+        "R"
+    } else if t.contains("流程") || t.contains("链路") {
+        "FL"
+    } else if t.contains("协作") {
+        "CO"
+    } else if t.contains("决策") || t.contains("演进") || t.contains("历史") {
+        "AD"
+    } else if t.contains("注意") || t.contains("待确认") {
+        "NT"
+    } else if t.contains("需求") {
+        "FR"
+    } else if t.contains("验收") {
+        "AC"
+    } else if t.contains("任务") {
+        "T"
+    } else if t.contains("测试") || t.contains("验证") {
+        "V"
+    } else {
+        "S"
     }
 }
 
@@ -314,7 +422,8 @@ fn extract_spec_entries(text: &str) -> (Vec<SpecLineEntry>, String) {
             }
         }
         if let Some((checked, kind, id, raw_text)) = parse_spec_list_header(line) {
-            let (refs, project_id, file, case, summary) = parse_entry_body(kind, &raw_text);
+            let (refs, spec_ref, source_tag, project_id, file, case, summary) =
+                parse_entry_body(kind, &raw_text);
             let status = if kind == "V" {
                 infer_test_status(checked, None)
             } else if checked == Some(true) {
@@ -328,6 +437,8 @@ fn extract_spec_entries(text: &str) -> (Vec<SpecLineEntry>, String) {
                 id,
                 checked,
                 refs,
+                spec_ref,
+                source_tag,
                 project_id,
                 file,
                 case,
@@ -839,5 +950,38 @@ mod tests {
         assert_eq!(tasks.entries[0].summary, "搭建项目骨架与配置加载");
         assert!(tasks.entries[0].detail.contains("`app/config.py`"));
         assert!(tasks.entries[0].has_detail());
+    }
+
+    #[test]
+    fn structured_parser_parses_node_status_doc_changes_and_spec_refs() {
+        let doc = "\
+## 定位与边界
+### 工作台定位
+项目级多工程开发工作台。
+
+## 变更记录
+- CH2 [spec:sp-123] 2026-12-29 收敛三层状态文档并接入按需同步
+  - 去掉模块级状态文档
+  - 新增 codial_note_sync_state 与 codial_note_save
+- CH1 [sync] 2026-12-26 初始架构基线建立
+  - 完成多工程扫描接入
+";
+        let parsed = parse_structured(doc);
+        assert_eq!(parsed.sections.len(), 2);
+        assert_eq!(section_prefix(&parsed.sections[0].title), "OV");
+        assert_eq!(section_prefix(&parsed.sections[1].title), "CH");
+
+        let changes = &parsed.sections[1];
+        assert_eq!(changes.entries.len(), 2);
+        assert_eq!(changes.entries[0].kind, "CH");
+        assert_eq!(changes.entries[0].id, "CH2");
+        assert_eq!(changes.entries[0].spec_ref.as_deref(), Some("sp-123"));
+        assert_eq!(changes.entries[0].source_tag, None);
+        assert!(changes.entries[0].summary.contains("2026-12-29"));
+        assert!(changes.entries[0].has_detail());
+
+        assert_eq!(changes.entries[1].id, "CH1");
+        assert_eq!(changes.entries[1].spec_ref, None);
+        assert_eq!(changes.entries[1].source_tag.as_deref(), Some("sync"));
     }
 }

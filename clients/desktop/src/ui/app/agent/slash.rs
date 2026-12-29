@@ -5,6 +5,7 @@ use super::*;
 pub(super) enum ToolChip {
     CodialWorkspace,
     CodialProject { project_id: String, name: String },
+    SyncNotes,
     SpecCreate,
     SpecUpdate { spec_id: String, title: String },
     SpecRun { spec_id: String, title: String },
@@ -22,7 +23,7 @@ pub(super) enum ToolChip {
 impl ToolChip {
     pub(super) fn icon(&self) -> &'static str {
         match self {
-            Self::CodialWorkspace | Self::CodialProject { .. } => "✦",
+            Self::CodialWorkspace | Self::CodialProject { .. } | Self::SyncNotes => "✦",
             Self::SpecCreate
             | Self::SpecUpdate { .. }
             | Self::SpecRun { .. }
@@ -36,6 +37,7 @@ impl ToolChip {
         match self {
             Self::CodialWorkspace => "codial · 工作台".into(),
             Self::CodialProject { name, .. } => format!("codial · {name}"),
+            Self::SyncNotes => "sync-docs".into(),
             Self::SpecCreate => "spec-create".into(),
             Self::SpecUpdate { title, .. } => format!("spec-update · {title}"),
             Self::SpecRun { title, .. } => format!("spec-run · {title}"),
@@ -163,6 +165,7 @@ impl CodialApp {
             SlashStage::Root => {
                 let mut opts = Vec::new();
                 let (wb_pending, _) = self.workspace_sync_badge();
+                let note_pending = self.note_sync_pending_count();
                 let platform = [
                     SlashOption {
                         icon: "✦",
@@ -171,6 +174,14 @@ impl CodialApp {
                         badge: (wb_pending > 0).then(|| format!("{wb_pending}")),
                         is_platform: true,
                         action: SlashOptionAction::EnterStage(SlashStage::CodialTarget),
+                    },
+                    SlashOption {
+                        icon: "✦",
+                        name: "sync-docs".into(),
+                        description: "按需增量同步三层节点（工作台/工程/业务域）状态文档".into(),
+                        badge: (note_pending > 0).then(|| format!("{note_pending}")),
+                        is_platform: true,
+                        action: SlashOptionAction::AttachChip(ToolChip::SyncNotes),
                     },
                     SlashOption {
                         icon: "✦",
@@ -238,7 +249,7 @@ impl CodialApp {
                         action: SlashOptionAction::AttachChip(ToolChip::Native { name: cmd.name }),
                     });
                 }
-                let total = 6 + native_all.len();
+                let total = 7 + native_all.len();
                 Some((stage, query, opts, total))
             }
             SlashStage::CodialTarget => {
@@ -438,6 +449,17 @@ impl CodialApp {
         }
     }
 
+    pub(in crate::ui::app) fn trigger_sync_notes(&mut self) {
+        self.init_agent();
+        self.dispatch_turn(QueuedTurn {
+            display: "✦ sync-docs".into(),
+            content: "✦ sync-docs".into(),
+            action: Some("sync_notes".into()),
+            action_project_id: None,
+            action_spec_id: None,
+        });
+    }
+
     pub(super) fn build_turn_from_chips(&self, text: String, chips: &[ToolChip]) -> Option<QueuedTurn> {
         let trimmed = text.trim().to_owned();
         if chips.is_empty() {
@@ -469,6 +491,13 @@ impl CodialApp {
                     content,
                     action: Some("sync_project".into()),
                     action_project_id: Some(project_id.clone()),
+                    action_spec_id: None,
+                }),
+                ToolChip::SyncNotes => Some(QueuedTurn {
+                    display,
+                    content,
+                    action: Some("sync_notes".into()),
+                    action_project_id: None,
                     action_spec_id: None,
                 }),
                 ToolChip::SpecCreate => {

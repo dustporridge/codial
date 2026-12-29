@@ -54,6 +54,32 @@ pub(super) fn schema(name: &str) -> Value {
             fields["specId"] = string.clone();
             required.push("specId");
         }
+        "note_sync_state" => {
+            fields["kind"] = json!({"type": "string", "enum": ["workspace", "project", "domain"], "description": "可选，指定单个节点类型；省略时返回全部三层节点（工作台/工程/业务域）的增量同步队列"});
+            fields["projectId"] = json!({"type": "string", "description": "当 kind=project 时必填"});
+            fields["domainId"] = json!({"type": "string", "description": "当 kind=domain 时必填"});
+            fields["includeClean"] = json!({"type": "boolean", "description": "可选，设为 true 时也返回 clean 节点的正文与事实摘要（默认仅返回 missing/stale 节点详情以节省上下文）"});
+        }
+        "note_save" => {
+            let note_item = json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "content"],
+                "properties": {
+                    "kind": {"type": "string", "enum": ["workspace", "project", "domain"]},
+                    "projectId": string,
+                    "domainId": string,
+                    "content": {"type": "string", "description": "完整的结构化 Markdown 状态文档正文（使用 ## 一级节与 ### 简短标题 + 正文）"},
+                    "revision": {"type": "string", "description": "可选，传入 note_sync_state 返回的 revision 用于乐观锁校验"}
+                }
+            });
+            fields["kind"] = json!({"type": "string", "enum": ["workspace", "project", "domain"], "description": "单节点写入时传入；批量写入时改用 items 数组"});
+            fields["projectId"] = string.clone();
+            fields["domainId"] = string.clone();
+            fields["content"] = json!({"type": "string", "description": "单节点写入时的完整结构化 Markdown 正文"});
+            fields["revision"] = json!({"type": "string", "description": "可选，单节点写入时的乐观锁 revision"});
+            fields["items"] = json!({"type": "array", "minItems": 1, "items": note_item, "description": "批量写入多个节点状态文档"});
+        }
         "ui_list" => {
             fields["projectId"] = string.clone();
         }
@@ -363,6 +389,8 @@ pub(super) fn schema(name: &str) -> Value {
         "spec_update" => "更新已有 Spec 的需求文档、开发文档、补充文档或执行进度（勾选 T* 任务、在 ## 测试 回写 V* 的 PASS/FAIL 结果，并在需要时通过 markRunning: true 推进为 running）。不可将 Spec 设为 done 或 archived，由人工收尾。",
         "spec_get" => "读取 Spec 当前版本、状态、需求、开发与选配文档及 FR、AC、任务、测试、节点之间的引用。",
         "spec_context" => "按独立 specId 读取关联工程知识与功能摘要，仅供设计讨论。",
+        "note_sync_state" => "读取项目整体(workspace)、各工程(project)、跨工程业务域(domain)三层节点状态文档的按需增量同步队列（区分 missing / stale / clean），或读取单个节点的状态文档与最新事实摘要。",
+        "note_save" => "直接保存或批量同步一个或多个三层节点（workspace / project / domain）的结构化状态文档，落盘后自动更新事实指纹为最新状态。",
         "business_domains" => "列出跨工程业务域、各工程 L3 完成度及待审核草案。人工业务域不可覆盖。",
         "business_domain_context" => "按业务域 id 查看工程、成员、域内功能关系及失效引用。",
         "business_domain_plan_context" => "按模块分页读取跨工程业务域规划证据与出边，保持 revision 一致，按 nextOffset 翻页至 null。不读取类、方法与源码。",

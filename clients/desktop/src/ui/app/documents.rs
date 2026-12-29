@@ -47,6 +47,7 @@ impl specs::Manager {
             .to_owned()
     }
 }
+#[allow(dead_code)]
 pub(super) fn trace(r: &Value) -> gpui::Div {
     let t = &r["trace"];
     let mut v = div()

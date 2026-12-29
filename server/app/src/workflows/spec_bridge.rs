@@ -21,6 +21,23 @@ pub fn key(ws: &Workspace) -> String {
 }
 
 pub fn scopes(ws: &Workspace, facts: &Value) -> Vec<Target> {
+    let mut targets = note_scopes(ws, facts);
+    for m in items(&facts["domains"], "domains") {
+        if let (Some(pid), Some(id)) = (m["projectId"].as_str(), m["id"].as_str()) {
+            targets.push(Target {
+                scope: Scope::Module {
+                    project_id: pid.into(),
+                    module_id: id.into(),
+                },
+                label: format!("{} · {}", pid, m["name"].as_str().unwrap_or(id)),
+            });
+        }
+    }
+    targets
+}
+
+/// 3-tier status document targets: Workspace + Project + Business Domain (no Module).
+pub fn note_scopes(ws: &Workspace, facts: &Value) -> Vec<Target> {
     let mut targets = vec![Target {
         scope: Scope::Workspace,
         label: ws.name.clone(),
@@ -46,18 +63,261 @@ pub fn scopes(ws: &Workspace, facts: &Value) -> Vec<Target> {
             });
         }
     }
-    for m in items(&facts["domains"], "domains") {
-        if let (Some(pid), Some(id)) = (m["projectId"].as_str(), m["id"].as_str()) {
-            targets.push(Target {
-                scope: Scope::Module {
-                    project_id: pid.into(),
-                    module_id: id.into(),
-                },
-                label: format!("{} · {}", pid, m["name"].as_str().unwrap_or(id)),
-            });
+    targets
+}
+
+fn completed_specs_for(ws: &Workspace) -> Vec<Record> {
+    let Ok(Some(store)) = LocalSpecs::read_only(&ws.root) else {
+        return Vec::new();
+    };
+    let Ok(list) = store.list() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in list {
+        let stage = item["stage"].as_str().unwrap_or_default();
+        if !matches!(stage, "done" | "archived") {
+            continue;
+        }
+        if let Some(id) = item["id"].as_str() {
+            if let Ok(rec) = store.current(id) {
+                out.push(rec);
+            }
         }
     }
+    out
+}
+
+fn note_snapshot(ws: &Workspace, facts: &Value, target: &Target, done_specs: &[Record]) -> Value {
+    let mut snap = knowledge::snapshot(ws, facts, target);
+    let related: Vec<Value> = done_specs
+        .iter()
+        .filter(|r| {
+            r.definition.nodes.associations().iter().any(|a| {
+                a.role != codial_spec::explorer::model::Role::Reference
+                    && match (&target.scope, &a.target.scope) {
+                        (Scope::Workspace, _) => true,
+                        (Scope::Project { project_id }, Scope::Project { project_id: p }) => {
+                            project_id == p
+                        }
+                        (Scope::Project { project_id }, Scope::Module { project_id: p, .. }) => {
+                            project_id == p
+                        }
+                        (Scope::Domain { domain_id }, Scope::Domain { domain_id: d }) => {
+                            domain_id == d
+                        }
+                        _ => false,
+                    }
+            })
+        })
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "title": r.definition.title,
+                "stage": r.stage,
+                "revision": r.revision,
+            })
+        })
+        .collect();
+    if !related.is_empty() {
+        snap["completedSpecs"] = json!(related);
+    }
+    snap
+}
+
+fn note_status_label(state: &Value) -> &'static str {
+    if state["content"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .is_empty()
+    {
+        "missing"
+    } else if state["factsChanged"] == true {
+        "stale"
+    } else {
+        "clean"
+    }
+}
+
+pub fn note_nodes_summary(ws: &Workspace, facts: &Value) -> Vec<Value> {
+    let targets = note_scopes(ws, facts);
+    let kstore = LocalKnowledge::read_only(&ws.root).ok().flatten();
+    let done_specs = completed_specs_for(ws);
     targets
+        .into_iter()
+        .map(|target| {
+            let snap = note_snapshot(ws, facts, &target, &done_specs);
+            let state = LocalKnowledge::note_state(&ws.root, kstore.as_ref(), &target, snap);
+            let (status, path) = match state {
+                Ok(s) => (
+                    note_status_label(&s),
+                    s["path"].as_str().unwrap_or_default().to_owned(),
+                ),
+                Err(_) => ("missing", String::new()),
+            };
+            json!({
+                "scope": target.scope,
+                "label": target.label,
+                "status": status,
+                "path": path,
+            })
+        })
+        .collect()
+}
+
+fn parse_flat_note_scope(obj: &Value) -> Result<Option<Scope>> {
+    let Some(kind) = obj["kind"].as_str().filter(|s| !s.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let scope = match kind {
+        "workspace" => Scope::Workspace,
+        "project" => {
+            let project_id = obj["projectId"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .context("project 节点缺少 projectId")?
+                .to_owned();
+            Scope::Project { project_id }
+        }
+        "domain" => {
+            let domain_id = obj["domainId"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .context("domain 节点缺少 domainId")?
+                .to_owned();
+            Scope::Domain { domain_id }
+        }
+        "module" => anyhow::bail!("状态文档仅维护工作台(workspace)、工程(project)与业务域(domain)三层节点，不再为工程内模块(module)单独维护状态文档"),
+        other => anyhow::bail!("未知节点类型: {other}"),
+    };
+    Ok(Some(scope))
+}
+
+pub fn note_sync_state(ws: &Workspace, facts: &Value, args: &Value) -> Result<Value> {
+    let filter_scope = parse_flat_note_scope(args)?;
+    let include_clean = args["includeClean"].as_bool().unwrap_or(false) || filter_scope.is_some();
+    let targets = note_scopes(ws, facts);
+    let kstore = LocalKnowledge::read_only(&ws.root)?;
+    let done_specs = completed_specs_for(ws);
+
+    let selected: Vec<Target> = if let Some(ref wanted) = filter_scope {
+        let found = targets
+            .into_iter()
+            .find(|t| &t.scope == wanted)
+            .context("未找到对应的状态文档节点")?;
+        vec![found]
+    } else {
+        targets
+    };
+
+    let mut missing = 0usize;
+    let mut stale = 0usize;
+    let mut clean = 0usize;
+    let mut nodes = Vec::new();
+
+    for target in selected {
+        let snap = note_snapshot(ws, facts, &target, &done_specs);
+        let state = LocalKnowledge::note_state(&ws.root, kstore.as_ref(), &target, snap)?;
+        let status = note_status_label(&state);
+        match status {
+            "missing" => missing += 1,
+            "stale" => stale += 1,
+            _ => clean += 1,
+        }
+        let mut entry = json!({
+            "kind": match &target.scope {
+                Scope::Workspace => "workspace",
+                Scope::Project { .. } => "project",
+                Scope::Domain { .. } => "domain",
+                Scope::Module { .. } => "module",
+            },
+            "scope": target.scope,
+            "label": target.label,
+            "path": state["path"],
+            "status": status,
+            "revision": state["revision"],
+            "factsChanged": state["factsChanged"],
+        });
+        if let Scope::Project { project_id } = &target.scope {
+            entry["projectId"] = json!(project_id);
+        }
+        if let Scope::Domain { domain_id } = &target.scope {
+            entry["domainId"] = json!(domain_id);
+        }
+        if status != "clean" || include_clean {
+            entry["content"] = state["content"].clone();
+            let facts_str = state["facts"].to_string();
+            if facts_str.chars().count() <= 10000 {
+                entry["facts"] = state["facts"].clone();
+            } else {
+                entry["factsSummary"] = json!(facts_str.chars().take(10000).collect::<String>());
+                entry["factsTruncated"] = json!(true);
+            }
+        }
+        nodes.push(entry);
+    }
+
+    Ok(json!({
+        "workspaceId": key(ws),
+        "total": missing + stale + clean,
+        "missing": missing,
+        "stale": stale,
+        "clean": clean,
+        "needsSync": (missing + stale) > 0,
+        "nodes": nodes,
+    }))
+}
+
+pub fn note_save(ws: &Workspace, facts: &Value, args: Value) -> Result<Value> {
+    let items_list: Vec<Value> = if let Some(arr) = args["items"].as_array() {
+        ensure!(!arr.is_empty(), "items 不能为空");
+        arr.clone()
+    } else {
+        vec![args]
+    };
+    let targets = note_scopes(ws, facts);
+    let kstore = LocalKnowledge::open(&ws.root)?;
+    let done_specs = completed_specs_for(ws);
+    let mut saved = Vec::new();
+    for item in items_list {
+        let scope = parse_flat_note_scope(&item)?
+            .context("缺少节点类型 kind（workspace / project / domain）")?;
+        let target = targets
+            .iter()
+            .find(|t| t.scope == scope)
+            .context("未找到对应的状态文档节点")?;
+        let content = item["content"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .context("状态文档正文 content 不能为空")?;
+        let snap = note_snapshot(ws, facts, target, &done_specs);
+        let current = LocalKnowledge::note_state(&ws.root, Some(&kstore), target, snap.clone())?;
+        let expected_rev = item["revision"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| current["revision"].as_str().unwrap_or_default());
+        let updated = kstore.note_write(
+            target,
+            snap,
+            &json!({
+                "action": "save",
+                "content": content,
+                "revision": expected_rev,
+            }),
+        )?;
+        saved.push(json!({
+            "scope": target.scope,
+            "label": target.label,
+            "path": updated["path"],
+            "revision": updated["revision"],
+            "status": note_status_label(&updated),
+        }));
+    }
+    Ok(json!({
+        "savedCount": saved.len(),
+        "saved": saved,
+    }))
 }
 
 pub fn spec_context(ws: &Workspace, facts: &Value, r: &Record) -> Result<Value> {
@@ -232,7 +492,7 @@ pub fn operate(
     let store = if read_only {
         let Some(store) = LocalSpecs::read_only(&ws.root)? else {
             return Ok(
-                json!({"workspace":key,"documentTypes":codial_spec::explorer::model::document::TYPES,"targets":spec::scopes(ws,facts),"list":[]}),
+                json!({"workspace":key,"documentTypes":codial_spec::explorer::model::document::TYPES,"targets":spec::scopes(ws,facts),"noteNodes":note_nodes_summary(ws,facts),"list":[]}),
             );
         };
         store
@@ -269,7 +529,7 @@ pub fn operate(
         );
     }
     Ok(
-        json!({"workspace":key,"documentTypes":codial_spec::explorer::model::document::TYPES,"targets":spec::scopes(ws,facts),"list":store.list()?}),
+        json!({"workspace":key,"documentTypes":codial_spec::explorer::model::document::TYPES,"targets":spec::scopes(ws,facts),"noteNodes":note_nodes_summary(ws,facts),"list":store.list()?}),
     )
 }
 pub fn note(
@@ -290,8 +550,10 @@ pub fn note(
     } else {
         LocalKnowledge::read_only(&ws.root)?
     };
-    let snapshot = knowledge::snapshot(ws, facts, &target);
-    let state = LocalKnowledge::note_state(&ws.root, kstore.as_ref(), &target, snapshot)?;
+    let done_specs = completed_specs_for(ws);
+    let snapshot = note_snapshot(ws, facts, &target, &done_specs);
+    let mut state = LocalKnowledge::note_state(&ws.root, kstore.as_ref(), &target, snapshot)?;
+    state["status"] = json!(note_status_label(&state));
     if body["action"] == "read" {
         return Ok(state);
     }

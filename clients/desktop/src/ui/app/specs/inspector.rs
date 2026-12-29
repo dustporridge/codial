@@ -671,7 +671,7 @@ impl CodialApp {
             body = body.child(hint("暂无关联 Spec，可在右侧列表选择工作区 Spec"));
         } else {
             if m.tab == "trace" {
-                return root.child(right_col.child(body.child(documents::trace(r))));
+                return root.child(right_col.child(body.child(self.render_spec_trace(r, cx))));
             }
             let doc = documents::body(d, m.tab);
             if doc.trim().is_empty() {
@@ -688,9 +688,10 @@ impl CodialApp {
                 if m.raw_mode || parsed.sections.is_empty() {
                     body = body.child(render_markdown(usize::MAX / 3, doc, cx));
                 } else {
-                    body = body.child(self.render_structured_spec_doc(
-                        r,
-                        m.tab,
+                    let doc_key = format!("{}:{}", text(&r["id"]), m.tab);
+                    body = body.child(self.render_structured_doc(
+                        &doc_key,
+                        Some(r),
                         &parsed,
                         cx,
                     ));
@@ -720,15 +721,589 @@ impl CodialApp {
         self.tree.first().map(|p| p.project_id.clone())
     }
 
-    fn render_structured_spec_doc(
+    fn render_spec_trace(&self, r: &Value, cx: &mut Context<Self>) -> gpui::Div {
+        let t = &r["trace"];
+        let spec_id = text(&r["id"]);
+        let done_set: HashSet<&str> = list(&r["done"]).iter().map(text).collect();
+        let fr_lines: Vec<(&str, &str)> = specs::lines(r, "FR").collect();
+        let ac_lines: Vec<(&str, &str)> = specs::lines(r, "AC").collect();
+        let t_lines: Vec<(&str, &str)> = specs::lines(r, "T").collect();
+        let tests_list = list(&t["tests"]);
+
+        let ac_is_pass = |ac_id: &str| -> bool {
+            tests_list.iter().any(|test| {
+                text(&test["status"]) == "pass"
+                    && list(&test["acRefs"]).iter().any(|a| text(a) == ac_id)
+            })
+        };
+        let ac_has_fail = |ac_id: &str| -> bool {
+            tests_list.iter().any(|test| {
+                text(&test["status"]) == "fail"
+                    && list(&test["acRefs"]).iter().any(|a| text(a) == ac_id)
+            })
+        };
+
+        let ac_pass_cnt = ac_lines.iter().filter(|(id, _)| ac_is_pass(id)).count();
+        let t_done_cnt = t_lines
+            .iter()
+            .filter(|(id, _)| done_set.contains(*id))
+            .count();
+        let v_pass_cnt = tests_list
+            .iter()
+            .filter(|test| text(&test["status"]) == "pass")
+            .count();
+        let v_fail_cnt = tests_list
+            .iter()
+            .filter(|test| text(&test["status"]) == "fail")
+            .count();
+        let errors = list(&t["errors"]);
+        let gaps = list(&t["gaps"]);
+
+        let mut wrap = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .pb(px(8.));
+
+        // Compact health summary bar
+        let mut summary = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(10.))
+            .px(px(2.))
+            .py(px(3.))
+            .border_b_1()
+            .border_color(Theme::border())
+            .text_size(px(11.))
+            .text_color(Theme::text_secondary())
+            .child(format!("FR {}", fr_lines.len()))
+            .child(format!("AC {ac_pass_cnt}/{}", ac_lines.len()))
+            .child(format!("T {t_done_cnt}/{}", t_lines.len()))
+            .child(
+                div()
+                    .text_color(if v_fail_cnt > 0 {
+                        Theme::accent_red()
+                    } else if !tests_list.is_empty() && v_pass_cnt == tests_list.len() {
+                        Theme::accent_green()
+                    } else {
+                        Theme::text_secondary()
+                    })
+                    .child(format!("V {v_pass_cnt}/{}", tests_list.len())),
+            );
+        if !errors.is_empty() {
+            summary = summary.child(
+                div()
+                    .text_color(Theme::accent_red())
+                    .child(format!("{} ERR", errors.len())),
+            );
+        }
+        if !gaps.is_empty() {
+            summary = summary.child(
+                div()
+                    .text_color(Theme::accent_amber())
+                    .child(format!("{} GAP", gaps.len())),
+            );
+        }
+        wrap = wrap.child(summary);
+
+        // Errors & gaps section (only when present)
+        if !errors.is_empty() || !gaps.is_empty() {
+            let mut issue_box = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .px(px(8.))
+                .py(px(5.))
+                .rounded(px(4.))
+                .bg(Theme::bg_card())
+                .border_1()
+                .border_color(Theme::border());
+            for err in errors {
+                issue_box = issue_box.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(Theme::accent_red())
+                        .child(format!("ERR · {}", text(err))),
+                );
+            }
+            for gap in gaps {
+                issue_box = issue_box.child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(Theme::accent_amber())
+                        .child(format!("GAP · {}", text(gap))),
+                );
+            }
+            wrap = wrap.child(issue_box);
+        }
+
+        // Track which AC / T / V are covered under FRs
+        let mut covered_acs: HashSet<&str> = HashSet::new();
+        let mut covered_ts: HashSet<&str> = HashSet::new();
+        let mut covered_vs: HashSet<&str> = HashSet::new();
+
+        // Primary section: Requirement Trace (FR -> AC -> T / V)
+        if !fr_lines.is_empty() {
+            let mut fr_section = div().w_full().min_w_0().flex().flex_col();
+            fr_section = fr_section.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .py(px(3.))
+                    .px(px(2.))
+                    .border_b_1()
+                    .border_color(Theme::border())
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::text_primary())
+                            .child("需求追踪"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(Theme::text_muted())
+                            .child(format!("{}", fr_lines.len())),
+                    ),
+            );
+
+            let mut fr_body = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(3.))
+                .pt(px(4.))
+                .pl(px(4.));
+
+            for (fi, (fr_id, fr_title)) in fr_lines.iter().enumerate() {
+                let rel_acs: Vec<(&str, &str)> = ac_lines
+                    .iter()
+                    .copied()
+                    .filter(|(ac_id, _)| {
+                        list(&t["links"][*ac_id])
+                            .iter()
+                            .any(|x| text(x) == *fr_id)
+                    })
+                    .collect();
+                let rel_ac_ids: HashSet<&str> = rel_acs.iter().map(|(id, _)| *id).collect();
+                for id in &rel_ac_ids {
+                    covered_acs.insert(*id);
+                }
+
+                let rel_ts: Vec<(&str, &str)> = t_lines
+                    .iter()
+                    .copied()
+                    .filter(|(t_id, _)| {
+                        list(&t["links"][*t_id])
+                            .iter()
+                            .any(|x| rel_ac_ids.contains(text(x)) || text(x) == *fr_id)
+                    })
+                    .collect();
+                for (id, _) in &rel_ts {
+                    covered_ts.insert(*id);
+                }
+
+                let rel_vs: Vec<&Value> = tests_list
+                    .iter()
+                    .filter(|test| {
+                        list(&test["acRefs"])
+                            .iter()
+                            .any(|a| rel_ac_ids.contains(text(a)))
+                    })
+                    .collect();
+                for test in &rel_vs {
+                    covered_vs.insert(text(&test["id"]));
+                }
+
+                let has_children = !rel_acs.is_empty() || !rel_ts.is_empty() || !rel_vs.is_empty();
+                let fr_key = format!("{spec_id}:trace:fr:{fi}");
+                let fr_open = self.specs.expanded_items.contains(&fr_key);
+                let fr_key_click = fr_key.clone();
+
+                let (fr_status, fr_status_color) = if rel_vs.iter().any(|v| text(&v["status"]) == "fail")
+                    || rel_acs.iter().any(|(id, _)| ac_has_fail(id))
+                {
+                    ("FAIL", Theme::accent_red())
+                } else if !rel_acs.is_empty() && rel_acs.iter().all(|(id, _)| ac_is_pass(id)) {
+                    ("PASS", Theme::accent_green())
+                } else {
+                    ("PENDING", Theme::text_muted())
+                };
+
+                let clean_title = documents::markdown::clean_inline_markdown(fr_title);
+                let header = div()
+                    .id(SharedString::from(format!("trace-fr-{fi}")))
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(3.))
+                    .py(px(2.5))
+                    .rounded(px(3.))
+                    .text_size(px(11.5))
+                    .when(has_children, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                if !a.specs.expanded_items.remove(&fr_key_click) {
+                                    a.specs.expanded_items.insert(fr_key_click.clone());
+                                }
+                                cx.notify();
+                            }))
+                    })
+                    .child(div().flex_none().child(if has_children {
+                        tree::chevron(fr_open, Theme::text_muted()).into_any_element()
+                    } else {
+                        div()
+                            .w(px(10.))
+                            .text_size(px(10.))
+                            .text_color(Theme::text_muted())
+                            .child("·")
+                            .into_any_element()
+                    }))
+                    .child(
+                        div()
+                            .min_w(px(28.))
+                            .flex_none()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::accent_blue())
+                            .child((*fr_id).to_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(Theme::text_primary())
+                            .child(clean_title),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(fr_status_color)
+                            .child(fr_status),
+                    );
+
+                let mut fr_wrap = div().w_full().min_w_0().flex().flex_col().child(header);
+
+                if fr_open && has_children {
+                    let mut child_box = div()
+                        .w_full()
+                        .min_w_0()
+                        .ml(px(7.))
+                        .pl(px(10.))
+                        .py(px(3.))
+                        .border_l_2()
+                        .border_color(Theme::border())
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.5));
+
+                    for (ac_id, ac_title) in &rel_acs {
+                        let (st, col) = if ac_has_fail(ac_id) {
+                            ("FAIL", Theme::accent_red())
+                        } else if ac_is_pass(ac_id) {
+                            ("PASS", Theme::accent_green())
+                        } else {
+                            ("PENDING", Theme::text_muted())
+                        };
+                        child_box = child_box.child(Self::trace_leaf_row(
+                            ac_id,
+                            &documents::markdown::clean_inline_markdown(ac_title),
+                            st,
+                            col,
+                        ));
+                    }
+                    for (t_id, t_title) in &rel_ts {
+                        let done = done_set.contains(*t_id);
+                        let (st, col) = if done {
+                            ("DONE", Theme::accent_green())
+                        } else {
+                            ("TODO", Theme::text_muted())
+                        };
+                        child_box = child_box.child(Self::trace_leaf_row(
+                            t_id,
+                            &documents::markdown::clean_inline_markdown(t_title),
+                            st,
+                            col,
+                        ));
+                    }
+                    for test in &rel_vs {
+                        let vid = text(&test["id"]);
+                        let vtitle = {
+                            let tt = text(&test["title"]);
+                            if !tt.is_empty() {
+                                tt
+                            } else {
+                                text(&test["file"])
+                            }
+                        };
+                        let (st, col) = match text(&test["status"]) {
+                            "pass" => ("PASS", Theme::accent_green()),
+                            "fail" => ("FAIL", Theme::accent_red()),
+                            _ => ("PENDING", Theme::text_muted()),
+                        };
+                        child_box = child_box.child(Self::trace_leaf_row(
+                            vid,
+                            &documents::markdown::clean_inline_markdown(vtitle),
+                            st,
+                            col,
+                        ));
+                    }
+
+                    fr_wrap = fr_wrap.child(child_box);
+                }
+
+                fr_body = fr_body.child(fr_wrap);
+            }
+
+            fr_section = fr_section.child(fr_body);
+            wrap = wrap.child(fr_section);
+        }
+
+        // Unlinked / orphan items (only shown if any exist)
+        let orphan_acs: Vec<(&str, &str)> = ac_lines
+            .iter()
+            .copied()
+            .filter(|(id, _)| !covered_acs.contains(id))
+            .collect();
+        let orphan_ts: Vec<(&str, &str)> = t_lines
+            .iter()
+            .copied()
+            .filter(|(id, _)| !covered_ts.contains(id))
+            .collect();
+        let orphan_vs: Vec<&Value> = tests_list
+            .iter()
+            .filter(|test| !covered_vs.contains(text(&test["id"])))
+            .collect();
+        let orphan_total = orphan_acs.len() + orphan_ts.len() + orphan_vs.len();
+        if orphan_total > 0 {
+            let mut orphan_sec = div().w_full().min_w_0().flex().flex_col();
+            orphan_sec = orphan_sec.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .py(px(3.))
+                    .px(px(2.))
+                    .border_b_1()
+                    .border_color(Theme::border())
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::text_primary())
+                            .child("未归属项"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .text_color(Theme::accent_amber())
+                            .child(format!("{orphan_total}")),
+                    ),
+            );
+            let mut body = div()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.5))
+                .pt(px(4.))
+                .pl(px(6.));
+            for (ac_id, ac_title) in orphan_acs {
+                let (st, col) = if ac_has_fail(ac_id) {
+                    ("FAIL", Theme::accent_red())
+                } else if ac_is_pass(ac_id) {
+                    ("PASS", Theme::accent_green())
+                } else {
+                    ("PENDING", Theme::text_muted())
+                };
+                body = body.child(Self::trace_leaf_row(
+                    ac_id,
+                    &documents::markdown::clean_inline_markdown(ac_title),
+                    st,
+                    col,
+                ));
+            }
+            for (t_id, t_title) in orphan_ts {
+                let done = done_set.contains(t_id);
+                let (st, col) = if done {
+                    ("DONE", Theme::accent_green())
+                } else {
+                    ("TODO", Theme::text_muted())
+                };
+                body = body.child(Self::trace_leaf_row(
+                    t_id,
+                    &documents::markdown::clean_inline_markdown(t_title),
+                    st,
+                    col,
+                ));
+            }
+            for test in orphan_vs {
+                let vid = text(&test["id"]);
+                let vtitle = {
+                    let tt = text(&test["title"]);
+                    if !tt.is_empty() {
+                        tt
+                    } else {
+                        text(&test["file"])
+                    }
+                };
+                let (st, col) = match text(&test["status"]) {
+                    "pass" => ("PASS", Theme::accent_green()),
+                    "fail" => ("FAIL", Theme::accent_red()),
+                    _ => ("PENDING", Theme::text_muted()),
+                };
+                body = body.child(Self::trace_leaf_row(
+                    vid,
+                    &documents::markdown::clean_inline_markdown(vtitle),
+                    st,
+                    col,
+                ));
+            }
+            wrap = wrap.child(orphan_sec.child(body));
+        }
+
+        // Associated nodes section
+        if let Some(nodes_map) = t["nodes"].as_object() {
+            if !nodes_map.is_empty() {
+                let mut node_sec = div().w_full().min_w_0().flex().flex_col();
+                node_sec = node_sec.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .py(px(3.))
+                        .px(px(2.))
+                        .border_b_1()
+                        .border_color(Theme::border())
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(Theme::text_primary())
+                                .child("关联节点"),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.5))
+                                .text_color(Theme::text_muted())
+                                .child(format!("{}", nodes_map.len())),
+                        ),
+                );
+                let mut node_body = div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .pt(px(4.))
+                    .pl(px(6.));
+                for (ni, (nid, nval)) in nodes_map.iter().enumerate() {
+                    let scope = nval["scope"].clone();
+                    let name = label(nval);
+                    node_body = node_body.child(
+                        div()
+                            .id(("trace-node-link", ni))
+                            .w_full()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .px(px(3.))
+                            .py(px(2.))
+                            .rounded(px(3.))
+                            .text_size(px(11.5))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                a.select_node_doc(scope.clone());
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .min_w(px(28.))
+                                    .flex_none()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(Theme::accent_blue())
+                                    .child(nid.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_color(Theme::text_primary())
+                                    .child(name),
+                            ),
+                    );
+                }
+                wrap = wrap.child(node_sec.child(node_body));
+            }
+        }
+
+        wrap
+    }
+
+    fn trace_leaf_row(
+        id: &str,
+        title: &str,
+        status: &'static str,
+        status_color: gpui::Rgba,
+    ) -> gpui::Div {
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .py(px(1.5))
+            .text_size(px(11.))
+            .child(
+                div()
+                    .min_w(px(28.))
+                    .flex_none()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(Theme::accent_blue())
+                    .child(id.to_owned()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(Theme::text_secondary())
+                    .child(title.to_owned()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(10.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(status_color)
+                    .child(status),
+            )
+    }
+
+    pub(in crate::ui::app) fn render_structured_doc(
         &self,
-        r: &Value,
-        tab: &str,
+        doc_key: &str,
+        r: Option<&Value>,
         parsed: &documents::markdown::StructuredDoc,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let m = &self.specs;
-        let spec_id = text(&r["id"]);
         let mut wrap = div()
             .w_full()
             .min_w_0()
@@ -741,8 +1316,10 @@ impl CodialApp {
             wrap = wrap.child(render_markdown(usize::MAX / 3 - 10_000, &parsed.preamble, cx));
         }
 
-        let tests_list = list(&r["trace"]["tests"]);
-        let done_set: HashSet<&str> = list(&r["done"]).iter().map(text).collect();
+        let tests_list: &[Value] = r.map(|rec| list(&rec["trace"]["tests"])).unwrap_or(&[]);
+        let done_set: HashSet<&str> = r
+            .map(|rec| list(&rec["done"]).iter().map(text).collect())
+            .unwrap_or_default();
 
         for (si, sec) in parsed.sections.iter().enumerate() {
             let badge = if !sec.entries.is_empty() {
@@ -821,64 +1398,60 @@ impl CodialApp {
                     ));
                 }
 
-                // Structured FR / AC / T / V entries: 1-line collapsible title, click to expand details
+                // Structured FR / AC / T / V entries: left chevron + ID only, right English status
                 for (ei, entry) in sec.entries.iter().enumerate() {
-                    let entry_key = format!("{spec_id}:{tab}:s{si}:e{ei}");
+                    let entry_key = format!("{doc_key}:s{si}:e{ei}");
                     let entry_open = m.expanded_items.contains(&entry_key);
                     let has_detail = entry.has_detail();
                     let entry_key_click = entry_key.clone();
 
-                    let (show_check, sym, sym_color, is_done) = match entry.kind {
-                        "V" => {
-                            let (s, c) = match entry.status {
-                                "pass" => ("✓", Theme::accent_green()),
-                                "fail" => ("✗", Theme::accent_red()),
-                                _ => ("○", Theme::text_muted()),
-                            };
-                            (true, s, c, entry.status == "pass")
-                        }
+                    let right_status: Option<(&'static str, gpui::Rgba)> = match entry.kind {
+                        "V" => Some(match entry.status {
+                            "pass" => ("PASS", Theme::accent_green()),
+                            "fail" => ("FAIL", Theme::accent_red()),
+                            _ => ("PENDING", Theme::text_muted()),
+                        }),
                         "T" => {
                             let done = entry.checked == Some(true)
                                 || done_set.contains(entry.id.as_str());
-                            (
-                                true,
-                                if done { "✓" } else { "○" },
-                                if done {
-                                    Theme::accent_green()
-                                } else {
-                                    Theme::text_muted()
-                                },
-                                done,
-                            )
+                            Some(if done {
+                                ("DONE", Theme::accent_green())
+                            } else {
+                                ("TODO", Theme::text_muted())
+                            })
                         }
                         "AC" => {
-                            let done = tests_list.iter().any(|t| {
+                            let has_fail = tests_list.iter().any(|t| {
+                                text(&t["status"]) == "fail"
+                                    && list(&t["acRefs"])
+                                        .iter()
+                                        .any(|a| text(a) == entry.id.as_str())
+                            });
+                            let pass = tests_list.iter().any(|t| {
                                 text(&t["status"]) == "pass"
                                     && list(&t["acRefs"])
                                         .iter()
                                         .any(|a| text(a) == entry.id.as_str())
                             });
-                            (
-                                true,
-                                if done { "✓" } else { "○" },
-                                if done {
-                                    Theme::accent_green()
-                                } else {
-                                    Theme::text_muted()
-                                },
-                                done,
-                            )
+                            Some(if has_fail {
+                                ("FAIL", Theme::accent_red())
+                            } else if pass {
+                                ("PASS", Theme::accent_green())
+                            } else {
+                                ("PENDING", Theme::text_muted())
+                            })
                         }
-                        _ => (false, "", Theme::text_muted(), false),
+                        _ => None,
                     };
 
-                    let title_text = if !entry.summary.is_empty() {
-                        entry.summary.clone()
+                    let raw_title = if !entry.summary.is_empty() {
+                        entry.summary.as_str()
                     } else if let Some(fp) = &entry.file {
-                        fp.clone()
+                        fp.as_str()
                     } else {
-                        entry.id.clone()
+                        entry.id.as_str()
                     };
+                    let title_text = documents::markdown::clean_inline_markdown(raw_title);
 
                     let mut header = div()
                         .id(SharedString::from(format!("spec-entry-{si}-{ei}")))
@@ -886,7 +1459,7 @@ impl CodialApp {
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(5.))
+                        .gap(px(6.))
                         .px(px(3.))
                         .py(px(2.5))
                         .rounded(px(3.))
@@ -910,21 +1483,10 @@ impl CodialApp {
                                 .text_color(Theme::text_muted())
                                 .child("·")
                                 .into_any_element()
-                        }));
-
-                    if show_check {
-                        header = header.child(
-                            div()
-                                .w(px(11.))
-                                .flex_none()
-                                .text_color(sym_color)
-                                .child(sym),
-                        );
-                    }
-
-                    header = header
+                        }))
                         .child(
                             div()
+                                .min_w(px(28.))
                                 .flex_none()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(Theme::accent_blue())
@@ -936,16 +1498,10 @@ impl CodialApp {
                                 .min_w_0()
                                 .truncate()
                                 .text_color(Theme::text_primary())
-                                .when(is_done && entry.kind == "T", |d| d.opacity(0.68))
                                 .child(title_text),
                         );
 
-                    if entry.kind == "V" {
-                        let (status_label, status_color) = match entry.status {
-                            "pass" => ("PASS", Theme::accent_green()),
-                            "fail" => ("FAIL", Theme::accent_red()),
-                            _ => ("PENDING", Theme::text_muted()),
-                        };
+                    if let Some((status_label, status_color)) = right_status {
                         header = header.child(
                             div()
                                 .flex_none()
@@ -954,14 +1510,41 @@ impl CodialApp {
                                 .text_color(status_color)
                                 .child(status_label),
                         );
-                    } else if !entry.refs.is_empty() {
-                        header = header.child(
-                            div()
-                                .flex_none()
-                                .text_size(px(10.))
-                                .text_color(Theme::text_muted())
-                                .child(entry.refs.join(" · ")),
-                        );
+                    } else if entry.kind == "CH" {
+                        if let Some(sid) = entry.spec_ref.clone() {
+                            let tip = format!("打开关联 Spec: {sid}");
+                            header = header.child(
+                                div()
+                                    .id(SharedString::from(format!("ch-spec-link-{si}-{ei}")))
+                                    .flex_none()
+                                    .px(px(5.))
+                                    .py(px(1.))
+                                    .rounded(px(3.))
+                                    .bg(Theme::bg_selected())
+                                    .cursor_pointer()
+                                    .text_size(px(9.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(Theme::accent_blue())
+                                    .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                                    .tooltip(tree::tooltip(tip))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                    .on_click(cx.listener(move |a, _, _, cx| {
+                                        a.specs.side_mode = SpecSideMode::Specs;
+                                        a.select_spec(&sid, false);
+                                        cx.notify();
+                                    }))
+                                    .child("SPEC"),
+                            );
+                        } else if let Some(tag) = &entry.source_tag {
+                            header = header.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(9.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(Theme::text_muted())
+                                    .child(tag.to_ascii_uppercase()),
+                            );
+                        }
                     }
 
                     let mut entry_wrap = div().w_full().min_w_0().flex().flex_col().child(header);
@@ -984,8 +1567,9 @@ impl CodialApp {
                                 Some(c) => format!("{file_path}#{c}"),
                                 None => file_path.clone(),
                             };
-                            let resolved_pid =
-                                self.resolve_test_project_id(entry.project_id.as_deref(), r);
+                            let resolved_pid = r.and_then(|rec| {
+                                self.resolve_test_project_id(entry.project_id.as_deref(), rec)
+                            });
                             if let Some(pid) = resolved_pid {
                                 let fp = file_path.clone();
                                 detail_box = detail_box.child(
@@ -1048,7 +1632,7 @@ impl CodialApp {
                             );
                         }
 
-                        if entry.kind == "V" && !entry.refs.is_empty() {
+                        if !entry.refs.is_empty() {
                             detail_box = detail_box.child(
                                 div()
                                     .text_size(px(10.))
@@ -1063,57 +1647,86 @@ impl CodialApp {
                     content = content.child(entry_wrap);
                 }
 
-                // Plain checklists (for non-numbered checklist sections)
+                // Plain checklists: left short prefix ID, right DONE / TODO
                 if !sec.checklist.is_empty() {
-                    for (done, label) in &sec.checklist {
+                    let prefix = documents::markdown::section_prefix(&sec.title);
+                    for (ci, (done, label)) in sec.checklist.iter().enumerate() {
+                        let (st, col) = if *done {
+                            ("DONE", Theme::accent_green())
+                        } else {
+                            ("TODO", Theme::text_muted())
+                        };
                         content = content.child(
                             div()
+                                .w_full()
+                                .min_w_0()
                                 .flex()
-                                .items_start()
-                                .gap(px(5.))
-                                .py(px(1.))
+                                .items_center()
+                                .gap(px(6.))
+                                .px(px(3.))
+                                .py(px(2.))
                                 .text_size(px(11.5))
                                 .child(
                                     div()
-                                        .w(px(11.))
+                                        .w(px(10.))
                                         .flex_none()
-                                        .mt(px(1.))
-                                        .text_color(if *done {
-                                            Theme::accent_green()
-                                        } else {
-                                            Theme::text_muted()
-                                        })
-                                        .child(if *done { "✓" } else { "○" }),
+                                        .text_size(px(10.))
+                                        .text_color(Theme::text_muted())
+                                        .child("·"),
+                                )
+                                .child(
+                                    div()
+                                        .min_w(px(28.))
+                                        .flex_none()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(Theme::accent_blue())
+                                        .child(format!("{prefix}{}", ci + 1)),
                                 )
                                 .child(
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_color(if *done {
-                                            Theme::text_muted()
-                                        } else {
-                                            Theme::text_primary()
-                                        })
-                                        .child(label.clone()),
+                                        .truncate()
+                                        .text_color(Theme::text_primary())
+                                        .child(documents::markdown::clean_inline_markdown(label)),
+                                )
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .text_size(px(10.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(col)
+                                        .child(st),
                                 ),
                         );
                     }
                 }
 
-                // Minimalist `###` / titled-bullet collapsible items: unified 1-line style matching FR/AC/T/V
+                // Secondary items (`###` / titled bullets): unified chevron + short prefixed ID (e.g. D1, P1, BG1) + 1-line title
+                let sec_prefix = documents::markdown::section_prefix(&sec.title);
                 for (ii, item) in sec.items.iter().enumerate() {
-                    let item_key = format!("{spec_id}:{tab}:s{si}:i{ii}");
+                    let item_key = format!("{doc_key}:s{si}:i{ii}");
                     let item_open = m.expanded_items.contains(&item_key);
                     let has_detail = !item.detail.trim().is_empty();
                     let item_key_click = item_key.clone();
+                    let item_code = format!("{sec_prefix}{}", ii + 1);
+                    let clean_tag = documents::markdown::clean_inline_markdown(&item.tag);
+                    let clean_summary = documents::markdown::clean_inline_markdown(&item.summary);
+                    let title_line = if clean_summary.is_empty() {
+                        clean_tag
+                    } else if clean_tag.is_empty() {
+                        clean_summary
+                    } else {
+                        format!("{clean_tag}：{clean_summary}")
+                    };
 
-                    let mut header = div()
+                    let header = div()
                         .id(SharedString::from(format!("spec-item-{si}-{ii}")))
                         .w_full()
                         .min_w_0()
                         .flex()
                         .items_center()
-                        .gap(px(5.))
+                        .gap(px(6.))
                         .px(px(3.))
                         .py(px(2.5))
                         .rounded(px(3.))
@@ -1137,35 +1750,23 @@ impl CodialApp {
                                 .text_color(Theme::text_muted())
                                 .child("·")
                                 .into_any_element()
-                        }));
-
-                    if !item.summary.is_empty() {
-                        header = header
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(Theme::accent_blue())
-                                    .child(item.tag.clone()),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_color(Theme::text_primary())
-                                    .child(item.summary.clone()),
-                            );
-                    } else {
-                        header = header.child(
+                        }))
+                        .child(
+                            div()
+                                .min_w(px(28.))
+                                .flex_none()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(Theme::accent_blue())
+                                .child(item_code),
+                        )
+                        .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
                                 .text_color(Theme::text_primary())
-                                .child(item.tag.clone()),
+                                .child(title_line),
                         );
-                    }
 
                     let mut item_wrap = div().w_full().min_w_0().flex().flex_col().child(header);
 

@@ -347,9 +347,7 @@ impl CodialApp {
                         if a.specs.side_mode == specs::SpecSideMode::Nodes {
                             a.inspector_note.scope = serde_json::Value::Null;
                             a.follow_inspector_note();
-                            if specs::list(&a.specs.index["targets"]).is_empty() {
-                                a.spec_request("list", String::new(), serde_json::Value::Null);
-                            }
+                            a.spec_request("list", String::new(), serde_json::Value::Null);
                         } else {
                             a.spec_request("list", String::new(), serde_json::Value::Null);
                         }
@@ -359,7 +357,7 @@ impl CodialApp {
             );
 
         if side_mode == specs::SpecSideMode::Nodes {
-            let targets = specs::list(&self.specs.index["targets"]);
+            let targets = self.note_doc_nodes();
             let active_scope = self.active_node_doc_scope();
 
             let mut node_scroll = div()
@@ -386,6 +384,7 @@ impl CodialApp {
                 for (idx, target) in targets.iter().enumerate() {
                     let scope = target["scope"].clone();
                     let kind = specs::text(&scope["kind"]);
+                    let status = specs::text(&target["status"]);
                     let name = {
                         let l = specs::text(&target["label"]);
                         if l.is_empty() {
@@ -394,15 +393,31 @@ impl CodialApp {
                             l.to_owned()
                         }
                     };
-                    let (dot_color, kind_badge) = match kind {
-                        "workspace" => (Theme::accent_purple(), "工作台"),
-                        "project" => (Theme::accent_blue(), "工程"),
-                        "domain" => (Theme::accent_green(), "域"),
-                        "module" => (Theme::accent_amber(), "模块"),
-                        _ => (Theme::text_muted(), "节点"),
+                    let kind_badge = match kind {
+                        "workspace" => "工作台",
+                        "project" => "工程",
+                        "domain" => "域",
+                        _ => "节点",
+                    };
+                    let dot_color = match status {
+                        "clean" => Theme::accent_green(),
+                        "stale" => Theme::accent_amber(),
+                        "missing" => Theme::text_muted(),
+                        _ => match kind {
+                            "workspace" => Theme::accent_purple(),
+                            "project" => Theme::accent_blue(),
+                            "domain" => Theme::accent_green(),
+                            _ => Theme::text_muted(),
+                        },
+                    };
+                    let status_tip = match status {
+                        "clean" => " · 最新",
+                        "stale" => " · 已过期（需同步）",
+                        "missing" => " · 未生成",
+                        _ => "",
                     };
                     let is_active = active_scope.as_ref() == Some(&scope);
-                    let tip = specs::label(target);
+                    let tip = format!("{}{}", specs::label(target), status_tip);
                     node_scroll = node_scroll.child(
                         div()
                             .id(("bottom-node-doc-item", idx))
@@ -433,6 +448,8 @@ impl CodialApp {
                                     .text_size(px(11.5))
                                     .text_color(if is_active {
                                         Theme::text_primary()
+                                    } else if status == "missing" {
+                                        Theme::text_muted()
                                     } else {
                                         Theme::text_secondary()
                                     })
@@ -442,8 +459,16 @@ impl CodialApp {
                                 div()
                                     .flex_none()
                                     .text_size(px(9.5))
-                                    .text_color(Theme::text_muted())
-                                    .child(kind_badge),
+                                    .text_color(if status == "stale" {
+                                        Theme::accent_amber()
+                                    } else {
+                                        Theme::text_muted()
+                                    })
+                                    .child(if status == "stale" {
+                                        "STALE"
+                                    } else {
+                                        kind_badge
+                                    }),
                             ),
                     );
                 }

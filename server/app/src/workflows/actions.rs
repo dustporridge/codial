@@ -8,6 +8,7 @@ use serde_json::json;
 pub enum PlatformAction {
     Workspace,
     Project,
+    SyncNotes,
     Create,
     Update,
     Run,
@@ -18,6 +19,7 @@ impl PlatformAction {
         Some(match value {
             "sync_workspace" => Self::Workspace,
             "sync_project" => Self::Project,
+            "sync_notes" => Self::SyncNotes,
             "spec_plan" | "spec_create" => Self::Create,
             "spec_update" => Self::Update,
             "spec_run" => Self::Run,
@@ -75,6 +77,20 @@ pub fn expand_action_prompt(
 完成后简洁汇报本次增量修正的分类与新增归属的业务模块。{extra_note}"
             )
         }
+        PlatformAction::SyncNotes => format!(
+            "请对当前工作区的三层核心节点（项目整体 `workspace`、各工程 `project`、跨工程业务域 `domain`）执行【按需增量】状态文档同步：\n\
+1. 先调用 `codial_note_sync_state` 获取所有节点的同步队列（区分 `missing` 缺失、`stale` 已过期、`clean` 最新）；若 `needsSync` 为 `false`，直接汇报全部节点状态文档均为最新，无需重复生成；\n\
+2. **仅处理 `missing` 与 `stale` 节点，直接跳过 `clean` 节点**；结合每个节点返回的最新 `facts`、关联已完成 Spec（`completedSpecs`）与已有旧文档（保留准确的人工沉淀结论，不编造、不抄录冗长类/文件清单），统一采用固定 5 节结构化 Markdown 规范编写或增量修订：\n\
+   - `## 定位与边界`：节点是什么、管什么、不管什么（workspace=项目定位与系统边界；project=工程职责与技术边界；domain=业务域核心职责与非职责边界）；\n\
+   - `## 当前结构`：内部组织现状（workspace=工程列表与总体拓扑；project=技术栈/核心模块分工/构建启动测试命令；domain=贯穿工程模块与核心业务主链路）；\n\
+   - `## 契约与依赖`：对外协作与依赖（workspace=跨工程协议与共享存储；project=暴露接口/端口/上游依赖；domain=核心接口契约/数据模型状态机/上下游域依赖）；\n\
+   - `## 约束与决策`：关键设计取舍、业务不变量、已知陷阱与待演进项；\n\
+   - `## 变更记录`：按时间倒序增量追加里程碑演进（只记影响定位/结构/契约/约束的变更，保留最近 10~15 条防膨胀），格式为 `- CH<n> [spec:<specId>] YYYY-MM-DD 一句话摘要`（无关联 Spec 时用 `[sync]`），2 空格缩进子行写 2~3 条要点；\n\
+   - 前 4 节每次同步**原地刷新为最新现状**，每个一级节下的要点统一使用 `### 简短标题` + 下方简洁正文，方便桌面端折叠浏览；\n\
+3. 调用 `codial_note_save`（支持 `items` 批量提交）将更新后的状态文档直接落盘生效；\n\
+4. 完成后简洁汇报本次新增（missing）、更新（stale）与跳过（clean）的节点清单。{}",
+            extra_note
+        ),
         PlatformAction::Create => format!(
             "请根据以下需求和工程事实规划一份独立 Spec 草稿，等待人工审核，不要直接执行开发或修改业务代码：\n\
 1. 仅当需求存在影响架构或边界的关键歧义时先向我确认（最多 3~4 题，次要细节直接按合理默认处理并在 Spec 中注明假设）。提问时请直接输出一个 ```codial-questions JSON 代码块供界面渲染为交互选择卡片（不要再重复输出纯文本选项列表），格式示例：\n\
@@ -105,7 +121,7 @@ pub fn expand_action_prompt(
                 "请先调用 codial_spec_get(specId: \"{sid}\") 读取该 Spec 的最新需求文档、开发文档与任务清单，直接按方案执行未完成的任务（即使当前状态为 draft 也直接开工，无需因未确认而暂停；仅当遇到无法自行决策的严重阻塞时再向我确认）：\n\
 1. 开始执行时或每完成阶段性任务后，调用 codial_spec_update(specId: \"{sid}\", markRunning: true, execution: \"...\", done: [...]) 同步更新状态与进度；\n\
 2. 按开发文档任务清单逐项落地代码修改，每完成一项运行相关测试，并在 `execution` 的 `## 任务清单` 勾选 `- [x] T*`（保留主行标题与缩进子行格式），在 `## 测试` 章节按 `- [x] V1 [AC1] [projectId] \\`测试文件路径\\` — 一句话说明` 与 `- result: PASS/FAIL (...) @ 日期` 格式登记关联测试文件及真实结果，并通过 codial_spec_update 写回（全部 `T*` 完成且全部 `V*` 通过时服务端将自动流转为 `done`）；\n\
-3. 完成后调用 codial_change_summary 核对实际影响范围，简洁汇报完成情况与测试结果。{extra_note}"
+3. 完成后调用 codial_change_summary 核对实际影响范围；若本次改动影响了关联的 `workspace` / `project` / `domain` 节点的定位、结构、契约或约束，按需调用 `codial_note_sync_state` 与 `codial_note_save` 原地刷新对应节点现状并在 `## 变更记录` 顶部追加一条 `- CH<n> [spec:{sid}] YYYY-MM-DD 一句话摘要`，最后简洁汇报完成情况与测试结果。{extra_note}"
             )
         }
         PlatformAction::Check => {

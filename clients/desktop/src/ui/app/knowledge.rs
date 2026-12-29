@@ -1,7 +1,6 @@
 //! Persistent notes are scoped to a node, independently of Spec and normal chat state.
 use super::{
-    agent::button,
-    specs::{hint, label, list, row, text},
+    specs::{hint, list, text},
     *,
 };
 use crate::{api::encode_path_segment, ui::markdown::render_markdown};
@@ -23,10 +22,14 @@ pub(super) struct Notes {
     generation: u64,
     pub(super) busy: bool,
     message: String,
+    #[allow(dead_code)]
     pub(super) editor: Option<gpui::Entity<Composer>>,
     #[allow(dead_code)]
     choose: bool,
+    pub(super) raw_mode: bool,
+    #[allow(dead_code)]
     source: Value,
+    #[allow(dead_code)]
     agents: bool,
 }
 impl CodialApp {
@@ -100,17 +103,41 @@ impl CodialApp {
             NoteSlot::Inspector => &mut self.inspector_note,
         }
     }
+    pub(super) fn note_doc_nodes(&self) -> Vec<Value> {
+        let nodes = list(&self.specs.index["noteNodes"]);
+        if !nodes.is_empty() {
+            return nodes.to_vec();
+        }
+        list(&self.specs.index["targets"])
+            .iter()
+            .filter(|t| text(&t["scope"]["kind"]) != "module")
+            .cloned()
+            .collect()
+    }
+    pub(super) fn note_sync_pending_count(&self) -> usize {
+        self.note_doc_nodes()
+            .iter()
+            .filter(|n| matches!(text(&n["status"]), "missing" | "stale"))
+            .count()
+    }
     pub(super) fn active_node_doc_scope(&self) -> Option<Value> {
-        if !self.inspector_note.pin.is_null() {
+        if !self.inspector_note.pin.is_null() && text(&self.inspector_note.pin["kind"]) != "module"
+        {
             return Some(self.inspector_note.pin.clone());
         }
-        self.inspector_selection()
-            .direct_scope(&self.facts)
-            .or_else(|| {
-                list(&self.specs.index["targets"])
-                    .first()
-                    .map(|t| t["scope"].clone())
-            })
+        if let Some(direct) = self.inspector_selection().direct_scope(&self.facts) {
+            if text(&direct["kind"]) == "module" {
+                let pid = text(&direct["projectId"]);
+                if !pid.is_empty() {
+                    return Some(json!({"kind": "project", "projectId": pid}));
+                }
+            } else {
+                return Some(direct);
+            }
+        }
+        self.note_doc_nodes()
+            .first()
+            .map(|t| t["scope"].clone())
     }
     pub(super) fn select_node_doc(&mut self, scope: Value) {
         self.specs.side_mode = specs::SpecSideMode::Nodes;
@@ -229,9 +256,33 @@ impl CodialApp {
             .map(|s| self.specs.name(s))
             .unwrap_or_else(|| "节点状态文档".to_owned());
         let v = &n.data;
-        let p = &v["proposal"];
-        let writable = self.health.as_ref().is_some_and(|h| !h.read_only);
         let current = text(&v["content"]);
+        let status = if !synced || v.is_null() {
+            ""
+        } else {
+            let s = text(&v["status"]);
+            if !s.is_empty() {
+                s
+            } else if current.trim().is_empty() {
+                "missing"
+            } else if v["factsChanged"] == true {
+                "stale"
+            } else {
+                "clean"
+            }
+        };
+        let (status_badge, status_color) = match status {
+            "missing" => ("MISSING", Theme::text_muted()),
+            "stale" => ("STALE", Theme::accent_amber()),
+            "clean" => ("SYNCED", Theme::accent_green()),
+            _ => ("", Theme::text_muted()),
+        };
+        let pending_count = self.note_sync_pending_count();
+        let sync_label = if pending_count > 0 {
+            format!("同步文档 ({pending_count})")
+        } else {
+            "同步文档".to_owned()
+        };
 
         let mut bar = div()
             .flex_none()
@@ -247,86 +298,123 @@ impl CodialApp {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(Theme::text_primary())
-                    .child(SharedString::from(node_title)),
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::text_primary())
+                            .child(SharedString::from(node_title)),
+                    )
+                    .when(!status_badge.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(10.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(status_color)
+                                .child(status_badge),
+                        )
+                    }),
             );
 
+        let mut actions = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+
         if synced {
-            let mut actions = div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-            if n.editor.is_some() {
-                actions = actions
-                    .child(button("insp-discard-note", "取消", false, cx, |s, _| {
-                        s.inspector_note.editor = None;
-                        s.inspector_note.message.clear();
-                        s.inspector_note.scope = Value::Null;
-                    }))
-                    .child(button("insp-save-note", "保存", true, cx, |s, cx| {
-                        let content = s
-                            .inspector_note
-                            .editor
-                            .as_ref()
-                            .unwrap()
-                            .read(cx)
-                            .text
-                            .clone();
-                        s.note_request_for(NoteSlot::Inspector, "save", json!({"content":content}));
-                    }));
+            let parsed_for_bar = if !current.trim().is_empty() {
+                Some(documents::markdown::parse_structured(current))
             } else {
-                actions = actions.child(button("insp-refresh-note", "刷新", false, cx, |s, _| {
-                    s.inspector_note.scope = Value::Null;
-                }));
-                if !n.busy && !v.is_null() {
-                    if p.is_object() && writable {
-                        actions = actions.child(button("insp-reject-note", "拒绝", false, cx, |s, _| {
-                            s.note_request_for(NoteSlot::Inspector, "reject", Value::Null);
-                        }));
-                        if p["stale"] == false {
-                            actions =
-                                actions.child(button("insp-adopt-note", "采纳", true, cx, |s, _| {
-                                    s.note_request_for(NoteSlot::Inspector, "adopt", Value::Null);
-                                }));
-                        }
-                    } else if writable {
-                        actions = actions
-                            .child(button("insp-edit-note", "编辑", false, cx, |s, cx| {
-                                let v = &s.inspector_note.data;
-                                let initial = if text(&v["content"]).is_empty() {
-                                    format!(
-                                        "# {}\n\n## 职责与边界\n\n## 关键流程\n\n## 协作与契约\n\n## 决策与注意事项\n",
-                                        label(&v["target"])
-                                    )
-                                } else {
-                                    text(&v["content"]).to_owned()
-                                };
-                                s.inspector_note.editor = Some(cx.new(|cx| {
-                                    Composer::document(initial, "维护节点状态文档", 220., cx)
-                                }));
-                            }))
-                            .child(button(
-                                "insp-draft-note",
-                                "Agent 提案",
-                                n.agents,
-                                cx,
-                                |s, _| {
-                                    s.inspector_note.agents ^= true;
-                                    if s.inspector_note.agents {
-                                        s.init_agent();
-                                    }
-                                },
-                            ));
-                    }
-                }
+                None
+            };
+            if parsed_for_bar
+                .as_ref()
+                .is_some_and(|p| !p.sections.is_empty())
+            {
+                let is_raw = n.raw_mode;
+                actions = actions.child(
+                    div()
+                        .id("insp-note-md-toggle")
+                        .flex_none()
+                        .px(px(6.))
+                        .py(px(2.))
+                        .rounded(px(4.))
+                        .bg(if is_raw {
+                            Theme::bg_selected()
+                        } else {
+                            gpui::rgba(0x00000000)
+                        })
+                        .cursor_pointer()
+                        .text_size(px(10.5))
+                        .font_weight(if is_raw {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if is_raw {
+                            Theme::accent_blue()
+                        } else {
+                            Theme::text_muted()
+                        })
+                        .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                        .tooltip(tree::tooltip(if is_raw {
+                            "当前：Markdown 格式（点击切回结构化视图）"
+                        } else {
+                            "打开 Markdown 格式"
+                        }))
+                        .on_click(cx.listener(|a, _, _, cx| {
+                            a.inspector_note.raw_mode = !a.inspector_note.raw_mode;
+                            cx.notify();
+                        }))
+                        .child("MD"),
+                );
             }
-            bar = bar.child(actions);
         }
+        if self.connected && self.health.as_ref().is_some_and(|h| !h.read_only) {
+            actions = actions.child(
+                div()
+                    .id("insp-note-sync-all")
+                    .flex_none()
+                    .px(px(7.))
+                    .py(px(2.))
+                    .rounded(px(4.))
+                    .bg(if pending_count > 0 {
+                        Theme::bg_selected()
+                    } else {
+                        gpui::rgba(0x00000000)
+                    })
+                    .cursor_pointer()
+                    .text_size(px(10.5))
+                    .font_weight(if pending_count > 0 {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::NORMAL
+                    })
+                    .text_color(if pending_count > 0 {
+                        Theme::accent_blue()
+                    } else {
+                        Theme::text_secondary()
+                    })
+                    .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                    .tooltip(tree::tooltip(
+                        "通过 Agent 按需增量同步缺失或已过期的节点状态文档（/sync-docs）",
+                    ))
+                    .on_click(cx.listener(|a, _, _, cx| {
+                        a.trigger_sync_notes();
+                        cx.notify();
+                    }))
+                    .child(SharedString::from(sync_label)),
+            );
+        }
+        bar = bar.child(actions);
 
         if !synced {
             return div()
@@ -364,11 +452,7 @@ impl CodialApp {
             body = body.child(hint(n.message.clone()).text_color(Theme::accent_amber()));
         }
         if n.busy {
-            body = body.child(hint(if n.agents {
-                "Agent 正在生成，完成后请复核差异…"
-            } else {
-                "正在同步状态文档…"
-            }));
+            body = body.child(hint("正在读取状态文档…"));
             return div()
                 .flex_1()
                 .min_h_0()
@@ -377,16 +461,6 @@ impl CodialApp {
                 .overflow_hidden()
                 .child(bar)
                 .child(body);
-        }
-        if let Some(e) = &n.editor {
-            return div()
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .child(bar)
-                .child(body.child(e.clone()));
         }
         if !self.connected {
             body = body.child(hint("连接服务后可查看节点状态文档"));
@@ -400,48 +474,26 @@ impl CodialApp {
                     list(&facts["modules"]).len(),
                     facts["features"],
                     list(&facts["edges"]).len(),
-                    if v["changed"] == true {
-                        " · 有变更"
+                    if status == "stale" {
+                        " · 事实已变化，可按需同步"
                     } else {
                         ""
                     }
                 ))
                 .text_size(px(11.)),
             );
-            if p.is_object() {
-                body = body
-                    .child(hint(format!("待审提案 · {}", text(&p["agentId"]))).text_size(px(11.)))
-                    .child(documents::difference(current, text(&p["content"])));
-                if p["stale"] == true {
-                    body = body.child(hint("提案已过期，请拒绝后重新生成"));
-                }
-            } else if n.agents && writable {
-                let mut agents = row().child(hint("选择 Agent 生成状态文档提案"));
-                let options = self.agent.available_for_spec();
-                if options.is_empty() {
-                    agents = agents.child(hint("请在设置中接入并登录 Agent"));
-                }
-                for (id, name) in options {
-                    agents = agents.child(button(
-                        format!("insp-draft-{id}"),
-                        name,
-                        false,
-                        cx,
-                        move |s, _| {
-                            s.note_request_for(
-                                NoteSlot::Inspector,
-                                "generate",
-                                json!({"agentId":id}),
-                            );
-                        },
-                    ));
-                }
-                body = body.child(agents);
-            }
             if current.is_empty() {
-                body = body.child(hint("尚未编写状态文档，可点击「编辑」或「Agent 提案」生成。"));
+                body = body.child(hint(
+                    "尚无状态文档，可点击右上角「同步文档」或在对话中输入 /sync-docs 按需生成。",
+                ));
             } else {
-                body = body.child(render_markdown(7_500_000, current, cx));
+                let parsed = documents::markdown::parse_structured(current);
+                if n.raw_mode || parsed.sections.is_empty() {
+                    body = body.child(render_markdown(7_500_000, current, cx));
+                } else {
+                    let doc_key = format!("node-note:{}", n.scope);
+                    body = body.child(self.render_structured_doc(&doc_key, None, &parsed, cx));
+                }
             }
         }
 
@@ -517,7 +569,13 @@ impl CodialApp {
         if current.is_empty() {
             body = body.child(hint("尚未编写状态文档"));
         } else {
-            body = body.child(render_markdown(7_500_000, current, cx));
+            let parsed = documents::markdown::parse_structured(current);
+            if self.specs.raw_mode || parsed.sections.is_empty() {
+                body = body.child(render_markdown(7_500_000, current, cx));
+            } else {
+                let doc_key = format!("spec-node-note:{}", n.scope);
+                body = body.child(self.render_structured_doc(&doc_key, None, &parsed, cx));
+            }
         }
         root.child(body)
     }
