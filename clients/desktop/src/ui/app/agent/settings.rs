@@ -1,5 +1,5 @@
 use crate::foundation::theme::{radius, space, text_size};
-use crate::ui::components::{ButtonContent, Icon, UiAction, icon, labeled};
+use crate::ui::components::{ButtonContent, Icon, icon, labeled};
 use super::*;
 use gpui::Entity;
 
@@ -560,6 +560,7 @@ impl CodialApp {
         let st = &a.settings;
         let mut body = div().flex().flex_col().min_w_0().gap(px(space::LG));
         let mut query = String::new();
+        const SEARCH_H: f32 = 38.0;
         let mut search_row = div().flex().items_center().gap(px(space::XS));
         if let Some(input) = &st.search {
             query = input.read(cx).text.trim().to_lowercase();
@@ -573,8 +574,8 @@ impl CodialApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .min_w(px(crate::theme::icon_size::BUTTON))
-                    .min_h(px(crate::theme::icon_size::BUTTON))
+                    .w(px(SEARCH_H))
+                    .h(px(SEARCH_H))
                     .rounded(px(radius::MD))
                     .bg(Theme::bg_card())
                     .when(a.loading, |d| d.opacity(0.45).cursor_default())
@@ -593,20 +594,46 @@ impl CodialApp {
                     .child(icon(Icon::Add)),
             );
         }
-        search_row = search_row.child(settings_btn(
-            "refresh-all",
-            if a.loading {
-                ButtonContent::from((Icon::Loading, "刷新中…"))
-            } else {
-                UiAction::Refresh.into()
-            },
-            BtnKind::Secondary { on_card: false },
-            a.loading,
-            cx,
-            |s, _| {
-                s.agent_request(Request::Discover, "POST", "updates".into(), json!({"force":true}));
-            },
-        ));
+        search_row = search_row.child(
+            div()
+                .id("refresh-all")
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(SEARCH_H))
+                .when(a.loading, |d| d.px(px(space::SM)))
+                .when(!a.loading, |d| d.w(px(SEARCH_H)))
+                .rounded(px(radius::MD))
+                .bg(Theme::bg_card())
+                .text_size(px(text_size::BODY))
+                .line_height(px(18.0))
+                .text_color(Theme::text_secondary())
+                .when(a.loading, |d| d.opacity(0.45).cursor_default())
+                .when(!a.loading, |d| {
+                    d.cursor_pointer()
+                        .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                        .active(|s| s.opacity(0.75))
+                })
+                .tooltip(crate::ui::tree_pane::tooltip(crate::tr!("common-refresh")))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    if s.agent.loading {
+                        return;
+                    }
+                    s.agent_request(
+                        Request::Discover,
+                        "POST",
+                        "updates".into(),
+                        json!({"force":true}),
+                    );
+                    cx.notify();
+                }))
+                .child(if a.loading {
+                    labeled(Icon::Loading, "刷新中…").into_any_element()
+                } else {
+                    icon(Icon::Refresh).into_any_element()
+                }),
+        );
 
         let mut ids = vec![];
         for item in rows(&a.catalog, "agents")

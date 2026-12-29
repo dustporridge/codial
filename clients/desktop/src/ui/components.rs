@@ -52,9 +52,6 @@ pub(crate) fn labeled(name: Icon, text: impl Into<SharedString>) -> Div {
 pub(crate) enum UiAction {
     CopyPath,
     CopySource,
-    CopyId,
-    Rename,
-    Back,
     Refresh,
 }
 impl UiAction {
@@ -62,9 +59,6 @@ impl UiAction {
         match self {
             Self::CopyPath => (Icon::CopyPath, crate::tr!("code-copy-path")),
             Self::CopySource => (Icon::Copy, crate::tr!("code-copy-source")),
-            Self::CopyId => (Icon::Copy, crate::tr!("agent-copy-id")),
-            Self::Rename => (Icon::Edit, crate::tr!("agent-rename")),
-            Self::Back => (Icon::Back, crate::tr!("common-back")),
             Self::Refresh => (Icon::Refresh, crate::tr!("common-refresh")),
         }
     }

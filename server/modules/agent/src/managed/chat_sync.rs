@@ -452,6 +452,46 @@ pub fn call(root: &Path, token: &str, name: &str, args: &Value) -> Result<Value>
     Ok(output)
 }
 
+fn summarize_segments(record: &ChatRecord) -> Vec<Value> {
+    let fallback = record.summary.agent_id.as_str();
+    let msgs = &record.messages;
+    let mut resolved: Vec<&str> = Vec::with_capacity(msgs.len());
+    for (i, msg) in msgs.iter().enumerate() {
+        let agent = msg
+            .agent_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                if msg.role == "user" {
+                    msgs.get(i + 1)
+                        .and_then(|n| n.agent_id.as_deref())
+                        .filter(|s| !s.is_empty())
+                } else {
+                    None
+                }
+            })
+            .or_else(|| resolved.last().copied())
+            .unwrap_or(fallback);
+        resolved.push(agent);
+    }
+
+    let mut out: Vec<Value> = Vec::new();
+    let mut i = 0;
+    while i < msgs.len() {
+        let agent = resolved[i];
+        let start = i;
+        while i < msgs.len() && resolved[i] == agent {
+            i += 1;
+        }
+        out.push(json!({
+            "agentId": agent,
+            "from": start + 1,
+            "to": i,
+        }));
+    }
+    out
+}
+
 /// One consistent local snapshot. Listing a pane never opens an ACP connection.
 pub fn overview(root: &Path, selected: Option<&str>) -> Result<Vec<Value>> {
     let Some(mut db) = super::acp_chats::reader(root)? else {
@@ -522,12 +562,23 @@ pub fn overview(root: &Path, selected: Option<&str>) -> Result<Vec<Value>> {
         } else {
             None
         };
+        let segments = if detail {
+            storage::load_chat(&tx, &WorkspaceId::new("local"), id)
+                .ok()
+                .map(|record| summarize_segments(&record))
+                .unwrap_or_default()
+        } else {
+            vec![]
+        };
         let mut chat = serde_json::to_value(&summary)?;
         chat["revision"] = rev.into();
         chat["children"] = children.into();
         chat["syncing"] = syncing.into();
         chat["memory"] = mem.into();
         chat["records"] = records.into();
+        if detail {
+            chat["segments"] = segments.into();
+        }
         result.push(chat);
     }
     Ok(result)

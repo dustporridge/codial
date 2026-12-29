@@ -136,7 +136,6 @@ pub(super) enum Request {
     Agents,
     History,
     Chat,
-    DeleteChat,
     CapSave,
     Probe,
     Discover,
@@ -447,7 +446,6 @@ impl Agent {
         self.expanded_tool_groups.clear();
         self.expanded_user_messages.clear();
         self.question_answers.clear();
-        self.history_open = false;
         self.agent_menu_open = false;
         self.model_menu_open = false;
         self.perm_menu_open = false;
@@ -459,7 +457,6 @@ impl Agent {
         self.page = Page::Chat;
     }
     fn close_popovers(&mut self) {
-        self.history_open = false;
         self.agent_menu_open = false;
         self.model_menu_open = false;
         self.perm_menu_open = false;
@@ -553,9 +550,6 @@ impl Agent {
                 } else {
                     self.notice = "服务端未确认权限，保留原设置".into();
                 }
-            }
-            Request::DeleteChat => {
-                self.notice = "已删除历史会话".into();
             }
             Request::History => self.history = rows(&v, "chats").to_vec(),
             Request::Chat => {
@@ -679,11 +673,6 @@ impl CodialApp {
         }
     }
 
-    fn delete_history_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
-        let path = endpoint("chats", &chat_id, "");
-        self.agent_request(Request::DeleteChat, "DELETE", path, Value::Null);
-        self.forget_local_chat(chat_id,cx);
-    }
     fn forget_local_chat(&mut self, chat_id: String, cx: &mut Context<Self>) {
         self.agent.ensure_prefs_loaded();
         self.agent.history.retain(|c| field(c, "id") != chat_id);
@@ -956,11 +945,11 @@ impl CodialApp {
     }
     pub(super) fn handle_agent(&mut self, update: Update, cx: &mut Context<Self>) {
         let a = &mut self.agent;
-        if self.layout.sessions_visible() && matches!(&update,Update::Stream(_,v) if v["type"]=="done" || v["type"]=="error" || v["update"]["sessionUpdate"]=="codial_sync"){
+        if a.history_open && matches!(&update,Update::Stream(_,v) if v["type"]=="done" || v["type"]=="error" || v["update"]["sessionUpdate"]=="codial_sync"){
             cx.spawn(async move |this,cx|{
                 cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
                 let _=this.update(cx,|s,_|{
-                    if s.layout.sessions_visible() && !s.agent.management.loading {s.refresh_management();}
+                    if s.agent.history_open && !s.agent.management.loading {s.refresh_management();}
                 });
             }).detach();
         }
@@ -1687,22 +1676,22 @@ impl CodialApp {
                         s.agent.agent_menu_open = false;
                         s.agent.model_menu_open = false;
                         s.agent.perm_menu_open = false;
-                        if s.agent.history_open && !s.agent.loading {
-                            s.agent_request(
-                                Request::History,
-                                "GET",
-                                "chats".into(),
-                                Value::Null,
-                            );
+                        if s.agent.history_open {
+                            if !s.agent.loading {
+                                s.agent_request(
+                                    Request::History,
+                                    "GET",
+                                    "chats".into(),
+                                    Value::Null,
+                                );
+                            }
+                            let cur = s.agent.chat_id.clone();
+                            s.select_relation(cur, String::new());
                         }
                         cx.notify();
                     }))
                     .child(icon_history),
             )
-            .when(a.chat_id.is_some(), |bar| bar.child(button("chat-relations","关系",false,cx,|s,_|{
-                s.layout.show_sessions();
-                s.select_relation(s.agent.chat_id.clone(),s.agent.agent.clone());
-            })))
             .child(tab_strip)
             .child(
                 div()
@@ -1754,195 +1743,18 @@ impl CodialApp {
                 .child(body),
         );
 
-        // Left slide-over History Drawer (does NOT replace or cover the entire chat view)
+        // Left slide-over two-column History Drawer (closed by toggling the history button again)
         if a.history_open {
-            let mut drawer = div()
-                .id("agent-history-drawer")
-                .w(px(230.0))
-                .h_full()
-                .flex()
-                .flex_col()
-                .bg(Theme::bg_popover())
-                .border_r_1()
-                .border_color(Theme::border_strong())
-                .occlude()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .p(px(6.0))
-                        .border_b_1()
-                        .border_color(Theme::border())
-                        .child(
-                            div()
-                                .id("drawer-new-chat")
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .gap(px(4.0))
-                                .px(px(8.0))
-                                .py(px(6.0))
-                                .rounded(px(5.0))
-                                .bg(Theme::bg_selected())
-                                .cursor_pointer()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(Theme::accent_blue())
-                                .hover(|s| s.bg(Theme::bg_hover()))
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    s.agent.history_open = false;
-                                    s.open_new_chat_tab(
-                                        String::new(),
-                                        json!({"scope":"workspace"}),
-                                        None,
-                                        cx,
-                                    );
-                                    cx.notify();
-                                }))
-                                .child(labeled(Icon::Add, crate::i18n::t("agent-add-session"))),
-                        ),
-                );
-            let mut list = div()
-                .id("drawer-history-list")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p(px(6.0))
-                .flex()
-                .flex_col()
-                .gap(px(3.0));
-            if a.history.is_empty() {
-                list = list.child(
-                    div()
-                        .p(px(8.0))
-                        .text_size(px(11.0))
-                        .text_color(Theme::text_muted())
-                        .child(crate::i18n::t("agent-no-history")),
-                );
-            } else {
-                for (hi, chat) in a.history.iter().enumerate() {
-                    let id = field(chat, "id").to_owned();
-                    let spec=chat["specId"].as_str().map(str::to_owned);
-                    let mut chat_title=field(chat,"title").to_owned();
-                    if spec.is_some() && !chat_title.starts_with("Spec · "){
-                        chat_title=format!("Spec · {chat_title}");
-                    }
-                    let display_title = if chat_title.is_empty() {
-                        crate::i18n::t("agent-untitled-chat")
-                    } else {
-                        chat_title.clone()
-                    };
-                    let tip_title = display_title.clone();
-                    let click_title = chat_title;
-                    let delete_id = id.clone();
-                    let selected = a.chat_id.as_ref() == Some(&id);
-                    list = list.child(
-                        div()
-                            .id(("drawer-chat", hi))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(4.0))
-                            .pl(px(8.0))
-                            .pr(px(4.0))
-                            .py(px(5.0))
-                            .rounded(px(5.0))
-                            .cursor_pointer()
-                            .tooltip(tree::tooltip(tip_title))
-                            .bg(if selected {
-                                Theme::bg_selected()
-                            } else {
-                                Theme::bg_popover()
-                            })
-                            .hover(|s| s.bg(Theme::bg_hover()))
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.agent.history_open = false;
-                                if let Some(sid)=&spec{
-                                    let record=s.specs.entries().iter().find(|v|field(v,"id")==sid).cloned();
-                                    if let Some(record)=record && s.health.as_ref().is_some_and(|h|!h.read_only){
-                                        s.open_link(s.specs.workspace(),record,Some(("resume",id.clone())),cx);
-                                    }else{
-                                        s.agent.notice="未找到可用的 Spec，请检查工作区及只读状态".into();
-                                    }
-                                    cx.notify();
-                                    return
-                                }
-                                s.open_history_chat_in_tab(
-                                    id.clone(),
-                                    click_title.clone(),
-                                    None,
-                                    json!({"scope":"workspace"}),
-                                    cx,
-                                );
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(11.5))
-                                    .text_color(Theme::text_primary())
-                                    .child(SharedString::from(display_title)),
-                            )
-                            .child(
-                                div()
-                                    .id(("drawer-chat-del", hi))
-                                    .flex_none()
-                                    .w(px(18.0))
-                                    .h(px(18.0))
-                                    .rounded(px(4.0))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(11.0))
-                                    .text_color(Theme::text_muted())
-                                    .hover(|s| {
-                                        s.bg(Theme::bg_card())
-                                            .text_color(Theme::accent_red())
-                                    })
-                                    .tooltip(tree::tooltip(crate::tr!("icon-delete-chat")))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        cx.stop_propagation();
-                                        s.delete_history_chat(delete_id.clone(), cx);
-                                        cx.notify();
-                                    }))
-                                    .child(icon(Icon::Delete)),
-                            ),
-                    );
-                }
-            }
-            drawer = drawer.child(list);
-
             root = root.child(
                 gpui::deferred(
                     div()
                         .absolute()
                         .top(px(28.0))
                         .left_0()
-                        .right_0()
                         .bottom_0()
                         .flex()
                         .flex_row()
-                        .child(drawer)
-                        .child(
-                            div()
-                                .id("drawer-backdrop")
-                                .flex_1()
-                                .h_full()
-                                .bg(gpui::rgba(0x00000022))
-                                .occlude()
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(|s, _, _, cx| {
-                                        cx.stop_propagation();
-                                        s.agent.history_open = false;
-                                        cx.notify();
-                                    }),
-                                ),
-                        ),
+                        .child(self.render_history_drawer(cx)),
                 )
                 .with_priority(8),
             );

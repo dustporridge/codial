@@ -372,9 +372,9 @@ impl CodialApp {
         })
         .detach();
         let ui_design = ui_design::UiDesignState::new(cx);
-        let session_filter = cx.new(|cx| Composer::localized_field(String::new(), "field-search", 30., cx));
+        let session_filter = cx.new(|cx| Composer::localized_field(String::new(), "field-search", 38., cx));
         cx.observe(&session_filter, |_, _, cx| cx.notify()).detach();
-        let session_title = cx.new(|cx| Composer::localized_field(String::new(), "field-chat-name", 30., cx));
+        let session_title = cx.new(|cx| Composer::localized_field(String::new(), "field-chat-name", 38., cx));
         let mut app = Self {
             session_filter,
             session_title,
@@ -1391,7 +1391,6 @@ impl CodialApp {
             .overflow_x_scroll();
         for (idx, tab) in group.tabs.iter().enumerate() {
             let is_agent = tab.kind == TabKind::Agent;
-            let sessions = tab.kind == TabKind::AgentSessions;
             let settings = tab.kind == TabKind::AgentSettings;
             let is_code_preview = matches!(tab.kind, TabKind::Code { preview: true, .. });
             let code_target = match &tab.kind {
@@ -1446,9 +1445,7 @@ impl CodialApp {
                         if let Some((pid, rp)) = code_target.clone() {
                             this.code_view.active_file = Some((pid, rp));
                         }
-                        if sessions {
-                            this.refresh_management();
-                        } else if settings {
+                        if settings {
                             this.open_settings(cx);
                         } else if is_agent {
                             this.init_agent();
@@ -1700,24 +1697,6 @@ impl CodialApp {
                     )
                     .child(
                         div()
-                            .id(("pane-add-sessions", pane_id))
-                            .px(px(8.0))
-                            .py(px(5.0))
-                            .rounded(px(4.0))
-                            .cursor_pointer()
-                            .text_size(px(11.5))
-                            .text_color(Theme::text_primary())
-                            .hover(|s| s.bg(Theme::bg_hover()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.pane_add_menu = None;
-                                this.layout.add_tab(pane_id, TabKind::AgentSessions);
-                                this.refresh_management();
-                                cx.notify();
-                            }))
-                            .child(crate::i18n::t("desktop-sessions")),
-                    )
-                    .child(
-                        div()
                             .id(("pane-add-settings", pane_id))
                             .px(px(8.0))
                             .py(px(5.0))
@@ -1752,7 +1731,6 @@ impl CodialApp {
                     let el = self.render_canvas_tab(tab.id, None, true, cx).into_any_element();
                     self.wrap_canvas_with_inspector(tab.id, el, cx)
                 }
-                TabKind::AgentSessions => self.render_management(cx).into_any_element(),
                 TabKind::AgentSettings => self.render_settings(cx).into_any_element(),
                 TabKind::Agent => self.agent_panel(cx).into_any_element(),
                 TabKind::Canvas { center_id, .. } => {

@@ -20,7 +20,6 @@ pub enum TabKind {
     },
     Agent,
     AgentSettings,
-    AgentSessions,
 }
 
 impl TabKind {
@@ -30,7 +29,6 @@ impl TabKind {
             TabKind::Canvas { title, .. } => title.clone(),
             TabKind::Code { title, .. } => title.clone(),
             TabKind::Agent => crate::tr!("tab-agent"),
-            TabKind::AgentSessions => crate::tr!("tab-agent-sessions"),
             TabKind::AgentSettings => crate::tr!("tab-agent-settings"),
         }
     }
@@ -111,10 +109,6 @@ impl PaneLayout {
                     PaneTab {
                         id: alloc(),
                         kind: TabKind::Agent,
-                    },
-                    PaneTab {
-                        id: alloc(),
-                        kind: TabKind::AgentSessions,
                     },
                     PaneTab {
                         id: alloc(),
@@ -380,18 +374,6 @@ impl PaneLayout {
         {
             *preview = false;
         }
-    }
-    pub fn sessions_visible(&self) -> bool {
-        fn visible(n: &PaneNode) -> bool {
-            match n {
-                PaneNode::Split { first, second, .. } => visible(first) || visible(second),
-                PaneNode::Leaf(g) => g.active().is_some_and(|t| t.kind == TabKind::AgentSessions),
-            }
-        }
-        visible(&self.root)
-    }
-    pub fn show_sessions(&mut self) {
-        self.show_panel(TabKind::AgentSessions);
     }
     pub fn show_settings(&mut self) {
         self.show_panel(TabKind::AgentSettings);
@@ -664,7 +646,7 @@ mod tests {
             panic!("expected tabs")
         };
         let tabs = sidebar.tabs.iter().map(|t| &t.kind).collect::<Vec<_>>();
-        assert_eq!(tabs, [&TabKind::Agent, &TabKind::AgentSessions, &TabKind::AgentSettings]);
+        assert_eq!(tabs, [&TabKind::Agent, &TabKind::AgentSettings]);
         layout.split_pane(
             initial_active,
             SplitAxis::Vertical,
@@ -742,10 +724,7 @@ fn agent_and_settings_switch_cleanly_in_right_pane() {
     let mut layout = PaneLayout::default_workbench();
     let count = count_tabs(&layout.root);
     layout.show_settings();
-    layout.show_sessions();
-    assert!(layout.sessions_visible());
     layout.show_agent();
-    assert!(!layout.sessions_visible());
     assert_eq!(count_tabs(&layout.root), count);
     layout.split_pane(layout.active_pane_id, SplitAxis::Horizontal, TabKind::Agent);
     assert_eq!(count_tabs(&layout.root), count + 1);
@@ -758,7 +737,7 @@ fn split_active_tab_moves_active_tab_and_keeps_siblings() {
         PaneNode::Split { second, .. } => first_pane_id(second).unwrap(),
         _ => unreachable!(),
     };
-    // Default right pane has Agent (0), AgentSessions (1), AgentSettings (2)
+    // Default right pane has Agent (0), AgentSettings (1)
     layout.select_tab(right_pane_id, 0); // Activate Agent
     let agent_tab_id = find_pane(&layout.root, right_pane_id)
         .unwrap()
@@ -767,9 +746,9 @@ fn split_active_tab_moves_active_tab_and_keeps_siblings() {
         .id;
     layout.split_active_tab(right_pane_id, SplitAxis::Horizontal);
 
-    // Original pane keeps AgentSessions and AgentSettings
+    // Original pane keeps AgentSettings
     let orig = find_pane(&layout.root, right_pane_id).unwrap();
-    assert_eq!(orig.tabs.len(), 2);
+    assert_eq!(orig.tabs.len(), 1);
     assert!(orig.tabs.iter().all(|t| t.kind != TabKind::Agent));
 
     // New active pane holds the exact moved Agent tab
