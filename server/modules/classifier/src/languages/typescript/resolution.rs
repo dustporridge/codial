@@ -71,7 +71,7 @@ impl Resolver<'_> {
             return Some(exact);
         }
         for prefix in ["", "/index"] {
-            let mut hits = ["ts", "js", "vue", "tsx", "jsx"]
+            let mut hits = ["ts", "js", "mts", "cts", "mjs", "cjs", "vue", "tsx", "jsx"]
                 .iter()
                 .filter_map(|ext| find(&format!("{base}{prefix}.{ext}")));
             if let Some(first) = hits.next() {
@@ -79,24 +79,26 @@ impl Resolver<'_> {
             }
         }
         for prefix in ["", "/index"] {
-            let mut hits = ["", "ts", "js", "vue", "tsx", "jsx"]
-                .iter()
-                .flat_map(|ext| {
-                    let name = if ext.is_empty() {
-                        base.to_owned()
-                    } else {
-                        format!("{base}{prefix}.{ext}")
-                    };
-                    ["vue", "react", "typescript"]
-                        .into_iter()
-                        .filter(move |h| *h != u.stack)
-                        .flat_map(move |h| {
-                            self.files
-                                .get(&(h, name.as_str()))
-                                .cloned()
-                                .unwrap_or_default()
-                        })
-                });
+            let mut hits = [
+                "", "ts", "js", "mts", "cts", "mjs", "cjs", "vue", "tsx", "jsx",
+            ]
+            .iter()
+            .flat_map(|ext| {
+                let name = if ext.is_empty() {
+                    base.to_owned()
+                } else {
+                    format!("{base}{prefix}.{ext}")
+                };
+                ["vue", "react", "typescript"]
+                    .into_iter()
+                    .filter(move |h| *h != u.stack)
+                    .flat_map(move |h| {
+                        self.files
+                            .get(&(h, name.as_str()))
+                            .cloned()
+                            .unwrap_or_default()
+                    })
+            });
             if let Some(first) = hits.next() {
                 return hits.next().is_none().then_some(first);
             }

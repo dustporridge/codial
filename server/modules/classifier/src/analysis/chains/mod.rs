@@ -80,9 +80,10 @@ pub(crate) fn project_chains(
         if unit.signals.scope == Some(SourceScope::Test) {
             continue;
         }
-        let policy = crate::analysis::registry::language(&unit.stack)
-            .map_or(&Direct as &dyn ChainPolicy, |d| d.chain_policy());
+        let driver = crate::analysis::registry::language(&unit.stack);
         for (r, route) in unit.routes.iter().enumerate() {
+            let policy =
+                driver.map_or(&Direct as &dyn ChainPolicy, |d| d.chain_policy(unit, route));
             let handler = policy.handler(unit, route);
             let start = (i, handler);
             // Trigger registration survives review of the owning class.
@@ -94,6 +95,7 @@ pub(crate) fn project_chains(
                 }
             };
             let kind = match route.method.as_str() {
+                "GRPC" => "grpc",
                 "STARTUP" => "startup",
                 "EVENT" => "event",
                 "SCRIPT" => "script",

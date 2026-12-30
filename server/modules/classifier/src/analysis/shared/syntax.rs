@@ -240,6 +240,11 @@ pub(crate) fn extract_method_meta(
                 | "catch_clause"
                 | "ternary_expression"
                 | "conditional_expression"
+                | "if_expression"
+                | "match_expression"
+                | "for_expression"
+                | "while_expression"
+                | "expression_switch_statement"
                 | "match_statement" => branches += 1,
                 "throw_statement" | "raise_statement" => {
                     for x in nodes(child) {

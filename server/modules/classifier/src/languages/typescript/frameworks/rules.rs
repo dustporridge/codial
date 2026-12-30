@@ -1,6 +1,26 @@
 use crate::analysis::classify::rule::*;
 use crate::model::Role;
 pub(super) static RULES: &[&dyn ClassifyRule] = &[
+    &Rule("node.entry", Priority::Framework, 100, ENTRY, |c| {
+        c.unit()
+            .signals
+            .annotations
+            .iter()
+            .any(|a| a == "server-route" || a == "Controller")
+    }),
+    &Rule("node.database", Priority::Framework, 97, EXIT, |c| {
+        c.unit()
+            .tables
+            .iter()
+            .any(|t| matches!(t.via.as_str(), "prisma" | "drizzle"))
+    }),
+    &Rule("node.provider", Priority::Framework, 91, CORE, |c| {
+        c.unit()
+            .signals
+            .annotations
+            .iter()
+            .any(|a| a == "Injectable")
+    }),
     &Rule("web.trigger", Priority::Framework, 98, ENTRY, |c| {
         matches!(c.unit().kind.as_str(), "bootstrap" | "guard" | "router")
     }),

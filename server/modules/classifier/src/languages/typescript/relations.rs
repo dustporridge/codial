@@ -6,6 +6,9 @@ pub(super) fn collect(resolver: &Resolver, i: usize, emit: &mut dyn FnMut(Relati
     let units = resolver.units;
     let u = &units[i];
     for (r, route) in u.routes.iter().enumerate() {
+        if u.signals.annotations.iter().any(|a| a == "server-route") && route.component.is_none() {
+            continue;
+        }
         if let Some(j) = resolver.page(u, route) {
             emit(Relation::Page {
                 route: r,
