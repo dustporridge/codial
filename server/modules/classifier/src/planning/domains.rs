@@ -250,6 +250,27 @@ fn validate_core_uniqueness(g: &Value, merged_domains: &[Value]) -> Result<()> {
     Ok(())
 }
 
+fn validate_scope(module: &Value, m: &Member) -> Result<()> {
+    let features: HashSet<_> = items(module, "features")
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    let mut selected = HashSet::new();
+    ensure!(
+        match m.scope.as_str() {
+            "all" => m.chain_ids.is_empty(),
+            "selected" =>
+                !m.chain_ids.is_empty()
+                    && m.chain_ids
+                        .iter()
+                        .all(|id| features.contains(id.as_str()) && selected.insert(id)),
+            _ => false,
+        },
+        "成员范围无效，功能必须归属所选模块且不能重复"
+    );
+    Ok(())
+}
+
 fn validate(g: &Value, raw: &Value, agent: bool) -> Result<Value> {
     let domains: Vec<Domain> = serde_json::from_value(raw.clone())?;
     ensure!(!domains.is_empty(), "至少需要一个业务域");
@@ -302,23 +323,7 @@ fn validate(g: &Value, raw: &Value, agent: bool) -> Result<Value> {
                 module["projectId"] == m.project_id && seen.insert(&m.module_id),
                 "模块重复或工程不匹配"
             );
-            let features: HashSet<_> = items(module, "features")
-                .iter()
-                .filter_map(|f| f["id"].as_str())
-                .collect();
-            let mut selected = HashSet::new();
-            ensure!(
-                match m.scope.as_str() {
-                    "all" => m.chain_ids.is_empty(),
-                    "selected" =>
-                        !m.chain_ids.is_empty()
-                            && m.chain_ids
-                                .iter()
-                                .all(|id| features.contains(id.as_str()) && selected.insert(id)),
-                    _ => false,
-                },
-                "成员范围无效，功能必须归属所选模块且不能重复"
-            );
+            validate_scope(module, m)?;
         }
     }
     Ok(serde_json::to_value(domains)?)
@@ -441,9 +446,10 @@ fn apply_update(
                     "不可修改人工业务域 {}",
                     dom["name"].as_str().unwrap_or(dom_id)
                 );
-                if let Some(members) = dom["members"].as_array_mut() {
-                    members.retain(|m| !(m["projectId"] == pid && m["moduleId"] == mid));
-                }
+                let members = dom["members"].as_array_mut().context("业务域缺少成员")?;
+                let before = members.len();
+                members.retain(|m| !(m["projectId"] == pid && m["moduleId"] == mid));
+                ensure!(members.len() < before, "业务域成员不存在，请刷新后重试");
                 if let Some(obj) = dom.as_object_mut() {
                     obj.remove("dirty");
                 }
@@ -497,6 +503,7 @@ fn apply_update(
                     "不可修改人工业务域 {}",
                     dom["name"].as_str().unwrap_or(dom_id)
                 );
+                validate_scope(module, &member)?;
                 let member_val = serde_json::to_value(&member)?;
                 let members = dom["members"]
                     .as_array_mut()
@@ -504,6 +511,7 @@ fn apply_update(
                 if let Some(existing) = members.iter_mut().find(|m| {
                     m["moduleId"] == member.module_id && m["projectId"] == member.project_id
                 }) {
+                    ensure!(*existing != member_val, "成员未变化，请显式提交域复核结果");
                     *existing = member_val;
                 } else {
                     members.push(member_val);

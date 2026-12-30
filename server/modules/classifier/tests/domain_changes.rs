@@ -43,6 +43,17 @@ fn scoped_domains_and_contracts_refresh_only_after_confirmation() -> anyhow::Res
     let changed = board(&extra, "B3", "POST /a");
     assert_eq!(changed["domainChanges"]["orders"], json!(["boundary"]));
     let rev = changed["revision"].clone();
+    for bad in [
+        json!({"removeMembers":[{"domainId":"orders","projectId":"p","moduleId":"absent"}]}),
+        json!({"addMembers":[{"domainId":"orders","member":{"projectId":"p","moduleId":"m","scope":"selected","chainIds":["c"],"role":"core"}}]}),
+        json!({"addMembers":[{"domainId":"orders","member":{"projectId":"p","moduleId":"m","scope":"all","role":"core"}}]}),
+    ] {
+        let mut patch = bad;
+        patch["revision"] = rev.clone();
+        let previous = extra.clone();
+        assert!(update(&mut extra, changed.clone(), "patch", &patch).is_err());
+        assert_eq!(previous, extra);
+    }
     update(&mut extra, changed, "patch", &json!({"revision":rev}))?;
     assert_eq!(
         DomainChanges::evaluate(&board(&extra, "B3", "POST /a"), None)
