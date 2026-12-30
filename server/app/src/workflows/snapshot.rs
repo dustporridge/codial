@@ -17,8 +17,11 @@ impl StaticSnapshot {
         previous: &codial_found::config::WorkspaceConfig,
         signatures: &BTreeMap<String, String>,
         indexes: &BTreeMap<String, codial_classifier::model::ProjectIndex>,
+        reviews: Option<&Reviews>,
     ) -> Result<()> {
-        super::commit(&ws.root, &self.0, &ws.config, previous, signatures, indexes)
+        super::commit(
+            &ws.root, &self.0, &ws.config, previous, signatures, indexes, reviews,
+        )
     }
     pub(crate) fn project(self, ws: &Workspace, reviews: &Reviews) -> Result<Value> {
         let mut view = self.0;

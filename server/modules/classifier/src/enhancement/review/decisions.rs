@@ -1,5 +1,6 @@
 //! Validate and apply a review in memory. The caller controls persistence.
 use super::{fingerprint, note_key, Author, Decision, ReviewIssue, Reviews, Target};
+use crate::incremental::fingerprint::{method, Evidence};
 use crate::{
     enhancement::agent::{Producer, ProposalIndex},
     model::records::items,
@@ -26,7 +27,7 @@ pub fn apply(
         "review/responsibility" => {
             let chain = body["chainId"].as_str().context("缺少 chainId")?;
             let mid = body["methodId"].as_str().context("缺少 methodId")?;
-            let (uid, _) = mid.rsplit_once('#').context("需要完整方法 ID")?;
+            let (uid, key) = mid.rsplit_once('#').context("需要完整方法 ID")?;
             let role = body["role"].as_str().context("缺少 role")?;
             ensure!(matches!(role, "helper" | "core"), "仅支持 core / helper");
             let reason = body["reason"]
@@ -59,13 +60,15 @@ pub fn apply(
                 .find(|u| u["id"] == uid)
                 .context("单元不存在")?;
             ensure!(
-                body["fingerprint"] == fingerprint(unit),
+                body["fingerprint"] == fingerprint(unit)
+                    || method(unit, key).is_some_and(|fp| body["fingerprint"] == fp),
                 ReviewIssue(
                     "stale_fingerprint",
                     "fingerprint".into(),
                     "codial_method_context"
                 )
             );
+            let method_fp = method(unit, key).context("方法不存在或标识不唯一")?;
             let target = json!({"kind":"responsibility","id":json!([chain,mid]).to_string()});
             let key = note_key(&target);
             let before = store.notes.get(&key);
@@ -76,7 +79,7 @@ pub fn apply(
             if validate {
                 return Ok(json!({"validateOnly":true,"validated":1,"updated":0}));
             }
-            let after = json!({"target":target,"chainId":chain,"methodId":mid,"actor":actor,"role":role,"reason":reason,"fingerprint":body["fingerprint"],"updatedAt":now,"evidence":[{"kind":"method","id":mid}]});
+            let after = json!({"target":target,"chainId":chain,"methodId":mid,"actor":actor,"role":role,"reason":reason,"fingerprint":method_fp,"updatedAt":now,"evidence":[{"kind":"method","id":mid}]});
             changes.push(json!({"target":mid,"key":key,"before":before,"after":after}));
             store.notes.insert(key, after);
             ("responsibility.apply", json!({"updated":1}))
@@ -136,6 +139,7 @@ pub fn apply(
                     "codial_classify_units",
                 ))?;
             let mut proposals = ProposalIndex::new(data);
+            let proofs = Evidence::new(data);
             for (index, row) in decisions.iter().enumerate() {
                 let mut d: Decision = serde_json::from_value(row.clone()).with_context(|| {
                     ReviewIssue(
@@ -156,6 +160,8 @@ pub fn apply(
                     actor = "agent";
                 }
                 d.fingerprint = Some(fp);
+                d.extra.remove("inheritedFrom");
+                proofs.stamp(&mut d);
                 d.decided_at = Some(now.clone());
                 let key = d.target.key();
                 ensure!(
@@ -266,10 +272,14 @@ pub fn apply(
                 let key = item["key"].as_str().context("旧版操作缺少可验证的目标键")?;
                 let before = &item["before"];
                 if action.starts_with("classify.") {
-                    ensure!(
-                        json!(store.decisions.get(key)) == item["after"],
-                        "目标已有更新，不能撤销"
-                    );
+                    let mut current = json!(store.decisions.get(key));
+                    // A verified legacy baseline may have gained a server-owned stamp.
+                    if item["after"].get("reviewFp").is_none() {
+                        if let Some(obj) = current.as_object_mut() {
+                            obj.remove("reviewFp");
+                        }
+                    }
+                    ensure!(current == item["after"], "目标已有更新，不能撤销");
                     if before.is_null() {
                         store.decisions.remove(key);
                     } else {

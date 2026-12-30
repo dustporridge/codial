@@ -1,8 +1,8 @@
 //! L1 decisions are per target, but a review page has one row per unit.
-use super::text;
+use super::{fingerprint::Evidence, text};
 use crate::model::{
     records::items,
-    review::{fingerprint, Author, Decision, Reviews},
+    review::{Author, Decision, Reviews},
 };
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -31,6 +31,7 @@ pub(crate) fn excluded_reason(unit: &Value) -> Option<&'static str> {
 }
 
 pub(crate) struct UnitIndex<'a> {
+    evidence: Evidence<'a>,
     decisions: HashMap<&'a str, Vec<&'a Decision>>,
     feedback: &'a HashSet<String>,
 }
@@ -104,7 +105,7 @@ impl UnitChange<'_> {
 }
 
 impl<'a> UnitIndex<'a> {
-    pub fn new(store: &'a Reviews, feedback: &'a HashSet<String>) -> Self {
+    pub fn new(data: &'a Value, store: &'a Reviews, feedback: &'a HashSet<String>) -> Self {
         let mut decisions = HashMap::<_, Vec<_>>::new();
         for d in store.decisions.values() {
             decisions
@@ -113,6 +114,7 @@ impl<'a> UnitIndex<'a> {
                 .push(d);
         }
         Self {
+            evidence: Evidence::new(data),
             decisions,
             feedback,
         }
@@ -126,7 +128,6 @@ impl<'a> UnitIndex<'a> {
         };
         // Only units with a saved decision need an expensive structural fingerprint.
         if let Some(list) = self.decisions.get(id) {
-            let fp = fingerprint(u);
             for d in list {
                 let human = d.source == Author::Human;
                 if human {
@@ -135,7 +136,7 @@ impl<'a> UnitIndex<'a> {
                         None => result.locked = true,
                     }
                 }
-                if d.stale(&fp) {
+                if self.evidence.stale(d) {
                     result.stale_decisions += 1;
                     if let Some(key) = d.target.method.as_deref() {
                         result.stale_methods.push(key);

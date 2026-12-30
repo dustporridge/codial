@@ -1,4 +1,5 @@
 use super::{fingerprint, Decision, Reviews, Target};
+use crate::incremental::fingerprint::{self as semantic, Evidence};
 use crate::incremental::units::{excluded_reason, priority, UnitIndex};
 use crate::model::records::{items, Filters};
 use anyhow::{Context, Result};
@@ -24,7 +25,8 @@ pub fn overlay(data: &mut Value, store: &Reviews) -> Result<()> {
         return Ok(());
     }
     let mut decisions: HashMap<&str, Vec<&Decision>> = HashMap::new();
-    for d in store.decisions.values() {
+    let proofs = Evidence::new(data);
+    for d in store.decisions.values().filter(|d| !proofs.stale(d)) {
         decisions.entry(&d.target.unit_id).or_default().push(d);
     }
     let mut affected = HashSet::new();
@@ -33,9 +35,8 @@ pub fn overlay(data: &mut Value, store: &Reviews) -> Result<()> {
         let Some(list) = u["id"].as_str().and_then(|s| decisions.get(s)) else {
             continue;
         };
-        let fp = fingerprint(u);
         for d in list {
-            let Some(role) = d.validated_role().filter(|_| !d.stale(&fp)) else {
+            let Some(role) = d.validated_role() else {
                 continue;
             };
             if let Some(m) = &d.target.method {
@@ -92,6 +93,7 @@ pub fn overlay(data: &mut Value, store: &Reviews) -> Result<()> {
 pub fn explain(raw: &Value, store: &Reviews, id: &str) -> Result<Value> {
     let u = unit(raw, id)?;
     let fp = fingerprint(u);
+    let proofs = Evidence::new(raw);
     let mut evidence = Vec::new();
     let component = &u["signals"]["component"];
     for code in items(component, "evidence")
@@ -169,7 +171,7 @@ pub fn explain(raw: &Value, store: &Reviews, id: &str) -> Result<Value> {
     ];
     let mut stale = false;
     if let Some(ov) = store.decisions.get(&target.key()) {
-        stale = ov.stale(&fp);
+        stale = proofs.stale(ov);
         decisions.push(json!(ov));
         if !stale && ov.valid() {
             role = ov.effective_role();
@@ -181,7 +183,7 @@ pub fn explain(raw: &Value, store: &Reviews, id: &str) -> Result<Value> {
         .filter(|d| d.target.unit_id == id && d.target.method.is_some())
         .map(|d| {
             let mut row = json!(d);
-            let expired = d.stale(&fp);
+            let expired = proofs.stale(d);
             stale |= expired;
             row["stale"] = json!(expired);
             row
@@ -197,7 +199,7 @@ pub fn explain(raw: &Value, store: &Reviews, id: &str) -> Result<Value> {
         None
     };
     Ok(
-        json!({"unitId":id,"unclassifiedReason":reason,"fingerprint":fp,"decisions":decisions,"methodDecisions":method_decisions,"staleOverride":stale,"finalRole":role,"component":component}),
+        json!({"unitId":id,"unclassifiedReason":reason,"fingerprint":fp,"classifyFp":semantic::classify(u),"decisions":decisions,"methodDecisions":method_decisions,"staleOverride":stale,"finalRole":role,"component":component}),
     )
 }
 
@@ -227,7 +229,7 @@ pub fn queue(
             after = id;
         }
     }
-    let index = UnitIndex::new(store, feedback_units);
+    let index = UnitIndex::new(data, store, feedback_units);
     let filter = q.get("reasonTag").map(String::as_str);
     let mode = q.get("mode").map(String::as_str).unwrap_or("review");
     let offset = q

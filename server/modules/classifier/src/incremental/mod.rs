@@ -1,4 +1,5 @@
 //! Read-only evaluation of a projected snapshot. This layer never writes reviews or plans.
+pub mod fingerprint;
 pub(crate) mod planning;
 pub(crate) mod units;
 
@@ -59,7 +60,7 @@ impl<'a> ChangeSet<'a> {
             .map(|pid| (pid, ProjectChanges::default()))
             .collect();
         let feedback = feedback_units(extra.get("layerFeedback"));
-        let index = UnitIndex::new(reviews, &feedback);
+        let index = UnitIndex::new(facts, reviews, &feedback);
         let mut live_units = HashSet::new();
         for unit in items(facts, "units") {
             let Some(id) = unit["id"].as_str() else {

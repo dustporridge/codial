@@ -75,6 +75,7 @@ fn commit(
     previous: &WorkspaceConfig,
     signatures: &BTreeMap<String, String>,
     indexes: &BTreeMap<String, ProjectIndex>,
+    reviews: Option<&codial_classifier::review::Reviews>,
 ) -> Result<()> {
     let path = codial_shared::sqlite::state_path(root);
     let mut db = open_rw(&path)?;
@@ -90,6 +91,9 @@ fn commit(
     )?;
     codial_found::registration::save_tx(&tx, previous, config)?;
     snapshot_store::commit_tx(&tx, data, &specs, &proj_json, signatures, indexes)?;
+    if let Some(reviews) = reviews {
+        review_sqlite::save_tx(&tx, reviews)?;
+    }
     tx.commit()?;
     Ok(())
 }

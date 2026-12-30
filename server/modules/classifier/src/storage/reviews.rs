@@ -55,7 +55,10 @@ pub fn save(root: &Path, store: &Reviews) -> Result<()> {
     tx.commit()?;
     Ok(())
 }
-fn save_tx(tx: &codial_shared::sqlite::rusqlite::Transaction<'_>, store: &Reviews) -> Result<()> {
+pub fn save_tx(
+    tx: &codial_shared::sqlite::rusqlite::Transaction<'_>,
+    store: &Reviews,
+) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS review_state(id INTEGER PRIMARY KEY,revision INTEGER NOT NULL);
         INSERT OR IGNORE INTO review_state VALUES(1,0);

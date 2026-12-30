@@ -53,14 +53,30 @@ impl Workspace {
         } = analyze(&self.root, &projects, &options, &profiles, &mut data)?;
         data["projects"] = self.status(&data)["projects"].take();
         data["generatedAt"] = json!(chrono::Utc::now().to_rfc3339());
-        let reviews = codial_classifier::storage::reviews::load(&self.root)?;
+        let mut reviews = codial_classifier::storage::reviews::load(&self.root)?;
+        let upgraded = if reviews
+            .decisions
+            .values()
+            .any(|d| !d.extra.contains_key("reviewFp"))
+        {
+            let old = self.raw()?;
+            codial_classifier::incremental::fingerprint::Evidence::new(&old).upgrade(&mut reviews)
+        } else {
+            false
+        };
         let baseline = super::snapshot::StaticSnapshot::new(data);
-        if previous == &self.config {
-            baseline.persist(self, previous, &signatures, &indexes)?;
+        if previous == &self.config && !upgraded {
+            baseline.persist(self, previous, &signatures, &indexes, None)?;
             return baseline.project(self, &reviews);
         }
         let projected = baseline.clone().project(self, &reviews)?;
-        baseline.persist(self, previous, &signatures, &indexes)?;
+        baseline.persist(
+            self,
+            previous,
+            &signatures,
+            &indexes,
+            upgraded.then_some(&reviews),
+        )?;
         Ok(projected)
     }
 }
