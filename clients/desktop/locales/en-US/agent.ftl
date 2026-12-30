@@ -33,7 +33,6 @@ agent-spec-help = Describe your requirements to draft a proposal. No development
 slash-sync-target = Select a sync target (Esc to go back)
 slash-update-target = Select a Spec to edit (Esc to go back)
 slash-run-target = Select a Spec to run (Esc to go back)
-slash-check-target = Select a Spec to review (Esc to go back)
 conversation-tool-count = Tool calls: { $value }
 conversation-collapse = Collapse
 conversation-expand = Expand

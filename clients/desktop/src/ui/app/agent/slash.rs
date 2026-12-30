@@ -6,11 +6,9 @@ use super::*;
 pub(super) enum ToolChip {
     CodialWorkspace,
     CodialProject { project_id: String, name: String },
-    SyncNotes,
     SpecCreate,
     SpecUpdate { spec_id: String, title: String },
     SpecRun { spec_id: String, title: String },
-    SpecCheck { spec_id: String, title: String },
     UiDesign {
         snapshot_id: String,
         component_name: String,
@@ -24,11 +22,8 @@ pub(super) enum ToolChip {
 impl ToolChip {
     pub(super) fn icon(&self) -> Icon {
         match self {
-            Self::CodialWorkspace | Self::CodialProject { .. } | Self::SyncNotes => Icon::Sparkles,
-            Self::SpecCreate
-            | Self::SpecUpdate { .. }
-            | Self::SpecRun { .. }
-            | Self::SpecCheck { .. } => Icon::Sparkles,
+            Self::CodialWorkspace | Self::CodialProject { .. } => Icon::Sparkles,
+            Self::SpecCreate | Self::SpecUpdate { .. } | Self::SpecRun { .. } => Icon::Sparkles,
             Self::UiDesign { .. } => Icon::Design,
             Self::Native { name } => native_cmd_icon(name),
         }
@@ -38,11 +33,9 @@ impl ToolChip {
         match self {
             Self::CodialWorkspace => "codial · 工作台".into(),
             Self::CodialProject { name, .. } => format!("codial · {name}"),
-            Self::SyncNotes => "sync-docs".into(),
             Self::SpecCreate => "spec-create".into(),
             Self::SpecUpdate { title, .. } => format!("spec-update · {title}"),
             Self::SpecRun { title, .. } => format!("spec-run · {title}"),
-            Self::SpecCheck { title, .. } => format!("spec-check · {title}"),
             Self::UiDesign {
                 component_name,
                 title,
@@ -80,7 +73,6 @@ pub(super) enum SlashStage {
     CodialTarget,
     SpecUpdateTarget,
     SpecRunTarget,
-    SpecCheckTarget,
     UiDesignTarget,
 }
 
@@ -167,22 +159,15 @@ impl CodialApp {
                 let mut opts = Vec::new();
                 let (wb_pending, _) = self.workspace_sync_badge();
                 let note_pending = self.note_sync_pending_count();
+                let codial_pending = wb_pending + note_pending;
                 let platform = [
                     SlashOption {
                         icon: Icon::Sparkles,
                         name: "codial".into(),
-                        description: "按需增量同步工作台或指定工程（L1/L3/L5）".into(),
-                        badge: (wb_pending > 0).then(|| format!("{wb_pending}")),
+                        description: "按需增量同步分类/模块/业务域与节点状态文档".into(),
+                        badge: (codial_pending > 0).then(|| format!("{codial_pending}")),
                         is_platform: true,
                         action: SlashOptionAction::EnterStage(SlashStage::CodialTarget),
-                    },
-                    SlashOption {
-                        icon: Icon::Sparkles,
-                        name: "sync-docs".into(),
-                        description: "按需增量同步三层节点（工作台/工程/业务域）状态文档".into(),
-                        badge: (note_pending > 0).then(|| format!("{note_pending}")),
-                        is_platform: true,
-                        action: SlashOptionAction::AttachChip(ToolChip::SyncNotes),
                     },
                     SlashOption {
                         icon: Icon::Sparkles,
@@ -209,14 +194,6 @@ impl CodialApp {
                         action: SlashOptionAction::EnterStage(SlashStage::SpecRunTarget),
                     },
                     SlashOption {
-                        icon: Icon::Sparkles,
-                        name: "spec-check".into(),
-                        description: "选择 Spec 执行只读验收核对与差距分析".into(),
-                        badge: None,
-                        is_platform: true,
-                        action: SlashOptionAction::EnterStage(SlashStage::SpecCheckTarget),
-                    },
-                    SlashOption {
                         icon: Icon::Design,
                         name: "ui-design".into(),
                         description: "选择 UI 设计变更快照（批注/拾取/临时修改）参照修改源码".into(),
@@ -226,6 +203,7 @@ impl CodialApp {
                         action: SlashOptionAction::EnterStage(SlashStage::UiDesignTarget),
                     },
                 ];
+                let platform_len = platform.len();
                 for p in platform {
                     if q_lc.is_empty()
                         || p.name.to_ascii_lowercase().contains(&q_lc)
@@ -250,18 +228,19 @@ impl CodialApp {
                         action: SlashOptionAction::AttachChip(ToolChip::Native { name: cmd.name }),
                     });
                 }
-                let total = 7 + native_all.len();
+                let total = platform_len + native_all.len();
                 Some((stage, query, opts, total))
             }
             SlashStage::CodialTarget => {
                 let mut opts = Vec::new();
                 let (wb_pending, _) = self.workspace_sync_badge();
+                let total_pending = wb_pending + self.note_sync_pending_count();
                 opts.push(SlashOption {
                     icon: Icon::Design,
                     name: "全部工作台".into(),
-                    description: "自底向上按需同步全部工程与跨工程业务域".into(),
-                    badge: Some(if wb_pending > 0 {
-                        format!("{wb_pending} 待同步")
+                    description: "自底向上按需同步全部工程、跨工程业务域与节点状态文档".into(),
+                    badge: Some(if total_pending > 0 {
+                        format!("{total_pending} 待同步")
                     } else {
                         "已同步".into()
                     }),
@@ -273,7 +252,10 @@ impl CodialApp {
                     opts.push(SlashOption {
                         icon: Icon::Package,
                         name: proj.project_name.clone(),
-                        description: format!("同步工程 {} 的 L1 基础分类与 L3 业务模块", proj.project_id),
+                        description: format!(
+                            "同步工程 {} 的 L1 基础分类、L3 业务模块与工程状态文档",
+                            proj.project_id
+                        ),
                         badge: Some(if p_pending > 0 {
                             format!("{p_pending} 待同步")
                         } else {
@@ -289,9 +271,7 @@ impl CodialApp {
                 let total = opts.len();
                 Some((stage, query, opts, total))
             }
-            SlashStage::SpecUpdateTarget
-            | SlashStage::SpecRunTarget
-            | SlashStage::SpecCheckTarget => {
+            SlashStage::SpecUpdateTarget | SlashStage::SpecRunTarget => {
                 let mut opts = Vec::new();
                 for entry in self.specs.entries() {
                     let sid = entry["id"].as_str().unwrap_or_default().to_owned();
@@ -299,16 +279,7 @@ impl CodialApp {
                         continue;
                     }
                     let raw_stage = entry["stage"].as_str().unwrap_or_default();
-                    let visible = match stage {
-                        SlashStage::SpecUpdateTarget | SlashStage::SpecRunTarget => {
-                            matches!(raw_stage, "draft" | "running")
-                        }
-                        SlashStage::SpecCheckTarget => {
-                            matches!(raw_stage, "running" | "done")
-                        }
-                        _ => true,
-                    };
-                    if !visible {
+                    if !matches!(raw_stage, "draft" | "running") {
                         continue;
                     }
                     let title = entry["title"]
@@ -333,16 +304,9 @@ impl CodialApp {
                                 title: title.clone(),
                             },
                         ),
-                        SlashStage::SpecRunTarget => (
+                        _ => (
                             Icon::Play,
                             ToolChip::SpecRun {
-                                spec_id: sid.clone(),
-                                title: title.clone(),
-                            },
-                        ),
-                        _ => (
-                            Icon::Check,
-                            ToolChip::SpecCheck {
                                 spec_id: sid.clone(),
                                 title: title.clone(),
                             },
@@ -404,9 +368,7 @@ impl CodialApp {
                 self.agent.slash_index = 0;
                 if matches!(
                     next_stage,
-                    SlashStage::SpecUpdateTarget
-                        | SlashStage::SpecRunTarget
-                        | SlashStage::SpecCheckTarget
+                    SlashStage::SpecUpdateTarget | SlashStage::SpecRunTarget
                 ) && self.specs.entries().is_empty()
                 {
                     self.spec_request("index", String::new(), Value::Null);
@@ -450,12 +412,12 @@ impl CodialApp {
         }
     }
 
-    pub(in crate::ui::app) fn trigger_sync_notes(&mut self) {
+    pub(in crate::ui::app) fn trigger_codial_workspace(&mut self) {
         self.init_agent();
         self.dispatch_turn(QueuedTurn {
-            display: "✦ sync-docs".into(),
-            content: "✦ sync-docs".into(),
-            action: Some("sync_notes".into()),
+            display: "✦ codial · 工作台".into(),
+            content: "✦ codial · 工作台".into(),
+            action: Some("sync_workspace".into()),
             action_project_id: None,
             action_spec_id: None,
         });
@@ -496,13 +458,6 @@ impl CodialApp {
                     action_project_id: Some(project_id.clone()),
                     action_spec_id: None,
                 }),
-                ToolChip::SyncNotes => Some(QueuedTurn {
-                    display,
-                    content,
-                    action: Some("sync_notes".into()),
-                    action_project_id: None,
-                    action_spec_id: None,
-                }),
                 ToolChip::SpecCreate => {
                     if trimmed.is_empty() {
                         return None;
@@ -531,13 +486,6 @@ impl CodialApp {
                     display,
                     content,
                     action: Some("spec_run".into()),
-                    action_project_id: None,
-                    action_spec_id: Some(spec_id.clone()),
-                }),
-                ToolChip::SpecCheck { spec_id, .. } => Some(QueuedTurn {
-                    display,
-                    content,
-                    action: Some("spec_check".into()),
                     action_project_id: None,
                     action_spec_id: Some(spec_id.clone()),
                 }),

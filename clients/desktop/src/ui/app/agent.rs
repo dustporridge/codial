@@ -1013,9 +1013,6 @@ impl CodialApp {
                 match res {
                     Ok(v) => {
                         a.response(kind, v);
-                        if matches!(kind, Request::Chat) {
-                            a.apply_managed_choice();
-                        }
                         if matches!(
                             kind,
                             Request::Agents | Request::Discover | Request::Save | Request::CapSave
@@ -1265,7 +1262,7 @@ impl CodialApp {
         a.inflight.insert(tab_id, turn.clone());
         if matches!(
             turn.action.as_deref(),
-            Some("spec_create" | "spec_update" | "spec_run" | "spec_check")
+            Some("spec_create" | "spec_update" | "spec_run")
         ) {
             a.spec_refresh_tabs.insert(tab_id);
         }
@@ -2159,7 +2156,6 @@ impl CodialApp {
                         SlashStage::CodialTarget => crate::i18n::t("slash-sync-target"),
                         SlashStage::SpecUpdateTarget => crate::i18n::t("slash-update-target"),
                         SlashStage::SpecRunTarget => crate::i18n::t("slash-run-target"),
-                        SlashStage::SpecCheckTarget => crate::i18n::t("slash-check-target"),
                         SlashStage::UiDesignTarget => crate::i18n::t("agent-design-target"),
                         SlashStage::Root => String::new(),
                     };
@@ -2193,9 +2189,6 @@ impl CodialApp {
                         SlashStage::SpecRunTarget => {
                             "暂无待执行的 Spec（可先使用 /spec-create 新建，或在面板「重开」已完成 Spec）"
                                 .to_owned()
-                        }
-                        SlashStage::SpecCheckTarget => {
-                            "暂无可核对的 Spec（仅显示执行中或已完成的 Spec）".to_owned()
                         }
                         SlashStage::UiDesignTarget => {
                             crate::i18n::t("agent-no-snapshot")

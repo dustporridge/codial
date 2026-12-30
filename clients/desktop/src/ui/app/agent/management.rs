@@ -2,13 +2,12 @@ use super::*;
 use crate::api::encode_path_segment as encode;
 use crate::foundation::theme::{radius, space, text_size};
 use crate::ui::components::{ButtonContent, Icon, icon, labeled};
+use gpui::{Bounds, PathBuilder, canvas, fill, point, size};
 
 #[derive(Default)]
 pub(super) struct Management {
     data: Value,
     selected: Option<String>,
-    focus: String,
-    pending: Option<(String, String)>,
     seq: u64,
     pub(super) loading: bool,
     mutating: bool,
@@ -31,29 +30,139 @@ fn lane_color(idx: usize) -> gpui::Rgba {
     }
 }
 
-fn child_status_brief(chat: &Value, c: &Value) -> (String, gpui::Rgba) {
-    let total = number(chat, "messageCount");
-    let synced = number(c, "synced").min(total);
-    match field(c, "status") {
-        "synced" => (format!("{synced}/{total}"), Theme::accent_green()),
-        "syncing" => (format!("同步中 {synced}/{total}"), Theme::accent_blue()),
-        "failed" => (format!("失败 {synced}/{total}"), Theme::accent_red()),
-        "rebuild" => (format!("待重建 {synced}/{total}"), Theme::accent_amber()),
-        _ => {
-            let gap = total.saturating_sub(synced);
-            if gap > 0 {
-                (format!("{synced}/{total} · 缺{gap}"), Theme::text_muted())
+fn with_alpha(mut c: gpui::Rgba, a: f32) -> gpui::Rgba {
+    c.a = a;
+    c
+}
+
+/// Evaluate a cubic Bezier curve at `t` in [0, 1].
+fn cubic_point(
+    p0: (f32, f32),
+    p1: (f32, f32),
+    p2: (f32, f32),
+    p3: (f32, f32),
+    t: f32,
+) -> (f32, f32) {
+    let u = 1.0 - t;
+    let tt = t * t;
+    let uu = u * u;
+    let uuu = uu * u;
+    let ttt = tt * t;
+    (
+        uuu * p0.0 + 3.0 * uu * t * p1.0 + 3.0 * u * tt * p2.0 + ttt * p3.0,
+        uuu * p0.1 + 3.0 * uu * t * p1.1 + 3.0 * u * tt * p2.1 + ttt * p3.1,
+    )
+}
+
+/// Append a smooth S-curve from `(x0, y0)` to `(x1, y1)` with vertical tangents at both ends.
+fn push_s_curve(
+    pts: &mut Vec<(f32, f32)>,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    steps: usize,
+) {
+    let mid_y = (y0 + y1) * 0.5;
+    let p0 = (x0, y0);
+    let p1 = (x0, mid_y);
+    let p2 = (x1, mid_y);
+    let p3 = (x1, y1);
+    for s in 1..=steps {
+        let t = s as f32 / steps as f32;
+        pts.push(cubic_point(p0, p1, p2, p3, t));
+    }
+}
+
+/// Build the full bottom-to-top branch polyline for one stage:
+/// forks smoothly out from `trunk_x` at `y_bottom`, runs vertically along `lane_x`,
+/// and merges smoothly back into `trunk_x` at `y_top`.
+fn build_branch_arc(
+    trunk_x: f32,
+    lane_x: f32,
+    y_top: f32,
+    y_bottom: f32,
+) -> Vec<(f32, f32)> {
+    let span = (y_bottom - y_top).max(4.0);
+    let curve_h = (span * 0.32).clamp(3.0, 8.0);
+    let y_bot_bend = y_bottom - curve_h;
+    let y_top_bend = y_top + curve_h;
+
+    let mut pts = Vec::with_capacity(24);
+    pts.push((trunk_x, y_bottom));
+    push_s_curve(&mut pts, trunk_x, y_bottom, lane_x, y_bot_bend, 8);
+    if y_bot_bend > y_top_bend + 0.5 {
+        pts.push((lane_x, y_top_bend));
+    }
+    push_s_curve(&mut pts, lane_x, y_top_bend, trunk_x, y_top, 8);
+    pts
+}
+
+/// Allocate normalized vertical fractions summing to 1.0.
+/// Preserves exact `count_i / sum` ratios for normal stages while guaranteeing
+/// tiny stages (e.g. 2 vs 169) remain visibly clickable at `min_frac`.
+fn allocate_fractions(counts: &[u64], min_frac: f32) -> Vec<f32> {
+    let n = counts.len();
+    if n == 0 {
+        return vec![];
+    }
+    let total: u64 = counts.iter().sum();
+    if total == 0 {
+        return vec![1.0 / n as f32; n];
+    }
+    let floor = min_frac.min(1.0 / n as f32);
+    let mut pinned = vec![false; n];
+    let mut out = vec![0.0_f32; n];
+
+    loop {
+        let pinned_count = pinned.iter().filter(|&&p| p).count();
+        let rem_frac = (1.0 - pinned_count as f32 * floor).max(0.0);
+        let rem_total: u64 = counts
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| !pinned[i])
+            .map(|(_, &c)| c)
+            .sum();
+        if rem_total == 0 {
+            for i in 0..n {
+                out[i] = if pinned[i] { floor } else { 0.0 };
+            }
+            break;
+        }
+        let mut newly_pinned = false;
+        for i in 0..n {
+            if pinned[i] {
+                out[i] = floor;
             } else {
-                (format!("{synced}/{total}"), Theme::accent_green())
+                let f = rem_frac * (counts[i] as f32 / rem_total as f32);
+                if f < floor {
+                    pinned[i] = true;
+                    out[i] = floor;
+                    newly_pinned = true;
+                } else {
+                    out[i] = f;
+                }
             }
         }
+        if !newly_pinned {
+            break;
+        }
     }
+    out
+}
+
+#[derive(Clone)]
+struct StageNode {
+    tooltip_text: String,
+    lane_idx: usize,
+    color: gpui::Rgba,
+    frac_top: f32,
+    frac_bottom: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DrawerBtnKind {
     Primary,
-    Soft,
     Secondary,
     Danger,
 }
@@ -68,7 +177,6 @@ fn drawer_btn(
 ) -> gpui::Stateful<gpui::Div> {
     let (bg, fg, weight) = match kind {
         DrawerBtnKind::Primary => (Theme::accent_blue(), Theme::primary_fg(), FontWeight::MEDIUM),
-        DrawerBtnKind::Soft => (Theme::bg_selected(), Theme::accent_blue(), FontWeight::MEDIUM),
         DrawerBtnKind::Secondary => (Theme::bg_card(), Theme::text_secondary(), FontWeight::NORMAL),
         DrawerBtnKind::Danger => (Theme::accent_red(), Theme::primary_fg(), FontWeight::MEDIUM),
     };
@@ -90,7 +198,6 @@ fn drawer_btn(
             d.cursor_pointer()
                 .hover(move |s| match kind {
                     DrawerBtnKind::Primary | DrawerBtnKind::Danger => s.opacity(0.88),
-                    DrawerBtnKind::Soft => s.bg(Theme::bg_hover()).text_color(Theme::accent_blue()),
                     DrawerBtnKind::Secondary => {
                         s.bg(Theme::bg_hover()).text_color(Theme::text_primary())
                     }
@@ -124,21 +231,6 @@ impl Management {
             .filter(|s| !s.is_empty())
             .unwrap_or(id)
             .to_owned()
-    }
-}
-
-impl Agent {
-    pub(super) fn apply_managed_choice(&mut self) {
-        if let Some((id, agent)) = self.management.pending.take()
-            && self.chat_id.as_deref() == Some(id.as_str())
-            && !self.busy
-            && !self.external_busy
-            && self.agent != agent
-        {
-            self.switch_child(agent);
-            self.remember_agent();
-            self.persist_active_session_pref();
-        }
     }
 }
 
@@ -182,13 +274,12 @@ impl CodialApp {
         self.management_request("list", "GET", path, Value::Null);
     }
 
-    pub(super) fn select_relation(&mut self, id: Option<String>, focus: String) {
+    pub(super) fn select_relation(&mut self, id: Option<String>, _focus: String) {
         let m = &mut self.agent.management;
         if m.mutating {
             return;
         }
         m.selected = id;
-        m.focus = focus;
         m.edit_id = None;
         m.confirm_delete_id = None;
         self.refresh_management();
@@ -216,12 +307,9 @@ impl CodialApp {
         };
         if action == "list" {
             m.data = v;
-        } else if action == "cli" {
-            m.notice = "已请求打开原生终端，请核对会话 ID".into();
         } else if let Some(id) = action.strip_prefix("delete:") {
             if m.selected.as_deref() == Some(id) {
                 m.selected = None;
-                m.focus.clear();
             }
             m.confirm_delete_id = None;
             self.forget_local_chat(id.into(), cx);
@@ -247,56 +335,9 @@ impl CodialApp {
         }
     }
 
-    fn continue_chat(&mut self, choice: Option<String>, cx: &mut Context<Self>) {
-        if self.agent.loading {
-            self.agent.management.notice = "请等待当前请求完成".into();
-            return;
-        }
-        let Some(chat) = self.agent.management.chat().cloned() else {
-            return;
-        };
-        let id = field(&chat, "id").to_owned();
-        if let Some(spec) = chat["specId"].as_str() {
-            let record = self
-                .specs
-                .entries()
-                .iter()
-                .find(|v| field(v, "id") == spec)
-                .cloned();
-            if let Some(record) = record
-                && self.health.as_ref().is_some_and(|h| !h.read_only)
-            {
-                self.open_link(self.specs.workspace(), record, Some(("resume", id)), cx);
-            } else {
-                self.agent.management.notice = "未找到可用的 Spec，请检查工作区及只读状态".into();
-            }
-            return;
-        }
-        let open = self.agent.chat_id.as_ref() == Some(&id)
-            || self
-                .agent
-                .tabs
-                .iter()
-                .any(|t| t.chat_id.as_ref() == Some(&id));
-        self.agent.management.pending = choice.map(|a| (id.clone(), a));
-        self.layout.show_agent();
-        self.agent.page = Page::Chat;
-        self.agent.close_popovers();
-        self.open_history_chat_in_tab(
-            id,
-            field(&chat, "title").into(),
-            None,
-            json!({"scope":"workspace"}),
-            cx,
-        );
-        if open {
-            self.agent.apply_managed_choice();
-        }
-    }
-
     /// Two-column History Drawer:
     /// Left: searchable session history list (with inline rename & delete confirm).
-    /// Right: bottom-up proportional Git branch graph for the currently selected session.
+    /// Right: pure bottom-up GPU Bezier Git branch tree for the selected session.
     pub(super) fn render_history_drawer(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let a = &self.agent;
         let m = &a.management;
@@ -338,7 +379,6 @@ impl CodialApp {
                             .active(|s| s.opacity(0.75))
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.agent.management.selected = None;
-                                s.agent.management.focus.clear();
                                 s.open_new_chat_tab(
                                     String::new(),
                                     json!({"scope":"workspace"}),
@@ -352,7 +392,6 @@ impl CodialApp {
                     .child(div().w_full().min_w_0().child(self.session_filter.clone())),
             );
 
-        // Inline notice banner
         if !m.notice.is_empty() {
             left = left.child(
                 div()
@@ -392,7 +431,6 @@ impl CodialApp {
             );
         }
 
-        // Inline rename bar
         if let Some(edit_id) = m.edit_id.clone() {
             let path = endpoint("chats", &edit_id, "");
             left = left.child(
@@ -447,7 +485,6 @@ impl CodialApp {
             );
         }
 
-        // Inline delete confirmation bar
         if let Some(del_id) = m.confirm_delete_id.clone() {
             let path = endpoint("chats", &del_id, "");
             left = left.child(
@@ -565,7 +602,7 @@ impl CodialApp {
                     })
                     .hover(|s| s.bg(Theme::bg_hover()))
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        // Keep drawer open; switch active chat tab & load its branch graph
+                        // Keep drawer open; switch active chat tab & refresh branch tree
                         s.select_relation(Some(id.clone()), String::new());
                         if let Some(sid) = &spec {
                             let record = s
@@ -707,7 +744,6 @@ impl CodialApp {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(left);
 
-        // --- Right column: Bottom-up proportional Git branch graph for selected session ---
         if show_graph {
             drawer = drawer.child(self.render_branch_column(cx));
         }
@@ -717,92 +753,33 @@ impl CodialApp {
 
     fn render_branch_column(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         let m = &self.agent.management;
-        let mut col = div()
-            .id("agent-history-branch-col")
-            .w(px(176.0))
-            .h_full()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .bg(Theme::bg_panel())
-            .border_l_1()
-            .border_color(Theme::border());
 
         let Some(chat) = m.chat() else {
-            return col.child(
-                div()
-                    .p(px(space::MD))
-                    .text_size(px(text_size::BODY))
-                    .text_color(Theme::text_muted())
-                    .child(if m.loading {
-                        "加载分支…"
-                    } else {
-                        "暂无分支信息"
-                    }),
-            );
+            return div()
+                .id("agent-history-branch-col")
+                .w(px(64.0))
+                .h_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .flex_none()
+                .bg(Theme::bg_panel())
+                .border_l_1()
+                .border_color(Theme::border())
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(Theme::text_muted())
+                        .child(if m.loading { "…" } else { "—" }),
+                );
         };
 
-        let id = field(chat, "id").to_string();
         let total = number(chat, "messageCount");
         let children = rows(chat, "children");
         let segments = rows(chat, "segments");
-        let busy = children.iter().any(|c| c["running"] == "busy") || chat["syncing"].is_string();
 
-        // Header: main trunk summary + refresh
-        col = col.child(
-            div()
-                .flex_none()
-                .px(px(space::SM))
-                .py(px(space::SM))
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(space::XS))
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .font_family("Consolas")
-                        .text_size(px(text_size::BODY))
-                        .line_height(px(18.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(Theme::text_primary())
-                        .child(format!("main · {total}条")),
-                )
-                .child(
-                    div()
-                        .id("branch-col-refresh")
-                        .flex_none()
-                        .w(px(20.0))
-                        .h(px(20.0))
-                        .rounded(px(radius::SM))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(Theme::text_muted())
-                        .when(m.loading, |d| d.opacity(0.45))
-                        .when(!m.loading, |d| {
-                            d.cursor_pointer()
-                                .hover(|s| {
-                                    s.bg(Theme::bg_hover()).text_color(Theme::text_primary())
-                                })
-                        })
-                        .tooltip(tree::tooltip(crate::tr!("common-refresh")))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            if !s.agent.management.loading {
-                                s.refresh_management();
-                                cx.notify();
-                            }
-                        }))
-                        .child(icon(if m.loading {
-                            Icon::Loading
-                        } else {
-                            Icon::Refresh
-                        })),
-                ),
-        );
-
-        // Stable lane order
+        // Build stable branch lane order
         let mut branch_agents: Vec<String> = Vec::new();
         for seg in segments {
             let aid = field(seg, "agentId");
@@ -817,406 +794,278 @@ impl CodialApp {
             }
         }
 
-        const LANE_W: f32 = 12.0;
-        let graph_w = LANE_W * (1 + branch_agents.len()) as f32;
+        let trunk_x = 14.0_f32;
+        let lane_step = 13.0_f32;
+        let max_lanes = branch_agents.len().max(1);
+        let col_w = (trunk_x + (max_lanes as f32) * lane_step + 18.0).clamp(56.0, 96.0);
 
-        // Bottom-up Git branch graph (newest stage at top, earliest stage 1..k at bottom)
-        let mut scroll_body = div()
-            .id("branch-graph-scroll")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(px(space::XS))
-            .pb(px(space::SM))
-            .flex()
-            .flex_col()
-            .justify_end();
+        // Build bottom-up stage nodes (top = newest, bottom = earliest) with normalized [0..1] fractions
+        // so the entire tree always fits cleanly inside the visible panel height without overflowing.
+        const MIN_STAGE_FRAC: f32 = 0.055;
+        let mut nodes: Vec<StageNode> = Vec::new();
+        let mut cursor_f = 0.0_f32;
 
         if !segments.is_empty() {
-            // Display order is reversed (top = newest, bottom = earliest)
             let rev_segs: Vec<&Value> = segments.iter().rev().collect();
-            let seg_len = rev_segs.len();
-            let mut lane_spans: Vec<Option<(usize, usize)>> = vec![None; branch_agents.len()];
-            for (row_idx, seg) in rev_segs.iter().enumerate() {
-                if let Some(lane_idx) = branch_agents
-                    .iter()
-                    .position(|a| a == field(seg, "agentId"))
-                {
-                    lane_spans[lane_idx] = Some(match lane_spans[lane_idx] {
-                        Some((first, _)) => (first, row_idx),
-                        None => (row_idx, row_idx),
-                    });
-                }
-            }
-
-            let mut rows_box = div().flex().flex_col().min_w_0();
-            let total_f = total.max(1) as f32;
-            for (row_idx, seg) in rev_segs.iter().enumerate() {
-                let agent = field(seg, "agentId").to_owned();
-                let lane_idx = branch_agents
-                    .iter()
-                    .position(|a| a == &agent)
-                    .unwrap_or(0);
-                let color = lane_color(lane_idx);
-                let selected = m.focus == agent;
+            let counts: Vec<u64> = rev_segs
+                .iter()
+                .map(|s| number(s, "to").saturating_sub(number(s, "from")) + 1)
+                .collect();
+            let fracs = allocate_fractions(&counts, MIN_STAGE_FRAC);
+            for ((seg, &count), frac) in rev_segs.iter().zip(&counts).zip(fracs) {
+                let aid = field(seg, "agentId");
+                let lane_idx = branch_agents.iter().position(|a| a == aid).unwrap_or(0);
                 let from = number(seg, "from");
                 let to = number(seg, "to");
-                let count = to.saturating_sub(from) + 1;
-                let row_h = ((count as f32 / total_f) * 168.0).clamp(34.0, 108.0);
-                let start_y = 5.0_f32;
-                let end_y = (row_h - 5.0).max(start_y + 8.0);
-                let mid_y = row_h * 0.5;
-
-                let mut rails = div().relative().w(px(graph_w)).h(px(row_h)).flex_none();
-                let trunk_center_x = LANE_W * 0.5;
-                let active_center_x = LANE_W * (1 + lane_idx) as f32 + LANE_W * 0.5;
-
-                // Main trunk vertical line
-                let mut trunk = div()
-                    .absolute()
-                    .left(px(trunk_center_x - 1.0))
-                    .w(px(2.))
-                    .bg(Theme::text_muted())
-                    .opacity(0.45);
-                if seg_len == 1 {
-                    trunk = trunk.top(px(start_y)).h(px(end_y - start_y));
-                } else if row_idx == 0 {
-                    trunk = trunk.top(px(start_y)).bottom_0();
-                } else if row_idx + 1 == seg_len {
-                    trunk = trunk.top_0().h(px(end_y));
-                } else {
-                    trunk = trunk.top_0().bottom_0();
-                }
-                rails = rails.child(trunk);
-
-                // Continuity lines for other branches spanning across this row
-                for (b_idx, span) in lane_spans.iter().enumerate() {
-                    if b_idx == lane_idx {
-                        continue;
-                    }
-                    let Some((first, last)) = *span else {
-                        continue;
-                    };
-                    if row_idx <= first || row_idx >= last {
-                        continue;
-                    }
-                    let bx = LANE_W * (1 + b_idx) as f32 + LANE_W * 0.5 - 1.0;
-                    rails = rails.child(
-                        div()
-                            .absolute()
-                            .left(px(bx))
-                            .top_0()
-                            .bottom_0()
-                            .w(px(2.))
-                            .bg(lane_color(b_idx))
-                            .opacity(0.35),
-                    );
-                }
-
-                // Active branch span bar + top/bottom connectors to main trunk
-                rails = rails
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(trunk_center_x))
-                            .top(px(start_y - 1.0))
-                            .w(px(active_center_x - trunk_center_x))
-                            .h(px(2.))
-                            .bg(color)
-                            .opacity(0.75),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(trunk_center_x))
-                            .top(px(end_y - 1.0))
-                            .w(px(active_center_x - trunk_center_x))
-                            .h(px(2.))
-                            .bg(color)
-                            .opacity(0.75),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(active_center_x - 2.0))
-                            .top(px(start_y))
-                            .w(px(4.))
-                            .h(px(end_y - start_y))
-                            .rounded(px(2.))
-                            .bg(color),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(active_center_x - 3.5))
-                            .top(px(mid_y - 3.5))
-                            .w(px(7.))
-                            .h(px(7.))
-                            .rounded(px(3.5))
-                            .bg(color),
-                    );
-
-                let key = agent.clone();
-                rows_box = rows_box.child(
-                    div()
-                        .id(("drawer-seg", row_idx))
-                        .flex()
-                        .items_center()
-                        .gap(px(space::XS))
-                        .h(px(row_h))
-                        .min_w_0()
-                        .pr(px(space::XS))
-                        .rounded(px(radius::MD))
-                        .bg(if selected {
-                            Theme::bg_selected()
-                        } else {
-                            gpui::rgba(0x00000000)
-                        })
-                        .cursor_pointer()
-                        .hover(|s| s.bg(Theme::bg_hover()))
-                        .active(|s| s.opacity(0.75))
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.agent.management.focus =
-                                if selected { String::new() } else { key.clone() };
-                            cx.notify();
-                        }))
-                        .child(rails)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(text_size::BODY))
-                                        .line_height(px(16.))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(color)
-                                        .child(m.name(&agent)),
-                                )
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .min_w_0()
-                                        .truncate()
-                                        .font_family("Consolas")
-                                        .text_size(px(11.0))
-                                        .line_height(px(15.))
-                                        .text_color(Theme::text_muted())
-                                        .child(format!("{from}–{to} ({count})")),
-                                ),
-                        ),
-                );
+                nodes.push(StageNode {
+                    tooltip_text: format!("{} · {from}–{to} ({count} 条)", m.name(aid)),
+                    lane_idx,
+                    color: lane_color(lane_idx),
+                    frac_top: cursor_f,
+                    frac_bottom: (cursor_f + frac).min(1.0),
+                });
+                cursor_f += frac;
             }
-            scroll_body = scroll_body.child(rows_box);
-        } else if children.is_empty() {
-            scroll_body = scroll_body.child(
-                div()
-                    .p(px(space::SM))
-                    .text_size(px(text_size::BODY))
-                    .text_color(Theme::text_muted())
-                    .child("暂无子会话分支"),
-            );
-        } else {
-            // Fallback bottom-up list of bound children when segments are empty
-            let mut rows_box = div().flex().flex_col().min_w_0();
+        } else if !children.is_empty() {
             let rev_children: Vec<&Value> = children.iter().rev().collect();
-            let c_len = rev_children.len();
-            let node_y = 14.0_f32;
-            for (i, c) in rev_children.iter().enumerate() {
-                let agent = field(c, "agentId").to_owned();
-                let lane_idx = branch_agents.iter().position(|a| a == &agent).unwrap_or(i);
-                let color = lane_color(lane_idx);
-                let selected = m.focus == agent;
+            let counts: Vec<u64> = rev_children
+                .iter()
+                .map(|c| number(c, "synced").max(1))
+                .collect();
+            let fracs = allocate_fractions(&counts, MIN_STAGE_FRAC);
+            for (c, frac) in rev_children.iter().zip(fracs) {
+                let aid = field(c, "agentId");
+                let lane_idx = branch_agents.iter().position(|a| a == aid).unwrap_or(0);
                 let synced = number(c, "synced").min(total);
-                let mut rails = div().relative().w(px(graph_w)).h(px(28.)).flex_none();
-                let trunk_center_x = LANE_W * 0.5;
-                let active_center_x = LANE_W * (1 + lane_idx) as f32 + LANE_W * 0.5;
-                if c_len > 1 {
-                    let mut trunk = div()
-                        .absolute()
-                        .left(px(trunk_center_x - 1.0))
-                        .w(px(2.))
-                        .bg(Theme::text_muted())
-                        .opacity(0.45);
-                    if i == 0 {
-                        trunk = trunk.top(px(node_y)).bottom_0();
-                    } else if i + 1 == c_len {
-                        trunk = trunk.top_0().h(px(node_y));
-                    } else {
-                        trunk = trunk.top_0().bottom_0();
-                    }
-                    rails = rails.child(trunk);
-                }
-                rails = rails
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(trunk_center_x))
-                            .top(px(node_y - 1.0))
-                            .w(px(active_center_x - trunk_center_x))
-                            .h(px(2.))
-                            .bg(color)
-                            .opacity(0.75),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(px(active_center_x - 3.5))
-                            .top(px(node_y - 3.5))
-                            .w(px(7.))
-                            .h(px(7.))
-                            .rounded(px(3.5))
-                            .bg(color),
-                    );
-                let key = agent.clone();
-                rows_box = rows_box.child(
-                    div()
-                        .id(("drawer-child-fb", i))
-                        .flex()
-                        .items_center()
-                        .gap(px(space::XS))
-                        .h(px(28.))
-                        .min_w_0()
-                        .pr(px(space::XS))
-                        .rounded(px(radius::MD))
-                        .bg(if selected {
-                            Theme::bg_selected()
-                        } else {
-                            gpui::rgba(0x00000000)
-                        })
-                        .cursor_pointer()
-                        .hover(|s| s.bg(Theme::bg_hover()))
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.agent.management.focus =
-                                if selected { String::new() } else { key.clone() };
-                            cx.notify();
-                        }))
-                        .child(rails)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(text_size::BODY))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(color)
-                                .child(m.name(&agent)),
-                        )
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_family("Consolas")
-                                .text_size(px(11.0))
-                                .text_color(Theme::text_muted())
-                                .child(format!("{synced}/{total}")),
-                        ),
-                );
+                nodes.push(StageNode {
+                    tooltip_text: format!("{} · {synced}/{total} 条", m.name(aid)),
+                    lane_idx,
+                    color: lane_color(lane_idx),
+                    frac_top: cursor_f,
+                    frac_bottom: (cursor_f + frac).min(1.0),
+                });
+                cursor_f += frac;
             }
-            scroll_body = scroll_body.child(rows_box);
         }
 
-        col = col.child(scroll_body);
-
-        // Compact selected child session action footer
-        if let Some(c) = children.iter().find(|c| field(c, "agentId") == m.focus) {
-            let agent = field(c, "agentId").to_owned();
-            let native = field(c, "nativeId").to_owned();
-            let (brief, brief_color) = child_status_brief(chat, c);
-            let mut actions = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap(px(space::XS));
-
-            if let Some(cfg) = m.agent(&agent).filter(|v| v["enabled"] == true) {
-                if !busy && chat["specId"].is_null() {
-                    let a = agent.clone();
-                    actions = actions.child(drawer_btn(
-                        "drawer-continue-child",
-                        "切换继续",
-                        DrawerBtnKind::Soft,
-                        false,
-                        cx,
-                        move |s, cx| s.continue_chat(Some(a.clone()), cx),
-                    ));
-                    if cfg["cli"] == true
-                        && c["rebuild"] != true
-                        && self.health.as_ref().is_some_and(|h| !h.read_only)
-                    {
-                        let path = format!("chats/{}/cli/{}", encode(&id), encode(&agent));
-                        actions = actions.child(drawer_btn(
-                            "drawer-open-cli",
-                            "CLI",
-                            DrawerBtnKind::Secondary,
-                            m.mutating,
-                            cx,
-                            move |s, _| {
-                                s.management_request("cli", "POST", path.clone(), json!({}))
-                            },
-                        ));
-                    }
-                }
-            }
-            if !native.is_empty() {
-                let text = native.clone();
-                actions = actions.child(drawer_btn(
-                    "drawer-copy-child",
-                    "复制 ID",
-                    DrawerBtnKind::Secondary,
-                    false,
-                    cx,
-                    move |s, cx| {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.clone()));
-                        s.agent.management.notice = "已复制原生会话 ID".into();
-                    },
-                ));
-            }
-
-            col = col.child(
+        let col = div()
+            .id("agent-history-branch-col")
+            .w(px(col_w))
+            .h_full()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .bg(Theme::bg_panel())
+            .border_l_1()
+            .border_color(Theme::border())
+            .child(
                 div()
                     .flex_none()
-                    .p(px(space::SM))
-                    .border_t_1()
-                    .border_color(Theme::border())
-                    .bg(Theme::bg_popover())
+                    .px(px(space::XS))
+                    .py(px(space::SM))
                     .flex()
-                    .flex_col()
-                    .gap(px(space::XS))
+                    .items_center()
+                    .justify_between()
+                    .gap(px(2.))
                     .child(
                         div()
+                            .id("branch-col-total")
+                            .min_w_0()
+                            .truncate()
+                            .pl(px(4.))
+                            .font_family("Consolas")
+                            .text_size(px(11.0))
+                            .line_height(px(16.))
+                            .text_color(Theme::text_muted())
+                            .tooltip(tree::tooltip(format!("主会话 · 共 {total} 条消息")))
+                            .child(format!("{total}")),
+                    )
+                    .child(
+                        div()
+                            .id("branch-col-refresh")
+                            .flex_none()
+                            .w(px(18.0))
+                            .h(px(18.0))
+                            .rounded(px(radius::SM))
                             .flex()
                             .items_center()
-                            .justify_between()
-                            .gap(px(space::XS))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(text_size::BODY))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(Theme::text_primary())
-                                    .child(m.name(&agent)),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .font_family("Consolas")
-                                    .text_size(px(11.0))
-                                    .text_color(brief_color)
-                                    .child(brief),
-                            ),
-                    )
-                    .child(actions),
+                            .justify_center()
+                            .text_color(Theme::text_muted())
+                            .when(m.loading, |d| d.opacity(0.45))
+                            .when(!m.loading, |d| {
+                                d.cursor_pointer()
+                                    .hover(|s| {
+                                        s.bg(Theme::bg_hover()).text_color(Theme::text_primary())
+                                    })
+                            })
+                            .tooltip(tree::tooltip(crate::tr!("common-refresh")))
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                if !s.agent.management.loading {
+                                    s.refresh_management();
+                                    cx.notify();
+                                }
+                            }))
+                            .child(icon(if m.loading {
+                                Icon::Loading
+                            } else {
+                                Icon::Refresh
+                            })),
+                    ),
+            );
+
+        if nodes.is_empty() {
+            return col.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(11.0))
+                    .text_color(Theme::text_muted())
+                    .child("—"),
             );
         }
 
-        col
+        // Continuation spans (in normalized [0..1] coordinates) for lanes appearing in multiple stages
+        let mut lane_spans: Vec<Option<(f32, f32)>> = vec![None; max_lanes];
+        for node in &nodes {
+            let mid_f = (node.frac_top + node.frac_bottom) * 0.5;
+            lane_spans[node.lane_idx] = Some(match lane_spans[node.lane_idx] {
+                Some((min_f, _)) => (min_f, mid_f),
+                None => (mid_f, mid_f),
+            });
+        }
+
+        // Thin, crisp GPU vector canvas dynamically fitted to the actual container height
+        let paint_nodes = nodes.clone();
+        let paint_spans = lane_spans.clone();
+        let panel_bg = Theme::bg_panel();
+        let trunk_color = with_alpha(Theme::text_muted(), 0.42);
+        let trunk_dot = with_alpha(Theme::text_secondary(), 0.8);
+
+        let vector_layer = canvas(
+            move |_, _, _| (),
+            move |bounds, _, window, _| {
+                let avail_h = f32::from(bounds.size.height).max(24.0);
+                let pos = |x: f32, y: f32| {
+                    point(bounds.origin.x + px(x), bounds.origin.y + px(y))
+                };
+                let paint_circle = |cx: f32, cy: f32, r: f32, color: gpui::Rgba, w: &mut gpui::Window| {
+                    w.paint_quad(
+                        fill(
+                            Bounds::new(
+                                point(bounds.origin.x + px(cx - r), bounds.origin.y + px(cy - r)),
+                                size(px(r * 2.0), px(r * 2.0)),
+                            ),
+                            color,
+                        )
+                        .corner_radii(px(r)),
+                    );
+                };
+
+                let y_first = paint_nodes
+                    .first()
+                    .map(|n| n.frac_top * avail_h)
+                    .unwrap_or(0.0);
+                let y_last = paint_nodes
+                    .last()
+                    .map(|n| n.frac_bottom * avail_h)
+                    .unwrap_or(avail_h);
+
+                // 1. Thin main trunk line
+                let mut trunk_path = PathBuilder::stroke(px(1.2));
+                trunk_path.move_to(pos(trunk_x, y_first));
+                trunk_path.line_to(pos(trunk_x, y_last));
+                if let Ok(shape) = trunk_path.build() {
+                    window.paint_path(shape, trunk_color);
+                }
+
+                // 2. Subtle continuation lines for recurring branches
+                for (lane_idx, span) in paint_spans.iter().enumerate() {
+                    let Some((min_f, max_f)) = *span else {
+                        continue;
+                    };
+                    if max_f - min_f < 1e-4 {
+                        continue;
+                    }
+                    let lx = trunk_x + (1 + lane_idx) as f32 * lane_step;
+                    let mut cont = PathBuilder::stroke(px(1.0));
+                    cont.move_to(pos(lx, min_f * avail_h));
+                    cont.line_to(pos(lx, max_f * avail_h));
+                    if let Ok(shape) = cont.build() {
+                        window.paint_path(shape, with_alpha(lane_color(lane_idx), 0.18));
+                    }
+                }
+
+                // 3. Crisp thin S-curve branch arcs
+                for node in &paint_nodes {
+                    let lx = trunk_x + (1 + node.lane_idx) as f32 * lane_step;
+                    let y_top = node.frac_top * avail_h;
+                    let y_bottom = node.frac_bottom * avail_h;
+                    let pts = build_branch_arc(trunk_x, lx, y_top, y_bottom);
+                    if pts.len() < 2 {
+                        continue;
+                    }
+                    let mut curve = PathBuilder::stroke(px(1.5));
+                    curve.move_to(pos(pts[0].0, pts[0].1));
+                    for &(x, y) in &pts[1..] {
+                        curve.line_to(pos(x, y));
+                    }
+                    if let Ok(shape) = curve.build() {
+                        window.paint_path(shape, node.color);
+                    }
+                }
+
+                // 4. Minimal trunk junction dots
+                paint_circle(trunk_x, y_first, 2.0, trunk_dot, window);
+                for node in &paint_nodes {
+                    paint_circle(trunk_x, node.frac_bottom * avail_h, 1.8, trunk_dot, window);
+                }
+
+                // 5. Minimal hollow-ring nodes on each branch
+                for node in &paint_nodes {
+                    let lx = trunk_x + (1 + node.lane_idx) as f32 * lane_step;
+                    let mid_y = (node.frac_top + node.frac_bottom) * 0.5 * avail_h;
+                    paint_circle(lx, mid_y, 3.2, node.color, window);
+                    paint_circle(lx, mid_y, 1.5, panel_bg, window);
+                }
+            },
+        )
+        .size_full();
+
+        // Hover hit zones strictly aligned to the same [0..1] vertical fractions
+        let mut hit_overlay = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .flex_col();
+        for (idx, node) in nodes.iter().enumerate() {
+            let frac = (node.frac_bottom - node.frac_top).max(0.0);
+            hit_overlay = hit_overlay.child(
+                div()
+                    .id(("branch-hit", idx))
+                    .w_full()
+                    .h(gpui::relative(frac))
+                    .rounded(px(radius::SM))
+                    .hover(|s| s.bg(Theme::bg_hover()).opacity(0.35))
+                    .tooltip(tree::tooltip(node.tooltip_text.clone())),
+            );
+        }
+
+        let tree_body = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .py(px(space::MD))
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .child(vector_layer)
+                    .child(hit_overlay),
+            );
+
+        col.child(tree_body)
     }
 }
 
@@ -1225,20 +1074,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn child_navigation_never_switches_a_different_or_busy_tab() {
-        let mut agent = Agent::default();
-        agent.agent = "alpha".into();
-        agent.chat_id = Some("chat".into());
-        agent.management.pending = Some(("other".into(), "beta".into()));
-        agent.apply_managed_choice();
-        assert_eq!(agent.agent, "alpha");
-        agent.busy = true;
-        agent.management.pending = Some(("chat".into(), "beta".into()));
-        agent.apply_managed_choice();
-        assert_eq!(agent.agent, "alpha");
-        agent.busy = false;
-        agent.management.pending = Some(("chat".into(), "beta".into()));
-        agent.apply_managed_choice();
-        assert_eq!(agent.agent, "beta");
+    fn branch_arc_starts_and_ends_on_trunk_and_reaches_lane() {
+        let pts = build_branch_arc(14.0, 27.0, 20.0, 100.0);
+        assert!(pts.len() >= 16);
+        let first = pts.first().unwrap();
+        let last = pts.last().unwrap();
+        assert!((first.0 - 14.0).abs() < 1e-4 && (first.1 - 100.0).abs() < 1e-4);
+        assert!((last.0 - 14.0).abs() < 1e-4 && (last.1 - 20.0).abs() < 1e-4);
+        let max_x = pts.iter().map(|p| p.0).fold(0.0_f32, f32::max);
+        assert!((max_x - 27.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn fractions_preserve_exact_ratios_and_keep_tiny_stages_visible() {
+        // Normal ratios: 50 : 100 : 50 -> exact 1 : 2 : 1
+        let balanced = allocate_fractions(&[50, 100, 50], 0.055);
+        assert!((balanced[1] / balanced[0] - 2.0).abs() < 1e-4);
+        assert!((balanced.iter().sum::<f32>() - 1.0).abs() < 1e-4);
+
+        // Extreme ratios: 2 vs 169 -> tiny stage pinned at min_frac, total still exactly 1.0
+        let skewed = allocate_fractions(&[2, 169], 0.055);
+        assert!((skewed[0] - 0.055).abs() < 1e-4);
+        assert!((skewed[1] - 0.945).abs() < 1e-4);
+        assert!((skewed.iter().sum::<f32>() - 1.0).abs() < 1e-4);
     }
 }

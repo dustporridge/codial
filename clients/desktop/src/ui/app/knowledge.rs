@@ -405,10 +405,10 @@ impl CodialApp {
                     })
                     .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
                     .tooltip(tree::tooltip(
-                        "通过 Agent 按需增量同步缺失或已过期的节点状态文档（/sync-docs）",
+                        "通过 Agent 按需增量同步工作台分类与缺失/过期节点状态文档（/codial）",
                     ))
                     .on_click(cx.listener(|a, _, _, cx| {
-                        a.trigger_sync_notes();
+                        a.trigger_codial_workspace();
                         cx.notify();
                     }))
                     .child(SharedString::from(sync_label)),
@@ -484,7 +484,7 @@ impl CodialApp {
             );
             if current.is_empty() {
                 body = body.child(hint(
-                    "尚无状态文档，可点击右上角「同步文档」或在对话中输入 /sync-docs 按需生成。",
+                    "尚无状态文档，可点击右上角「同步文档」或在对话中输入 /codial 按需生成。",
                 ));
             } else {
                 let parsed = documents::markdown::parse_structured(current);

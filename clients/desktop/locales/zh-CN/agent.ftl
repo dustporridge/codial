@@ -33,7 +33,6 @@ agent-spec-help = 先输入需求，再生成文档提案。这里不会执行�
 slash-sync-target = 选择同步目标（Esc 返回）
 slash-update-target = 选择要修改的 Spec（Esc 返回）
 slash-run-target = 选择要执行的 Spec（Esc 返回）
-slash-check-target = 选择要核对的 Spec（Esc 返回）
 conversation-tool-count = 已调用 { $value } 个工具
 conversation-collapse = 收起
 conversation-expand = 展开
