@@ -60,7 +60,12 @@ async fn write_key(app: App, key: &'static str, body: Value) -> Response {
     .await
 }
 
-async fn classify_queue(State(app): State<App>, Query(q): Query<Filters>) -> Response {
+async fn classify_queue(State(app): State<App>, Query(mut q): Query<Filters>) -> Response {
+    // The HTTP review screen includes tasks owned by humans. MCP only receives
+    // actionable Agent targets by default, even when the same unit has both.
+    if q.get("mode").is_none_or(|mode| mode == "review") {
+        q.insert("mode".into(), "interactive".into());
+    }
     read_key(app, "classify/queue", q).await
 }
 async fn classify_explain(State(app): State<App>, Query(q): Query<Filters>) -> Response {

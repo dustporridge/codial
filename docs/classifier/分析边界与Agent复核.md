@@ -4,7 +4,7 @@
 
 本篇说明静态分析“做到什么程度就足够”，哪些不准确或未知是设计上允许接受的，以及 Codial 如何通过分层同步门禁把剩余问题交给 Agent 或人工复核。
 
-[增量同步状态](../../server/app/src/workflows/sync_state.rs) 计算 L1/L3/L5 待处理项；[提案校验门禁](../../server/modules/classifier/src/enhancement/agent.rs) 约束 Agent 写入；[复核覆盖层](../../server/modules/classifier/src/enhancement/review/overlay.rs) 负责将裁决无损叠加到静态快照上。
+[ChangeSet](../../server/modules/classifier/src/incremental/mod.rs) 在同一份投影视图上判定任务。[工作流](../../server/app/src/workflows/sync_state.rs) 汇总状态，[提案校验](../../server/modules/classifier/src/enhancement/agent.rs) 约束 Agent 写入，[复核覆盖层](../../server/modules/classifier/src/enhancement/review/overlay.rs) 将有效裁决叠加到静态快照上。
 
 ## 1. 静态分析的能力边界：哪些“不准”可以接受
 
@@ -21,15 +21,19 @@ Codial 坚持 **宁缺毋滥（精确率优先于召回率）**，将静态分�
 
 ## 2. L1 / L3 / L5 增量同步门禁
 
-`codial_sync_state`（[sync_state.rs](../../server/app/src/workflows/sync_state.rs)）按工程与工作台聚合三层健康度，告诉 Agent 和用户“还差什么、该不该介入”：
+同一工程、同一快照、默认筛选条件下，`codial_sync_state` 的 `summary.l1Pending`、`codial_layer_status` 的 `l1.reviewQueueTotal` 和 `codial_classify_queue` 的 `total` 相等。状态查询只读，不会改写旧裁决或确认基线。
 
-| 层级 | 追踪指标 | 含义与触发条件 |
+| 层级 | Agent 待办 | 自动处理和人工复核 |
 |---|---|---|
-| **L1 单元分类** | `l1Unclassified`、`l1LowConf`、`l1Stale`、`l1Orphan` | 未分类单元、低置信度猜测单元、源码变更导致旧复核指纹失效的单元、已删除源码遗留的孤儿裁决 |
-| **L3 业务模块** | `autoModules`、`confirmedModules` | 仍停留在静态自动聚类（`auto:` 前缀）尚未确认的模块数 |
-| **L5 业务域** | `dirtyDomains`、`unassignedConfirmedModules` | 成员变更失效的业务域、以及已确认但尚未归属任何业务域的模块 |
+| L1 基础分类 | 同一单元只进一次队列。主原因依次为未解决反馈、过期裁决、规则冲突、未分类、低置信度、方法冲突 | 人工锁按单元和方法分别生效。测试、生成代码和未分类的纯契约默认跳过常规复核。缺失单元的旧裁决保留在 `orphanDecisions` 中 |
+| L3 业务模块 | 尚未分配或位于自动模块的当前功能链路，对应 `module_plan_context(filter="auto")` | 已继承的链路计入 `autoInheritedChains`。消失的链路计入 `staleModuleChains`，保留旧引用，不能提交消失的 ID |
+| L5 业务域 | 未归属的确认模块，以及有显式脏标记或缺失模块的 Agent 业务域 | 人工业务域需要复核时进入 `humanDomains`。工程过滤只涵盖关联该工程的业务域 |
 
-系统据此给出 `needsAgent` 与 `recommendedAction`（如 `classify_incremental`、`module_incremental`、`domain_incremental`、`none`），使 `/codial` 同步命令按需增量推进，不重复扫描或重规划已稳定的部分。
+`pending`、`needsAgent` 和 `recommendedAction` 只反映 Agent 能处理的任务。人工待办见 `needsHuman`、`summary.humanPending` 和各层明细。已确认数据的原始计数（例如 `staleDecisions`）可能覆盖同一单元的多条裁决，不能相加推算待办。
+
+MCP 的 `classify_queue` 默认 `mode="review"`，`mode="human"` 可只读查看仍存在且需人工复核的单元。`mode="all"` 还包含已确认和排除项。HTTP 复核界面沿用原有的合并列表。同一单元的类裁决与方法裁决可以分别属于人工和 Agent。只处理未被 `humanLocked` 或 `lockedMethods` 保护的目标。
+
+第一阶段复用现有结构指纹和同锚点继承规则。后续依次处理 L1 语义指纹、链路与模块边界、身份匹配、跨工程契约与业务域依赖、分阶段同步和回归验证。
 
 ## 3. Agent 复核提案的硬校验门禁
 
@@ -50,6 +54,8 @@ Agent 或外部模型不能直接改写分类结果，必须通过 [ProposalInde
 
 ## 5. 回归观察点
 
-- 验证源码方法签名修改后，旧复核条目被标记为 `l1Stale` 而不会静默套用。
+- 验证源码方法签名修改后，旧复核条目计入 `staleDecisions`，按裁决来源分流。
 - 验证 Agent 提交缺少 `fingerprint`、无有效证据或目标单元不存在的提案时，门禁返回结构化 `ReviewIssue` 拒绝写入。
-- 验证确认全部 L1/L3/L5 后，`codial_sync_state` 返回 `needsAgent: false`、`recommendedAction: "none"`。
+- 验证全部 Agent 待办完成后，`needsAgent` 为 false 且 `recommendedAction` 为 `none`。人工待办仍然可见。
+
+从仓库根目录执行 `cargo test --manifest-path server/Cargo.toml -p codial-app --test incremental_sync -- --nocapture` 可复现 12 个 Java 类的冷扫、复扫和单类修改。输出包含文件处理、调用绑定、分类、链路投影的微秒耗时以及序列化队列页的 UTF-8 字节数。耗时随环境变化，字节数只用于比较上下文体积，实际模型 Token 需另行测量。

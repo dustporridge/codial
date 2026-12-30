@@ -19,18 +19,9 @@ impl Workspace {
         let store = codial_classifier::storage::reviews::load(&self.root)?;
         match op {
             "classify/queue" => {
-                let feedback_units: HashSet<String> = self
-                    .config
-                    .extra
-                    .get("layerFeedback")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter(|f| f["status"] != "resolved" && f["toLayer"] == "L1")
-                    .flat_map(|f| items(f, "targets"))
-                    .filter(|t| t["kind"] == "unit")
-                    .filter_map(|t| t["id"].as_str().map(str::to_owned))
-                    .collect();
+                let feedback_units = codial_classifier::incremental::feedback_units(
+                    self.config.extra.get("layerFeedback"),
+                );
                 queue(data, &store, &feedback_units, q)
             }
             "classify/explain" => explain(

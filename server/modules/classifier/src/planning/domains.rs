@@ -1,5 +1,6 @@
 //! Cross-project business domains reference existing modules without changing L3 ownership.
 
+use crate::incremental::DomainChanges;
 use crate::model::records::items;
 pub use crate::planning::EvidenceRef;
 use crate::planning::{BusinessDomain as Domain, DomainMember as Member};
@@ -603,29 +604,29 @@ pub fn context(g: &Value, op: &str, args: &Value) -> Result<Value> {
     }
     // business_domain_plan_context: paginate confirmed modules first, do not repeat domains/pending after page 0
     let filter_mode = args["filter"].as_str().unwrap_or("all");
-    let assigned_modules: HashSet<&str> = items(g, "businessDomains")
-        .iter()
-        .flat_map(|d| items(d, "members"))
-        .filter_map(|m| m["moduleId"].as_str())
-        .collect();
-    let dirty_modules: HashSet<&str> = items(g, "businessDomains")
-        .iter()
-        .filter(|d| d["dirty"] == true)
-        .flat_map(|d| items(d, "members"))
-        .filter_map(|m| m["moduleId"].as_str())
-        .collect();
-    let mut modules: Vec<&Value> = items(g, "modules")
-        .iter()
-        .filter(|m| {
-            let mid = m["id"].as_str().unwrap_or_default();
-            let is_auto = mid.starts_with("auto:");
-            match filter_mode {
-                "unassigned" => !is_auto && !assigned_modules.contains(mid),
-                "dirty" => dirty_modules.contains(mid),
-                _ => true,
-            }
-        })
-        .collect();
+    let changes = DomainChanges::evaluate(g, None);
+    let dirty_ids: HashSet<_> = changes.dirty.iter().map(|d| d.id).collect();
+    let is_dirty = |d: &Value| d["id"].as_str().is_some_and(|id| dirty_ids.contains(id));
+    let mut modules = match filter_mode {
+        "unassigned" => changes.unassigned,
+        "dirty" => {
+            let dirty_modules: HashSet<_> = items(g, "businessDomains")
+                .iter()
+                .filter(|d| is_dirty(d))
+                .flat_map(|d| items(d, "members"))
+                .filter_map(|m| m["moduleId"].as_str())
+                .collect();
+            items(g, "modules")
+                .iter()
+                .filter(|m| {
+                    m["id"]
+                        .as_str()
+                        .is_some_and(|id| dirty_modules.contains(id))
+                })
+                .collect()
+        }
+        _ => items(g, "modules").iter().collect(),
+    };
     modules.sort_by_key(|m| {
         let is_auto = m["id"].as_str().is_some_and(|id| id.starts_with("auto:"));
         (
@@ -685,7 +686,7 @@ pub fn context(g: &Value, op: &str, args: &Value) -> Result<Value> {
             let compact: Vec<Value> = items(g, "businessDomains")
                 .iter()
                 .map(|d| {
-                    if d["dirty"] == true {
+                    if is_dirty(d) {
                         d.clone()
                     } else {
                         json!({
@@ -693,7 +694,8 @@ pub fn context(g: &Value, op: &str, args: &Value) -> Result<Value> {
                             "name": d["name"],
                             "summary": d["summary"],
                             "memberCount": items(d, "members").len(),
-                            "dirty": false
+                            "dirty": d["dirty"] == true,
+                            "humanLocked": d["confirmedBy"] != "agent"
                         })
                     }
                 })

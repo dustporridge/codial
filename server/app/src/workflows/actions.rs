@@ -60,7 +60,7 @@ pub fn expand_action_prompt(
 3. 仅对 `l3.pending > 0` 的工程，调用 `codial_module_plan_context(projectId, filter: \"auto\")` 读取未归属/自动链路，调用 `codial_module_plan_propose`（带 `apply: true` 与可校验 evidence ID）增量归属，保留已确认模块不变；\n\
 4. 若 `l5.unassignedConfirmedModules` 或 `l5.dirtyDomains` 非空，调用 `codial_business_domain_plan_context(filter: \"unassigned\" 或 \"dirty\")`，优先使用 `codial_business_domain_plan_patch` 做局部增量补丁（或 `codial_business_domain_plan_propose` 带 `apply: true` 新建域），不动未受影响的业务域；\n\
 5. 调用 `codial_note_sync_state` 获取三层核心节点（`workspace` / `project` / `domain`）状态文档的同步队列（区分 `missing` / `stale` / `clean`）：\n\
-   - 若分类 `needsAgent` 为 false 且文档 `needsSync` 为 false，直接汇报工作台分类与状态文档均已最新；\n\
+   - 若 `needsHuman` 为 true，单独汇报 `summary.humanPending`，保留人工裁决。仅在没有人工待办、`needsAgent` 和文档 `needsSync` 均为 false 时汇报全部已同步。\n\
    - **仅处理 `missing` 与 `stale` 节点，直接跳过 `clean` 节点**；结合每个节点返回的最新 `facts`、关联已完成 Spec（`completedSpecs`）与已有旧文档（保留准确的人工沉淀结论，不编造、不抄录冗长类/文件清单），统一采用固定 5 节结构化 Markdown 规范编写或增量修订：\n\
 {NOTE_DOC_FORMAT}\n\
    - 调用 `codial_note_save`（支持 `items` 批量提交）将更新后的状态文档直接落盘生效。\n\
@@ -84,7 +84,7 @@ pub fn expand_action_prompt(
 2. 仅当 `l1.pending > 0` 时，分页读取 `codial_classify_queue` 并批量提交 `codial_classify_units`；\n\
 3. 仅当 `l3.pending > 0` 时，调用 `codial_module_plan_context(projectId: \"{pid}\", filter: \"auto\")` 读取未归属/自动链路，调用 `codial_module_plan_propose`（带 `apply: true` 与可校验 evidence ID）增量归属并直接生效，保留已确认模块不变；\n\
 4. 调用 `codial_note_sync_state(kind: \"project\", projectId: \"{pid}\")` 检查该工程状态文档：\n\
-   - 若 L1/L3 无变更且该节点文档为 `clean`，直接汇报该工程分类与状态文档均为最新；\n\
+   - 单列工程 L1 和 L3 的 `humanPending`，保留人工裁决。仅在工程没有待办且文档为 `clean` 时汇报全部已同步。\n\
    - 若为 `missing` 或 `stale`，结合最新 `facts`、`completedSpecs` 与已有旧文档，按固定 5 节结构化 Markdown 规范编写或增量修订：\n\
 {NOTE_DOC_FORMAT}\n\
    - 调用 `codial_note_save` 将该工程状态文档落盘生效。\n\

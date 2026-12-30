@@ -1,6 +1,7 @@
 //! Classifier API. Language implementations stay private to this crate.
 mod analysis;
 mod enhancement;
+pub mod incremental;
 mod languages;
 pub mod model;
 pub mod planning;

@@ -334,9 +334,9 @@ pub(super) fn schema(name: &str) -> Value {
             fields = json!({
                 "projectId": string,
                 "stack": string,
-                "mode": {"enum": ["review", "all"]},
+                "mode": {"enum": ["review", "human", "all"], "description":"review 仅含 Agent 可处理任务。human 只读查看需要人工复核的单元。all 包括已确认和排除项。"},
                 "cursor":{"type":"string","description":"边读边写时首传空串，按 unitId 顺序续传 nextCursor，至 null 停止。与 offset 互斥，重扫后重新开始。"},
-                "reasonTag": {"enum": codial_classifier::review::QUEUE_REASONS},
+                "reasonTag": {"enum": codial_classifier::incremental::REVIEW_REASONS},
                 "offset": {"type": "integer", "minimum": 0},
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50}
             });
@@ -377,7 +377,7 @@ pub(super) fn schema(name: &str) -> Value {
         Profile::All.read_tools().contains(&name) || Profile::Spec.read_tools().contains(&name);
     let description = match name {
         "layer_status" => "读取各层健康度概要（<2KB）：解析问题、L1 待复核数、L3 自动模块数、L5 草案与待处理反馈。规划前第一步先调用。",
-        "sync_state" => "读取分层增量同步状态（L1 未分类/过期裁决、L3 未归属与自动继承链路、L5 未归属模块与标脏业务域及推荐增量动作）。按需增量规划前优先调用。",
+        "sync_state" => "读取分层同步状态。pending 和 needsAgent 只统计 Agent 任务，humanPending 单列人工复核。按需增量规划前优先调用。",
         "method_context"=>"按 unitId 和完整方法键读取声明、签名及调用点。direction 选择 incoming 或 outgoing，按 calls.nextOffset 翻页。",
         "unresolved_calls"=>"按工程分页查看未确定唯一目标的调用点。可能包含外部依赖，不能直接认定为解析错误。",
         "unit_digest" => "按 unitId 读取单个类的完整结构摘要（类/方法注释首句、签名、注解、调用解析状态、读写表、规模、带层级的上下游邻居及判定依据），替代读源码。",
@@ -405,7 +405,7 @@ pub(super) fn schema(name: &str) -> Value {
         "project_profile" => "查询工程入口、核心、出口、资源与已匹配的上下游工程",
         "exit_points" => "从工程、单元、方法或链路查询出口位置和上游方法",
         "contract_matches" => "查询 HTTP 出口对应的服务入口、匹配依据与候选，支持反查",
-        "classify_queue" => "分页列出待复核单元，包含摘要、上下游、fingerprint 和 evidenceRef。写入时用空串 cursor 开始，续传 nextCursor，直到 null。",
+        "classify_queue" => "按单元分页读取复核任务。默认 total 对应 L1 pending。humanLocked 保护类裁决，lockedMethods 保护对应方法。边读边写从空串 cursor 开始，续传 nextCursor 直到 null。",
         "classify_explain" => "查询静态判定、单元与方法裁决及是否过期",
         "review_responsibility"=>"按 method_context 返回的 featureRoles.chainId、declaration.evidenceRef.id 和 fingerprint 复核功能内部方法职责。先 validateOnly 预检。不能改变功能锚点或其他功能。",
         "classify_units" => "批量提交 Agent 分类裁决。可用 validateOnly=true 预检。每条 decisions[i] 必须携带当前 fingerprint、reason 与 evidence 数组（可引用 [evidenceRef]）。不能覆盖人工确认。",

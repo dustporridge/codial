@@ -1,3 +1,4 @@
+use crate::incremental::planning::{assignment, owners, Assignment};
 use crate::planning::BusinessModule as Module;
 use crate::{
     model::records::method_compact,
@@ -251,15 +252,7 @@ pub fn plan(
         let limit = number("limit", 25)?;
         ensure!((1..=60).contains(&limit), "limit 范围为 1 到 60");
         let filter_mode = args["filter"].as_str().unwrap_or("all");
-        let owners: HashMap<_, _> = items(&facts["domains"], "domains")
-            .iter()
-            .filter(|m| m["projectId"] == project)
-            .flat_map(|m| {
-                items(m, "chainIds")
-                    .iter()
-                    .filter_map(move |a| Some((a["chainId"].as_str()?, (m, a))))
-            })
-            .collect();
+        let owners = owners(facts);
         let proposed: HashMap<_, _> = pending
             .into_iter()
             .flat_map(|p| items(p, "modules"))
@@ -272,9 +265,8 @@ pub fn plan(
 
         let mut ranked: Vec<(u8, &str, Value)> = Vec::new();
         for (&id, &fc) in &snap.chains {
-            let current_owner = owners.get(id);
-            let is_auto = current_owner
-                .is_none_or(|(m, _)| m["id"].as_str().is_some_and(|mid| mid.starts_with("auto:")));
+            let current_owner = owners.get(&(project, id));
+            let is_auto = matches!(assignment(current_owner), Assignment::Unassigned);
             let is_unassigned = current_owner.is_none();
             match filter_mode {
                 "unassigned" if !is_unassigned => continue,
