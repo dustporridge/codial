@@ -4,10 +4,9 @@ use serde_json::Value;
 
 pub fn project(data: &Value, config: &WorkspaceConfig) -> Value {
     let graph = projection::project_workbench(data, &super::workbench_input(config));
-    super::business_domains::decorate(
-        serde_json::to_value(graph).expect("WorkbenchGraph serializes"),
-        &super::projected_config(data, config),
-    )
+    let mut graph = serde_json::to_value(graph).expect("WorkbenchGraph serializes");
+    codial_classifier::incremental::domains::annotate(&mut graph, data);
+    super::business_domains::decorate(graph, &super::projected_config(data, config))
 }
 
 pub fn resolve_lineage(

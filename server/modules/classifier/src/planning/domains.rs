@@ -152,6 +152,7 @@ pub fn decorate(mut g: Value, extra: &BTreeMap<String, Value>, no_projects: bool
         filter_domains_for_projects(raw_domains, &valid_projects)
     };
     g["businessDomains"] = json!(domains);
+    crate::incremental::domains::detect(&mut g, extra);
     g["l3Completion"] = json!(l3_completion(&g));
     let revision = digest(&g);
     g["revision"] = json!(revision);
@@ -346,11 +347,21 @@ pub fn update(
     op: &str,
     args: &Value,
 ) -> Result<Value> {
+    let result = apply_update(extra, &g, op, args)?;
+    crate::incremental::domains::confirm(extra, &g, op, args);
+    Ok(result)
+}
+fn apply_update(
+    extra: &mut BTreeMap<String, Value>,
+    g: &Value,
+    op: &str,
+    args: &Value,
+) -> Result<Value> {
     ensure!(
         args.get("workbenchId").is_none(),
         "工作区已统一为一个工作台，请刷新客户端"
     );
-    let mut current = items(&g, "businessDomains").to_vec();
+    let mut current = items(g, "businessDomains").to_vec();
     let manual = op == "save";
     let (changes, by) = match op {
         "save" | "delete" | "propose" => {
@@ -366,14 +377,14 @@ pub fn update(
                 return Ok(json!({"deleted": true}));
             }
             if manual {
-                let value = validate(&g, &json!([args["domain"]]), false)?;
+                let value = validate(g, &json!([args["domain"]]), false)?;
                 let merged = merge_domains(&current, &value, "human");
-                validate_core_uniqueness(&g, &merged)?;
+                validate_core_uniqueness(g, &merged)?;
                 (value, "human")
             } else {
-                let domains = validate(&g, &args["domains"], true)?;
+                let domains = validate(g, &args["domains"], true)?;
                 let preview = merge_domains(&current, &domains, "agent");
-                validate_core_uniqueness(&g, &preview)?;
+                validate_core_uniqueness(g, &preview)?;
                 let id = digest(&json!([g["revision"], domains]));
                 if args["apply"] == true {
                     extra.remove("businessDomainDraft");
@@ -449,7 +460,7 @@ pub fn update(
                     .any(|m| m["role"].as_str().unwrap_or("core") != "support")
             });
 
-            let modules_map: HashMap<_, _> = items(&g, "modules")
+            let modules_map: HashMap<_, _> = items(g, "modules")
                 .iter()
                 .map(|m| (m["id"].as_str().unwrap_or_default(), m))
                 .collect();
@@ -504,11 +515,11 @@ pub fn update(
 
             let upserts = items(args, "upsertDomains");
             if !upserts.is_empty() {
-                let checked = validate(&g, &json!(upserts), true)?;
+                let checked = validate(g, &json!(upserts), true)?;
                 preview = merge_domains(&preview, &checked, "agent");
             }
 
-            validate_core_uniqueness(&g, &preview)?;
+            validate_core_uniqueness(g, &preview)?;
             let id = digest(&json!([g["revision"], preview]));
             extra.remove("businessDomainDraft");
             extra.insert("businessDomains".into(), json!(preview));
@@ -529,10 +540,10 @@ pub fn update(
                     && draft["proposalId"] == digest(&json!([g["revision"], draft["domains"]])),
                 "提案已过期，请重新规划"
             );
-            let checked = validate(&g, &draft["domains"], true)?;
+            let checked = validate(g, &draft["domains"], true)?;
             let by = if op == "approve" { "human" } else { "agent" };
             let preview = merge_domains(&current, &checked, by);
-            validate_core_uniqueness(&g, &preview)?;
+            validate_core_uniqueness(g, &preview)?;
             extra.remove("businessDomainDraft");
             (checked, by)
         }
@@ -687,7 +698,13 @@ pub fn context(g: &Value, op: &str, args: &Value) -> Result<Value> {
                 .iter()
                 .map(|d| {
                     if is_dirty(d) {
-                        d.clone()
+                        let mut row = d.clone();
+                        let reasons = &g["domainChanges"][d["id"].as_str().unwrap_or_default()];
+                        if reasons.is_array() {
+                            row["dirty"] = json!(true);
+                            row["changeReasons"] = reasons.clone();
+                        }
+                        row
                     } else {
                         json!({
                             "id": d["id"],

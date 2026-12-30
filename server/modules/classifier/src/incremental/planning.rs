@@ -74,6 +74,7 @@ pub struct DomainIssue<'a> {
     pub name: &'a str,
     pub dirty: bool,
     pub missing_members: usize,
+    pub reasons: &'a [Value],
 }
 
 #[derive(Default)]
@@ -102,7 +103,8 @@ impl<'a> DomainChanges<'a> {
                     missing += 1;
                 }
             }
-            if domain["dirty"] == true || missing > 0 {
+            let reasons = items(&graph["domainChanges"], text(domain, "id"));
+            if domain["dirty"] == true || missing > 0 || !reasons.is_empty() {
                 // Same ownership rule as domain patch/propose, including legacy manual domains.
                 let issues = if domain["confirmedBy"] == "agent" {
                     &mut changes.dirty
@@ -112,7 +114,8 @@ impl<'a> DomainChanges<'a> {
                 issues.push(DomainIssue {
                     id: text(domain, "id"),
                     name: text(domain, "name"),
-                    dirty: domain["dirty"] == true,
+                    dirty: domain["dirty"] == true || !reasons.is_empty(),
+                    reasons,
                     missing_members: missing,
                 });
             }

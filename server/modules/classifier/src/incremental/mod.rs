@@ -1,7 +1,9 @@
 //! Read-only evaluation of a projected snapshot. This layer never writes reviews or plans.
 pub mod chains;
+pub mod domains;
 pub mod fingerprint;
 pub mod identity;
+pub mod legacy;
 pub(crate) mod planning;
 pub(crate) mod units;
 

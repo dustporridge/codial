@@ -151,6 +151,12 @@ fn projected_config<'a>(
     config: &'a WorkspaceConfig,
 ) -> std::borrow::Cow<'a, WorkspaceConfig> {
     let mut result = std::borrow::Cow::Borrowed(config);
+    if data["legacyPlans"].is_object() {
+        codial_classifier::incremental::legacy::restore(
+            &data["legacyPlans"],
+            &mut result.to_mut().extra,
+        );
+    }
     if data["identity"]["aliases"]
         .as_object()
         .is_some_and(|m| !m.is_empty())

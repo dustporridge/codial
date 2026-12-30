@@ -55,6 +55,17 @@ impl Workspace {
         data["generatedAt"] = json!(chrono::Utc::now().to_rfc3339());
         let mut reviews = codial_classifier::storage::reviews::load(&self.root)?;
         let old = self.raw()?;
+        use codial_classifier::incremental::legacy;
+        if legacy::needed(&self.config.extra) {
+            if old["legacyPlans"].is_object() {
+                data["legacyPlans"] = old["legacyPlans"].clone();
+            } else if old["generatedAt"].is_string() {
+                let prior =
+                    super::snapshot::StaticSnapshot::new(old.clone()).project(self, &reviews)?;
+                let graph = super::workbench_view::project(&prior, &self.config);
+                data["legacyPlans"] = legacy::capture(&prior, &graph, &self.config.extra);
+            }
+        }
         let upgraded =
             codial_classifier::incremental::fingerprint::Evidence::new(&old).upgrade(&mut reviews);
         let migrated =
