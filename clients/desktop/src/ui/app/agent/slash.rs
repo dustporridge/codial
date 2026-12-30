@@ -157,7 +157,7 @@ impl CodialApp {
         match stage {
             SlashStage::Root => {
                 let mut opts = Vec::new();
-                let (wb_pending, _) = self.workspace_sync_badge();
+                let wb_pending = self.workspace_sync_badge().pending();
                 let note_pending = self.note_sync_pending_count();
                 let codial_pending = wb_pending + note_pending;
                 let platform = [
@@ -233,7 +233,7 @@ impl CodialApp {
             }
             SlashStage::CodialTarget => {
                 let mut opts = Vec::new();
-                let (wb_pending, _) = self.workspace_sync_badge();
+                let wb_pending = self.workspace_sync_badge().pending();
                 let total_pending = wb_pending + self.note_sync_pending_count();
                 opts.push(SlashOption {
                     icon: Icon::Design,
@@ -248,7 +248,7 @@ impl CodialApp {
                     action: SlashOptionAction::AttachChip(ToolChip::CodialWorkspace),
                 });
                 for proj in &self.tree {
-                    let (p_pending, _) = self.project_sync_badge(&proj.project_id);
+                    let p_pending = self.project_sync_badge(&proj.project_id).pending();
                     opts.push(SlashOption {
                         icon: Icon::Package,
                         name: proj.project_name.clone(),

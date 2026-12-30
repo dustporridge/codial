@@ -75,6 +75,7 @@ impl Workspace {
             "module_plan_propose" | "module_plan_apply" | "module_plan_discard" => {
                 let project = body["projectId"].as_str().context("请指定 projectId")?;
                 ensure!(cfg.projects.iter().any(|p| p.id.0 == project), "未知工程");
+                cfg = super::projected_config(facts, &self.config).into_owned();
                 codial_classifier::planning::modules::plan(
                     project,
                     facts,

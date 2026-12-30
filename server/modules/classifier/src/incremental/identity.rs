@@ -325,7 +325,12 @@ pub fn project_references(facts: &Value, extra: &mut BTreeMap<String, Value>) {
     {
         evidence(d, &map);
         for m in d["members"].as_array_mut().into_iter().flatten() {
-            for id in m["chainIds"].as_array_mut().into_iter().flatten() {
+            for id in m
+                .get_mut("chainIds")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
                 remap(id, &map);
             }
         }

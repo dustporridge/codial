@@ -377,7 +377,7 @@ pub(super) fn schema(name: &str) -> Value {
         Profile::All.read_tools().contains(&name) || Profile::Spec.read_tools().contains(&name);
     let description = match name {
         "layer_status" => "读取各层健康度概要（<2KB）：解析问题、L1 待复核数、L3 自动模块数、L5 草案与待处理反馈。规划前第一步先调用。",
-        "sync_state" => "读取分层同步状态。pending 和 needsAgent 只统计 Agent 任务，humanPending 单列人工复核。按需增量规划前优先调用。",
+        "sync_state" => "读取分层同步状态。pending 和 needsAgent 只统计 Agent 任务，humanPending 单列人工复核。复用、继承和内部漂移仅供统计。分层写入后重新读取再决定下一层。",
         "method_context"=>"按 unitId 和完整方法键读取声明、签名及调用点。direction 选择 incoming 或 outgoing，按 calls.nextOffset 翻页。",
         "unresolved_calls"=>"按工程分页查看未确定唯一目标的调用点。可能包含外部依赖，不能直接认定为解析错误。",
         "unit_digest" => "按 unitId 读取单个类的完整结构摘要（类/方法注释首句、签名、注解、调用解析状态、读写表、规模、带层级的上下游邻居及判定依据），替代读源码。",
@@ -393,11 +393,11 @@ pub(super) fn schema(name: &str) -> Value {
         "note_save" => "直接保存或批量同步一个或多个三层节点（workspace / project / domain）的结构化状态文档，落盘后自动更新事实指纹为最新状态。",
         "business_domains" => "列出跨工程业务域、各工程 L3 完成度及待审核草案。人工业务域不可覆盖。",
         "business_domain_context" => "按业务域 id 查看工程、成员、域内功能关系及失效引用。",
-        "business_domain_plan_context" => "按模块分页读取跨工程业务域规划证据与出边，保持 revision 一致，按 nextOffset 翻页至 null。不读取类、方法与源码。",
+        "business_domain_plan_context" => "分别用 unassigned 和 dirty 按模块分页读取跨工程业务域规划证据、变更原因与出边，保持 revision 一致，按 nextOffset 翻页至 null。不读取类、方法与源码。",
         "business_domain_plan_propose" => "提交增量业务域提案，替换上一份草案。仅引用已确认模块（禁用 auto:*），核心成员用 role: core（单功能全局唯一主域），共享能力用 role: support。evidence 用 module（完整模块 ID）、feature、chain、edge 或 contract。",
         "business_domain_plan_patch" => "对跨工程业务域执行局部增量补丁（addMembers / removeMembers / upsertDomains / removeDomainIds），无需重传未受影响的业务域，自动清除 dirty 标记并校验 core 唯一性。",
         "business_domain_plan_apply" => "仅在用户明确要求应用时，按 proposalId 应用指定业务域草案，保留未提及项与人工项。",
-        "module_plan_context" => "分页读取工程功能、锚点方法摘要、链路质量、L1 健康度、人工锁和待应用提案。按 nextOffset 翻页至 null，优先处理未归属/自动链路。",
+        "module_plan_context" => "分页读取工程功能、锚点方法摘要、链路质量、L1 健康度、人工锁和待应用提案。按 nextOffset 翻页至 null，用 pending 读取未归属及边界变化的可处理链路，跳过人工锁及纯内部漂移。",
         "module_plan_propose" => "用最新 revision 提交工程级业务模块增量提案。按业务职责归纳核心实现方法。evidence 仅接受 chain 或 feature（chainId）、unit（anchorUnitId）、table 的真实 ID。每条链路仅一个主归属，跳过 locked。apply:true 直接应用，否则返回待应用 proposalId。",
         "module_plan_apply" => "按 projectId 和 proposalId 应用指定业务模块提案（支持对象级冲突校验）。保留未涉及的链路和人工确认项。",
         "skill_list" => "List enabled Codial skills for this agent",

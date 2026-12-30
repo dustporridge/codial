@@ -40,6 +40,8 @@ pub fn summarize(
     let mut outdated_projects = Vec::new();
     let mut projects = Vec::new();
     let (mut l1, mut l3, mut inherited) = (0, 0, 0);
+    let (mut reused, mut moved, mut orphaned) = (0, 0, 0);
+    let (mut drifted, mut changed, mut missing) = (0, 0, 0);
     let (mut confirmed, mut automatic) = (0, 0);
     let mut human = changes.l5.human.len();
     for project in &config.projects {
@@ -52,6 +54,12 @@ pub fn summarize(
         }
         l1 += p.l1.pending;
         l3 += p.l3.pending;
+        reused += p.l1.reused_decisions;
+        moved += p.l1.inherited_decisions;
+        orphaned += p.l1.orphan_decisions;
+        drifted += p.l3.drifted_chains;
+        changed += p.l3.changed_chains;
+        missing += p.l3.stale_module_chains;
         inherited += p.l3.auto_inherited_chains;
         confirmed += p.l3.confirmed_modules;
         automatic += p.l3.auto_modules;
@@ -81,6 +89,8 @@ pub fn summarize(
         "needsAgent":next!="none","needsHuman":human>0,"recommendedAction":next,
         "summary":{
             "l1Pending":l1,"l3Pending":l3,"l3AutoInherited":inherited,"l5Pending":l5,
+            "l1Reused":reused,"l1Inherited":moved,"orphanDecisions":orphaned,
+            "l3Drifted":drifted,"l3Changed":changed,"staleModuleChains":missing,
             "humanPending":human,"dirtyDomains":changes.l5.dirty.len(),
             "unassignedConfirmedModules":unassigned.len(),
             "totalConfirmedModules":confirmed,"totalAutoModules":automatic

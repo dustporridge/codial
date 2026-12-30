@@ -52,3 +52,31 @@ fn scoped_domains_and_contracts_refresh_only_after_confirmation() -> anyhow::Res
     );
     Ok(())
 }
+
+#[test]
+fn legacy_plan_uses_previous_scan_and_never_overwrites_an_accepted_stamp() {
+    use codial_classifier::incremental::legacy;
+    let mut extra = BTreeMap::from([
+        (
+            "modules".to_owned(),
+            json!([{"id":"m","projectId":"p","chainIds":[{"chainId":"a"}]}]),
+        ),
+        (
+            "businessDomains".to_owned(),
+            json!([{"id":"d","confirmedBy":"agent","members":[{"moduleId":"m","projectId":"p","scope":"all"}]}]),
+        ),
+    ]);
+    let graph = |fp: &str| json!({"modules":[{"id":"m","projectId":"p","features":[{"id":"a","boundaryFp":fp}]}],"businessDomains":[{"id":"d","members":[{"moduleId":"m","projectId":"p","scope":"all"}]}]});
+    let old = json!({"functionalChains":[{"id":"a","topologyFp":"t","boundaryFp":"old"}]});
+    assert!(legacy::needed(&extra));
+    let baseline = legacy::capture(&old, &graph("old"), &extra);
+    legacy::restore(&baseline, &mut extra);
+    assert!(!legacy::needed(&extra));
+    assert_eq!(extra["modules"][0]["chainIds"][0]["boundaryFp"], "old");
+    let mut changed = graph("new");
+    codial_classifier::incremental::domains::detect(&mut changed, &extra);
+    assert_eq!(changed["domainChanges"]["d"], json!(["boundary"]));
+    extra.get_mut("modules").unwrap()[0]["chainIds"][0]["boundaryFp"] = json!("new");
+    legacy::restore(&baseline, &mut extra);
+    assert_eq!(extra["modules"][0]["chainIds"][0]["boundaryFp"], "new");
+}

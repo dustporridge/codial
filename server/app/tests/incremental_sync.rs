@@ -122,3 +122,74 @@ fn review_baseline() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn route_change_requires_independent_module_and_domain_confirmation() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    workspace::init(dir.path(), &[])?;
+    let project = dir.path().join("backend");
+    fs::create_dir(&project)?;
+    let write = |path: &str| {
+        fs::write(project.join("OrderApi.java"), format!(
+        "@RestController class OrderApi {{ @GetMapping(\"{path}\") public String list() {{return \"ok\";}} }}"
+    ))
+    };
+    write("/orders")?;
+    let (ws, initial) = Workspace::open(dir.path().into())?.import_project(AddProject {
+        path: project.to_string_lossy().into_owned(),
+        id: None,
+        name: None,
+        stacks: Some(vec!["java".into()]),
+    })?;
+    let module = |ws: &Workspace, facts: &Value| -> anyhow::Result<Workspace> {
+        let page = ws.module_plan(
+            "module_plan_context",
+            &json!({"projectId":"backend","filter":"pending"}),
+        )?;
+        assert_eq!(page["total"], 1);
+        let id = &page["chains"][0]["chainId"];
+        let (next,_) = ws.configure("module_plan_propose",json!({"projectId":"backend","revision":page["revision"],"apply":true,
+            "modules":[{"name":"Orders","id":"orders","summary":"orders","rationale":"entry",
+                "chainIds":[{"chainId":id,"name":"list"}],"evidence":[{"kind":"chain","id":id}]}]
+        }),facts)?;
+        Ok(next)
+    };
+    let domain = |ws: &Workspace| -> anyhow::Result<Workspace> {
+        let facts = ws.load()?;
+        let state = ws.sync_state(&facts, None)?;
+        let (next, _) = ws.configure(
+            "business-domains/propose",
+            json!({"revision":state["revision"],"apply":true,
+            "domains":[{"id":"sales","name":"Sales","summary":"Sales","rationale":"Order entry",
+                "members":[{"projectId":"backend","moduleId":"orders","scope":"all","role":"core"}],
+                "evidence":[{"kind":"module","id":"orders"}]}]}),
+            &facts,
+        )?;
+        Ok(next)
+    };
+    let ws = module(&ws, &initial)?;
+    assert_eq!(
+        ws.sync_state(&ws.load()?, None)?["summary"]["unassignedConfirmedModules"],
+        1
+    );
+    let ws = domain(&ws)?;
+    let clean = ws.sync_state(&ws.scan()?, None)?;
+    assert_eq!(clean["summary"]["l3Pending"], 0);
+    assert_eq!(clean["summary"]["l5Pending"], 0);
+    write("/sales/orders")?;
+    let changed = ws.scan()?;
+    let state = ws.sync_state(&changed, None)?;
+    assert_eq!(state["summary"]["l3Changed"], 1);
+    assert_eq!(state["summary"]["l3Pending"], 1);
+    assert_eq!(state["summary"]["dirtyDomains"], 1);
+    let ws = module(&ws, &changed)?;
+    let intermediate = ws.sync_state(&ws.load()?, None)?;
+    assert_eq!(intermediate["summary"]["l3Pending"], 0);
+    assert_eq!(intermediate["summary"]["l5Pending"], 1);
+    domain(&ws)?;
+    let reopened = Workspace::open(dir.path().into())?;
+    let state = reopened.sync_state(&reopened.load()?, None)?;
+    assert_eq!(state["summary"]["l5Pending"], 0);
+    assert_eq!(state["summary"]["l3Pending"], 0);
+    Ok(())
+}

@@ -64,7 +64,7 @@ impl CodialApp {
             .flex_col()
             .overflow_hidden();
 
-        let (wb_pending, wb_tip) = self.workspace_sync_badge();
+        let wb_badge = self.workspace_sync_badge();
         card = card.child(
             div()
                 .flex()
@@ -94,6 +94,7 @@ impl CodialApp {
                 .child(
                     div()
                         .id("workbench-overview")
+                        .tooltip(tree::tooltip(wb_badge.tooltip()))
                         .flex_1()
                         .min_w_0()
                         .truncate()
@@ -111,7 +112,7 @@ impl CodialApp {
                             cx.notify();
                         })),
                 )
-                .when(wb_pending > 0, |r| {
+                .when_some(wb_badge.label(), |r, label| {
                     r.child(
                         div()
                             .id("workbench-pending-badge")
@@ -123,10 +124,8 @@ impl CodialApp {
                             .text_size(px(9.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(Theme::primary_fg())
-                            .tooltip(tree::tooltip(format!(
-                                "{wb_tip}\n可在 Agent 输入 /codial 同步"
-                            )))
-                            .child(format!("{wb_pending}")),
+                            .tooltip(tree::tooltip(wb_badge.tooltip()))
+                            .child(label),
                     )
                 }),
         );

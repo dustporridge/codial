@@ -145,3 +145,11 @@ bench-loading-projects = Loading project workbench…
 bench-get-started = Import or create a project, or plan it in a Spec and let Agent create it.
 bench-no-modules = No modules in this scope
 bench-docs = Docs
+
+sync-unavailable = Classification status unavailable
+sync-pending = Agent tasks · Units { $units } · Chains { $chains }
+sync-domains = Domains { $count }
+sync-reuse = Reused decisions { $reused } · Inherited { $inherited } · Internal chain changes { $drifted }
+sync-manual = ! Requires human review ({ $count })
+sync-missing = Decisions or links with missing targets ({ $count })
+sync-hint = Enter /codial in Agent to sync

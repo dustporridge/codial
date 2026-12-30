@@ -145,3 +145,11 @@ bench-loading-projects = 正在加载项目工作台…
 bench-get-started = 可先导入或新建工程，也可直接打开 Spec 规划方案并交由 Agent 创建工程
 bench-no-modules = 当前范围内暂无模块
 bench-docs = 文档
+
+sync-unavailable = 暂无分类同步状态
+sync-pending = Agent 待办 · 基础分类 { $units } · 功能链路 { $chains }
+sync-domains = 业务域 { $count }
+sync-reuse = 复用裁决 { $reused } · 自动继承 { $inherited } · 链路内部变化 { $drifted }
+sync-manual = ! 需人工复核 { $count } 项
+sync-missing = 目标已缺失的裁决或链路引用 { $count } 项
+sync-hint = 在 Agent 输入 /codial 同步
