@@ -23,6 +23,7 @@ pub fn summarize(
     project_filter: Option<&str>,
 ) -> Value {
     let wb = workbench::project(facts, config);
+    let config = super::projected_config(facts, config);
     let changes = ChangeSet::evaluate(facts, &wb, reviews, &config.extra, project_filter);
     let outdated: std::collections::HashSet<_> = items(facts, "units")
         .iter()

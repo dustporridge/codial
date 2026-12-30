@@ -39,7 +39,9 @@ pub(crate) fn assignment(owner: Option<&(&Value, &Value)>, chain: &Value) -> Ass
                 locked: m["confirmedBy"] != "agent" || m["locked"] == true,
             }
         }
-        Some((_, link)) if link["inherited"] == true => Assignment::Inherited,
+        Some((_, link)) if link["inherited"] == true || link["inheritedFrom"].is_string() => {
+            Assignment::Inherited
+        }
         Some((_, link))
             if link["topologyFp"].is_string() && link["topologyFp"] != chain["topologyFp"] =>
         {

@@ -205,12 +205,56 @@ impl<'a> Evidence<'a> {
         }
     }
 
+    pub(crate) fn same_after_rename(
+        &self,
+        after: &Evidence<'_>,
+        d: &Decision,
+        next: &Decision,
+        moves: &std::collections::BTreeMap<String, String>,
+    ) -> bool {
+        let Some(old) = self.units.get(d.target.unit_id.as_str()) else {
+            return false;
+        };
+        let Some(&unit) = after.units.get(next.target.unit_id.as_str()) else {
+            return false;
+        };
+        let mut normalized = unit.clone();
+        normalized["symbol"] = old["symbol"].clone();
+        let uid = next.target.unit_id.as_str();
+        for m in normalized
+            .get_mut("methods")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            let mid = format!("{uid}#{}", method_key(m));
+            if let Some((_, key)) = moves
+                .iter()
+                .find(|(_, id)| **id == mid)
+                .and_then(|(id, _)| id.rsplit_once('#'))
+            {
+                m["key"] = json!(key);
+            }
+        }
+        let Some(before) = self.decision(d) else {
+            return false;
+        };
+        if d.target.method.is_some() {
+            return after.decision(next) == Some(before);
+        }
+        after.with_primary(next, Some(&normalized)) == Some(before)
+    }
+
     pub fn decision(&self, d: &Decision) -> Option<String> {
+        self.with_primary(d, None)
+    }
+
+    fn with_primary(&self, d: &Decision, normalized: Option<&Value>) -> Option<String> {
         let id = d.target.unit_id.as_str();
         let u = self.units.get(id)?;
         let primary = match &d.target.method {
             Some(key) => method(u, key)?,
-            None => classify(u),
+            None => classify(normalized.unwrap_or(u)),
         };
         let mut refs = BTreeSet::new();
         for evidence in &d.evidence {

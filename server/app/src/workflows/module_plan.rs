@@ -9,10 +9,10 @@ impl Workspace {
             "未知工程：{project}"
         );
         let facts = self.load()?;
-        let mut cfg = self.config.clone();
+        let mut cfg = super::projected_config(&facts, &self.config).into_owned();
         let response =
             codial_classifier::planning::modules::plan(project, &facts, &mut cfg.extra, op, args)?;
-        if cfg != self.config {
+        if op != "module_plan_context" && cfg != self.config {
             codial_found::registration::save(&self.root, &self.config, &cfg)?;
         }
         Ok(response)

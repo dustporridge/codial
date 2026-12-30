@@ -144,9 +144,38 @@ pub fn workbench_input(config: &WorkspaceConfig) -> codial_classifier::planning:
     }
 }
 
-/// Derives L2 functional chains (via `codial-classifier`) and L3/L4 workbench projections (via `codial-classifier::planning`).
+/// Resolve persisted references against this snapshot, without changing the
+/// workspace configuration on read or acknowledging any pending decisions.
+fn projected_config<'a>(
+    data: &Value,
+    config: &'a WorkspaceConfig,
+) -> std::borrow::Cow<'a, WorkspaceConfig> {
+    let mut result = std::borrow::Cow::Borrowed(config);
+    if data["identity"]["aliases"]
+        .as_object()
+        .is_some_and(|m| !m.is_empty())
+    {
+        codial_classifier::incremental::identity::project_references(
+            data,
+            &mut result.to_mut().extra,
+        );
+    }
+    result
+}
+
+/// Derive L2 functional chains and module/workbench projections.
 pub fn derive_views(data: &mut Value, config: &WorkspaceConfig) {
-    let input = workbench_input(config);
+    let config = projected_config(data, config);
+    let input = workbench_input(&config);
+    let stable = &data["identity"]["stable"].clone();
+    for u in data["units"].as_array_mut().into_iter().flatten() {
+        if let Some(id) = u["id"].as_str() {
+            u["stableId"] = stable
+                .get(id)
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!(id));
+        }
+    }
     let _ = codial_classifier::planning::projection::derive_all(
         data,
         &input,

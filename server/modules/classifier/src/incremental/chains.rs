@@ -18,8 +18,19 @@ pub fn annotate(facts: &Value, chains: &mut [Value]) {
         .iter()
         .map(|c| (text(c, "id"), c))
         .collect();
+    let canonical = |id: &Value| {
+        id.as_str()
+            .map(|s| json!(super::identity::stable(facts, s)))
+            .unwrap_or_else(|| id.clone())
+    };
     for fc in chains {
-        let set = |field: &str| sorted(items(fc, field).iter().cloned());
+        let stable = super::identity::stable(facts, text(fc, "id")).to_owned();
+        let anchor = stable
+            .strip_prefix("fc:")
+            .and_then(|s| s.rsplit_once('#'))
+            .map(|(u, m)| json!([u, m]))
+            .unwrap_or_else(|| json!([fc["anchorUnitId"], fc["anchorMethod"]]));
+        let set = |field: &str| sorted(items(fc, field).iter().map(canonical));
         let io = |field: &str| {
             sorted(items(fc, field).iter().map(|id| {
                 exits
@@ -44,16 +55,16 @@ pub fn annotate(facts: &Value, chains: &mut [Value]) {
             .chain(items(fc, "callEdges"))
             .map(|edge| {
                 if edge.is_array() {
-                    edge.clone()
+                    json!([canonical(&edge[0]), canonical(&edge[1])])
                 } else {
-                    json!([edge["from"], edge["to"]])
+                    json!([canonical(&edge["from"]), canonical(&edge["to"])])
                 }
             });
         let topology = digest(
             "topo1",
             &json!([
-                fc["anchorUnitId"],
-                fc["anchorMethod"],
+                anchor[0],
+                anchor[1],
                 set("methodIds"),
                 sorted(edges),
                 routes(false),
@@ -64,8 +75,8 @@ pub fn annotate(facts: &Value, chains: &mut [Value]) {
         let boundary = digest(
             "boundary1",
             &json!([
-                fc["anchorUnitId"],
-                fc["anchorMethod"],
+                anchor[0],
+                anchor[1],
                 fc["anchorKind"],
                 routes(true),
                 set("coreMethodIds"),
@@ -87,6 +98,7 @@ pub fn annotate(facts: &Value, chains: &mut [Value]) {
                 )
             ]),
         );
+        fc["stableId"] = json!(stable);
         fc["topologyFp"] = json!(topology);
         fc["boundaryFp"] = json!(boundary);
     }

@@ -210,11 +210,12 @@ impl Workspace {
     pub fn layer_status(&self, data: &Value, project_id: Option<&str>) -> Result<Value> {
         let reviews = codial_classifier::storage::reviews::load(&self.root)?;
         let graph = super::workbench_view::project(data, &self.config);
+        let projected = super::projected_config(data, &self.config);
         let changes = codial_classifier::incremental::ChangeSet::evaluate(
             data,
             &graph,
             &reviews,
-            &self.config.extra,
+            &projected.extra,
             project_id,
         );
         let mut projects_summary = Vec::new();

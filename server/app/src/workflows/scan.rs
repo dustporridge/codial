@@ -54,16 +54,12 @@ impl Workspace {
         data["projects"] = self.status(&data)["projects"].take();
         data["generatedAt"] = json!(chrono::Utc::now().to_rfc3339());
         let mut reviews = codial_classifier::storage::reviews::load(&self.root)?;
-        let upgraded = if reviews
-            .decisions
-            .values()
-            .any(|d| !d.extra.contains_key("reviewFp"))
-        {
-            let old = self.raw()?;
-            codial_classifier::incremental::fingerprint::Evidence::new(&old).upgrade(&mut reviews)
-        } else {
-            false
-        };
+        let old = self.raw()?;
+        let upgraded =
+            codial_classifier::incremental::fingerprint::Evidence::new(&old).upgrade(&mut reviews);
+        let migrated =
+            codial_classifier::incremental::identity::reconcile(&old, &mut data, &mut reviews);
+        let upgraded = upgraded || migrated;
         let baseline = super::snapshot::StaticSnapshot::new(data);
         if previous == &self.config && !upgraded {
             baseline.persist(self, previous, &signatures, &indexes, None)?;

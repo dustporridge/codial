@@ -20,7 +20,9 @@ impl Workspace {
         match op {
             "classify/queue" => {
                 let feedback_units = codial_classifier::incremental::feedback_units(
-                    self.config.extra.get("layerFeedback"),
+                    super::projected_config(data, &self.config)
+                        .extra
+                        .get("layerFeedback"),
                 );
                 queue(data, &store, &feedback_units, q)
             }

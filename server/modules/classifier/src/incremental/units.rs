@@ -45,6 +45,8 @@ pub(crate) struct UnitChange<'a> {
     pub locked_methods: Vec<&'a str>,
     pub stale_methods: Vec<&'a str>,
     pub stale_decisions: usize,
+    pub reused: usize,
+    pub inherited: usize,
 }
 
 // One primary reason per audience keeps pagination, pending counts and filters consistent.
@@ -142,6 +144,10 @@ impl<'a> UnitIndex<'a> {
                         result.stale_methods.push(key);
                     }
                     result.flag(human, "stale-override");
+                } else if d.extra.contains_key("inheritedFrom") {
+                    result.inherited += 1;
+                } else {
+                    result.reused += 1;
                 }
             }
         }

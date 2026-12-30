@@ -1,6 +1,7 @@
 //! Read-only evaluation of a projected snapshot. This layer never writes reviews or plans.
 pub mod chains;
 pub mod fingerprint;
+pub mod identity;
 pub(crate) mod planning;
 pub(crate) mod units;
 
@@ -27,6 +28,8 @@ pub struct ReviewChanges {
     pub unclassified: usize,
     pub low_confidence: usize,
     pub stale_decisions: usize,
+    pub reused_decisions: usize,
+    pub inherited_decisions: usize,
     pub orphan_decisions: usize,
     pub pending: usize,
     pub reason_counts: BTreeMap<&'static str, usize>,
@@ -75,6 +78,8 @@ impl<'a> ChangeSet<'a> {
             let summary = &mut p.l1;
             summary.total_units += 1;
             summary.stale_decisions += change.stale_decisions;
+            summary.reused_decisions += change.reused;
+            summary.inherited_decisions += change.inherited;
             if let Some(reason) = change.agent {
                 *summary.reason_counts.entry(reason).or_default() += 1;
                 summary.pending += 1;

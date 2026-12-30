@@ -17,5 +17,6 @@ pub fn update(
     args: &Value,
 ) -> anyhow::Result<Value> {
     let graph = super::workbench_view::project(facts, cfg);
+    codial_classifier::incremental::identity::project_references(facts, &mut cfg.extra);
     domains::update(&mut cfg.extra, graph, op, args)
 }
