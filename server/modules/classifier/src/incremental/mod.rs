@@ -1,4 +1,5 @@
 //! Read-only evaluation of a projected snapshot. This layer never writes reviews or plans.
+pub mod chains;
 pub mod fingerprint;
 pub(crate) mod planning;
 pub(crate) mod units;
@@ -121,12 +122,24 @@ impl<'a> ChangeSet<'a> {
                 continue;
             }
             p.l3.total_chains += 1;
-            match assignment(owners.get(&key)) {
+            match assignment(owners.get(&key), fc) {
                 Assignment::Unassigned => {
                     p.l3.unassigned_chains += 1;
                     p.l3.pending += 1;
                 }
                 Assignment::Inherited => p.l3.auto_inherited_chains += 1,
+                Assignment::Drifted => {
+                    p.l3.confirmed_chains += 1;
+                    p.l3.drifted_chains += 1;
+                }
+                Assignment::Changed { locked } => {
+                    p.l3.changed_chains += 1;
+                    if locked {
+                        p.l3.human_pending += 1;
+                    } else {
+                        p.l3.pending += 1;
+                    }
+                }
                 Assignment::Confirmed => p.l3.confirmed_chains += 1,
             }
         }

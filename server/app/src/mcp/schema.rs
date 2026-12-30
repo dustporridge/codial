@@ -239,7 +239,7 @@ pub(super) fn schema(name: &str) -> Value {
             required.push("projectId");
             fields["offset"] = json!({"type":"integer","minimum":0});
             fields["limit"] = json!({"type":"integer","minimum":1,"maximum":60});
-            fields["filter"] = json!({"enum":["all","unassigned","auto"]});
+            fields["filter"] = json!({"enum":["all","unassigned","auto","changed","pending"],"description":"pending 包含新链路及业务边界已变化且未人工锁定的链路。"});
         }
         "module_plan_propose" => {
             required.extend(["projectId", "revision", "modules"]);

@@ -24,13 +24,27 @@ pub(crate) enum Assignment {
     Unassigned,
     Inherited,
     Confirmed,
+    Drifted,
+    Changed { locked: bool },
 }
 
-pub(crate) fn assignment(owner: Option<&(&Value, &Value)>) -> Assignment {
+pub(crate) fn assignment(owner: Option<&(&Value, &Value)>, chain: &Value) -> Assignment {
     match owner {
         None => Assignment::Unassigned,
         Some((m, _)) if text(m, "id").starts_with("auto:") => Assignment::Unassigned,
+        Some((m, link))
+            if link["boundaryFp"].is_string() && link["boundaryFp"] != chain["boundaryFp"] =>
+        {
+            Assignment::Changed {
+                locked: m["confirmedBy"] != "agent" || m["locked"] == true,
+            }
+        }
         Some((_, link)) if link["inherited"] == true => Assignment::Inherited,
+        Some((_, link))
+            if link["topologyFp"].is_string() && link["topologyFp"] != chain["topologyFp"] =>
+        {
+            Assignment::Drifted
+        }
         Some(_) => Assignment::Confirmed,
     }
 }
@@ -43,6 +57,8 @@ pub struct ModuleChanges {
     pub auto_inherited_chains: usize,
     pub unassigned_chains: usize,
     pub stale_module_chains: usize,
+    pub drifted_chains: usize,
+    pub changed_chains: usize,
     pub confirmed_modules: usize,
     pub auto_modules: usize,
     pub human_pending: usize,

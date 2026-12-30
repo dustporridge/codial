@@ -74,7 +74,8 @@ pub fn derive_features(data: &mut Value) -> Vec<Value> {
         .iter()
         .map(|u| (text(u, "id"), u))
         .collect();
-    let features = functional(data, &units);
+    let mut features = functional(data, &units);
+    crate::incremental::chains::annotate(data, &mut features);
     data["functionalChains"] = Value::Array(features.clone());
     features
 }
