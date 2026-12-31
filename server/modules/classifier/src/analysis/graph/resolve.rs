@@ -39,6 +39,7 @@ pub struct Resolver<'a> {
     pub(crate) symbols: Index<'a>,
     pub(crate) qualified: Index<'a>,
     pub(crate) files: Index<'a>,
+    pub(crate) functions: HashMap<(&'a str, &'a str), Vec<(usize, usize)>>,
     pub(crate) implementations: HashMap<usize, Vec<usize>>,
 }
 
@@ -49,6 +50,7 @@ impl<'a> Resolver<'a> {
             symbols: Index::new(),
             qualified: Index::new(),
             files: Index::new(),
+            functions: HashMap::new(),
             implementations: HashMap::new(),
         };
         for (i, u) in units.iter().enumerate() {

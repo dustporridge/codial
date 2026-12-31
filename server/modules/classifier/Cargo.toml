@@ -8,9 +8,16 @@ publish = false
 regex = "1"
 walkdir = "2"
 tree-sitter = "0.25"
+tree-sitter-go = "0.25"
+tree-sitter-rust = "0.24.2"
 tree-sitter-java = "0.23"
 tree-sitter-typescript = "0.23"
 tree-sitter-python = "0.23"
+tree-sitter-kotlin-ng = "1.1"
+tree-sitter-swift = "0.7"
+tree-sitter-c-sharp = "0.23"
+tree-sitter-dart-orchard = "0.7"
+tree-sitter-php = "0.23"
 codial-shared = { workspace = true, features = ["sqlite"] }
 anyhow.workspace = true
 blake3 = "1"

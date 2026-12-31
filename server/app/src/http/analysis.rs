@@ -56,14 +56,20 @@ async fn resource(
             if !ws.config.projects.iter().any(|p| &p.id.0 == project) {
                 return Err(ApiError::new(StatusCode::BAD_REQUEST, "未知工程"));
             }
-            codial_classifier::planning::modules::plan(
-                project,
-                &data,
-                &mut ws.config.extra.clone(),
-                "module_plan_context",
-                &json!({"projectId":project}),
-            )
-            .map_err(|e| ApiError::from_anyhow(StatusCode::BAD_REQUEST, e))?
+            let mut args = json!({"projectId":project});
+            if let Some(filter) = q.get("filter") {
+                args["filter"] = json!(filter);
+            }
+            for key in ["offset", "limit"] {
+                if let Some(value) = q.get(key) {
+                    args[key] = json!(value.parse::<u64>().map_err(|_| ApiError::new(
+                        StatusCode::BAD_REQUEST,
+                        "分页参数必须为非负整数"
+                    ))?);
+                }
+            }
+            ws.module_plan("module_plan_context", &args)
+                .map_err(|e| ApiError::from_anyhow(StatusCode::BAD_REQUEST, e))?
         }
         "workbench" if q.contains_key("businessDomainId") => {
             let graph = codial_app::workflows::workbench_view::project(&data, &ws.config);
@@ -239,6 +245,7 @@ async fn change_plan(
     let op = match action.as_str() {
         "propose" => "module_plan_propose",
         "apply" => "module_plan_apply",
+        "cleanup" => "module_plan_cleanup",
         "discard" => "module_plan_discard",
         _ => return Err(ApiError::new(StatusCode::NOT_FOUND, "未知规划操作")),
     };

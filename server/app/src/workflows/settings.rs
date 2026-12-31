@@ -23,11 +23,13 @@ impl Workspace {
             "plan"=>codial_classifier::planning::navigation::plan(facts),
             "requirements"=>Value::Array(codial_classifier::storage::reviews::load(&self.root)?.notes.values().flat_map(|n|items(n,"docs")).filter(|d|d["kind"]=="req").cloned().collect()),
             "profiles"=>json!({"active":self.profiles()?,"available":[
-                {"id":"generic","label":"通用分类","stacks":["java","vue","react","typescript","python"],"generic":true,"priority":0},
+                {"id":"generic","label":"通用分类","stacks":["java","vue","react","typescript","python","go","rust"],"generic":true,"priority":0},
                 {"id":"spring","label":"Spring / MyBatis","stacks":["java"],"generic":false,"priority":10},
                 {"id":"vue3","label":"Vue 3 / Pinia","stacks":["vue"],"generic":false,"priority":10},
                 {"id":"react-router","label":"React Router","stacks":["react"],"generic":false,"priority":10},
-                {"id":"web","label":"Web / JS / TS","stacks":["typescript"],"generic":false,"priority":10},
+                {"id":"web","label":"Web / Node.js / JS / TS","stacks":["typescript"],"generic":false,"priority":10},
+                {"id":"go","label":"Go / HTTP / gRPC / GORM / sqlx","stacks":["go"],"generic":false,"priority":10},
+                {"id":"rust","label":"Rust / Axum / Actix Web / SQLx","stacks":["rust"],"generic":false,"priority":10},
                 {"id":"python-web","label":"Python Web","stacks":["python"],"generic":false,"priority":10}]}),
             "intent"=>{
                 let content=self.config.extra.get("intent").and_then(Value::as_str);
@@ -72,9 +74,10 @@ impl Workspace {
         }
         let mut cfg = self.config.clone();
         let response = match op {
-            "module_plan_propose" | "module_plan_apply" | "module_plan_discard" => {
+            "module_plan_propose" | "module_plan_apply" | "module_plan_cleanup" | "module_plan_discard" => {
                 let project = body["projectId"].as_str().context("请指定 projectId")?;
                 ensure!(cfg.projects.iter().any(|p| p.id.0 == project), "未知工程");
+                cfg = super::projected_config(facts, &self.config).into_owned();
                 codial_classifier::planning::modules::plan(
                     project,
                     facts,
@@ -94,7 +97,14 @@ impl Workspace {
                 ensure!(
                     selection.enabled.keys().all(|k| matches!(
                         k.as_str(),
-                        "spring" | "vue3" | "react-router" | "python-web" | "generic" | "web"
+                        "spring"
+                            | "vue3"
+                            | "react-router"
+                            | "python-web"
+                            | "generic"
+                            | "web"
+                            | "go"
+                            | "rust"
                     ) || codial_classifier::supports_framework(k)),
                     "未知规则包"
                 );

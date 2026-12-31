@@ -1,5 +1,8 @@
 mod bindings;
+pub(crate) mod celery;
+pub(crate) mod django;
 pub(crate) mod fastapi;
+pub(crate) mod flask;
 pub(crate) mod pydantic;
 pub(crate) mod pytest;
 mod python_db;

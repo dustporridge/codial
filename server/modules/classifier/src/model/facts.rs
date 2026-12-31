@@ -409,6 +409,21 @@ impl CodeUnit {
                         | "Mapper"
                         | "Repository"
                         | "FeignClient"
+                        | "Aspect"
+                        | "ConfigurationProperties"
+                        | "Configuration"
+                        | "ControllerAdvice"
+                        | "RestControllerAdvice"
+                )
+            })
+            || self.signals.super_types.iter().any(|s| {
+                matches!(
+                    s.as_str(),
+                    "OncePerRequestFilter"
+                        | "Filter"
+                        | "HandlerInterceptor"
+                        | "WebMvcConfigurer"
+                        | "BaseTypeHandler"
                 )
             })
         {

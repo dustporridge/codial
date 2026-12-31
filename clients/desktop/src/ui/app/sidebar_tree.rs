@@ -167,7 +167,7 @@ impl CodialApp {
             let code_proj_id = proj.project_id.clone();
             let code_btn_id = format!("code-view-proj:{}", proj.project_id);
             let code_mode = self.code_view.is_code_mode(&proj.project_id);
-            let (proj_pending, proj_tip) = self.project_sync_badge(&proj.project_id);
+            let proj_badge = self.project_sync_badge(&proj.project_id);
             let proj_badge_id = format!("proj-pending-badge:{}", proj.project_id);
             let ctx_proj_id = proj.project_id.clone();
             let ctx_proj_name = proj.project_name.clone();
@@ -206,7 +206,7 @@ impl CodialApp {
                             .text_color(Theme::text_primary())
                             .child(SharedString::from(proj.project_name.clone())),
                     )
-                    .when(proj_pending > 0, |r| {
+                    .when_some(proj_badge.label(), |r, label| {
                         r.child(
                             div()
                                 .id(ElementId::Name(SharedString::from(proj_badge_id)))
@@ -218,10 +218,8 @@ impl CodialApp {
                                 .text_size(px(9.5))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(Theme::primary_fg())
-                                .tooltip(tree::tooltip(format!(
-                                    "{proj_tip}\n可在 Agent 输入 /codial 同步"
-                                )))
-                                .child(format!("{proj_pending}")),
+                                .tooltip(tree::tooltip(proj_badge.tooltip()))
+                                .child(label),
                         )
                     })
                     .child(

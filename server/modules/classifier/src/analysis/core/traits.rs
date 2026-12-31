@@ -63,10 +63,17 @@ pub(crate) trait LanguageDriver: Sync {
         }
     }
     fn imports(&self, _r: &Resolver, _i: usize, _emit: &mut dyn FnMut(usize)) {}
-    fn chain_policy(&self) -> &'static dyn crate::analysis::chains::ChainPolicy {
+    fn chain_policy(
+        &self,
+        _unit: &CodeUnit,
+        _route: &crate::model::Route,
+    ) -> &'static dyn crate::analysis::chains::ChainPolicy {
         &crate::analysis::chains::Direct
     }
     fn link_calls(&self) -> bool {
+        false
+    }
+    fn manifest_hint(&self, _line: &str) -> bool {
         false
     }
     fn manifest_names(&self) -> &'static [&'static str] {

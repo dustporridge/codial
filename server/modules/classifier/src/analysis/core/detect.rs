@@ -60,6 +60,7 @@ pub fn project(root: &Path) -> anyhow::Result<Manifest> {
                 for line in src.lines().map(str::trim_start).filter(|l| {
                     l.starts_with("import ")
                         || l.starts_with("from ")
+                        || d.manifest_hint(l)
                         || l.starts_with('@')
                         || l.contains("; import ")
                         || l.contains("; @")

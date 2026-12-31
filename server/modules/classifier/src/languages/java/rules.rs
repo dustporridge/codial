@@ -1,5 +1,17 @@
 use crate::analysis::classify::rule::*;
 use crate::model::Role;
+fn is_java_accessor(m: &crate::model::Method) -> bool {
+    let accessor_name = m.name.starts_with("get")
+        || m.name.starts_with("set")
+        || m.name.starts_with("is")
+        || matches!(m.name.as_str(), "equals" | "hashCode" | "toString");
+    accessor_name
+        && m.calls.is_empty()
+        && m.size
+            .as_ref()
+            .is_none_or(|s| s.branches == 0 && s.lines <= 6)
+}
+
 pub(super) static RULES: &[&dyn ClassifyRule] = &[
     &Rule(
         "java.declaration.data",
@@ -15,8 +27,9 @@ pub(super) static RULES: &[&dyn ClassifyRule] = &[
         Role::Data,
         |c| {
             !c.unit().fields.is_empty()
-                && c.unit().methods.is_empty()
                 && c.unit().signals.annotations.is_empty()
+                && (c.unit().methods.is_empty()
+                    || c.unit().methods.iter().all(is_java_accessor))
         },
     ),
     &Rule(

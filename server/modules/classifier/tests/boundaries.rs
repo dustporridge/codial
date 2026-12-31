@@ -36,7 +36,10 @@ impl Boundary<'_> {
         let forbidden = match scope.as_slice() {
             ["service" | "digest" | "facts" | "query" | "scans" | "views" | "source_stamp"
             | "ScanOptions", ..]
-                if matches!(layer, "planning" | "enhancement" | "storage") =>
+                if matches!(
+                    layer,
+                    "planning" | "enhancement" | "storage" | "incremental"
+                ) =>
             {
                 true
             }
@@ -55,8 +58,14 @@ impl Boundary<'_> {
             }
             ["analysis", "pipeline" | "scan", ..] | ["scan", ..] if layer == "languages" => true,
             ["storage", ..] if !matches!(layer, "service" | "storage" | "lib.rs") => true,
+            ["planning" | "enhancement" | "review" | "analysis" | "scan", ..]
+                if layer == "incremental" =>
+            {
+                true
+            }
             ["service" | "planning" | "enhancement" | "review" | "diagnostics" | "digest"
-            | "facts" | "query" | "scans" | "views" | "source_stamp" | "ScanOptions", ..]
+            | "incremental" | "facts" | "query" | "scans" | "views" | "source_stamp"
+            | "ScanOptions", ..]
                 if matches!(layer, "languages" | "analysis" | "model") =>
             {
                 true
@@ -166,6 +175,7 @@ fn rejects_layer_leaks() {
     for path in [
         "planning/modules.rs",
         "enhancement/review/overlay.rs",
+        "incremental/mod.rs",
         "storage/mod.rs",
     ] {
         for bad in [
@@ -189,6 +199,11 @@ fn rejects_layer_leaks() {
             "use crate::analysis::pipeline;",
         ),
         ("model/facts.rs", "use crate::analysis::scan;"),
+        (
+            "analysis/pipeline/scan.rs",
+            "use crate::incremental::ChangeSet;",
+        ),
+        ("incremental/mod.rs", "use crate::planning::modules;"),
         (
             "planning/modules.rs",
             "use codial_shared::{sqlite::open_ro,ProjectId};",

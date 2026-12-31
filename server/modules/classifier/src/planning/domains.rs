@@ -1,5 +1,6 @@
 //! Cross-project business domains reference existing modules without changing L3 ownership.
 
+use crate::incremental::DomainChanges;
 use crate::model::records::items;
 pub use crate::planning::EvidenceRef;
 use crate::planning::{BusinessDomain as Domain, DomainMember as Member};
@@ -151,6 +152,7 @@ pub fn decorate(mut g: Value, extra: &BTreeMap<String, Value>, no_projects: bool
         filter_domains_for_projects(raw_domains, &valid_projects)
     };
     g["businessDomains"] = json!(domains);
+    crate::incremental::domains::detect(&mut g, extra);
     g["l3Completion"] = json!(l3_completion(&g));
     let revision = digest(&g);
     g["revision"] = json!(revision);
@@ -248,6 +250,27 @@ fn validate_core_uniqueness(g: &Value, merged_domains: &[Value]) -> Result<()> {
     Ok(())
 }
 
+fn validate_scope(module: &Value, m: &Member) -> Result<()> {
+    let features: HashSet<_> = items(module, "features")
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    let mut selected = HashSet::new();
+    ensure!(
+        match m.scope.as_str() {
+            "all" => m.chain_ids.is_empty(),
+            "selected" =>
+                !m.chain_ids.is_empty()
+                    && m.chain_ids
+                        .iter()
+                        .all(|id| features.contains(id.as_str()) && selected.insert(id)),
+            _ => false,
+        },
+        "成员范围无效，功能必须归属所选模块且不能重复"
+    );
+    Ok(())
+}
+
 fn validate(g: &Value, raw: &Value, agent: bool) -> Result<Value> {
     let domains: Vec<Domain> = serde_json::from_value(raw.clone())?;
     ensure!(!domains.is_empty(), "至少需要一个业务域");
@@ -300,23 +323,7 @@ fn validate(g: &Value, raw: &Value, agent: bool) -> Result<Value> {
                 module["projectId"] == m.project_id && seen.insert(&m.module_id),
                 "模块重复或工程不匹配"
             );
-            let features: HashSet<_> = items(module, "features")
-                .iter()
-                .filter_map(|f| f["id"].as_str())
-                .collect();
-            let mut selected = HashSet::new();
-            ensure!(
-                match m.scope.as_str() {
-                    "all" => m.chain_ids.is_empty(),
-                    "selected" =>
-                        !m.chain_ids.is_empty()
-                            && m.chain_ids
-                                .iter()
-                                .all(|id| features.contains(id.as_str()) && selected.insert(id)),
-                    _ => false,
-                },
-                "成员范围无效，功能必须归属所选模块且不能重复"
-            );
+            validate_scope(module, m)?;
         }
     }
     Ok(serde_json::to_value(domains)?)
@@ -345,11 +352,21 @@ pub fn update(
     op: &str,
     args: &Value,
 ) -> Result<Value> {
+    let result = apply_update(extra, &g, op, args)?;
+    crate::incremental::domains::confirm(extra, &g, op, args);
+    Ok(result)
+}
+fn apply_update(
+    extra: &mut BTreeMap<String, Value>,
+    g: &Value,
+    op: &str,
+    args: &Value,
+) -> Result<Value> {
     ensure!(
         args.get("workbenchId").is_none(),
         "工作区已统一为一个工作台，请刷新客户端"
     );
-    let mut current = items(&g, "businessDomains").to_vec();
+    let mut current = items(g, "businessDomains").to_vec();
     let manual = op == "save";
     let (changes, by) = match op {
         "save" | "delete" | "propose" => {
@@ -365,14 +382,14 @@ pub fn update(
                 return Ok(json!({"deleted": true}));
             }
             if manual {
-                let value = validate(&g, &json!([args["domain"]]), false)?;
+                let value = validate(g, &json!([args["domain"]]), false)?;
                 let merged = merge_domains(&current, &value, "human");
-                validate_core_uniqueness(&g, &merged)?;
+                validate_core_uniqueness(g, &merged)?;
                 (value, "human")
             } else {
-                let domains = validate(&g, &args["domains"], true)?;
+                let domains = validate(g, &args["domains"], true)?;
                 let preview = merge_domains(&current, &domains, "agent");
-                validate_core_uniqueness(&g, &preview)?;
+                validate_core_uniqueness(g, &preview)?;
                 let id = digest(&json!([g["revision"], domains]));
                 if args["apply"] == true {
                     extra.remove("businessDomainDraft");
@@ -429,12 +446,10 @@ pub fn update(
                     "不可修改人工业务域 {}",
                     dom["name"].as_str().unwrap_or(dom_id)
                 );
-                if let Some(members) = dom["members"].as_array_mut() {
-                    members.retain(|m| !(m["projectId"] == pid && m["moduleId"] == mid));
-                }
-                if let Some(obj) = dom.as_object_mut() {
-                    obj.remove("dirty");
-                }
+                let members = dom["members"].as_array_mut().context("业务域缺少成员")?;
+                let before = members.len();
+                members.retain(|m| !(m["projectId"] == pid && m["moduleId"] == mid));
+                ensure!(members.len() < before, "业务域成员不存在，请刷新后重试");
                 touched_domains.insert(dom_id.to_owned());
             }
 
@@ -448,7 +463,7 @@ pub fn update(
                     .any(|m| m["role"].as_str().unwrap_or("core") != "support")
             });
 
-            let modules_map: HashMap<_, _> = items(&g, "modules")
+            let modules_map: HashMap<_, _> = items(g, "modules")
                 .iter()
                 .map(|m| (m["id"].as_str().unwrap_or_default(), m))
                 .collect();
@@ -485,6 +500,7 @@ pub fn update(
                     "不可修改人工业务域 {}",
                     dom["name"].as_str().unwrap_or(dom_id)
                 );
+                validate_scope(module, &member)?;
                 let member_val = serde_json::to_value(&member)?;
                 let members = dom["members"]
                     .as_array_mut()
@@ -492,22 +508,20 @@ pub fn update(
                 if let Some(existing) = members.iter_mut().find(|m| {
                     m["moduleId"] == member.module_id && m["projectId"] == member.project_id
                 }) {
+                    ensure!(*existing != member_val, "成员未变化，请显式提交域复核结果");
                     *existing = member_val;
                 } else {
                     members.push(member_val);
-                }
-                if let Some(obj) = dom.as_object_mut() {
-                    obj.remove("dirty");
                 }
             }
 
             let upserts = items(args, "upsertDomains");
             if !upserts.is_empty() {
-                let checked = validate(&g, &json!(upserts), true)?;
+                let checked = validate(g, &json!(upserts), true)?;
                 preview = merge_domains(&preview, &checked, "agent");
             }
 
-            validate_core_uniqueness(&g, &preview)?;
+            validate_core_uniqueness(g, &preview)?;
             let id = digest(&json!([g["revision"], preview]));
             extra.remove("businessDomainDraft");
             extra.insert("businessDomains".into(), json!(preview));
@@ -528,10 +542,10 @@ pub fn update(
                     && draft["proposalId"] == digest(&json!([g["revision"], draft["domains"]])),
                 "提案已过期，请重新规划"
             );
-            let checked = validate(&g, &draft["domains"], true)?;
+            let checked = validate(g, &draft["domains"], true)?;
             let by = if op == "approve" { "human" } else { "agent" };
             let preview = merge_domains(&current, &checked, by);
-            validate_core_uniqueness(&g, &preview)?;
+            validate_core_uniqueness(g, &preview)?;
             extra.remove("businessDomainDraft");
             (checked, by)
         }
@@ -603,29 +617,29 @@ pub fn context(g: &Value, op: &str, args: &Value) -> Result<Value> {
     }
     // business_domain_plan_context: paginate confirmed modules first, do not repeat domains/pending after page 0
     let filter_mode = args["filter"].as_str().unwrap_or("all");
-    let assigned_modules: HashSet<&str> = items(g, "businessDomains")
-        .iter()
-        .flat_map(|d| items(d, "members"))
-        .filter_map(|m| m["moduleId"].as_str())
-        .collect();
-    let dirty_modules: HashSet<&str> = items(g, "businessDomains")
-        .iter()
-        .filter(|d| d["dirty"] == true)
-        .flat_map(|d| items(d, "members"))
-        .filter_map(|m| m["moduleId"].as_str())
-        .collect();
-    let mut modules: Vec<&Value> = items(g, "modules")
-        .iter()
-        .filter(|m| {
-            let mid = m["id"].as_str().unwrap_or_default();
-            let is_auto = mid.starts_with("auto:");
-            match filter_mode {
-                "unassigned" => !is_auto && !assigned_modules.contains(mid),
-                "dirty" => dirty_modules.contains(mid),
-                _ => true,
-            }
-        })
-        .collect();
+    let changes = DomainChanges::evaluate(g, None);
+    let dirty_ids: HashSet<_> = changes.dirty.iter().map(|d| d.id).collect();
+    let is_dirty = |d: &Value| d["id"].as_str().is_some_and(|id| dirty_ids.contains(id));
+    let mut modules = match filter_mode {
+        "unassigned" => changes.unassigned,
+        "dirty" => {
+            let dirty_modules: HashSet<_> = items(g, "businessDomains")
+                .iter()
+                .filter(|d| is_dirty(d))
+                .flat_map(|d| items(d, "members"))
+                .filter_map(|m| m["moduleId"].as_str())
+                .collect();
+            items(g, "modules")
+                .iter()
+                .filter(|m| {
+                    m["id"]
+                        .as_str()
+                        .is_some_and(|id| dirty_modules.contains(id))
+                })
+                .collect()
+        }
+        _ => items(g, "modules").iter().collect(),
+    };
     modules.sort_by_key(|m| {
         let is_auto = m["id"].as_str().is_some_and(|id| id.starts_with("auto:"));
         (
@@ -685,15 +699,22 @@ pub fn context(g: &Value, op: &str, args: &Value) -> Result<Value> {
             let compact: Vec<Value> = items(g, "businessDomains")
                 .iter()
                 .map(|d| {
-                    if d["dirty"] == true {
-                        d.clone()
+                    if is_dirty(d) {
+                        let mut row = d.clone();
+                        let reasons = &g["domainChanges"][d["id"].as_str().unwrap_or_default()];
+                        if reasons.is_array() {
+                            row["dirty"] = json!(true);
+                            row["changeReasons"] = reasons.clone();
+                        }
+                        row
                     } else {
                         json!({
                             "id": d["id"],
                             "name": d["name"],
                             "summary": d["summary"],
                             "memberCount": items(d, "members").len(),
-                            "dirty": false
+                            "dirty": d["dirty"] == true,
+                            "humanLocked": d["confirmedBy"] != "agent"
                         })
                     }
                 })

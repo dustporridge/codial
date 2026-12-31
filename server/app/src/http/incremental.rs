@@ -4,11 +4,12 @@ use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 pub async fn watch(app: App) {
     let mut root = None;
-    let mut baseline = BTreeMap::new();
+    let mut baseline = BTreeMap::<String, String>::new();
+    let mut tick = 0;
     let mut pending = BTreeMap::new();
     loop {
         tokio::time::sleep(Duration::from_millis(1500)).await;
-        let (ws, _facts) = app.current.read().await.clone();
+        let (ws, facts) = app.current.read().await.clone();
         if ws.root.as_os_str().is_empty() {
             continue;
         }
@@ -19,15 +20,26 @@ pub async fn watch(app: App) {
             root = Some(ws.root.clone());
         }
         let w = ws.clone();
+        tick = (tick + 1) % 40;
+        let prior = baseline.clone();
+        let retry = pending.clone();
         let scan = !app.read_only && !ws.projects.is_empty();
         let Ok(marks) = tokio::task::spawn_blocking(move || {
             let mut marks = BTreeMap::new();
             if scan {
                 for p in &w.projects {
-                    if let Ok(stamp) =
-                        codial_app::workflows::workspace::source_stamp(&p.absolute_path)
-                    {
-                        marks.insert(p.id.0.clone(), stamp);
+                    let id = &p.id.0;
+                    if let Ok(meta) = codial_classifier::metadata_stamp(&p.absolute_path) {
+                        let check = tick == 0 || prior.get(id) != Some(&meta) || retry.contains_key(id)
+                            || !facts["sourceStamps"][id].is_string();
+                        if check {
+                            let Ok(stamp) = codial_classifier::source_stamp(&p.absolute_path) else { continue };
+                            if facts["sourceStamps"][id] != stamp {
+                                marks.insert(id.clone(), (meta, Some(stamp)));
+                                continue;
+                            }
+                        }
+                        marks.insert(id.clone(), (meta, None));
                     }
                 }
             }
@@ -38,11 +50,12 @@ pub async fn watch(app: App) {
             continue;
         };
         let mut dirty = vec![];
-        for (id, stamp) in &marks {
-            if baseline.entry(id.clone()).or_insert_with(|| stamp.clone()) == stamp {
+        for (id, (meta, changed)) in &marks {
+            baseline.insert(id.clone(), meta.clone());
+            let Some(stamp) = changed else {
                 pending.remove(id);
                 continue;
-            }
+            };
             if pending.insert(id.clone(), stamp.clone()).as_ref() == Some(stamp) {
                 dirty.push(id.clone());
             }
@@ -54,10 +67,12 @@ pub async fn watch(app: App) {
             continue;
         };
         let app_bg = app.clone();
+        let expected = ws.root.clone();
         let dirty_ids = dirty.clone();
         let result = tokio::task::spawn_blocking(move || {
             let _guard = guard;
             let (ws, prev) = app_bg.current.blocking_read().clone();
+            if ws.root != expected { return Ok(()); }
             let options = codial_classifier::ScanOptions {
                 projects: dirty_ids,
                 ..Default::default()
@@ -72,7 +87,7 @@ pub async fn watch(app: App) {
         match result {
             Ok(Ok(())) => {
                 for id in dirty {
-                    baseline.insert(id.clone(), marks[&id].clone());
+                    baseline.remove(&id);
                     pending.remove(&id);
                 }
             }

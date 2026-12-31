@@ -11,7 +11,6 @@ pub(super) fn assign(
         .iter()
         .map(|r| ((text(r, "chainId"), text(r, "methodId")), r))
         .collect();
-    let mut fingerprints = HashMap::new();
     let mut methods = HashMap::new();
     let mut exits = HashSet::new();
     let mut callers: HashMap<String, HashSet<String>> = HashMap::new();
@@ -82,13 +81,15 @@ pub(super) fn assign(
             let mut detail = json!({"role":role.as_str(),"reason":reason,"distinctCallees":fanout.len(),"distinctCallers":callers.get(id).map_or(0,HashSet::len)});
             let mut role = role;
             if let Some(review) = reviews.get(&(text(row, "id"), id)) {
-                if let Some((uid, _)) = id.rsplit_once('#') {
-                    let fp = fingerprints
-                        .entry(uid.to_owned())
-                        .or_insert_with(|| crate::model::review::fingerprint(units[uid]));
-                    if review["fingerprint"] == fp.as_str()
-                        && !matches!(reason, "feature_anchor" | "other_feature_anchor")
-                    {
+                if let Some((uid, key)) = id.rsplit_once('#') {
+                    let fp = review["fingerprint"].as_str().unwrap_or_default();
+                    let valid = if fp.starts_with("fp_") {
+                        fp == crate::model::review::fingerprint(units[uid])
+                    } else {
+                        crate::incremental::fingerprint::method(units[uid], key).as_deref()
+                            == Some(fp)
+                    };
+                    if valid && !matches!(reason, "feature_anchor" | "other_feature_anchor") {
                         if let Some(parsed) = MethodRole::parse(text(review, "role")) {
                             role = parsed;
                         }
@@ -96,6 +97,7 @@ pub(super) fn assign(
                         detail["review"] = (*review).clone();
                     } else {
                         detail["staleReview"] = json!(true);
+                        detail["reviewLocked"] = json!(review["actor"] != "agent" || matches!(reason,"feature_anchor" | "other_feature_anchor"));
                     }
                 }
             }

@@ -40,6 +40,7 @@ pub(super) fn features<'a>(
             let layer = role.as_str().unwrap_or(text(&u["role"], "layer"));
             (layer == "function"
                 && u["signals"]["interface"] != true
+                && text(m, "name") != text(u, "symbol")
                 && (m["visibility"] == "public" || role == "function"))
                 .then_some(id.as_str())
         })

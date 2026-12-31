@@ -12,6 +12,9 @@ impl LanguageDriver for Driver {
     fn id(&self) -> &'static str {
         "typescript"
     }
+    fn syntax_revision(&self) -> u16 {
+        2
+    }
     fn profile_key(&self, _stack: &str) -> Option<&'static str> {
         match _stack {
             "typescript" => Some("web"),
@@ -27,13 +30,34 @@ impl LanguageDriver for Driver {
         &["package.json"]
     }
     fn skip_file(&self, file: &str) -> bool {
-        file.ends_with(".d.ts") || file.ends_with(".min.js")
+        let base = file.rsplit('/').next().unwrap_or(file);
+        file.ends_with(".d.ts")
+            || file.ends_with(".min.js")
+            || file.ends_with(".spec.ts")
+            || file.ends_with(".test.ts")
+            || file.ends_with(".spec.js")
+            || file.ends_with(".test.js")
+            || file.ends_with(".spec.tsx")
+            || file.ends_with(".test.tsx")
+            || file.ends_with(".mock.ts")
+            || file.ends_with(".mock.js")
+            || file.ends_with("-mock.ts")
+            || file.ends_with("-mock.js")
+            || file.starts_with("e2e/")
+            || file.contains("/e2e/")
+            || file.starts_with("tests/")
+            || file.contains("/tests/")
+            || file.contains("/__tests__/")
+            || base.starts_with("jest.config.")
+            || base.starts_with("jest.preset.")
+            || base.starts_with("vitest.config.")
+            || base.starts_with("playwright.config.")
     }
     fn excluded_dirs(&self) -> &'static [&'static str] {
         &["node_modules", ".next"]
     }
     fn extensions(&self) -> &'static [&'static str] {
-        &["ts", "js", "vue", "tsx", "jsx"]
+        &["ts", "js", "mjs", "cjs", "mts", "cts", "vue", "tsx", "jsx"]
     }
     fn stack(&self, ext: &str, known: &[String]) -> &'static str {
         match ext {
@@ -45,7 +69,7 @@ impl LanguageDriver for Driver {
         }
     }
     fn language(&self, ext: &str) -> &'static str {
-        if matches!(ext, "js" | "jsx") {
+        if matches!(ext, "js" | "jsx" | "mjs" | "cjs") {
             "javascript"
         } else {
             "typescript"
@@ -70,7 +94,15 @@ impl LanguageDriver for Driver {
             }
         }
     }
-    fn chain_policy(&self) -> &'static dyn crate::analysis::chains::ChainPolicy {
+    fn chain_policy(
+        &self,
+        u: &CodeUnit,
+        r: &crate::model::Route,
+    ) -> &'static dyn crate::analysis::chains::ChainPolicy {
+        // Backend routes select a single handler even in projects with a frontend.
+        if r.component.is_none() && u.signals.annotations.iter().any(|a| a == "server-route") {
+            return &crate::analysis::chains::Direct;
+        }
         &Driver
     }
     fn link_calls(&self) -> bool {

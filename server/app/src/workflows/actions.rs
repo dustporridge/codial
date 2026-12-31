@@ -55,12 +55,12 @@ pub fn expand_action_prompt(
     match kind {
         PlatformAction::Workspace => format!(
             "请对当前项目工作台执行【按需增量】分层同步与节点状态文档同步，并直接应用生效（跳过人工锁定项与已同步项，禁止用本地文件/搜索工具扫描源码，仅在摘要不足时按需调用 codial_source_excerpt）：\n\
-1. 先调用 `codial_sync_state` 查看 L1/L3/L5 增量状态；若 `needsAgent` 为 false，跳过第 2~4 步直接进入第 5 步；\n\
-2. 仅对 `l1.pending > 0` 的工程，分页读取 `codial_classify_queue` 并批量提交 `codial_classify_units`；\n\
-3. 仅对 `l3.pending > 0` 的工程，调用 `codial_module_plan_context(projectId, filter: \"auto\")` 读取未归属/自动链路，调用 `codial_module_plan_propose`（带 `apply: true` 与可校验 evidence ID）增量归属，保留已确认模块不变；\n\
-4. 若 `l5.unassignedConfirmedModules` 或 `l5.dirtyDomains` 非空，调用 `codial_business_domain_plan_context(filter: \"unassigned\" 或 \"dirty\")`，优先使用 `codial_business_domain_plan_patch` 做局部增量补丁（或 `codial_business_domain_plan_propose` 带 `apply: true` 新建域），不动未受影响的业务域；\n\
+1. 先调用 `codial_sync_state` 查看 L1/L3/L5 增量状态。若 needsScan 为真，先调用 codial_scan，projects 取 scanProjects，再重新读取同步状态。仍待扫描时停止使用旧快照并汇报。若 `needsAgent` 为 false，跳过第 2~4 步直接进入第 5 步；\n\
+2. 仅处理 `l1.pending > 0` 的工程，按工程从空串 cursor 开始读取 `codial_classify_queue`，按 nextCursor 分页并批量提交 `codial_classify_units`，保留类和方法的人工锁。写入后重新调用 `codial_sync_state`，按最新状态决定下一层；\n\
+3. 按顺序处理独立待办，每次写入后重读同步状态。对 responsibilityReviews 中未锁定的方法读取 codial_method_context 并用 codial_review_responsibility 复核。对 l3.cleanupPending 大于零的工程读取 codial_module_plan_context 首页，核实后以 revision 和未锁定的 staleLinks 中的 moduleId、chainId 作为 links 调用 codial_module_plan_cleanup 归档。不要把已删除的链路提交归属。仅处理 `l3.pending > 0` 的工程，调用 `codial_module_plan_context(projectId, filter: \"pending\")`，在同一 revision 下按 nextOffset 翻页。只复核未归属和业务边界变化的链路，核实后用 `codial_module_plan_propose`（apply: true，附可校验 evidence ID）提交归属，即使仍属原模块也需确认变化。保留其余归属。写入后重新调用 `codial_sync_state`，若相同任务无进展则单列原因并停止重试；\n\
+4. 若 `l5.unassignedConfirmedModules` 非空，调用 `codial_business_domain_plan_context(filter: \"unassigned\")`；若 `l5.dirtyDomains` 非空，单独调用 `codial_business_domain_plan_context(filter: \"dirty\")` 核查变化原因。按最新 revision 分页，优先使用 `codial_business_domain_plan_patch` 局部更新或确认受影响域，新建域可用 `codial_business_domain_plan_propose` 加 apply: true。每次写入后重新调用 `codial_sync_state`，保留未受影响域和人工裁决，未解决项单列汇报；\n\
 5. 调用 `codial_note_sync_state` 获取三层核心节点（`workspace` / `project` / `domain`）状态文档的同步队列（区分 `missing` / `stale` / `clean`）：\n\
-   - 若分类 `needsAgent` 为 false 且文档 `needsSync` 为 false，直接汇报工作台分类与状态文档均已最新；\n\
+   - 若 `needsHuman` 为 true，单独汇报 `summary.humanPending`，保留人工裁决。仅在没有人工待办、`needsAgent` 和文档 `needsSync` 均为 false 时汇报全部已同步。\n\
    - **仅处理 `missing` 与 `stale` 节点，直接跳过 `clean` 节点**；结合每个节点返回的最新 `facts`、关联已完成 Spec（`completedSpecs`）与已有旧文档（保留准确的人工沉淀结论，不编造、不抄录冗长类/文件清单），统一采用固定 5 节结构化 Markdown 规范编写或增量修订：\n\
 {NOTE_DOC_FORMAT}\n\
    - 调用 `codial_note_save`（支持 `items` 批量提交）将更新后的状态文档直接落盘生效。\n\
@@ -80,11 +80,11 @@ pub fn expand_action_prompt(
                 .unwrap_or(pid);
             format!(
                 "请对工程「{pname}」（projectId: `{pid}`）执行【按需增量】基础分类优化、业务模块规划与工程状态文档同步，并直接应用生效（跳过人工锁定项与已同步项，禁止用本地文件/搜索工具扫描源码，仅在摘要不足时按需调用 codial_source_excerpt）：\n\
-1. 先调用 `codial_sync_state(projectId: \"{pid}\")` 查看该工程 L1/L3 增量状态；若 `l1.pending == 0` 且 `l3.pending == 0`，跳过第 2~3 步直接进入第 4 步；\n\
-2. 仅当 `l1.pending > 0` 时，分页读取 `codial_classify_queue` 并批量提交 `codial_classify_units`；\n\
-3. 仅当 `l3.pending > 0` 时，调用 `codial_module_plan_context(projectId: \"{pid}\", filter: \"auto\")` 读取未归属/自动链路，调用 `codial_module_plan_propose`（带 `apply: true` 与可校验 evidence ID）增量归属并直接生效，保留已确认模块不变；\n\
+1. 先调用 `codial_sync_state(projectId: \"{pid}\")` 查看该工程 L1/L3 增量状态。若 needsScan 为真，先调用 codial_scan，projects 取 scanProjects，再重新读取同步状态。仍待扫描时停止使用旧快照并汇报。若 `needsAgent` 为 false，跳过第 2~3 步直接进入第 4 步；\n\
+2. 仅处理 `l1.pending > 0` 的工程，按工程从空串 cursor 开始读取 `codial_classify_queue`，按 nextCursor 分页并批量提交 `codial_classify_units`，保留类和方法的人工锁。写入后重新调用 `codial_sync_state(projectId: \"{pid}\")`，按最新状态决定下一层；\n\
+3. 按顺序处理独立待办，每次写入后重读同步状态。对 responsibilityReviews 中未锁定的方法读取 codial_method_context 并用 codial_review_responsibility 复核。对 l3.cleanupPending 大于零的工程读取 codial_module_plan_context 首页，核实后以 revision 和未锁定的 staleLinks 中的 moduleId、chainId 作为 links 调用 codial_module_plan_cleanup 归档。不要把已删除的链路提交归属。仅处理 `l3.pending > 0` 的工程，调用 `codial_module_plan_context(projectId: \"{pid}\", filter: \"pending\")`，在同一 revision 下按 nextOffset 翻页。只复核未归属和业务边界变化的链路，核实后用 `codial_module_plan_propose`（apply: true，附可校验 evidence ID）提交归属，即使仍属原模块也需确认变化。保留其余归属。写入后重新调用 `codial_sync_state(projectId: \"{pid}\")`，若相同任务无进展则单列原因并停止重试；\n\
 4. 调用 `codial_note_sync_state(kind: \"project\", projectId: \"{pid}\")` 检查该工程状态文档：\n\
-   - 若 L1/L3 无变更且该节点文档为 `clean`，直接汇报该工程分类与状态文档均为最新；\n\
+   - 单列工程 L1 和 L3 的 `humanPending`，保留人工裁决。仅在工程没有待办且文档为 `clean` 时汇报全部已同步。\n\
    - 若为 `missing` 或 `stale`，结合最新 `facts`、`completedSpecs` 与已有旧文档，按固定 5 节结构化 Markdown 规范编写或增量修订：\n\
 {NOTE_DOC_FORMAT}\n\
    - 调用 `codial_note_save` 将该工程状态文档落盘生效。\n\
@@ -160,6 +160,20 @@ mod tests {
             expand_action_prompt("sync_project", &cfg, Some("backend"), None, "重点检查订单");
         assert!(sync.contains("codial_sync_state(projectId: \"backend\")"));
         assert!(sync.contains("codial_note_sync_state(kind: \"project\", projectId: \"backend\")"));
+        for prompt in [&wb, &sync] {
+            let (before, after) = prompt.split_once("codial_classify_units").unwrap();
+            assert!(before.contains("codial_sync_state"));
+            let (middle, last) = after.split_once("codial_module_plan_propose").unwrap();
+            assert!(middle.contains("codial_sync_state"));
+            assert!(middle.contains("filter: \"pending\""));
+            assert!(last
+                .split_once("codial_note_sync_state")
+                .unwrap()
+                .0
+                .contains("codial_sync_state"));
+        }
+        assert!(wb.contains("filter: \"dirty\""));
+        assert!(!sync.contains("codial_business_domain_plan_context"));
         assert!(sync.contains("后端服务"));
         assert!(sync.contains("重点检查订单"));
 

@@ -1,3 +1,4 @@
+use crate::incremental::planning::{assignment, owners, Assignment};
 use crate::planning::BusinessModule as Module;
 use crate::{
     model::records::method_compact,
@@ -151,7 +152,10 @@ impl Snapshot<'_> {
         for old in self.confirmed {
             let id = old["id"].as_str().context("缺少原模块 ID")?;
             let updating = ids.contains(id);
-            if old["projectId"] != self.project || old["confirmedBy"] != "agent" {
+            if old["projectId"] != self.project
+                || old["confirmedBy"] != "agent"
+                || old["locked"] == true
+            {
                 ensure!(!updating, "模块 ID 已被其他工程或人工模块占用：{id}");
                 ensure!(
                     !items(old, "chainIds")
@@ -181,6 +185,8 @@ impl Snapshot<'_> {
             let links = row["chainIds"].as_array_mut().unwrap();
             for link in links.iter_mut() {
                 link["belong"] = json!("primary");
+                let fc = self.chains[link["chainId"].as_str().unwrap()];
+                crate::incremental::chains::stamp(link, fc);
             }
             links.extend(retained.remove(m.id.as_str()).unwrap_or_default());
             result.push(row);
@@ -240,6 +246,42 @@ pub fn plan(
         l1_revision,
     };
     let pending = previous.get("moduleDrafts").and_then(|v| v.get(project));
+    if op == "module_plan_cleanup" {
+        ensure!(args["revision"] == snap.revision,"规划版本已变更，请重新获取上下文");
+        let requested = items(args, "links");
+        ensure!(!requested.is_empty(),"请指定要归档的失效引用");
+        let mut keys = HashSet::new();
+        for link in requested {
+            let mid = link["moduleId"].as_str().context("缺少 moduleId")?;
+            let id = link["chainId"].as_str().context("缺少 chainId")?;
+            ensure!(!id.is_empty() && !snap.chains.contains_key(id) && keys.insert((mid,id)), "链路仍有效或重复");
+        }
+        let mut retained = Vec::new();
+        let mut archived = Vec::new();
+        for mut m in confirmed.iter().cloned() {
+            let mid = m["id"].as_str().unwrap_or_default().to_owned();
+            if m["projectId"] == project && m["confirmedBy"] == "agent" && m["locked"] != true {
+                let removed: Vec<_> = items(&m,"chainIds").iter().filter(|l|
+                    keys.contains(&(mid.as_str(),l["chainId"].as_str().unwrap_or_default()))
+                ).cloned().collect();
+                if !removed.is_empty() {
+                    let mut archive = m.clone();
+                    archive["chainIds"] = json!(removed);
+                    archived.push(archive);
+                    let links = m["chainIds"].as_array_mut().unwrap();
+                    links.retain(|l|!removed.contains(l));
+                    if links.is_empty() { continue; }
+                }
+            }
+            retained.push(m);
+        }
+        let count: usize = archived.iter().map(|m|items(m,"chainIds").len()).sum();
+        ensure!(count == requested.len(),"存在无效或人工锁定的模块引用");
+        extra.entry("moduleArchive".into()).or_insert_with(||json!([])).as_array_mut().context("无效归档")?
+            .push(json!({"revision":snap.revision,"at":chrono::Utc::now().to_rfc3339(),"modules":archived}));
+        extra.insert("modules".into(),json!(retained));
+        return Ok(json!({"archived":count}));
+    }
     if op == "module_plan_context" {
         let number = |k: &str, default: u64| -> Result<usize> {
             Ok(match args.get(k) {
@@ -251,15 +293,7 @@ pub fn plan(
         let limit = number("limit", 25)?;
         ensure!((1..=60).contains(&limit), "limit 范围为 1 到 60");
         let filter_mode = args["filter"].as_str().unwrap_or("all");
-        let owners: HashMap<_, _> = items(&facts["domains"], "domains")
-            .iter()
-            .filter(|m| m["projectId"] == project)
-            .flat_map(|m| {
-                items(m, "chainIds")
-                    .iter()
-                    .filter_map(move |a| Some((a["chainId"].as_str()?, (m, a))))
-            })
-            .collect();
+        let owners = owners(facts);
         let proposed: HashMap<_, _> = pending
             .into_iter()
             .flat_map(|p| items(p, "modules"))
@@ -272,13 +306,16 @@ pub fn plan(
 
         let mut ranked: Vec<(u8, &str, Value)> = Vec::new();
         for (&id, &fc) in &snap.chains {
-            let current_owner = owners.get(id);
-            let is_auto = current_owner
-                .is_none_or(|(m, _)| m["id"].as_str().is_some_and(|mid| mid.starts_with("auto:")));
+            let current_owner = owners.get(&(project, id));
+            let state = assignment(current_owner, fc);
+            let is_auto = matches!(state, Assignment::Unassigned);
+            let changed = matches!(state, Assignment::Changed { locked: false });
             let is_unassigned = current_owner.is_none();
             match filter_mode {
                 "unassigned" if !is_unassigned => continue,
                 "auto" if !is_auto => continue,
+                "changed" if !changed => continue,
+                "pending" if !is_auto && !changed => continue,
                 _ => {}
             }
             let quality = chain_quality(fc, &snap.units);
@@ -298,7 +335,7 @@ pub fn plan(
                     "id": m["id"],
                     "name": m["name"],
                     "status": m["status"],
-                    "locked": m["confirmedBy"] == "human",
+                    "locked": m["confirmedBy"] != "agent" || m["locked"]==true,
                     "featureName": a["name"],
                     "group": a["group"]
                 })
@@ -317,6 +354,13 @@ pub fn plan(
                 .collect();
             let row = json!({
                 "chainId": id,
+                "reasonTag":match state{
+                    Assignment::Changed{..}=>"boundary-changed",
+                    Assignment::Drifted=>"topology-drift",
+                    Assignment::Unassigned=>"unassigned",
+                    Assignment::Inherited=>"inherited",
+                    Assignment::Confirmed=>"confirmed",
+                },
                 "label": fc["label"],
                 "anchorUnitId": fc["anchorUnitId"],
                 "anchorMethod": fc["anchorMethod"],
@@ -402,6 +446,16 @@ pub fn plan(
                 "lowConfidence": low_conf
             });
             out["existingModules"] = json!(existing_modules);
+            let mut cleanup = vec![];
+            for m in local {
+                for link in items(m,"chainIds") {
+                    if link["chainId"].as_str().is_some_and(|id| !id.is_empty() && !snap.chains.contains_key(id)) {
+                        cleanup.push(json!({"moduleId":m["id"],"chainId":link["chainId"],
+                            "locked": m["confirmedBy"] != "agent" || m["locked"] == true}));
+                    }
+                }
+            }
+            out["staleLinks"] = json!(cleanup);
         }
         return Ok(out);
     }

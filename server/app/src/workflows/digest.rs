@@ -4,7 +4,7 @@ use super::{
     Workspace,
 };
 use anyhow::{ensure, Context, Result};
-use codial_classifier::review::fingerprint;
+use codial_classifier::incremental::fingerprint::Evidence;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
@@ -94,7 +94,7 @@ impl Workspace {
             "symbol": u["symbol"],
             "kind": u["kind"],
             "role": u["role"],
-            "fingerprint": fingerprint(u),
+            "fingerprint": Evidence::new(data).write_guard(u),
             "annotations": items(&u["signals"], "annotations"),
             "superTypes": items(&u["signals"], "superTypes"),
             "fields": fields,
@@ -208,7 +208,21 @@ impl Workspace {
     }
 
     pub fn layer_status(&self, data: &Value, project_id: Option<&str>) -> Result<Value> {
+        let reviews = codial_classifier::storage::reviews::load(&self.root)?;
+        let graph = super::workbench_view::project(data, &self.config);
+        let projected = super::projected_config(data, &self.config);
+        let changes = codial_classifier::incremental::ChangeSet::evaluate(
+            data,
+            &graph,
+            &reviews,
+            &projected.extra,
+            project_id,
+        );
         let mut projects_summary = Vec::new();
+        let mut human_pending = 0usize;
+        let mut rule_conflicts = 0usize;
+        let mut l3_pending = 0usize;
+        let mut l3_human = 0usize;
         let mut total_units = 0usize;
         let mut parse_issues = 0usize;
         let mut review_queue_total = 0u64;
@@ -224,49 +238,36 @@ impl Workspace {
 
         for p in &self.config.projects {
             let pid = p.id.0.as_str();
-            if project_id.is_some_and(|want| want != pid) {
+            let Some(change) = changes.projects.get(pid) else {
                 continue;
-            }
-            let q = self.review_read(
-                "classify/queue",
-                &HashMap::from([
-                    ("projectId".into(), pid.to_owned()),
-                    ("countsOnly".into(), "true".into()),
-                ]),
-                data,
-            )?;
-            let p_l1_pending = q["total"].as_u64().unwrap_or(0);
+            };
+            let p_l1_pending = change.l1.pending as u64;
             review_queue_total += p_l1_pending;
-            let count = |tag: &str| q["reasonCounts"][tag].as_u64().unwrap_or_default() as usize;
-            unclassified += count("unclassified");
-            low_confidence += count("low-confidence");
+            let count = |tag: &str| {
+                change
+                    .l1
+                    .reason_counts
+                    .get(tag)
+                    .copied()
+                    .unwrap_or_default()
+            };
+            unclassified += change.l1.unclassified;
+            low_confidence += change.l1.low_confidence;
             stale_overrides += count("stale-override");
+            rule_conflicts += count("rule-conflict");
             conflicted_methods += count("conflicted-methods");
             upstream_feedback += count("upstream-feedback");
-            let p_units = items(data, "units")
-                .iter()
-                .filter(|u| u["projectId"] == pid)
-                .count();
+            human_pending += change.l1.human_pending;
+            l3_pending += change.l3.pending;
+            l3_human += change.l3.human_pending;
+            let p_units = change.l1.total_units;
             let p_parse = items(data, "parseIssues")
                 .iter()
                 .filter(|i| i["projectId"] == pid)
                 .count();
-            let p_chains = items(data, "functionalChains")
-                .iter()
-                .filter(|c| c["projectId"] == pid)
-                .count();
-            let mut p_confirmed = 0usize;
-            let mut p_auto = 0usize;
-            for m in items(&data["domains"], "domains") {
-                if m["projectId"] != pid {
-                    continue;
-                }
-                if m["id"].as_str().is_some_and(|id| id.starts_with("auto:")) {
-                    p_auto += 1;
-                } else {
-                    p_confirmed += 1;
-                }
-            }
+            let p_chains = change.l3.total_chains;
+            let p_confirmed = change.l3.confirmed_modules;
+            let p_auto = change.l3.auto_modules;
             let p_draft = self
                 .config
                 .extra
@@ -287,7 +288,9 @@ impl Workspace {
                 "totalUnits": p_units,
                 "parseIssues": p_parse,
                 "facts":codial_classifier::facts::Facts::new(data,pid).summary(),
-                "l1Pending": p_l1_pending,"reasonCounts":q["reasonCounts"],
+                "l1Pending": p_l1_pending,"reasonCounts":change.l1.reason_counts,
+                "l1HumanPending": change.l1.human_pending,
+                "l3Pending": change.l3.pending,
                 "totalChains": p_chains,
                 "confirmedModules": p_confirmed,
                 "autoModules": p_auto,
@@ -295,12 +298,9 @@ impl Workspace {
             }));
         }
 
-        let graph = super::workbench_view::project(data, &self.config);
         let business_domains = items(&graph, "businessDomains").len();
         let pending_bd = graph.get("pending");
-        let feedback_count = self
-            .config
-            .extra
+        let feedback_count = data
             .get("layerFeedback")
             .and_then(Value::as_array)
             .map(|arr| arr.iter().filter(|f| f["status"] != "resolved").count())
@@ -314,6 +314,8 @@ impl Workspace {
             },
             "l1": {
                 "reviewQueueTotal": review_queue_total,
+                "humanPending": human_pending,
+                "ruleConflicts": rule_conflicts,
                 "unclassified": unclassified,
                 "lowConfidence": low_confidence,
                 "staleOverrides": stale_overrides,
@@ -321,12 +323,16 @@ impl Workspace {
                 "upstreamFeedback": upstream_feedback
             },
             "l3": {
+                "pending": l3_pending,
+                "humanPending": l3_human,
                 "totalChains": total_chains,
                 "confirmedModules": confirmed_modules,
                 "autoModules": auto_modules,
                 "pendingDrafts": module_drafts
             },
             "l5": {
+                "pending": changes.l5.unassigned.len() + changes.l5.dirty.len(),
+                "humanPending": changes.l5.human.len(),
                 "businessDomains": business_domains,
                 "hasPendingDraft": pending_bd.is_some(),
                 "pendingStale": pending_bd.and_then(|p| p["stale"].as_bool()).unwrap_or(false)

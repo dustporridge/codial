@@ -163,6 +163,22 @@ pub(crate) fn frontend(root: Node<'_>, source: &str, u: &mut CodeUnit) {
             _ => (),
         }
     }
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for m in &u.methods {
+        *counts.entry(m.name.clone()).or_insert(0) += 1;
+    }
+    if counts.values().any(|&c| c > 1) {
+        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for m in &mut u.methods {
+            if counts.get(&m.name).copied().unwrap_or(0) > 1 {
+                let idx = seen.entry(m.name.clone()).or_insert(0);
+                *idx += 1;
+                if *idx > 1 {
+                    m.name = format!("{}~{}", m.name, *idx);
+                }
+            }
+        }
+    }
     u.signals.frontend = Some(facts);
 }
 
@@ -171,7 +187,9 @@ pub(crate) fn typescript_fields(root: Node<'_>, source: &str) -> Vec<FieldFact> 
     let mut groups: Vec<(&str, Vec<Property<'_>>)> = Vec::new();
     for n in nodes(root) {
         let (owner, body) = match n.kind() {
-            "interface_declaration" => (field(n, "name", source), n.child_by_field_name("body")),
+            "interface_declaration" | "class_declaration" => {
+                (field(n, "name", source), n.child_by_field_name("body"))
+            }
             "type_alias_declaration" => (
                 field(n, "name", source),
                 n.child_by_field_name("value")
@@ -182,7 +200,7 @@ pub(crate) fn typescript_fields(root: Node<'_>, source: &str) -> Vec<FieldFact> 
         let Some(body) = body else { continue };
         let props: Vec<_> = children(body)
             .into_iter()
-            .filter(|p| p.kind() == "property_signature")
+            .filter(|p| matches!(p.kind(), "property_signature" | "public_field_definition"))
             .filter_map(|p| {
                 let name = literal(field(p, "name", source));
                 let readonly = text(p, source).trim_start().starts_with("readonly ");

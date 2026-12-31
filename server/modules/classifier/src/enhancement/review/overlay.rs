@@ -1,4 +1,6 @@
-use super::{fingerprint, Decision, Reviews, Target};
+use super::{Decision, Reviews, Target};
+use crate::incremental::fingerprint::{self as semantic, Evidence};
+use crate::incremental::units::{excluded_reason, priority, UnitIndex};
 use crate::model::records::{items, Filters};
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -9,16 +11,6 @@ pub fn unit<'a>(data: &'a Value, id: &str) -> Result<&'a Value> {
         .iter()
         .find(|u| u["id"] == id)
         .context("未找到代码单元")
-}
-fn excluded_reason(unit: &Value) -> Option<&'static str> {
-    match unit["signals"]["scope"].as_str() {
-        Some("test") => Some("test-code"),
-        Some("generated") => Some("generated-code"),
-        _ if unit["signals"]["contract"] == true && unit["role"]["category"] == "unclassified" => {
-            Some("abstract-contract")
-        }
-        _ => None,
-    }
 }
 pub fn overlay(data: &mut Value, store: &Reviews) -> Result<()> {
     let reviews: Vec<_> = store
@@ -33,7 +25,8 @@ pub fn overlay(data: &mut Value, store: &Reviews) -> Result<()> {
         return Ok(());
     }
     let mut decisions: HashMap<&str, Vec<&Decision>> = HashMap::new();
-    for d in store.decisions.values() {
+    let proofs = Evidence::new(data);
+    for d in store.decisions.values().filter(|d| !proofs.stale(d)) {
         decisions.entry(&d.target.unit_id).or_default().push(d);
     }
     let mut affected = HashSet::new();
@@ -42,9 +35,8 @@ pub fn overlay(data: &mut Value, store: &Reviews) -> Result<()> {
         let Some(list) = u["id"].as_str().and_then(|s| decisions.get(s)) else {
             continue;
         };
-        let fp = fingerprint(u);
         for d in list {
-            let Some(role) = d.validated_role().filter(|_| !d.stale(&fp)) else {
+            let Some(role) = d.validated_role() else {
                 continue;
             };
             if let Some(m) = &d.target.method {
@@ -100,7 +92,8 @@ pub fn overlay(data: &mut Value, store: &Reviews) -> Result<()> {
 
 pub fn explain(raw: &Value, store: &Reviews, id: &str) -> Result<Value> {
     let u = unit(raw, id)?;
-    let fp = fingerprint(u);
+    let proofs = Evidence::new(raw);
+    let fp = proofs.write_guard(u);
     let mut evidence = Vec::new();
     let component = &u["signals"]["component"];
     for code in items(component, "evidence")
@@ -178,7 +171,7 @@ pub fn explain(raw: &Value, store: &Reviews, id: &str) -> Result<Value> {
     ];
     let mut stale = false;
     if let Some(ov) = store.decisions.get(&target.key()) {
-        stale = ov.stale(&fp);
+        stale = proofs.stale(ov);
         decisions.push(json!(ov));
         if !stale && ov.valid() {
             role = ov.effective_role();
@@ -190,7 +183,7 @@ pub fn explain(raw: &Value, store: &Reviews, id: &str) -> Result<Value> {
         .filter(|d| d.target.unit_id == id && d.target.method.is_some())
         .map(|d| {
             let mut row = json!(d);
-            let expired = d.stale(&fp);
+            let expired = proofs.stale(d);
             stale |= expired;
             row["stale"] = json!(expired);
             row
@@ -206,7 +199,7 @@ pub fn explain(raw: &Value, store: &Reviews, id: &str) -> Result<Value> {
         None
     };
     Ok(
-        json!({"unitId":id,"unclassifiedReason":reason,"fingerprint":fp,"decisions":decisions,"methodDecisions":method_decisions,"staleOverride":stale,"finalRole":role,"component":component}),
+        json!({"unitId":id,"unclassifiedReason":reason,"fingerprint":fp,"classifyFp":semantic::classify(u),"decisions":decisions,"methodDecisions":method_decisions,"staleOverride":stale,"finalRole":role,"component":component}),
     )
 }
 
@@ -236,13 +229,8 @@ pub fn queue(
             after = id;
         }
     }
-    let mut decisions = HashMap::new();
-    for d in store.decisions.values() {
-        decisions
-            .entry(d.target.unit_id.as_str())
-            .or_insert_with(Vec::new)
-            .push(d);
-    }
+    let index = UnitIndex::new(data, store, feedback_units);
+    let filter = q.get("reasonTag").map(String::as_str);
     let mode = q.get("mode").map(String::as_str).unwrap_or("review");
     let offset = q
         .get("offset")
@@ -254,6 +242,7 @@ pub fn queue(
         .unwrap_or(20)
         .clamp(1, 50);
 
+    let counts_only = q.get("countsOnly").is_some_and(|s| s == "true");
     let mut ranked = Vec::new();
     let mut counts = std::collections::BTreeMap::new();
     for u in items(data, "units") {
@@ -264,66 +253,29 @@ pub fn queue(
             continue;
         }
         let Some(id) = u["id"].as_str() else { continue };
-        let fp = std::cell::LazyCell::new(|| fingerprint(u));
-        let stale: Vec<_> = decisions
-            .get(id)
-            .into_iter()
-            .flatten()
-            .filter(|d| d.stale(&fp))
-            .collect();
-        let stale_methods: Vec<_> = stale
-            .iter()
-            .filter_map(|d| d.target.method.as_deref())
-            .collect();
-        let (priority, reason) = if feedback_units.contains(id) {
-            (0u8, "upstream-feedback")
-        } else if !stale.is_empty() {
-            (1u8, "stale-override")
-        } else if u["signals"]["classification"]["conflict"] == true
-            && u["role"]["category"] == "unclassified"
-        {
-            (2u8, "rule-conflict")
-        } else if let Some(reason) = excluded_reason(u) {
-            if mode != "all" && q.get("reasonTag").is_none() {
-                continue;
-            }
-            (5u8, reason)
-        } else if u["role"]["category"] == "unclassified" {
-            (2u8, "unclassified")
-        } else if (u["signals"]["component"]["review"] == true
-            && u["role"]["roleSource"] == "graph")
-            || matches!(
-                u["role"]["roleSource"].as_str(),
-                Some("name" | "guess" | "framework-hint")
-            )
-        {
-            (3u8, "low-confidence")
-        } else if u["methodRoles"]
-            .as_object()
-            .is_some_and(|m| m.values().any(|v| v["state"] == "conflicted"))
-        {
-            (4u8, "conflicted-methods")
-        } else if mode == "all" {
-            (5u8, "confirmed")
-        } else {
+        let change = index.evaluate(u);
+        let Some(reason) = change.reason(mode, filter) else {
             continue;
         };
-        if q.get("reasonTag").is_some_and(|v| v != reason) {
-            continue;
-        }
         *counts.entry(reason).or_insert(0usize) += 1;
-        ranked.push((
-            if cursor.is_some() { 0 } else { priority },
-            id,
-            u,
-            reason,
-            stale_methods,
-        ));
+        if !counts_only {
+            ranked.push((
+                if cursor.is_some() {
+                    0
+                } else {
+                    priority(reason)
+                },
+                id,
+                u,
+                reason,
+                change,
+            ));
+        }
+    }
+    if counts_only {
+        return Ok(json!({"total":counts.values().sum::<usize>(),"reasonCounts":counts}));
     }
     let total = ranked.len();
-    if q.get("countsOnly").is_some_and(|s| s == "true") {
-        return Ok(json!({"total":total,"reasonCounts":counts}));
-    }
     ranked.sort_unstable_by_key(|r| (r.0, r.1));
     let start = if cursor.is_some() {
         ranked.partition_point(|r| r.1 <= after.as_str())
@@ -333,16 +285,19 @@ pub fn queue(
     let end = (start + limit).min(total);
     let next_cursor =
         (cursor.is_some() && end < total).then(|| json!([scope, ranked[end - 1].1]).to_string());
-    let (mut incoming, mut outgoing) = crate::model::records::unit_neighbors(data);
+    let (mut incoming, mut outgoing) = if start < end {
+        crate::model::records::unit_neighbors(data)
+    } else {
+        Default::default()
+    };
     let mut page = Vec::with_capacity(end - start);
-    for (_, id, u, reason, stale_methods) in ranked.into_iter().skip(start).take(end - start) {
-        let locks: Vec<_> = decisions
-            .get(id)
-            .into_iter()
-            .flatten()
-            .filter(|d| d.source == super::Author::Human)
-            .map(|d| d.target.method.as_deref())
-            .collect();
+    for (_, id, u, reason, mut change) in ranked.into_iter().skip(start).take(end - start) {
+        // A human and an Agent can own different method overrides on the same unit.
+        if mode == "review" || mode == "human" {
+            change
+                .stale_methods
+                .retain(|key| change.locked_methods.contains(key) == (mode == "human"));
+        }
         let methods: Vec<Value> = items(u, "methods")
             .iter()
             .take(16)
@@ -374,11 +329,12 @@ pub fn queue(
             "scope":u["signals"]["scope"],
             "implementations":items(&u["signals"],"implementations"),
             "declarationKind":u["declarationKind"],
-            "fingerprint": fingerprint(u),
-            "humanLocked":locks.contains(&None),
-            "lockedMethods":locks.into_iter().flatten().collect::<Vec<_>>(),
+            "fingerprint": index.evidence.write_guard(u),
+            "feedback":data["reviewFeedback"][id],
+            "humanLocked":change.locked,
+            "lockedMethods":change.locked_methods,
             "methodsTruncated":items(u,"methods").len()>16,
-            "staleMethods": stale_methods,
+            "staleMethods": change.stale_methods,
             "annotations": items(&u["signals"], "annotations"),
             "superTypes": items(&u["signals"], "superTypes"),
             "ioImports": items(&u["resourceUse"], "ioImports"),
