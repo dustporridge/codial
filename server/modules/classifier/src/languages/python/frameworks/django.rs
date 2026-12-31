@@ -86,7 +86,7 @@ impl FrameworkAnalyzer for Django {
                 .collect();
             if matches!(op, "path" | "re_path" | "url") && positional.len() >= 2 {
                 if positional[0].kind() == "string" {
-                    let raw_path = literal(text(positional[0], s));
+                    let raw_path = text(positional[0], s);
                     let view_expr = text(positional[1], s).trim();
                     if view_expr.starts_with("include(") {
                         continue;
@@ -110,7 +110,7 @@ impl FrameworkAnalyzer for Django {
                     }
                 }
             } else if op == "register" && positional.len() >= 2 && positional[0].kind() == "string" {
-                let prefix = literal(text(positional[0], s));
+                let prefix = text(positional[0], s);
                 let viewset = text(positional[1], s).trim();
                 let path = clean_django_path(prefix);
                 if !viewset.is_empty() {
@@ -336,7 +336,9 @@ fn extract_http_methods(dec: Node, s: &str) -> Vec<String> {
 }
 
 fn clean_django_path(raw: &str) -> String {
-    let trimmed = raw
+    let unprefixed = raw.trim_start_matches(['r', 'R', 'u', 'U', 'b', 'B', 'f', 'F']);
+    let inner = literal(unprefixed);
+    let trimmed = inner
         .trim_start_matches('^')
         .trim_end_matches('$')
         .trim_start_matches('/');
