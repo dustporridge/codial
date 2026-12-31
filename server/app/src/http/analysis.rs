@@ -245,6 +245,7 @@ async fn change_plan(
     let op = match action.as_str() {
         "propose" => "module_plan_propose",
         "apply" => "module_plan_apply",
+        "cleanup" => "module_plan_cleanup",
         "discard" => "module_plan_discard",
         _ => return Err(ApiError::new(StatusCode::NOT_FOUND, "未知规划操作")),
     };

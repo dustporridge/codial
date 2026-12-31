@@ -241,13 +241,17 @@ pub fn reconcile(old: &Value, new: &mut Value, reviews: &mut Reviews) -> bool {
         }
     }
     let changed = migrate(old, new, reviews, &moves);
-    if moves.is_empty()
-        && old["identity"]["aliases"]
-            .as_object()
-            .is_none_or(|m| m.is_empty())
-    {
-        new["identity"] = json!({"stable":{},"aliases":{},"moves":{}});
-        return changed;
+    // Keep ordered steps until the configuration has consumed them. A locator
+    // can become live again, so aliases for the current tree are insufficient.
+    let mut log = items(&old["identity"],"referenceLog").to_vec();
+    let mut version = old["identity"]["version"].as_u64().unwrap_or_default();
+    if version == 0 && old["identity"]["aliases"].as_object().is_some_and(|m| !m.is_empty()) {
+        version += 1;
+        log.push(json!({"version":version,"map":old["identity"]["aliases"]}));
+    }
+    if !moves.is_empty() {
+        version += 1;
+        log.push(json!({"version":version,"map":moves}));
     }
     let mut aliases = Map::new();
     let mut stable = Map::new();
@@ -264,7 +268,7 @@ pub fn reconcile(old: &Value, new: &mut Value, reviews: &mut Reviews) -> bool {
         let target = moves.get(id).unwrap_or(id);
         if let Some(origin) = original
             .as_str()
-            .filter(|o| live.contains(target) && !live.contains(*o))
+            .filter(|o| live.contains(target) && *o != target)
         {
             stable.insert(target.clone(), origin.into());
         }
@@ -280,11 +284,26 @@ pub fn reconcile(old: &Value, new: &mut Value, reviews: &mut Reviews) -> bool {
         if !live.contains(a) {
             aliases.insert(a.clone(), b.clone());
         }
-        if !live.contains(old["identity"]["stable"][a].as_str().unwrap_or(a)) {
-            stable.entry(b.clone()).or_insert_with(|| a.clone());
+        let origin = old["identity"]["stable"][a].as_str().unwrap_or(a);
+        if origin != b { stable.insert(b.clone(),origin.to_owned()); }
+    }
+    // Reserve the canonical identity for its original owner. A new entity at
+    // the old locator gets its own identity, retained across subsequent moves.
+    let mut reserved: HashSet<_> = stable.values().cloned().collect();
+    for id in &live {
+        if !stable.contains_key(id) && reserved.contains(id) {
+            let mut n = version;
+            loop {
+                let candidate = format!("{id}~{n}");
+                if !live.contains(&candidate) && reserved.insert(candidate.clone()) {
+                    stable.insert(id.clone(),candidate);
+                    break;
+                }
+                n += 1;
+            }
         }
     }
-    new["identity"] = json!({"stable":stable,"aliases":aliases,"moves":moves});
+    new["identity"] = json!({"stable":stable,"aliases":aliases,"moves":moves,"version":version,"referenceLog":log});
     changed
 }
 
@@ -296,12 +315,22 @@ pub fn stable<'a>(facts: &'a Value, id: &'a str) -> &'a str {
 }
 
 pub fn project_references(facts: &Value, extra: &mut BTreeMap<String, Value>) {
-    let Ok(map) = serde_json::from_value::<Map>(facts["identity"]["aliases"].clone()) else {
-        return;
-    };
-    if map.is_empty() {
+    let version = extra.get("referenceVersion").and_then(Value::as_u64).unwrap_or_default();
+    let log = items(&facts["identity"],"referenceLog");
+    if !facts["identity"]["version"].is_number() {
+        apply_step(&facts["identity"]["aliases"],extra);
         return;
     }
+    for step in log {
+        if step["version"].as_u64().unwrap_or_default() > version {
+            apply_step(&step["map"],extra);
+            extra.insert("referenceVersion".into(), step["version"].clone());
+        }
+    }
+}
+
+fn apply_step(value:&Value, extra:&mut BTreeMap<String,Value>) {
+    let Ok(map) = serde_json::from_value::<Map>(value.clone()) else {return};
     for m in extra
         .get_mut("modules")
         .and_then(Value::as_array_mut)

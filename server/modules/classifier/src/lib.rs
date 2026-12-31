@@ -15,4 +15,4 @@ pub use analysis::{
 };
 pub use enhancement::{agent::Producer, diagnostics, review, CLASSIFY_EVIDENCE_KINDS};
 pub use planning::views;
-pub use service::{digest, facts, query, scans, source_stamp, ScanOptions};
+pub use service::{digest, facts, query, scans, metadata_stamp, source_stamp, ScanOptions};

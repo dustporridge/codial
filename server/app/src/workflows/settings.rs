@@ -74,7 +74,7 @@ impl Workspace {
         }
         let mut cfg = self.config.clone();
         let response = match op {
-            "module_plan_propose" | "module_plan_apply" | "module_plan_discard" => {
+            "module_plan_propose" | "module_plan_apply" | "module_plan_cleanup" | "module_plan_discard" => {
                 let project = body["projectId"].as_str().context("请指定 projectId")?;
                 ensure!(cfg.projects.iter().any(|p| p.id.0 == project), "未知工程");
                 cfg = super::projected_config(facts, &self.config).into_owned();

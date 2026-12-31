@@ -284,6 +284,16 @@ fn functions(
     (ext.finalize)(u, prefixes);
 }
 
+fn is_test_file(file: &str) -> bool {
+    let norm = file.replace('\\', "/");
+    let parts: Vec<&str> = norm.split('/').collect();
+    if parts.iter().take(parts.len().saturating_sub(1)).any(|&d| d == "tests" || d == "test") {
+        return true;
+    }
+    let name = parts.last().copied().unwrap_or("");
+    name.starts_with("test_") || name.ends_with("_test.py") || name == "conftest.py"
+}
+
 pub(crate) fn python(
     ext: &Extensions,
     root: Node<'_>,
@@ -293,6 +303,9 @@ pub(crate) fn python(
 ) {
     u.signals.imports = imports(root, source);
     u.kind = "module".into();
+    if is_test_file(&u.file) {
+        u.signals.scope = Some(SourceScope::Test);
+    }
     u.signals.python = Some(PythonFacts::default());
     for decl in children(root)
         .into_iter()

@@ -203,13 +203,14 @@ impl Profile {
             Self::SpecPlan => &["spec_create", "spec_update", "note_save"],
             Self::Plan => &[
                 "spec_create",
+                "scan",
                 "spec_update",
                 "note_save",
                 "review_responsibility",
                 "classify_units",
                 "classify_revert",
                 "module_plan_propose",
-                "module_plan_apply",
+                "module_plan_apply", "module_plan_cleanup",
                 "business_domain_plan_propose",
                 "business_domain_plan_patch",
                 "business_domain_plan_apply",
@@ -217,14 +218,15 @@ impl Profile {
             ],
             Self::Project => &[
                 "review_responsibility",
+                "scan",
                 "classify_units",
                 "classify_revert",
                 "module_plan_propose",
-                "module_plan_apply",
+                "module_plan_apply", "module_plan_cleanup",
                 "layer_feedback",
             ],
             Self::Classify => &["review_responsibility", "classify_units", "classify_revert"],
-            Self::Module => &["module_plan_propose", "module_plan_apply", "layer_feedback"],
+            Self::Module => &["module_plan_propose", "module_plan_apply", "module_plan_cleanup", "layer_feedback"],
             Self::Domain => &[
                 "note_save",
                 "business_domain_plan_propose",
@@ -258,7 +260,7 @@ impl Profile {
                 "business_domain_plan_patch",
                 "business_domain_plan_apply",
                 "module_plan_propose",
-                "module_plan_apply",
+                "module_plan_apply", "module_plan_cleanup",
                 "layer_feedback",
                 "doc_create",
                 "skill_create",
@@ -506,7 +508,7 @@ fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
         "business_domain_plan_apply" => {
             ws.configure("business-domains/apply", args, &ws.load()?)?.1
         }
-        "module_plan_context" | "module_plan_propose" | "module_plan_apply" => {
+        "module_plan_context" | "module_plan_propose" | "module_plan_apply" | "module_plan_cleanup" => {
             ws.module_plan(name, &args)?
         }
         "scan" => {

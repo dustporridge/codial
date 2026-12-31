@@ -78,6 +78,9 @@ pub(super) fn observe(root: Node, src: &str, u: &mut CodeUnit) {
     let namespace = !root.has_error() && children(root).into_iter().all(|n| declaration(n, src, u));
     let facts = u.signals.python.as_mut().unwrap();
     facts.namespace_only = namespace;
+    if u.signals.scope == Some(SourceScope::Test) {
+        return;
+    }
     for n in children(root).into_iter().filter(|n| guard(*n, src)) {
         let Some(body) = n.child_by_field_name("consequence") else {
             continue;

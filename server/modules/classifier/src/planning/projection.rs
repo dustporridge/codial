@@ -81,29 +81,8 @@ pub fn group_modules(
             assignments.insert(text(link, "chainId"), module);
         }
     }
-    let mut anchor_owners: HashMap<(&str, &str), Option<&Value>> = HashMap::new();
-    for fc in features {
-        let project = text(fc, "projectId");
-        let anchor = text(fc, "anchorUnitId");
-        if anchor.is_empty() {
-            continue;
-        }
-        let Some(module) = assignments
-            .get(text(fc, "id"))
-            .copied()
-            .filter(|m| m["projectId"] == project && !text(m, "id").starts_with("auto:"))
-        else {
-            continue;
-        };
-        anchor_owners
-            .entry((project, anchor))
-            .and_modify(|slot| {
-                if slot.is_some_and(|prev| prev["id"] != module["id"]) {
-                    *slot = None;
-                }
-            })
-            .or_insert(Some(module));
-    }
+    // An anchor may host unrelated routes. Only persisted links (including
+    // verified identity migrations) establish an assignment.
     let roots: HashSet<_> = features
         .iter()
         .filter(|fc| fc["stack"] == "java")
@@ -124,15 +103,7 @@ pub fn group_modules(
             .get(text(fc, "id"))
             .copied()
             .filter(|m| m["projectId"] == project);
-        let inherited = if explicit.is_none() {
-            anchor_owners
-                .get(&(project, text(fc, "anchorUnitId")))
-                .copied()
-                .flatten()
-        } else {
-            None
-        };
-        let saved = explicit.or(inherited);
+        let saved = explicit;
         let id = saved
             .map(|m| text(m, "id").to_owned())
             .unwrap_or_else(|| format!("auto:{project}:{}", name.to_lowercase()));
@@ -147,8 +118,6 @@ pub fn group_modules(
         });
         let (source, reason) = if explicit.is_some() {
             ("confirmed", "已确认的功能归属")
-        } else if inherited.is_some() {
-            ("inherited", "同锚点类已有唯一确认模块，自动继承归属")
         } else {
             ("anchor", evidence)
         };
@@ -164,13 +133,7 @@ pub fn group_modules(
                     .find(|c| c["chainId"] == fc["id"])
             })
             .cloned()
-            .unwrap_or_else(|| {
-                if inherited.is_some() {
-                    json!({"chainId": fc["id"], "belong": "primary", "inherited": true})
-                } else {
-                    json!({"chainId": fc["id"], "belong": "primary"})
-                }
-            });
+            .unwrap_or_else(||json!({"chainId": fc["id"], "belong": "primary"}));
         group["chainIds"].as_array_mut().unwrap().push(assignment);
         if fc["unitIds"].is_array() {
             let owned: HashSet<_> = items(fc, "ownedUnitIds")

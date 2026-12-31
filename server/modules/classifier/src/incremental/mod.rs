@@ -43,6 +43,7 @@ pub struct ReviewChanges {
 pub struct ProjectChanges {
     pub l1: ReviewChanges,
     pub l3: ModuleChanges,
+    pub responsibility_reviews: Vec<Value>,
     pub unassigned_modules: usize,
 }
 
@@ -65,7 +66,7 @@ impl<'a> ChangeSet<'a> {
             .filter(|&pid| project.is_none_or(|p| p == pid))
             .map(|pid| (pid, ProjectChanges::default()))
             .collect();
-        let feedback = feedback_units(extra.get("layerFeedback"));
+        let feedback = feedback_units(facts.get("layerFeedback").or_else(||extra.get("layerFeedback")));
         let index = UnitIndex::new(facts, reviews, &feedback);
         let mut live_units = HashSet::new();
         for unit in items(facts, "units") {
@@ -79,6 +80,7 @@ impl<'a> ChangeSet<'a> {
             let change = index.evaluate(unit);
             let summary = &mut p.l1;
             summary.total_units += 1;
+            summary.orphan_decisions += change.orphan_decisions;
             summary.stale_decisions += change.stale_decisions;
             summary.reused_decisions += change.reused;
             summary.inherited_decisions += change.inherited;
@@ -128,6 +130,11 @@ impl<'a> ChangeSet<'a> {
             if !live_chains.insert(key) {
                 continue;
             }
+            for (mid, detail) in fc["methodResponsibilities"].as_object().into_iter().flatten() {
+                if detail["staleReview"] == true {
+                    p.responsibility_reviews.push(serde_json::json!({"chainId":key.1,"methodId":mid,"locked":detail["reviewLocked"] == true}));
+                }
+            }
             p.l3.total_chains += 1;
             match assignment(owners.get(&key), fc) {
                 Assignment::Unassigned => {
@@ -174,8 +181,10 @@ impl<'a> ChangeSet<'a> {
                 let id = text(link, "chainId");
                 if !id.is_empty() && !live_chains.contains(&(pid, id)) {
                     p.l3.stale_module_chains += 1;
-                    if module["confirmedBy"] != "agent" {
+                    if module["confirmedBy"] != "agent" || module["locked"] == true {
                         p.l3.human_pending += 1;
+                    } else {
+                        p.l3.cleanup_pending += 1;
                     }
                 }
             }

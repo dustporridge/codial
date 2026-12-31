@@ -1,7 +1,7 @@
 //! L1 decisions are per target, but a review page has one row per unit.
 use super::{fingerprint::Evidence, text};
 use crate::model::{
-    records::items,
+    records::{items,method_key},
     review::{Author, Decision, Reviews},
 };
 use serde_json::Value;
@@ -13,7 +13,7 @@ pub fn feedback_units(feedback: Option<&Value>) -> HashSet<String> {
         .into_iter()
         .flatten()
         .filter(|f| f["status"] != "resolved" && f["toLayer"] == "L1")
-        .flat_map(|f| items(f, "targets"))
+        .flat_map(|f| items(f, "targets").iter().filter(|t| t["resolved"] != true))
         .filter(|t| t["kind"] == "unit")
         .filter_map(|t| t["id"].as_str().map(str::to_owned))
         .collect()
@@ -23,7 +23,13 @@ pub(crate) fn excluded_reason(unit: &Value) -> Option<&'static str> {
     match unit["signals"]["scope"].as_str() {
         Some("test") => Some("test-code"),
         Some("generated") => Some("generated-code"),
-        _ if unit["signals"]["contract"] == true && unit["role"]["category"] == "unclassified" => {
+        _ if unit["signals"]["contract"] == true
+            && (unit["role"]["category"] == "unclassified"
+                || (unit["stack"] == "java"
+                    && unit["declarationKind"] == "interface"
+                    && unit["role"]["roleSource"] == "guess"
+                    && unit["signals"]["classification"]["conflict"] != true)) =>
+        {
             Some("abstract-contract")
         }
         _ => None,
@@ -31,7 +37,7 @@ pub(crate) fn excluded_reason(unit: &Value) -> Option<&'static str> {
 }
 
 pub(crate) struct UnitIndex<'a> {
-    evidence: Evidence<'a>,
+    pub(crate) evidence: Evidence<'a>,
     decisions: HashMap<&'a str, Vec<&'a Decision>>,
     feedback: &'a HashSet<String>,
 }
@@ -44,6 +50,7 @@ pub(crate) struct UnitChange<'a> {
     pub locked: bool,
     pub locked_methods: Vec<&'a str>,
     pub stale_methods: Vec<&'a str>,
+    pub orphan_decisions: usize,
     pub stale_decisions: usize,
     pub reused: usize,
     pub inherited: usize,
@@ -60,6 +67,7 @@ pub const REVIEW_REASONS: &[&str] = &[
     "test-code",
     "generated-code",
     "abstract-contract",
+    "orphan-decision",
     "confirmed",
 ];
 
@@ -132,6 +140,13 @@ impl<'a> UnitIndex<'a> {
         if let Some(list) = self.decisions.get(id) {
             for d in list {
                 let human = d.source == Author::Human;
+                if let Some(key) = d.target.method.as_deref() {
+                    if items(u,"methods").iter().filter(|m| method_key(m) == key).count() != 1 {
+                        result.orphan_decisions += 1;
+                        if human { result.flag(true, "orphan-decision"); }
+                        continue;
+                    }
+                }
                 if human {
                     match d.target.method.as_deref() {
                         Some(key) => result.locked_methods.push(key),
@@ -170,6 +185,15 @@ impl<'a> UnitIndex<'a> {
                 u["role"]["roleSource"].as_str(),
                 Some("name" | "guess" | "framework-hint")
             )
+            || (u["kind"] == "support"
+                && !matches!(u["role"]["roleSource"].as_str(), Some("agent" | "human"))
+                && u["signals"]["classification"]["matches"]
+                    .as_array()
+                    .is_some_and(|ms| {
+                        ms.iter().any(|m| {
+                            m["selected"] == true && m["ruleId"] == "typescript.utility"
+                        })
+                    }))
         {
             result.flag(result.locked, "low-confidence");
         }

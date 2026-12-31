@@ -59,6 +59,7 @@ pub struct ModuleChanges {
     pub auto_inherited_chains: usize,
     pub unassigned_chains: usize,
     pub stale_module_chains: usize,
+    pub cleanup_pending: usize,
     pub drifted_chains: usize,
     pub changed_chains: usize,
     pub confirmed_modules: usize,

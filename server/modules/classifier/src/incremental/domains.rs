@@ -193,7 +193,19 @@ pub fn confirm(extra: &mut Extra, graph: &Value, op: &str, args: &Value) {
         let id = text(d, "id");
         live.insert(id);
         if touched.contains(id) {
-            stamps[id] = index.baseline(d);
+            let mut baseline = index.baseline(d);
+            if op == "patch" && !rows.iter().any(|r| r["id"] == id) && stamps[id]["members"].is_object() {
+                let checked: HashSet<_> = items(args,"addMembers").iter()
+                    .filter(|m|m["domainId"] == id)
+                    .map(|m|json!([m["member"]["projectId"],m["member"]["moduleId"]]).to_string()).collect();
+                for (key,row) in baseline["members"].as_object_mut().unwrap() {
+                    if !checked.contains(key) {
+                        if let Some(old) = stamps[id]["members"].get(key) { *row = old.clone(); }
+                    }
+                }
+                baseline["domainFp"] = json!(digest("domain1",&baseline["members"]));
+            }
+            stamps[id] = baseline;
         }
     }
     if let Some(entries) = stamps.as_object_mut() {

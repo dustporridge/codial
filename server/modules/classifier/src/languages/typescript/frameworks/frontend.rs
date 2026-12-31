@@ -549,7 +549,7 @@ pub(crate) fn analyse(root: Node<'_>, src: &str, u: &mut CodeUnit, f: &mut Front
         }
     } else if client || direct {
         "api"
-    } else if !u.exit_points.is_empty() {
+    } else if !u.exit_points.is_empty() && !hook {
         "storage"
     } else if data && !executable {
         "dto"

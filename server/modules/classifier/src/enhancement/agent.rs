@@ -1,5 +1,6 @@
 //! One evidence gate for classification proposals. Only review owns writes and locks.
-use crate::review::{fingerprint, Decision};
+use crate::review::Decision;
+use crate::incremental::fingerprint::Evidence;
 use crate::{
     model::records::{items, method_key},
     review::ReviewIssue,
@@ -16,6 +17,7 @@ pub enum Producer<'a> {
 pub struct ProposalIndex<'a> {
     units: HashMap<&'a str, &'a Value>,
     related: HashSet<(&'a str, &'a str)>,
+    evidence: Evidence<'a>,
     fingerprints: HashMap<&'a str, String>,
 }
 impl<'a> ProposalIndex<'a> {
@@ -45,6 +47,7 @@ impl<'a> ProposalIndex<'a> {
         Self {
             units,
             related,
+            evidence: Evidence::new(data),
             fingerprints: HashMap::new(),
         }
     }
@@ -117,7 +120,7 @@ impl<'a> ProposalIndex<'a> {
         let fp = self
             .fingerprints
             .entry(*id)
-            .or_insert_with(|| fingerprint(u))
+            .or_insert_with(|| self.evidence.write_guard(u))
             .clone();
         if d.stale(&fp) {
             return Err(anyhow::anyhow!("分类依据已变化，请重新复核").context(issue(
@@ -221,7 +224,7 @@ mod tests {
     #[test]
     fn model_and_agent_require_the_same_current_local_evidence() {
         let data = json!({"units":[{"id":"x","projectId":"p"},{"id":"y","projectId":"p"}]});
-        let fp = fingerprint(&data["units"][0]);
+        let fp = crate::review::fingerprint(&data["units"][0]);
         let mut index = ProposalIndex::new(&data);
         let candidate: Decision = serde_json::from_value(json!({
             "target":{"unitId":"x"},"role":{"category":"support"},

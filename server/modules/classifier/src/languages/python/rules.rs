@@ -89,6 +89,26 @@ pub(super) static RULES: &[&dyn ClassifyRule] = &[
         |c| !c.unit().exit_points.is_empty(),
     ),
     &Rule(
+        "python.classification.redis_factory",
+        Priority::Language,
+        70,
+        EXIT,
+        |c| {
+            let u = c.unit();
+            u.methods.iter().any(|m| {
+                crate::analysis::shared::redis::redis_factory(u, m, |unit, name| {
+                    unit.signals.imports.iter().find(|b| b.local == name).map(|b| {
+                        if b.imported == "*" {
+                            b.source.clone()
+                        } else {
+                            format!("{}.{}", b.source, b.imported)
+                        }
+                    })
+                })
+            })
+        },
+    ),
+    &Rule(
         "python.classification.context_manager",
         Priority::Language,
         60,

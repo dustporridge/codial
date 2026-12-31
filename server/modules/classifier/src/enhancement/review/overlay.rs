@@ -1,4 +1,4 @@
-use super::{fingerprint, Decision, Reviews, Target};
+use super::{Decision, Reviews, Target};
 use crate::incremental::fingerprint::{self as semantic, Evidence};
 use crate::incremental::units::{excluded_reason, priority, UnitIndex};
 use crate::model::records::{items, Filters};
@@ -92,8 +92,8 @@ pub fn overlay(data: &mut Value, store: &Reviews) -> Result<()> {
 
 pub fn explain(raw: &Value, store: &Reviews, id: &str) -> Result<Value> {
     let u = unit(raw, id)?;
-    let fp = fingerprint(u);
     let proofs = Evidence::new(raw);
+    let fp = proofs.write_guard(u);
     let mut evidence = Vec::new();
     let component = &u["signals"]["component"];
     for code in items(component, "evidence")
@@ -329,7 +329,8 @@ pub fn queue(
             "scope":u["signals"]["scope"],
             "implementations":items(&u["signals"],"implementations"),
             "declarationKind":u["declarationKind"],
-            "fingerprint": fingerprint(u),
+            "fingerprint": index.evidence.write_guard(u),
+            "feedback":data["reviewFeedback"][id],
             "humanLocked":change.locked,
             "lockedMethods":change.locked_methods,
             "methodsTruncated":items(u,"methods").len()>16,

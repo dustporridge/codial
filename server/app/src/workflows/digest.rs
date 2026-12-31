@@ -4,7 +4,7 @@ use super::{
     Workspace,
 };
 use anyhow::{ensure, Context, Result};
-use codial_classifier::review::fingerprint;
+use codial_classifier::incremental::fingerprint::Evidence;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs;
@@ -94,7 +94,7 @@ impl Workspace {
             "symbol": u["symbol"],
             "kind": u["kind"],
             "role": u["role"],
-            "fingerprint": fingerprint(u),
+            "fingerprint": Evidence::new(data).write_guard(u),
             "annotations": items(&u["signals"], "annotations"),
             "superTypes": items(&u["signals"], "superTypes"),
             "fields": fields,
@@ -300,9 +300,7 @@ impl Workspace {
 
         let business_domains = items(&graph, "businessDomains").len();
         let pending_bd = graph.get("pending");
-        let feedback_count = self
-            .config
-            .extra
+        let feedback_count = data
             .get("layerFeedback")
             .and_then(Value::as_array)
             .map(|arr| arr.iter().filter(|f| f["status"] != "resolved").count())

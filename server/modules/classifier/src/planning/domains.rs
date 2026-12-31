@@ -450,9 +450,6 @@ fn apply_update(
                 let before = members.len();
                 members.retain(|m| !(m["projectId"] == pid && m["moduleId"] == mid));
                 ensure!(members.len() < before, "业务域成员不存在，请刷新后重试");
-                if let Some(obj) = dom.as_object_mut() {
-                    obj.remove("dirty");
-                }
                 touched_domains.insert(dom_id.to_owned());
             }
 
@@ -515,9 +512,6 @@ fn apply_update(
                     *existing = member_val;
                 } else {
                     members.push(member_val);
-                }
-                if let Some(obj) = dom.as_object_mut() {
-                    obj.remove("dirty");
                 }
             }
 

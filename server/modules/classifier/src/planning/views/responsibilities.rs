@@ -97,6 +97,7 @@ pub(super) fn assign(
                         detail["review"] = (*review).clone();
                     } else {
                         detail["staleReview"] = json!(true);
+                        detail["reviewLocked"] = json!(review["actor"] != "agent" || matches!(reason,"feature_anchor" | "other_feature_anchor"));
                     }
                 }
             }

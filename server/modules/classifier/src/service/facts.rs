@@ -177,7 +177,7 @@ pub fn query(data: &Value, args: &Value, unresolved: bool) -> Result<Value> {
         out["declaration"] = json!({"unitId":uid,"file":unit["file"],"symbol":unit["symbol"],"key":key,
             "span":m["span"],"params":m["params"],"returns":m["returns"],"helper":m["helper"]==true,
             "evidenceRef":{"kind":"method","id":id}});
-        out["fingerprint"] = json!(crate::review::fingerprint(unit));
+        out["fingerprint"] = json!(crate::incremental::fingerprint::Evidence::new(data).write_guard(unit));
         out["methodFp"] = json!(crate::incremental::fingerprint::method(unit, key));
         out["featureRoles"] = Value::Array(
             items(data, "functionalChains")

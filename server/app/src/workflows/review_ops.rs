@@ -14,20 +14,51 @@ pub use codial_classifier::review::ReviewIssue;
 
 pub use codial_classifier::CLASSIFY_EVIDENCE_KINDS;
 
+// Feedback receipts live in the same audited transaction as the review.
+// A target's ordinal is immutable even when identity projection renames it.
+pub(super) fn project_feedback(data: &mut Value, ws: &Workspace, store: &codial_classifier::review::Reviews) {
+    let mut feedback = super::projected_config(data,&ws.config).extra.get("layerFeedback").cloned().unwrap_or_else(|| json!([]));
+    let mut pending = json!({});
+    if let Some(rows) = feedback.as_array_mut().filter(|a| !a.is_empty()) {
+        let reverted: HashSet<_> = store.history.iter().filter_map(|h| h["revertedEntryId"].as_str()).collect();
+        let receipts: HashSet<_> = store.history.iter()
+            .filter(|h| !h["id"].as_str().is_some_and(|id| reverted.contains(id)))
+            .flat_map(|h| items(h,"feedbackReceipts")).filter_map(Value::as_str).collect();
+        for f in rows {
+            if f["status"] == "resolved" || f["toLayer"] != "L1" { continue; }
+            let Some(id) = f["id"].as_str().map(str::to_owned) else {continue};
+            let issue = f["issue"].clone();
+            let Some(targets) = f["targets"].as_array_mut() else {continue};
+            for (index,target) in targets.iter_mut().enumerate() {
+                if target["kind"] != "unit" { continue; }
+                let Some(unit) = target["id"].as_str() else { continue };
+                let receipt = format!("{id}:{index}");
+                if receipts.contains(receipt.as_str()) {
+                    target["resolved"] = json!(true);
+                } else {
+                    if pending[unit].is_null() { pending[unit] = json!([]); }
+                    pending[unit].as_array_mut().unwrap().push(json!({"id":id,"issue":issue,"receipt":receipt}));
+                }
+            }
+            if targets.iter().all(|t|t["resolved"] == true) { f["status"] = json!("resolved"); }
+        }
+    }
+    data["layerFeedback"] = feedback;
+    data["reviewFeedback"] = pending;
+}
+
 impl Workspace {
     pub fn review_read(&self, op: &str, q: &Filters, data: &Value) -> Result<Value> {
         let store = codial_classifier::storage::reviews::load(&self.root)?;
         match op {
             "classify/queue" => {
                 let feedback_units = codial_classifier::incremental::feedback_units(
-                    super::projected_config(data, &self.config)
-                        .extra
-                        .get("layerFeedback"),
+                    data.get("layerFeedback"),
                 );
                 queue(data, &store, &feedback_units, q)
             }
             "classify/explain" => explain(
-                &self.raw()?,
+                &{let mut raw = self.raw()?; project_feedback(&mut raw,self,&store); raw},
                 &store,
                 q.get("unitId").context("缺少 unitId")?,
             ),
@@ -104,8 +135,9 @@ impl Workspace {
     }
     fn record(&self, op: &str, mut body: Value, agent: bool) -> Result<(Value, Value)> {
         ensure!(!self.root.as_os_str().is_empty(), "请先打开工作区");
-        let data = self.raw()?;
+        let mut data = self.raw()?;
         let mut store = codial_classifier::storage::reviews::load(&self.root)?;
+        project_feedback(&mut data,self,&store);
         let mut created = None;
         let op = if matches!(op, "annotations/doc" | "annotations/skill") {
             let target = &body["target"];
@@ -196,6 +228,18 @@ impl Workspace {
 
     pub fn submit_layer_feedback(&self, args: Value, facts: &Value) -> Result<Value> {
         ensure!(!self.root.as_os_str().is_empty(), "请先打开工作区");
+        if let Some(id) = args["resolveId"].as_str() {
+            let resolution = args["resolution"].as_str().filter(|r| !r.trim().is_empty()).context("请说明处理结果")?;
+            let mut cfg = super::projected_config(facts,&self.config).into_owned();
+            let f = cfg.extra.get_mut("layerFeedback").and_then(Value::as_array_mut)
+                .into_iter().flatten().find(|f| f["id"] == id && f["status"] == "open").context("反馈不存在或已处理")?;
+            ensure!(f["toLayer"] != "L1" || items(f,"targets").iter().all(|t|t["kind"]!="unit"),"请提交对应的分类复核");
+            f["resolution"] = json!(resolution);
+            f["status"] = json!("resolved");
+            f["resolvedAt"] = json!(chrono::Utc::now().to_rfc3339());
+            codial_found::registration::save(&self.root, &self.config, &cfg)?;
+            return Ok(json!({"resolved":id}));
+        }
         let from_layer = args["fromLayer"].as_str().context("请指定 fromLayer")?;
         let to_layer = args["toLayer"].as_str().context("请指定 toLayer")?;
         ensure!(
@@ -230,6 +274,7 @@ impl Workspace {
         for t in targets {
             let kind = t["kind"].as_str().unwrap_or_default();
             let id = t["id"].as_str().unwrap_or_default();
+            ensure!(to_layer != "L1" || kind == "unit","L1 反馈需要单元目标");
             let ok = match kind {
                 "unit" => unit_ids.contains(id),
                 "chain" => chain_ids.contains(id),
@@ -238,7 +283,7 @@ impl Workspace {
             };
             ensure!(ok, "反馈目标不存在：{kind}:{id}");
         }
-        let mut cfg = self.config.clone();
+        let mut cfg = super::projected_config(facts,&self.config).into_owned();
         let list = cfg
             .extra
             .entry("layerFeedback".into())
@@ -255,7 +300,7 @@ impl Workspace {
             "id": id,
             "fromLayer": from_layer,
             "toLayer": to_layer,
-            "targets": targets,
+            "targets": targets.iter().map(|t|json!({"id":t["id"],"kind":t["kind"]})).collect::<Vec<_>>(),
             "issue": issue,
             "suggestion": args.get("suggestion").cloned().unwrap_or(Value::Null),
             "evidence": args.get("evidence").cloned().unwrap_or_else(|| json!([])),

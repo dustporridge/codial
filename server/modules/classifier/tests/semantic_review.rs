@@ -50,3 +50,30 @@ fn upgrade_only_verified_decisions_and_check_explicit_evidence() {
     data["links"] = json!([]);
     assert!(Evidence::new(&data).stale(&store.decisions["p:A"]));
 }
+
+#[test]
+fn unresolved_logging_calls_do_not_invalidate_method_fingerprint() {
+    let base = json!({"id":"p:A","file":"A.java","symbol":"A",
+        "methods":[{"name":"run","calls":[{"owner":"helper","target":"act","resolution":"resolved","resolvedMethodId":"p:H#act"}]}]});
+    let mut with_logs = base.clone();
+    with_logs["methods"][0]["calls"].as_array_mut().unwrap().extend([
+        json!({"owner":"log","target":"info","resolution":"unresolved"}),
+        json!({"owner":"LOGGER","receiver":"Logger","target":"debug","resolution":"unresolved"}),
+        json!({"owner":"out","target":"println","resolution":"unresolved"}),
+        json!({"owner":"console","target":"log","resolution":"unresolved"}),
+        json!({"target":"print","resolution":"unresolved"}),
+    ]);
+    assert_eq!(method(&base, "run"), method(&with_logs, "run"));
+
+    let mut with_resolved_log = base.clone();
+    with_resolved_log["methods"][0]["calls"].as_array_mut().unwrap().push(
+        json!({"owner":"log","target":"info","resolution":"resolved","resolvedMethodId":"p:AuditLog#info"}),
+    );
+    assert_ne!(method(&base, "run"), method(&with_resolved_log, "run"));
+
+    let mut with_business_call = base.clone();
+    with_business_call["methods"][0]["calls"].as_array_mut().unwrap().push(
+        json!({"owner":"payment","target":"charge","resolution":"unresolved"}),
+    );
+    assert_ne!(method(&base, "run"), method(&with_business_call, "run"));
+}

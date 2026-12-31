@@ -4,9 +4,13 @@ use codial_classifier::{incremental::ChangeSet, review::Reviews};
 use codial_found::config::WorkspaceConfig;
 use serde_json::{json, Value};
 
-fn action(l1: usize, l3: usize, l5: usize) -> &'static str {
+fn action(l1: usize, responsibilities:usize, cleanup:usize, l3: usize, l5: usize) -> &'static str {
     if l1 > 0 {
         "classify_incremental"
+    } else if responsibilities > 0 {
+        "review_responsibility"
+    } else if cleanup > 0 {
+        "module_plan_cleanup"
     } else if l3 > 0 {
         "module_incremental"
     } else if l5 > 0 {
@@ -43,6 +47,7 @@ pub fn summarize(
     let (mut reused, mut moved, mut orphaned) = (0, 0, 0);
     let (mut drifted, mut changed, mut missing) = (0, 0, 0);
     let (mut confirmed, mut automatic) = (0, 0);
+    let (mut responsibilities, mut cleanup) = (0,0);
     let mut human = changes.l5.human.len();
     for project in &config.projects {
         let pid = project.id.0.as_str();
@@ -63,12 +68,15 @@ pub fn summarize(
         inherited += p.l3.auto_inherited_chains;
         confirmed += p.l3.confirmed_modules;
         automatic += p.l3.auto_modules;
-        let manual = p.l1.human_pending + p.l3.human_pending;
+        let reviews = p.responsibility_reviews.iter().filter(|r| r["locked"] != true).count();
+        responsibilities += reviews;
+        cleanup += p.l3.cleanup_pending;
+        let manual = p.l1.human_pending + p.l3.human_pending + p.responsibility_reviews.len() - reviews;
         human += manual;
-        let next = action(p.l1.pending, p.l3.pending, p.unassigned_modules);
+        let next = action(p.l1.pending,reviews,p.l3.cleanup_pending, p.l3.pending, p.unassigned_modules);
         projects.push(json!({
             "projectId":pid,"name":project.name.as_deref().unwrap_or(pid),
-            "l1":p.l1,"l3":p.l3,"l5":{"unassignedConfirmedModules":p.unassigned_modules},
+            "l1":p.l1,"l3":p.l3,"responsibilityReviews":p.responsibility_reviews,"l5":{"unassignedConfirmedModules":p.unassigned_modules},
             "needsAgent":next!="none","needsHuman":manual>0,"recommendedAction":next
         }));
     }
@@ -79,7 +87,7 @@ pub fn summarize(
         .map(|m| json!({"id":m["id"],"projectId":m["projectId"],"name":m["name"]}))
         .collect();
     let l5 = unassigned.len() + changes.l5.dirty.len();
-    let next = action(l1, l3, l5);
+    let next = action(l1,responsibilities,cleanup, l3, l5);
     json!({
         "revision":wb["revision"],
         "parserVersion":codial_classifier::scan::PARSER_VERSION,
@@ -88,7 +96,7 @@ pub fn summarize(
         "parserOutdatedProjects":outdated_projects,
         "needsAgent":next!="none","needsHuman":human>0,"recommendedAction":next,
         "summary":{
-            "l1Pending":l1,"l3Pending":l3,"l3AutoInherited":inherited,"l5Pending":l5,
+            "l1Pending":l1,"responsibilityPending":responsibilities,"cleanupPending":cleanup,"l3Pending":l3,"l3AutoInherited":inherited,"l5Pending":l5,
             "l1Reused":reused,"l1Inherited":moved,"orphanDecisions":orphaned,
             "l3Drifted":drifted,"l3Changed":changed,"staleModuleChains":missing,
             "humanPending":human,"dirtyDomains":changes.l5.dirty.len(),
@@ -195,7 +203,7 @@ mod tests {
     }
 
     #[test]
-    fn summarize_detects_auto_inherited_and_unassigned_l5_modules() {
+    fn summarize_requires_evidence_for_same_anchor_and_unassigned_l5_modules() {
         let mut cfg = WorkspaceConfig {
             name: "ws".into(),
             projects: vec![proj("backend")],
@@ -227,9 +235,9 @@ mod tests {
         crate::workflows::derive_views(&mut facts, &cfg);
         let state = summarize(&facts, &cfg, &Reviews::default(), None);
         assert_eq!(state["summary"]["l1Pending"], 0);
-        assert_eq!(state["summary"]["l3Pending"], 0);
-        assert_eq!(state["summary"]["l3AutoInherited"], 1);
+        assert_eq!(state["summary"]["l3Pending"], 1);
+        assert_eq!(state["summary"]["l3AutoInherited"], 0);
         assert_eq!(state["summary"]["l5Pending"], 1);
-        assert_eq!(state["recommendedAction"], "domain_incremental");
+        assert_eq!(state["recommendedAction"], "module_incremental");
     }
 }

@@ -130,21 +130,108 @@ pub fn classify(u: &Value) -> String {
     )
 }
 
+fn is_logging_call(c: &Value) -> bool {
+    if c["resolution"] != "unresolved" || c["trigger"].is_string() {
+        return false;
+    }
+    let target = text(c, "target").to_ascii_lowercase();
+    let owner = text(c, "owner").to_ascii_lowercase();
+    let receiver = text(c, "receiver").to_ascii_lowercase();
+    if owner.is_empty() && receiver.is_empty() {
+        return matches!(
+            target.as_str(),
+            "print" | "println" | "printf" | "eprint" | "eprintln"
+        );
+    }
+    let is_logger = matches!(
+        owner.as_str(),
+        "log"
+            | "logger"
+            | "logging"
+            | "slog"
+            | "console"
+            | "tracing"
+            | "logrus"
+            | "zap"
+            | "klog"
+    ) || matches!(
+        receiver.as_str(),
+        "logger"
+            | "log"
+            | "logging"
+            | "slog"
+            | "console"
+            | "tracing"
+            | "logrus"
+            | "zap"
+            | "klog"
+            | "printstream"
+    ) || receiver.ends_with(".logger")
+        || receiver.ends_with("::logger");
+    if is_logger {
+        return matches!(
+            target.as_str(),
+            "trace"
+                | "debug"
+                | "info"
+                | "warn"
+                | "warning"
+                | "error"
+                | "fatal"
+                | "critical"
+                | "exception"
+                | "log"
+                | "print"
+                | "println"
+                | "printf"
+                | "tracef"
+                | "debugf"
+                | "infof"
+                | "warnf"
+                | "errorf"
+                | "fatalf"
+                | "traceln"
+                | "debugln"
+                | "infoln"
+                | "warnln"
+                | "errorln"
+                | "fatalln"
+                | "istraceenabled"
+                | "isdebugenabled"
+                | "isinfoenabled"
+                | "iswarnenabled"
+                | "iserrorenabled"
+        );
+    }
+    if matches!(
+        owner.as_str(),
+        "out" | "err" | "fmt" | "system.out" | "system.err"
+    ) {
+        return matches!(target.as_str(), "print" | "println" | "printf");
+    }
+    false
+}
+
 pub(crate) fn calls(m: &Value) -> BTreeSet<String> {
-    sorted(items(m, "calls").iter().map(|c| {
-        select(
-            c,
-            &[
-                "target",
-                "receiver",
-                "owner",
-                "trigger",
-                "argumentTypes",
-                "resolution",
-                "resolvedMethodId",
-            ],
-        )
-    }))
+    sorted(
+        items(m, "calls")
+            .iter()
+            .filter(|c| !is_logging_call(c))
+            .map(|c| {
+                select(
+                    c,
+                    &[
+                        "target",
+                        "receiver",
+                        "owner",
+                        "trigger",
+                        "argumentTypes",
+                        "resolution",
+                        "resolvedMethodId",
+                    ],
+                )
+            }),
+    )
 }
 
 pub fn method(u: &Value, key: &str) -> Option<String> {
@@ -177,6 +264,9 @@ pub fn method(u: &Value, key: &str) -> Option<String> {
 pub struct Evidence<'a> {
     units: HashMap<&'a str, &'a Value>,
     related: HashSet<(&'a str, &'a str)>,
+    neighbors: HashMap<&'a str, BTreeSet<(&'a str, bool)>>,
+    feedback: &'a Value,
+    guards: std::cell::RefCell<HashMap<&'a str, String>>,
 }
 impl<'a> Evidence<'a> {
     pub fn new(data: &'a Value) -> Self {
@@ -196,13 +286,42 @@ impl<'a> Evidence<'a> {
                 }
             }
         }
+        let mut neighbors = HashMap::<_, BTreeSet<_>>::new();
+        for &(a,b) in &related {
+            if a != b {
+                neighbors.entry(a).or_default().insert((b,true));
+                neighbors.entry(b).or_default().insert((a,false));
+            }
+        }
         Self {
+            neighbors,
+            guards: Default::default(),
+            feedback: &data["reviewFeedback"],
             units: items(data, "units")
                 .iter()
                 .filter_map(|u| Some((u["id"].as_str()?, u)))
                 .collect(),
             related,
         }
+    }
+
+    // CAS covers everything the reviewer could cite. Persisted reviewFp below
+    // only tracks the actual evidence, so unrelated edits do not reopen tasks.
+    pub fn write_guard(&self, u: &Value) -> String {
+        let id = text(u,"id");
+        let mut cache = self.guards.borrow_mut();
+        let mut adjacent = Vec::new();
+        for &(other,outgoing) in self.neighbors.get(id).into_iter().flatten() {
+            if let Some(n) = self.units.get(other).filter(|n| n["projectId"] == u["projectId"]) {
+                let fp = cache.entry(other).or_insert_with(|| fingerprint(n));
+                adjacent.push(json!([other,outgoing,fp]));
+            }
+        }
+        let base = fingerprint(u);
+        let feedback = &self.feedback[id];
+        if adjacent.is_empty() && feedback.is_null() { return base; }
+        let bytes = json!([base,adjacent,feedback]).to_string();
+        format!("fp_{}", &blake3::hash(bytes.as_bytes()).to_hex()[..32])
     }
 
     pub(crate) fn same_after_rename(

@@ -174,12 +174,32 @@ impl Workspace {
     }
     pub fn sync_state(&self, data: &Value, project_id: Option<&str>) -> Result<Value> {
         let reviews = codial_classifier::storage::reviews::load(&self.root)?;
-        Ok(super::sync_state::summarize(
+        let mut state = super::sync_state::summarize(
             data,
             &self.config,
             &reviews,
             project_id,
-        ))
+        );
+        let mut outdated = Vec::new();
+        let mut scan = Vec::new();
+        for p in &self.projects {
+            let id = &p.id.0;
+            if project_id.is_some_and(|v| v != id) { continue; }
+            let stale = source_stamp(&p.absolute_path).map_or(true, |stamp| data["sourceStamps"][id] != stamp);
+            if stale { outdated.push(id); }
+            if stale || state["parserOutdatedProjects"].as_array().is_some_and(|a| a.iter().any(|v| v == id)) {
+                scan.push(id);
+            }
+        }
+        for row in state["projects"].as_array_mut().into_iter().flatten() {
+            row["needsScan"] = json!(scan.iter().any(|id| row["projectId"] == **id));
+            if row["needsScan"] == true { row["recommendedAction"] = json!("scan"); }
+        }
+        state["sourceOutdatedProjects"] = json!(outdated);
+        state["needsScan"] = json!(!scan.is_empty());
+        state["scanProjects"] = json!(scan);
+        if !scan.is_empty() { state["recommendedAction"] = json!("scan"); }
+        Ok(state)
     }
 
     /// Return project IDs whose cached units were produced by an older parser version
@@ -210,9 +230,19 @@ impl Workspace {
         let count = |key: &str| data[key].as_array().map_or(0, Vec::len);
         let mut unit_counts = std::collections::HashMap::<&str, usize>::new();
         let mut entry_counts = std::collections::HashMap::<&str, usize>::new();
+        let mut table_sets: std::collections::HashMap<&str, std::collections::HashSet<&str>> =
+            std::collections::HashMap::new();
         for item in data["units"].as_array().into_iter().flatten() {
             if let Some(id) = item["projectId"].as_str() {
                 *unit_counts.entry(id).or_insert(0) += 1;
+                if let Some(tables) = item["tables"].as_array() {
+                    let set = table_sets.entry(id).or_default();
+                    for t in tables {
+                        if let Some(key) = t["key"].as_str().filter(|s| !s.is_empty()) {
+                            set.insert(key);
+                        }
+                    }
+                }
             }
         }
         for item in data["entries"].as_array().into_iter().flatten() {
@@ -226,15 +256,17 @@ impl Workspace {
             .map(|summary| {
                 let id = summary.id.0.as_str();
                 let entry_count = entry_counts.get(id).copied().unwrap_or_default();
+                let table_count = table_sets.get(id).map_or(0, |s| s.len());
                 ProjectStatusSummary {
                     summary: summary.clone(),
                     unit_count: unit_counts.get(id).copied().unwrap_or_default(),
                     entry_count,
                     route_count: entry_count,
-                    table_count: 0,
+                    table_count,
                 }
             })
             .collect();
+        let total_tables: usize = projects.iter().map(|p| p.table_count).sum();
         json!({
             "project": self.name,
             "projects": projects,
@@ -243,7 +275,7 @@ impl Workspace {
                 "projects": self.projects.len(),
                 "units": count("units"),
                 "routes": count("entries"),
-                "tables": count("tables"),
+                "tables": total_tables.max(count("tables")),
                 "modules": count("modules")
             }
         })

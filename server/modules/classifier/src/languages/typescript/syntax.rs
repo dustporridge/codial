@@ -163,6 +163,22 @@ pub(crate) fn frontend(root: Node<'_>, source: &str, u: &mut CodeUnit) {
             _ => (),
         }
     }
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for m in &u.methods {
+        *counts.entry(m.name.clone()).or_insert(0) += 1;
+    }
+    if counts.values().any(|&c| c > 1) {
+        let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for m in &mut u.methods {
+            if counts.get(&m.name).copied().unwrap_or(0) > 1 {
+                let idx = seen.entry(m.name.clone()).or_insert(0);
+                *idx += 1;
+                if *idx > 1 {
+                    m.name = format!("{}~{}", m.name, *idx);
+                }
+            }
+        }
+    }
     u.signals.frontend = Some(facts);
 }
 

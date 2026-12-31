@@ -47,6 +47,18 @@ impl Workspace {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+        let old = self.raw()?;
+        // Sample before reading sources. A concurrent edit must never become the
+        // baseline for facts already parsed from an older file.
+        data["sourceStamps"] = json!({});
+        for p in &projects {
+            let id = &p.source.id;
+            if !options.projects.is_empty() && !options.projects.contains(id) {
+                data["sourceStamps"][id] = old["sourceStamps"][id].clone();
+            } else if options.stacks.is_empty() || p.stacks.iter().all(|s| options.stacks.contains(s)) {
+                data["sourceStamps"][id] = json!(super::workspace::source_stamp(&p.path)?);
+            }
+        }
         let ScanOutput {
             signatures,
             indexes,
@@ -54,7 +66,6 @@ impl Workspace {
         data["projects"] = self.status(&data)["projects"].take();
         data["generatedAt"] = json!(chrono::Utc::now().to_rfc3339());
         let mut reviews = codial_classifier::storage::reviews::load(&self.root)?;
-        let old = self.raw()?;
         use codial_classifier::incremental::legacy;
         if legacy::needed(&self.config.extra) {
             if old["legacyPlans"].is_object() {
@@ -70,6 +81,11 @@ impl Workspace {
             codial_classifier::incremental::fingerprint::Evidence::new(&old).upgrade(&mut reviews);
         let migrated =
             codial_classifier::incremental::identity::reconcile(&old, &mut data, &mut reviews);
+        if let Some(version) = self.config.extra.get("referenceVersion").and_then(Value::as_u64) {
+            if let Some(log) = data["identity"]["referenceLog"].as_array_mut() {
+                log.retain(|step| step["version"].as_u64().is_some_and(|v| v > version));
+            }
+        }
         let upgraded = upgraded || migrated;
         let baseline = super::snapshot::StaticSnapshot::new(data);
         if previous == &self.config && !upgraded {

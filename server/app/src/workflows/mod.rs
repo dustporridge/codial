@@ -157,7 +157,7 @@ fn projected_config<'a>(
             &mut result.to_mut().extra,
         );
     }
-    if data["identity"]["aliases"]
+    if data["identity"]["referenceLog"].as_array().is_some_and(|v|!v.is_empty()) || data["identity"]["aliases"]
         .as_object()
         .is_some_and(|m| !m.is_empty())
     {

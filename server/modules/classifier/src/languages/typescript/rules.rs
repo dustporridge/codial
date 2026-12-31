@@ -6,7 +6,7 @@ pub(super) static RULES: &[&dyn ClassifyRule] = &[
         Priority::Language,
         70,
         Role::Data,
-        |c| c.unit().kind == "dto" || (!c.enhanced && c.unit().declaration_kind == "interface"),
+        |c| c.unit().kind == "dto" || c.unit().declaration_kind == "interface",
     ),
     &Rule(
         "typescript.utility",

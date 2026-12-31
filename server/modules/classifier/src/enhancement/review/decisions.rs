@@ -1,5 +1,5 @@
 //! Validate and apply a review in memory. The caller controls persistence.
-use super::{fingerprint, note_key, Author, Decision, ReviewIssue, Reviews, Target};
+use super::{note_key, Author, Decision, ReviewIssue, Reviews, Target};
 use crate::incremental::fingerprint::{method, Evidence};
 use crate::{
     enhancement::agent::{Producer, ProposalIndex},
@@ -60,7 +60,7 @@ pub fn apply(
                 .find(|u| u["id"] == uid)
                 .context("单元不存在")?;
             ensure!(
-                body["fingerprint"] == fingerprint(unit)
+                body["fingerprint"] == Evidence::new(data).write_guard(unit)
                     || method(unit, key).is_some_and(|fp| body["fingerprint"] == fp),
                 ReviewIssue(
                     "stale_fingerprint",
@@ -312,6 +312,17 @@ pub fn apply(
     if !changes.is_empty() {
         let mut entry = json!({"id":format!("native-{}-{}",store.revision+1,now),"at":now,"actor":actor,"channel":channel,"action":action,
                 "summary":format!("{action} · {} 项",changes.len()),"items":changes});
+        if action == "classify.apply" {
+            let receipts: Vec<_> = changes.iter()
+                .filter(|c| c["after"]["target"]["method"].is_null())
+                .filter_map(|c| c["target"].as_str())
+                .flat_map(|id| data["reviewFeedback"][id].as_array().into_iter().flatten())
+                .filter_map(|f| f["receipt"].as_str()).collect();
+            if !receipts.is_empty() {
+                entry["feedbackReceipts"] = json!(receipts);
+                response["resolvedFeedbackTargets"] = json!(receipts.len());
+            }
+        }
         if let Some(id) = reverted {
             entry["revertedEntryId"] = json!(id);
             response["auditEntry"] = entry.clone();
