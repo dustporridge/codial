@@ -29,7 +29,7 @@ static RULES: &[&dyn ClassifyRule] = &[
             })
     }),
     &Rule("swift.contract", Priority::Language, 91, Role::Support, |c| {
-        c.unit().signals.contract
+        c.unit().signals.contract || c.unit().declaration_kind == "extension"
     }),
     &Rule("swift.data", Priority::Language, 88, Role::Data, |c| {
         c.unit()
@@ -100,7 +100,11 @@ impl LanguageDriver for Swift {
             || file.ends_with("Test.swift")
             || file.ends_with("Mock.swift")
             || file.contains("/Tests/")
+            || file.contains("/UnitTests/")
+            || file.contains("/UITests/")
             || file.starts_with("Tests/")
+            || file.starts_with("UnitTests/")
+            || file.starts_with("UITests/")
             || file == "Package.swift"
     }
     fn manifest_hint(&self, line: &str) -> bool {

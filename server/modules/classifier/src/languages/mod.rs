@@ -1,9 +1,11 @@
 //! The only place where language families are assembled.
 use crate::analysis::core::traits::{FrameworkAnalyzer, LanguageDriver};
 mod csharp;
+mod dart;
 mod go;
 mod java;
 mod kotlin;
+mod php;
 mod python;
 mod rust;
 mod swift;
@@ -21,4 +23,6 @@ pub(crate) static BUILTINS: &[Family] = &[
     kotlin::FAMILY,
     swift::FAMILY,
     csharp::FAMILY,
+    dart::FAMILY,
+    php::FAMILY,
 ];
