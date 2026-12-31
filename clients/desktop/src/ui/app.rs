@@ -130,6 +130,7 @@ pub(super) enum BottomPanelTab {
     Terminal,
     Spec,
     Node,
+    UiDesign,
 }
 
 #[derive(Debug, Clone)]
@@ -188,6 +189,7 @@ pub struct CodialApp {
     bottom_panel_maximized: bool,
     bottom_panel_height: f32,
     bottom_panel_resizing: Option<(f32, f32)>,
+    bottom_max_hint_started: Option<std::time::Instant>,
     pub(super) bottom_right_list_width: f32,
     pub(super) bottom_right_list_resizing: Option<(f32, f32)>,
     terminal_tabs: Vec<gpui::Entity<crate::ui::terminal::TerminalView>>,
@@ -413,6 +415,7 @@ impl CodialApp {
             bottom_panel_maximized: false,
             bottom_panel_height: 260.,
             bottom_panel_resizing: None,
+            bottom_max_hint_started: None,
             bottom_right_list_width: 220.,
             bottom_right_list_resizing: None,
             terminal_tabs: Vec::new(),
@@ -1856,7 +1859,15 @@ impl CodialApp {
                 )
             })
     }
+    pub(super) fn is_bottom_ui_design_active(&self) -> bool {
+        self.bottom_panel_open && self.bottom_panel_tab == BottomPanelTab::UiDesign
+    }
+
     pub(super) fn has_webview_occluding_overlay(&self) -> bool {
+        let in_bottom = self.is_bottom_ui_design_active();
+        let bottom_occludes_side = !in_bottom && self.bottom_panel_open && self.bottom_panel_maximized;
+        let resizing_bottom = in_bottom
+            && (self.bottom_panel_resizing.is_some() || self.bottom_right_list_resizing.is_some());
         self.workspace_menu_open
             || self.locale_menu_open
             || self.status_docs_menu_open
@@ -1867,7 +1878,8 @@ impl CodialApp {
             || self.directory_mode.is_some()
             || self.ui_design.lightbox.is_some()
             || self.terminal_cwd_menu_open
-            || (self.bottom_panel_open && self.bottom_panel_maximized)
+            || bottom_occludes_side
+            || resizing_bottom
     }
 }
 
@@ -1892,12 +1904,21 @@ impl Render for CodialApp {
                 }
             }
         }
-        if self.canvas_side_pane != Some(CanvasSidePane::Design)
-            || self.mode_transition.is_some()
+        let design_in_side =
+            self.canvas_side_pane == Some(CanvasSidePane::Design) && self.mode_transition.is_none();
+        let design_in_bottom = self.is_bottom_ui_design_active();
+        if (!design_in_side && !design_in_bottom)
             || self.ui_design.design_mode.is_none()
             || self.has_webview_occluding_overlay()
         {
             self.ui_design.webview.borrow_mut().hide();
+        }
+        if design_in_bottom && !self.bottom_panel_maximized {
+            if let Some(started) = self.bottom_max_hint_started {
+                if started.elapsed().as_secs_f32() < 3.6 {
+                    window.request_animation_frame();
+                }
+            }
         }
         let anim_left_w = self.mode_transition_values().map(|(lw, _, _)| lw);
         let total_width: f32 = window.bounds().size.width.into();

@@ -104,6 +104,7 @@ pub(super) struct UiDesignState {
     pub(super) props_loaded_for: Option<String>,
     pub(super) lightbox: Option<(String, String, String)>,
     pub(super) design_mode: Option<DesignModeState>,
+    pub(super) bottom_collapsed_projects: HashSet<String>,
     pub(super) lane_context_menu: Option<(String, String, gpui::Point<gpui::Pixels>)>,
     pub(super) shots: HashMap<String, ComponentShotEntry>,
     pub(super) live_urls: HashMap<String, LiveSandboxEntry>,
@@ -198,6 +199,7 @@ impl UiDesignState {
             props_loaded_for: None,
             lightbox: None,
             design_mode: None,
+            bottom_collapsed_projects: HashSet::new(),
             lane_context_menu: None,
             shots: HashMap::new(),
             live_urls: HashMap::new(),
@@ -253,6 +255,7 @@ impl UiDesignState {
         self.props_loaded_for = None;
         self.lightbox = None;
         self.design_mode = None;
+        self.bottom_collapsed_projects.clear();
         self.lane_context_menu = None;
         self.shots.clear();
         self.live_urls.clear();
@@ -2138,7 +2141,354 @@ impl CodialApp {
             .collect()
     }
 
+    /// Lazily initializes `design_mode` for the bottom `UI-D` tab without
+    /// altering `left_sidebar_collapsed`, `canvas_side_pane`, or drawer height.
+    pub(super) fn ensure_bottom_ui_design_ready(&mut self) {
+        self.ensure_webview_ipc_wired();
+        self.refresh_ui_snapshots();
+        if self.ui_design.design_mode.is_some() {
+            return;
+        }
+        let ids: Vec<String> = self.tree.iter().map(|p| p.project_id.clone()).collect();
+        let Some(active_pid) = ids
+            .iter()
+            .find(|pid| !self.ui_components_for_scope(pid, None).is_empty())
+            .or_else(|| ids.first())
+            .cloned()
+        else {
+            return;
+        };
+        let active_name = self
+            .tree
+            .iter()
+            .find(|p| p.project_id == active_pid)
+            .map(|p| p.project_name.clone())
+            .unwrap_or_else(|| active_pid.clone());
+
+        let proj_modules: Vec<String> = self
+            .facts
+            .domains
+            .domains
+            .iter()
+            .filter(|m| m.project_id == active_pid)
+            .map(|m| m.id.clone())
+            .collect();
+        let default_module = proj_modules
+            .iter()
+            .find(|mid| !self.ui_components_for_scope(&active_pid, Some(mid.as_str())).is_empty())
+            .or_else(|| proj_modules.first())
+            .cloned();
+
+        let scoped = self.ui_components_for_scope(&active_pid, default_module.as_deref());
+        let comps = if scoped.is_empty() && default_module.is_some() {
+            self.ui_components_for_scope(&active_pid, None)
+        } else {
+            scoped
+        };
+        let first_unit = comps.first().map(|(id, _, _)| id.clone());
+        let first_file = comps.first().map(|(_, _, f)| f.clone());
+
+        self.ui_design.design_mode = Some(DesignModeState {
+            project_ids: ids,
+            project_id: active_pid.clone(),
+            project_name: active_name,
+            selected_module_id: default_module,
+            selected_unit_id: first_unit,
+            prev_left_collapsed: self.left_sidebar_collapsed,
+            prev_sidebar_width: self.sidebar_width,
+        });
+        self.ui_design.props_loaded_for = None;
+        self.ui_design.props_error = None;
+        if let Some(file) = first_file {
+            if is_previewable_frontend_file(&file) {
+                self.request_live_sandbox(active_pid, file, false);
+            }
+        }
+    }
+
+    pub(super) fn select_bottom_ui_design_module(&mut self, project_id: &str, module_id: &str) {
+        self.ensure_webview_ipc_wired();
+        let pname = self
+            .tree
+            .iter()
+            .find(|p| p.project_id == project_id)
+            .map(|p| p.project_name.clone())
+            .unwrap_or_else(|| project_id.to_string());
+        let scoped = self.ui_components_for_scope(project_id, Some(module_id));
+        let comps = if scoped.is_empty() {
+            self.ui_components_for_scope(project_id, None)
+        } else {
+            scoped
+        };
+        let next_unit = comps.first().map(|(id, _, _)| id.clone());
+        let next_file = comps.first().map(|(_, _, f)| f.clone());
+        let all_ids: Vec<String> = self.tree.iter().map(|p| p.project_id.clone()).collect();
+        match &mut self.ui_design.design_mode {
+            Some(dm) => {
+                dm.project_ids = all_ids;
+                dm.project_id = project_id.to_string();
+                dm.project_name = pname;
+                dm.selected_module_id = Some(module_id.to_string());
+                dm.selected_unit_id = next_unit;
+            }
+            None => {
+                self.ui_design.design_mode = Some(DesignModeState {
+                    project_ids: all_ids,
+                    project_id: project_id.to_string(),
+                    project_name: pname,
+                    selected_module_id: Some(module_id.to_string()),
+                    selected_unit_id: next_unit,
+                    prev_left_collapsed: self.left_sidebar_collapsed,
+                    prev_sidebar_width: self.sidebar_width,
+                });
+            }
+        }
+        self.ui_design.props_loaded_for = None;
+        self.ui_design.props_error = None;
+        self.ui_design.working_items.clear();
+        self.ui_design.presets_loaded_for = None;
+        self.ui_design.active_preset_id = None;
+        if let Some(file) = next_file {
+            if is_previewable_frontend_file(&file) {
+                self.request_live_sandbox(project_id.to_string(), file, false);
+            }
+        }
+    }
+
+    pub(super) fn render_bottom_ui_design_panel(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        div()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_row()
+            .overflow_hidden()
+            .bg(Theme::bg_panel())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(self.render_design_pane_inner(false, cx)),
+            )
+            .child(self.render_bottom_right_resize_handle(cx))
+            .child(self.render_bottom_ui_design_right_list(cx))
+            .into_any_element()
+    }
+
+    fn render_bottom_ui_design_right_list(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let active_pid = self
+            .ui_design
+            .design_mode
+            .as_ref()
+            .map(|dm| dm.project_id.as_str());
+        let active_mid = self
+            .ui_design
+            .design_mode
+            .as_ref()
+            .and_then(|dm| dm.selected_module_id.as_deref());
+
+        let header = div()
+            .h(px(28.0))
+            .flex_none()
+            .px(px(8.0))
+            .border_b_1()
+            .border_color(Theme::border())
+            .bg(Theme::bg_panel_header())
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .text_size(px(11.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(Theme::text_primary())
+                    .child(icon(Icon::Module))
+                    .child(crate::tr!("explorer-modules")),
+            )
+            .child(
+                div()
+                    .text_size(px(10.0))
+                    .text_color(Theme::text_muted())
+                    .child(self.tree.len().to_string()),
+            );
+
+        let mut scroll = div()
+            .id("uid-bottom-ws-list")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .py(px(4.0))
+            .px(px(4.0))
+            .flex()
+            .flex_col()
+            .gap(px(1.0));
+
+        if self.tree.is_empty() {
+            scroll = scroll.child(
+                div()
+                    .p(px(12.0))
+                    .text_size(px(11.5))
+                    .text_color(Theme::text_muted())
+                    .child("当前工作区暂无工程"),
+            );
+        } else {
+            for proj in &self.tree {
+                let pid = proj.project_id.clone();
+                let open = !self.ui_design.bottom_collapsed_projects.contains(&pid);
+                let mods: Vec<_> = self
+                    .facts
+                    .domains
+                    .domains
+                    .iter()
+                    .filter(|m| m.project_id == pid)
+                    .collect();
+                let pid_toggle = pid.clone();
+                scroll = scroll.child(
+                    div()
+                        .id(SharedString::from(format!("uid-ws-proj-{pid}")))
+                        .h(px(24.0))
+                        .px(px(6.0))
+                        .rounded(px(4.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.0))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(Theme::bg_hover()))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.ui_design.bottom_collapsed_projects.remove(&pid_toggle) {
+                                this.ui_design
+                                    .bottom_collapsed_projects
+                                    .insert(pid_toggle.clone());
+                            }
+                            cx.notify();
+                        }))
+                        .child(tree::chevron(open, Theme::text_muted()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(Theme::text_primary())
+                                .child(SharedString::from(proj.project_name.clone())),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.0))
+                                .text_color(Theme::text_muted())
+                                .child(mods.len().to_string()),
+                        ),
+                );
+                if open {
+                    if mods.is_empty() {
+                        scroll = scroll.child(
+                            div()
+                                .pl(px(22.0))
+                                .py(px(3.0))
+                                .text_size(px(11.0))
+                                .text_color(Theme::text_muted())
+                                .child("暂无模块"),
+                        );
+                    } else {
+                        for m in mods {
+                            let mid = m.id.clone();
+                            let mname = m.name.clone();
+                            let pid_click = pid.clone();
+                            let mid_click = mid.clone();
+                            let selected =
+                                active_pid == Some(pid.as_str()) && active_mid == Some(mid.as_str());
+                            let comp_count = self.ui_components_for_scope(&pid, Some(&mid)).len();
+                            scroll = scroll.child(
+                                div()
+                                    .id(SharedString::from(format!("uid-ws-mod-{pid}-{mid}")))
+                                    .h(px(24.0))
+                                    .pl(px(20.0))
+                                    .pr(px(6.0))
+                                    .rounded(px(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .bg(if selected {
+                                        Theme::bg_selected()
+                                    } else {
+                                        gpui::rgba(0x00000000)
+                                    })
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(Theme::bg_hover()))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.select_bottom_ui_design_module(&pid_click, &mid_click);
+                                        cx.notify();
+                                    }))
+                                    .child(glyph(
+                                        Icon::Module,
+                                        if selected {
+                                            Theme::accent_purple()
+                                        } else {
+                                            Theme::text_muted()
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(px(11.5))
+                                            .font_weight(if selected {
+                                                FontWeight::SEMIBOLD
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if selected {
+                                                Theme::text_primary()
+                                            } else {
+                                                Theme::text_secondary()
+                                            })
+                                            .child(SharedString::from(mname)),
+                                    )
+                                    .when(comp_count > 0, |d| {
+                                        d.child(
+                                            div()
+                                                .flex_none()
+                                                .text_size(px(9.5))
+                                                .text_color(Theme::text_muted())
+                                                .child(comp_count.to_string()),
+                                        )
+                                    }),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        div()
+            .w(px(self.bottom_right_list_width))
+            .flex_none()
+            .h_full()
+            .min_h_0()
+            .bg(Theme::bg_panel())
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(header)
+            .child(scroll)
+    }
+
     pub(super) fn render_design_pane(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        self.render_design_pane_inner(true, cx)
+    }
+
+    fn render_design_pane_inner(
+        &self,
+        show_exit_btn: bool,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let Some(dm) = self.ui_design.design_mode.as_ref() else {
             return div()
                 .size_full()
@@ -2421,24 +2771,26 @@ impl CodialApp {
                     })),
             );
         }
-        right_actions = right_actions.child(
-            div()
-                .id("design-pane-exit-btn")
-                .px(px(9.))
-                .py(px(4.))
-                .rounded(px(5.))
-                .border_1()
-                .border_color(Theme::border())
-                .text_size(px(11.))
-                .text_color(Theme::text_secondary())
-                .cursor_pointer()
-                .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.exit_design_mode();
-                    cx.notify();
-                }))
-                .child(crate::tr!("uidesign-exit")),
-        );
+        if show_exit_btn {
+            right_actions = right_actions.child(
+                div()
+                    .id("design-pane-exit-btn")
+                    .px(px(9.))
+                    .py(px(4.))
+                    .rounded(px(5.))
+                    .border_1()
+                    .border_color(Theme::border())
+                    .text_size(px(11.))
+                    .text_color(Theme::text_secondary())
+                    .cursor_pointer()
+                    .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.exit_design_mode();
+                        cx.notify();
+                    }))
+                    .child(crate::tr!("uidesign-exit")),
+            );
+        }
         toolbar = toolbar.child(left_info).child(right_actions);
 
         // Optional compact "More" action bar (never occluded by native WebView2)

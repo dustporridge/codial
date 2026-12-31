@@ -57,6 +57,7 @@ impl CodialApp {
         if self.bottom_panel_open {
             self.bottom_panel_open = false;
             self.terminal_cwd_menu_open = false;
+            self.bottom_max_hint_started = None;
             cx.notify();
             return;
         }
@@ -72,6 +73,7 @@ impl CodialApp {
         if self.bottom_panel_open && self.bottom_panel_tab == tab {
             self.bottom_panel_open = false;
             self.terminal_cwd_menu_open = false;
+            self.bottom_max_hint_started = None;
             cx.notify();
         } else {
             self.open_bottom_panel_tab(tab, window, cx);
@@ -87,6 +89,16 @@ impl CodialApp {
         self.bottom_panel_open = true;
         self.bottom_panel_tab = tab;
         self.terminal_cwd_menu_open = false;
+        if tab == BottomPanelTab::UiDesign {
+            self.ensure_bottom_ui_design_ready();
+            if !self.bottom_panel_maximized {
+                self.bottom_max_hint_started = Some(std::time::Instant::now());
+            } else {
+                self.bottom_max_hint_started = None;
+            }
+        } else {
+            self.bottom_max_hint_started = None;
+        }
         if tab == BottomPanelTab::Node {
             self.ensure_node_panel_loaded();
         }
@@ -619,6 +631,7 @@ impl CodialApp {
                     BottomPanelTab::Terminal => Icon::Terminal,
                     BottomPanelTab::Spec => Icon::Spec,
                     BottomPanelTab::Node => Icon::Layers,
+                    BottomPanelTab::UiDesign => Icon::Design,
                 }))
                 .child(label)
         };
@@ -658,6 +671,13 @@ impl CodialApp {
                         "bottom-tab-node",
                         BottomPanelTab::Node,
                         "Node".into(),
+                        None,
+                        cx,
+                    ))
+                    .child(make_tab_btn(
+                        "bottom-tab-uid",
+                        BottomPanelTab::UiDesign,
+                        "UI-D".into(),
                         None,
                         cx,
                     )),
@@ -764,7 +784,35 @@ impl CodialApp {
                         )
                         .child(div().w(px(1.0)).h(px(12.0)).bg(Theme::border()).mx(px(2.0)))
                     })
-                    .child(
+                    .child({
+                        let hint_active = active_tab == BottomPanelTab::UiDesign && !maximized;
+                        let pulse = if hint_active {
+                            self.bottom_max_hint_started
+                                .map(|t| {
+                                    let elapsed = t.elapsed().as_secs_f32();
+                                    if elapsed < 3.6 {
+                                        (elapsed * 5.2).sin().abs()
+                                    } else {
+                                        0.35
+                                    }
+                                })
+                                .unwrap_or(0.35)
+                        } else {
+                            0.0
+                        };
+                        let accent = Theme::accent_blue();
+                        let hint_bg = gpui::Rgba {
+                            r: accent.r,
+                            g: accent.g,
+                            b: accent.b,
+                            a: 0.12 + 0.28 * pulse,
+                        };
+                        let hint_border = gpui::Rgba {
+                            r: accent.r,
+                            g: accent.g,
+                            b: accent.b,
+                            a: 0.45 + 0.55 * pulse,
+                        };
                         div()
                             .id("bottom-panel-max-btn")
                             .w(px(22.0))
@@ -774,24 +822,33 @@ impl CodialApp {
                             .items_center()
                             .justify_center()
                             .text_size(px(11.0))
-                            .text_color(Theme::text_secondary())
+                            .when(hint_active, |d| {
+                                d.bg(hint_bg)
+                                    .border_1()
+                                    .border_color(hint_border)
+                                    .text_color(accent)
+                            })
+                            .when(!hint_active, |d| d.text_color(Theme::text_secondary()))
                             .cursor_pointer()
                             .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
                             .tooltip(tree::tooltip(if maximized {
                                 crate::i18n::t("panel-restore")
+                            } else if hint_active {
+                                format!("{}（展开更大区域预览 UI）", crate::i18n::t("panel-maximize"))
                             } else {
                                 crate::i18n::t("panel-maximize")
                             }))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.bottom_panel_maximized = !this.bottom_panel_maximized;
+                                this.bottom_max_hint_started = None;
                                 cx.notify();
                             }))
                             .child(icon(if maximized {
                                 Icon::Minimize
                             } else {
                                 Icon::Maximize
-                            })),
-                    )
+                            }))
+                    })
                     .child(
                         div()
                             .id("bottom-panel-hide-btn")
@@ -809,6 +866,7 @@ impl CodialApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.bottom_panel_open = false;
                                 this.terminal_cwd_menu_open = false;
+                                this.bottom_max_hint_started = None;
                                 cx.notify();
                             }))
                             .child(icon(Icon::Close)),
@@ -917,6 +975,7 @@ impl CodialApp {
                 .child(self.render_spec_right_list(cx))
                 .into_any_element(),
             BottomPanelTab::Node => self.render_node_panel(cx),
+            BottomPanelTab::UiDesign => self.render_bottom_ui_design_panel(cx),
         };
 
         div()

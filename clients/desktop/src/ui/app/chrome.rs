@@ -508,6 +508,7 @@ impl CodialApp {
                     BottomPanelTab::Terminal => Icon::Terminal,
                     BottomPanelTab::Spec => Icon::Spec,
                     BottomPanelTab::Node => Icon::Layers,
+                    BottomPanelTab::UiDesign => Icon::Design,
                 }))
                 .child(SharedString::from(label))
         };
@@ -549,6 +550,14 @@ impl CodialApp {
                         BottomPanelTab::Node,
                         "Node".to_owned(),
                         "切换节点详情子画布面板".to_owned(),
+                        None,
+                        cx,
+                    ))
+                    .child(status_tab_btn(
+                        "statusbar-uid-toggle",
+                        BottomPanelTab::UiDesign,
+                        "UI-D".to_owned(),
+                        "切换 UI 设计面板 (UI-D)".to_owned(),
                         None,
                         cx,
                     ))

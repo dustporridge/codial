@@ -43,7 +43,7 @@ MCP 的 `classify_queue` 默认 `mode="review"`，`mode="human"` 可只读查看
 
 ### 分层同步
 
-工作台 `/codial` 先读 `codial_sync_state`。提交基础分类后重读，再按最新待办处理各工程 L3 业务模块归属与陈旧链路清理。单工程同步只处理该工程的 L1、L3 和工程文档。分类与模块队列清空后独立检查 `codial_note_sync_state`，仅更新缺失或过期的两层节点（`workspace` / `project`）状态文档。
+工作台 `/codial` 先读 `codial_sync_state`。提交基础分类后重读，再按最新待办处理各工程 L3 业务模块归属与陈旧链路清理。单工程同步只处理该工程的 L1、L3 和对应状态文档。分类与模块队列清空后独立检查 `codial_note_sync_state`，依据工作区 `statusDocs` 三层自动更新开关（`workspace` / `project` / `module`，默认前两层开启、模块按需手动）仅更新缺失或过期的节点状态文档。
 
 桌面目录数字只统计可交给 Agent 的分类任务，感叹号表示有人工待办。悬停工作台或工程名可查看复用、继承、内部变化和缺失引用。数量反映当前快照，不能直接折算为本次节省的 Token。
 
