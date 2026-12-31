@@ -115,87 +115,88 @@ pub(crate) fn observe(n: Node, src: &str, u: &mut CodeUnit, m: &Method) {
             continue;
         }
         if factories.contains_key(owner)
-            || !matches!(op, "execute" | "scalar" | "scalars")
+            || !matches!(
+                op,
+                "execute" | "exec" | "scalar" | "scalars" | "add" | "delete" | "commit" | "get" | "merge"
+            )
             || !m.params.iter().any(|p| {
                 p.name == owner
-                    && ["Session", "AsyncSession"]
-                        .iter()
-                        .any(|ty| imported(u, &p.ty, "sqlalchemy", ty))
+                    && ["Session", "AsyncSession"].iter().any(|ty| {
+                        imported(u, &p.ty, "sqlalchemy", ty) || imported(u, &p.ty, "sqlmodel", ty)
+                    })
             })
         {
             continue;
         }
-        let Some(mut stmt) = call
+        let before = found.len();
+        if let Some(mut stmt) = call
             .child_by_field_name("arguments")
             .and_then(|a| a.named_child(0))
-        else {
-            continue;
-        };
-        stmt = unwrap_parens(stmt);
-        if stmt.kind() == "identifier" {
-            let var = text(stmt, src);
-            if let Some(&(value, end)) = statements.get(var) {
-                if !blocked.contains(var) && end <= call.start_byte() {
-                    stmt = value;
+        {
+            stmt = unwrap_parens(stmt);
+            if stmt.kind() == "identifier" {
+                let var = text(stmt, src);
+                if let Some(&(value, end)) = statements.get(var) {
+                    if !blocked.contains(var) && end <= call.start_byte() {
+                        stmt = value;
+                    }
                 }
             }
-        }
-        let before = found.len();
-        while stmt.kind() == "call" {
-            let name = field(stmt, "function", src);
-            if m.params.iter().any(|p| p.name == name)
-                || blocked.contains(name)
-                || factories.contains_key(name)
-            {
-                break;
-            }
-            if let Some(op) = ["select", "delete", "update", "insert"]
-                .iter()
-                .find(|op| imported(u, name, "sqlalchemy", op))
-            {
-                let mut bindings = std::collections::BTreeSet::new();
-                if let Some(args) = stmt.child_by_field_name("arguments") {
-                    for arg in children(args) {
-                        let model = match arg.kind() {
-                            "identifier" => Some(arg),
-                            "attribute" => arg
-                                .child_by_field_name("object")
-                                .filter(|v| v.kind() == "identifier"),
-                            _ => None,
-                        };
-                        if let Some(v) = model {
-                            let local = text(v, src);
-                            if !m.params.iter().any(|p| p.name == local)
-                                && !blocked.contains(local)
-                                && !factories.contains_key(local)
-                            {
-                                bindings.insert(local);
+            while stmt.kind() == "call" {
+                let name = field(stmt, "function", src);
+                if m.params.iter().any(|p| p.name == name)
+                    || blocked.contains(name)
+                    || factories.contains_key(name)
+                {
+                    break;
+                }
+                if let Some(op) = ["select", "delete", "update", "insert"].iter().find(|op| {
+                    imported(u, name, "sqlalchemy", op) || imported(u, name, "sqlmodel", op)
+                }) {
+                    let mut bindings = std::collections::BTreeSet::new();
+                    if let Some(args) = stmt.child_by_field_name("arguments") {
+                        for arg in children(args) {
+                            let model = match arg.kind() {
+                                "identifier" => Some(arg),
+                                "attribute" => arg
+                                    .child_by_field_name("object")
+                                    .filter(|v| v.kind() == "identifier"),
+                                _ => None,
+                            };
+                            if let Some(v) = model {
+                                let local = text(v, src);
+                                if !m.params.iter().any(|p| p.name == local)
+                                    && !blocked.contains(local)
+                                    && !factories.contains_key(local)
+                                {
+                                    bindings.insert(local);
+                                }
                             }
                         }
                     }
+                    // The session executes a known SQL expression even when the table is dynamic.
+                    if bindings.is_empty() {
+                        bindings.insert("");
+                    }
+                    for model in bindings {
+                        found.push(PythonResource {
+                            method: m.key().into(),
+                            line,
+                            operation: op.to_ascii_uppercase(),
+                            binding: model.into(),
+                            factory_line: None,
+                        });
+                    }
+                    break;
                 }
-                // The session executes a known SQL expression even when the table is dynamic.
-                if bindings.is_empty() {
-                    bindings.insert("");
-                }
-                for model in bindings {
-                    found.push(PythonResource {
-                        method: m.key().into(),
-                        line,
-                        operation: op.to_ascii_uppercase(),
-                        binding: model.into(),
-                        factory_line: None,
-                    });
-                }
-                break;
+                let Some(base) = stmt
+                    .child_by_field_name("function")
+                    .and_then(|v| v.child_by_field_name("object"))
+                else {
+                    break;
+                };
+                stmt = unwrap_parens(base);
             }
-            let Some(base) = stmt
-                .child_by_field_name("function")
-                .and_then(|v| v.child_by_field_name("object"))
-            else {
-                break;
-            };
-            stmt = unwrap_parens(base);
         }
         // Receiver type proves database access independently of query resolution.
         if found.len() == before {

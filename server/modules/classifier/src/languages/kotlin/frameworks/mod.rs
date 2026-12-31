@@ -31,6 +31,7 @@ impl FrameworkAnalyzer for Library {
             "retrofit" => m.has(&["retrofit2", "okhttp3"]),
             "spring-kotlin" => m.has(&["org.springframework"]),
             "ktor" => m.has(&["io.ktor"]),
+            "exposed" => m.has(&["org.jetbrains.exposed"]),
             _ => false,
         }
     }
@@ -40,6 +41,7 @@ impl FrameworkAnalyzer for Library {
             "retrofit" => retrofit(n, s, u),
             "spring-kotlin" => spring_kotlin(n, s, u),
             "ktor" => ktor(n, s, u),
+            "exposed" => exposed(n, s, u),
             _ => {}
         }
     }
@@ -315,5 +317,111 @@ fn ktor(n: Node, s: &str, u: &mut CodeUnit) {
             )
         };
         route(u, &verb, &full, fn_name);
+    }
+}
+
+fn exposed(n: Node, s: &str, u: &mut CodeUnit) {
+    if matches!(n.kind(), "class_declaration" | "object_declaration") {
+        let is_table = u.signals.super_types.iter().any(|t| {
+            let short = t.split('<').next().unwrap_or(t).rsplit('.').next().unwrap_or(t);
+            matches!(
+                short,
+                "Table"
+                    | "IntIdTable"
+                    | "LongIdTable"
+                    | "UUIDTable"
+                    | "IdTable"
+                    | "CompositeIdTable"
+            )
+        });
+        if is_table && !u.signals.annotations.iter().any(|a| a == "exposed-table") {
+            u.signals.annotations.push("exposed-table".into());
+        }
+        let is_entity = u.signals.super_types.iter().any(|t| {
+            let short = t.split('<').next().unwrap_or(t).rsplit('.').next().unwrap_or(t);
+            matches!(short, "IntEntity" | "LongEntity" | "UUIDEntity" | "Entity")
+        });
+        if is_entity && !u.signals.annotations.iter().any(|a| a == "exposed-entity") {
+            u.signals.annotations.push("exposed-entity".into());
+        }
+        let has_exposed = u
+            .signals
+            .imports
+            .iter()
+            .any(|i| i.source.starts_with("org.jetbrains.exposed"));
+        if !has_exposed || is_table || is_entity {
+            return;
+        }
+        for fn_node in nodes(n).filter(|c| c.kind() == "function_declaration") {
+            let fn_name = children(fn_node)
+                .into_iter()
+                .find(|c| matches!(c.kind(), "simple_identifier" | "identifier"))
+                .map(|c| text(c, s))
+                .unwrap_or("");
+            for call in nodes(fn_node).filter(|c| c.kind() == "call_expression") {
+                let Some(callee) = call.named_child(0) else {
+                    continue;
+                };
+                let raw = text(callee, s);
+                let (owner, op) = raw
+                    .rsplit_once('.')
+                    .map(|(o, f)| (o.trim(), f.trim()))
+                    .unwrap_or(("", raw.trim()));
+                let line = call.start_position().row + 1;
+                if matches!(
+                    op,
+                    "select"
+                        | "selectAll"
+                        | "selectWhere"
+                        | "insert"
+                        | "insertAndGetId"
+                        | "update"
+                        | "deleteWhere"
+                        | "deleteAll"
+                        | "upsert"
+                        | "batchInsert"
+                        | "all"
+                        | "find"
+                        | "findById"
+                        | "new"
+                ) && !owner.is_empty()
+                    && owner
+                        .rsplit('.')
+                        .next()
+                        .is_some_and(|t| t.starts_with(char::is_uppercase))
+                {
+                    let target = owner.rsplit('.').next().unwrap_or(owner);
+                    table(
+                        u,
+                        exits::point(
+                            ExitKind::Table,
+                            "exposed",
+                            fn_name,
+                            &op.to_ascii_uppercase(),
+                            Some(target),
+                            line,
+                        ),
+                    );
+                } else if matches!(
+                    op,
+                    "transaction"
+                        | "suspendedTransactionAsync"
+                        | "newSuspendedTransaction"
+                        | "inTopLevelSuspendTransaction"
+                ) {
+                    table(
+                        u,
+                        exits::point(
+                            ExitKind::Table,
+                            "exposed",
+                            fn_name,
+                            &op.to_ascii_uppercase(),
+                            None,
+                            line,
+                        ),
+                    );
+                }
+            }
+        }
     }
 }

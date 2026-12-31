@@ -9,6 +9,7 @@ pub(crate) fn http_request(n: Node<'_>, callee: &str, source: &str) -> Option<Ht
         _ => return None,
     };
     let mut path: Option<String> = None;
+    let mut from_obj_url = false;
     let url = |value: Node<'_>| {
         let raw = literal(text(value, source));
         // `${PREFIX}/orders` with a file-level `const PREFIX = '/api'`.
@@ -66,6 +67,7 @@ pub(crate) fn http_request(n: Node<'_>, callee: &str, source: &str) -> Option<Ht
                         "url" => {
                             if let Some(u) = extract_url(value) {
                                 path = Some(u);
+                                from_obj_url = true;
                             }
                         }
                         "method" if matches!(value.kind(), "string" | "template_string") => {
@@ -78,7 +80,16 @@ pub(crate) fn http_request(n: Node<'_>, callee: &str, source: &str) -> Option<Ht
             _ => (),
         }
     }
-    let path = path?;
+    let mut path = path?;
+    if from_obj_url
+        && !path.is_empty()
+        && !path.starts_with('/')
+        && !path.starts_with("https://")
+        && !path.starts_with("http://")
+        && !path.chars().any(char::is_whitespace)
+    {
+        path = format!("/{path}");
+    }
     if !(path.starts_with('/') || path.starts_with("https://") || path.starts_with("http://"))
         || !matches!(
             verb.as_str(),

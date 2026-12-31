@@ -30,6 +30,10 @@ static RULES: &[&dyn ClassifyRule] = &[
     &Rule("go.database", Priority::Language, 96, EXIT, |c| {
         !c.unit().tables.is_empty()
             || c.unit()
+                .exit_points
+                .iter()
+                .any(|p| p.kind == ExitKind::Table)
+            || c.unit()
                 .signals
                 .annotations
                 .iter()

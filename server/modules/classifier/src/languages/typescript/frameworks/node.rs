@@ -22,7 +22,7 @@ impl FrameworkAnalyzer for NodeApi {
             "nestjs" => m.has(&["@nestjs/"]),
             "express" => m.has(&["'express'", "\"express\""]),
             "fastify" => m.has(&["'fastify'", "\"fastify\""]),
-            "hono" => m.has(&["\"hono\"", "'hono'", "hono/"]),
+            "hono" => m.has(&["\"hono\"", "'hono'", "hono/", "@hono/zod-openapi"]),
             "koa" => m.has(&["\"koa\"", "'koa'", "@koa/router", "koa-router"]),
             "trpc" => m.has(&["@trpc/server"]),
             "electron" => m.has(&["\"electron\"", "'electron'"]),
@@ -204,6 +204,18 @@ fn decorator(n: Node, s: &str) -> Option<(String, String)> {
     let name = field(call, "function", s);
     let params = args(call);
     let path = match params.first() {
+        Some(v) if v.kind() == "object" => children(*v)
+            .into_iter()
+            .find(|p| p.kind() == "pair" && literal(field(*p, "key", s)) == "path")
+            .and_then(|p| p.child_by_field_name("value"))
+            .and_then(|val| {
+                string(val, s).or_else(|| {
+                    (val.kind() == "array")
+                        .then(|| children(val).into_iter().find_map(|e| string(e, s)))
+                        .flatten()
+                })
+            })
+            .unwrap_or_default(),
         Some(v) => string(*v, s)?,
         None => String::new(),
     };
@@ -753,13 +765,53 @@ fn attach_ts_route_handler(u: &mut CodeUnit, verb: &str, path: &str, callback: N
     route(u, verb, path, &handler);
 }
 
+fn extract_create_route(call: Node, s: &str) -> Option<(String, String)> {
+    let fname = field(call, "function", s);
+    if fname != "createRoute" && !fname.ends_with(".createRoute") {
+        return None;
+    }
+    let obj = args(call).into_iter().next()?;
+    if obj.kind() != "object" {
+        return None;
+    }
+    let prop = |key: &str| {
+        children(obj)
+            .into_iter()
+            .find(|p| p.kind() == "pair" && literal(field(*p, "key", s)) == key)
+            .and_then(|p| p.child_by_field_name("value"))
+            .and_then(|v| string(v, s))
+    };
+    let path = prop("path")?;
+    let verb = prop("method").unwrap_or_else(|| "ANY".into()).to_uppercase();
+    Some((verb, path))
+}
+
 fn hono(root: Node, s: &str, u: &mut CodeUnit) {
-    let has_hono = u
-        .signals
-        .imports
-        .iter()
-        .any(|i| i.source == "hono" || i.source.starts_with("hono/"));
-    if !has_hono {
+    let has_hono = u.signals.imports.iter().any(|i| {
+        i.source == "hono"
+            || i.source.starts_with("hono/")
+            || i.source == "@hono/zod-openapi"
+    });
+    let mut route_defs = std::collections::HashMap::<String, (String, String)>::new();
+    for n in nodes(root).filter(|n| n.kind() == "variable_declarator") {
+        let name = field(n, "name", s);
+        let Some(value) = n.child_by_field_name("value") else {
+            continue;
+        };
+        if value.kind() == "call_expression" {
+            if let Some((verb, path)) = extract_create_route(value, s) {
+                let ann = format!("openapi-route:{name}:{verb}:{path}");
+                if !u.signals.annotations.iter().any(|a| a == &ann) {
+                    u.signals.annotations.push(ann);
+                }
+                route_defs.insert(name.to_owned(), (verb, path));
+            }
+        }
+    }
+    let has_openapi_call = nodes(root).any(|n| {
+        n.kind() == "call_expression" && field(n, "function", s).ends_with(".openapi")
+    });
+    if !has_hono && !has_openapi_call {
         return;
     }
     let mut apps = std::collections::HashMap::<String, String>::new();
@@ -769,7 +821,11 @@ fn hono(root: Node, s: &str, u: &mut CodeUnit) {
             continue;
         };
         let raw = text(value, s);
-        if raw.contains("new Hono") || raw.contains(".basePath(") {
+        if raw.contains("new Hono")
+            || raw.contains("new OpenAPIHono")
+            || raw.contains("createRouter(")
+            || raw.contains(".basePath(")
+        {
             let mut prefix = String::new();
             for c in nodes(value).filter(|v| v.kind() == "call_expression") {
                 if field(c, "function", s).ends_with(".basePath") {
@@ -785,6 +841,35 @@ fn hono(root: Node, s: &str, u: &mut CodeUnit) {
         let Some((owner, op)) = field(n, "function", s).rsplit_once('.') else {
             continue;
         };
+        let a = args(n);
+        if op == "openapi" && a.len() >= 2 {
+            let route_arg = a[0];
+            let cb = a[1];
+            let (verb, sub) = if route_arg.kind() == "call_expression" {
+                match extract_create_route(route_arg, s) {
+                    Some(v) => v,
+                    None => continue,
+                }
+            } else {
+                let rtxt = text(route_arg, s).trim();
+                if let Some((v, p)) = route_defs.get(rtxt) {
+                    (v.clone(), p.clone())
+                } else if !rtxt.is_empty() {
+                    ("ANY".into(), format!("/__openapi__/{rtxt}"))
+                } else {
+                    continue;
+                }
+            };
+            let root_owner = owner.split(['.', '(']).next().unwrap_or(owner);
+            let base = apps.get(root_owner).map(String::as_str).unwrap_or("");
+            let path = if base.is_empty() || sub.starts_with("/__openapi__/") {
+                sub
+            } else {
+                format!("{}{}", base.trim_end_matches('/'), sub)
+            };
+            attach_ts_route_handler(u, &verb, &path, cb, s);
+            continue;
+        }
         let root_owner = owner.split(['.', '(']).next().unwrap_or(owner);
         let Some(base) = apps.get(root_owner) else {
             continue;
@@ -793,7 +878,6 @@ fn hono(root: Node, s: &str, u: &mut CodeUnit) {
         if !http(&verb) && verb != "ALL" {
             continue;
         }
-        let a = args(n);
         let (Some(sub), Some(cb)) = (a.first().and_then(|v| string(*v, s)), a.last().copied())
         else {
             continue;

@@ -144,6 +144,7 @@ pub(crate) fn frontend(root: Node<'_>, source: &str, u: &mut CodeUnit) {
                             continue
                         }
                         "pair" => field(parent, "key", source),
+                        "public_field_definition" => literal(field(parent, "name", source)),
                         _ => continue,
                     }
                 } else {
@@ -200,7 +201,12 @@ pub(crate) fn typescript_fields(root: Node<'_>, source: &str) -> Vec<FieldFact> 
         let Some(body) = body else { continue };
         let props: Vec<_> = children(body)
             .into_iter()
-            .filter(|p| matches!(p.kind(), "property_signature" | "public_field_definition"))
+            .filter(|p| {
+                matches!(p.kind(), "property_signature" | "public_field_definition")
+                    && !p.child_by_field_name("value").is_some_and(|v| {
+                        matches!(v.kind(), "arrow_function" | "function_expression")
+                    })
+            })
             .filter_map(|p| {
                 let name = literal(field(p, "name", source));
                 let readonly = text(p, source).trim_start().starts_with("readonly ");

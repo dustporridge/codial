@@ -40,6 +40,7 @@ impl FrameworkAnalyzer for Library {
         let mut groups = HashMap::<String, String>::new();
         let mut scoped_groups: Vec<(usize, usize, String, String)> = Vec::new();
         let mut types = HashMap::new();
+        let mut string_vars = HashMap::<&str, String>::new();
         for param in nodes(n).filter(|v| v.kind() == "parameter_declaration") {
             let ty = field(param, "type", s).trim_start_matches('*');
             let name = field(param, "name", s);
@@ -92,12 +93,26 @@ impl FrameworkAnalyzer for Library {
                         }
                     }
                 }
+                if let Some(lit) = string(rhs, s) {
+                    string_vars.insert(lhs, lit);
+                }
                 if let Some(ty) = text(rhs, s)
                     .trim_start_matches('&')
                     .split_once('{')
                     .map(|v| v.0)
                 {
                     types.insert(lhs, ty);
+                }
+            }
+            if node.kind() == "assignment_statement" {
+                let lhs = field(node, "left", s);
+                if let Some(rhs) = node
+                    .child_by_field_name("right")
+                    .and_then(|v| v.named_child(0))
+                {
+                    if let Some(lit) = string(rhs, s) {
+                        string_vars.insert(lhs, lit);
+                    }
                 }
             }
             if node.kind() != "call_expression" {
@@ -148,7 +163,30 @@ impl FrameworkAnalyzer for Library {
                             | "Prepare"
                             | "PrepareContext"
                     ) {
-                        sql_literals(u, &a, s, method, line, "database-sql");
+                        let before_exits = u.exit_points.len();
+                        sql_literals_with_vars(u, &a, s, method, line, "database-sql", &string_vars);
+                        if u.exit_points.len() == before_exits {
+                            let has_sql_conn = !imports.is_empty()
+                                || u.fields.iter().any(|fld| {
+                                    fld.ty.contains("sql.DB")
+                                        || fld.ty.contains("sql.Tx")
+                                        || fld.ty.contains("sql.Conn")
+                                        || fld.ty.contains("sql.Stmt")
+                                });
+                            if has_sql_conn {
+                                table(
+                                    u,
+                                    exits::point(
+                                        ExitKind::Table,
+                                        "database-sql",
+                                        method,
+                                        op,
+                                        None,
+                                        line,
+                                    ),
+                                );
+                            }
+                        }
                     }
                 }
                 "grpc-go" => {
@@ -388,6 +426,28 @@ fn sql_literals(u: &mut CodeUnit, a: &[Node], s: &str, method: &str, line: usize
     for literal in a.iter().filter_map(|v| string(*v, s)) {
         for p in sql::table_exits(&literal, via, method, line) {
             table(u, p);
+        }
+    }
+}
+fn sql_literals_with_vars(
+    u: &mut CodeUnit,
+    a: &[Node],
+    s: &str,
+    method: &str,
+    line: usize,
+    via: &str,
+    vars: &HashMap<&str, String>,
+) {
+    for arg in a {
+        let lit = string(*arg, s).or_else(|| {
+            (arg.kind() == "identifier")
+                .then(|| vars.get(text(*arg, s)).cloned())
+                .flatten()
+        });
+        if let Some(sql_text) = lit {
+            for p in sql::table_exits(&sql_text, via, method, line) {
+                table(u, p);
+            }
         }
     }
 }

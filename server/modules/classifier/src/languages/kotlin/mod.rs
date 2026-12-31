@@ -14,6 +14,7 @@ pub(super) const FAMILY: super::Family = super::Family {
         &Library("retrofit"),
         &Library("spring-kotlin"),
         &Library("ktor"),
+        &Library("exposed"),
     ],
 };
 
@@ -64,7 +65,12 @@ static RULES: &[&dyn ClassifyRule] = &[
                 .signals
                 .annotations
                 .iter()
-                .any(|a| matches!(a.as_str(), "room-entity" | "jpa-entity"))
+                .any(|a| {
+                    matches!(
+                        a.as_str(),
+                        "room-entity" | "jpa-entity" | "exposed-table" | "exposed-entity"
+                    )
+                })
             || (c.unit().declaration_kind == "class" && c.unit().methods.is_empty())
     }),
     &Rule("kotlin.viewmodel", Priority::Language, 86, CORE, |c| {

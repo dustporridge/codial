@@ -38,16 +38,30 @@ pub(crate) fn enrich(decl: Node, source: &str, u: &mut CodeUnit) {
             feign.and_then(|(_, args)| FEIGN_PATH.captures(args)?.get(1).map(|v| vec![v.as_str()]))
         })
         .unwrap_or_else(|| vec![""]);
+    let spring_data_repo_import = u.signals.imports.iter().any(|i| {
+        i.source == "org.springframework.data.repository.Repository"
+            || i.source == "org.springframework.data.repository.*"
+    });
     super::super::entity_arguments(
         decl,
         source,
         u,
-        &[
-            "JpaRepository",
-            "CrudRepository",
-            "PagingAndSortingRepository",
-            "MongoRepository",
-        ],
+        if spring_data_repo_import {
+            &[
+                "JpaRepository",
+                "CrudRepository",
+                "PagingAndSortingRepository",
+                "MongoRepository",
+                "Repository",
+            ]
+        } else {
+            &[
+                "JpaRepository",
+                "CrudRepository",
+                "PagingAndSortingRepository",
+                "MongoRepository",
+            ]
+        },
     );
     let Some(body) = decl.child_by_field_name("body") else {
         return;
@@ -182,6 +196,7 @@ pub(crate) fn enrich(decl: Node, source: &str, u: &mut CodeUnit) {
             "PagingAndSortingRepository",
             "MongoRepository",
         ])
+        || (spring_data_repo_import && inherits(&["Repository"]))
     {
         "repository"
     } else if has(&["Aspect", "MappedTypes", "MappedJdbcTypes"])
@@ -195,7 +210,7 @@ pub(crate) fn enrich(decl: Node, source: &str, u: &mut CodeUnit) {
         "infrastructure"
     } else if has(&["Service"]) || inherits(&["ServiceImpl", "IService"]) {
         "service"
-    } else if has(&["Entity", "TableName", "Document", "Embeddable"]) {
+    } else if has(&["Entity", "TableName", "Document", "Embeddable", "MappedSuperclass"]) {
         "po"
     } else if has(&[
         "Configuration",

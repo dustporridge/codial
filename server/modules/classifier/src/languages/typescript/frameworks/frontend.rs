@@ -530,6 +530,37 @@ pub(crate) fn analyse(root: Node<'_>, src: &str, u: &mut CodeUnit, f: &mut Front
             _ => (),
         }
     }
+    if client {
+        // Exported wrappers in an HTTP client module (e.g. `export const request = createRequest(instance)`
+        // or `export function request(...)`) act as client bindings for downstream API modules.
+        for export in children(root)
+            .into_iter()
+            .filter(|n| n.kind() == "export_statement")
+        {
+            if let Some(decl) = export.child_by_field_name("declaration") {
+                match decl.kind() {
+                    "lexical_declaration" | "variable_declaration" => {
+                        for v in children(decl)
+                            .into_iter()
+                            .filter(|c| c.kind() == "variable_declarator")
+                        {
+                            let k = field(v, "name", src);
+                            if !k.is_empty() {
+                                record(&mut f.http_clients, k);
+                            }
+                        }
+                    }
+                    "function_declaration" => {
+                        let k = field(decl, "name", src);
+                        if !k.is_empty() {
+                            record(&mut f.http_clients, k);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
     let direct = f.requests.iter().any(|site| site.binding.is_none());
     if u.stack == "react" && !router {
         for n in nodes(root)

@@ -91,7 +91,7 @@ impl crate::analysis::core::traits::FrameworkAnalyzer for SqlAlchemy {
         "python"
     }
     fn detect(&self, m: &crate::analysis::detect::Manifest) -> bool {
-        m.has(&["sqlalchemy"])
+        m.has(&["sqlalchemy", "sqlmodel"])
     }
     fn configure(&self, hooks: &mut dyn std::any::Any) {
         let h = hooks

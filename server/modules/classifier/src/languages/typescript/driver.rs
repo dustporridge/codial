@@ -169,4 +169,98 @@ impl LanguageDriver for Driver {
     ) -> CallResolution {
         r.module_call(i, c)
     }
+    fn bind_declarations(
+        &self,
+        units: &mut [CodeUnit],
+        _: &mut [crate::analysis::facts::Observations],
+    ) {
+        bind_openapi_routes(units);
+    }
+}
+
+fn bind_openapi_routes(units: &mut [CodeUnit]) {
+    let mut defs: std::collections::HashMap<(usize, String), (String, String)> =
+        std::collections::HashMap::new();
+    for (i, u) in units.iter().enumerate() {
+        for ann in &u.signals.annotations {
+            if let Some(rest) = ann.strip_prefix("openapi-route:") {
+                let mut parts = rest.splitn(3, ':');
+                if let (Some(name), Some(verb), Some(path)) =
+                    (parts.next(), parts.next(), parts.next())
+                {
+                    defs.insert((i, name.to_owned()), (verb.to_owned(), path.to_owned()));
+                }
+            }
+        }
+    }
+    if defs.is_empty() {
+        return;
+    }
+    let mut updates: Vec<(usize, usize, String, String, String)> = Vec::new();
+    for (i, u) in units.iter().enumerate() {
+        for (ri, r) in u.routes.iter().enumerate() {
+            let Some(raw_ref) = r.path.strip_prefix("/__openapi__/") else {
+                continue;
+            };
+            let (owner, export_name) = raw_ref
+                .rsplit_once('.')
+                .map_or((None, raw_ref), |(o, e)| (Some(o), e));
+            let local_key = owner.unwrap_or(export_name);
+            let matched_imp = u.signals.imports.iter().find(|imp| imp.local == local_key);
+            let resolved = matched_imp.and_then(|imp| {
+                let target_name = if owner.is_some() {
+                    export_name
+                } else if imp.imported == "default" {
+                    export_name
+                } else {
+                    imp.imported.as_str()
+                };
+                let stem = imp
+                    .source
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&imp.source)
+                    .trim_end_matches(".ts")
+                    .trim_end_matches(".js");
+                units.iter().enumerate().find_map(|(j, cand)| {
+                    if j == i || cand.project_id != u.project_id {
+                        return None;
+                    }
+                    let cand_stem = cand
+                        .file
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&cand.file)
+                        .rsplit_once('.')
+                        .map(|v| v.0)
+                        .unwrap_or(&cand.file);
+                    if cand_stem == stem {
+                        defs.get(&(j, target_name.to_owned())).cloned()
+                    } else {
+                        None
+                    }
+                })
+            });
+            let (new_verb, new_path) = resolved
+                .unwrap_or_else(|| ("ANY".into(), format!("/{}", export_name.trim_start_matches('/'))));
+            updates.push((i, ri, r.handler.clone(), new_verb, new_path));
+        }
+    }
+    for (i, ri, old_handler, new_verb, new_path) in updates {
+        let u = &mut units[i];
+        let new_handler = if old_handler.starts_with("ANY /__openapi__/") {
+            let next = format!("{new_verb} {new_path}");
+            if let Some(m) = u.methods.iter_mut().find(|m| m.name == old_handler) {
+                m.name = next.clone();
+            }
+            next
+        } else {
+            old_handler
+        };
+        if let Some(r) = u.routes.get_mut(ri) {
+            r.method = new_verb;
+            r.path = new_path;
+            r.handler = new_handler;
+        }
+    }
 }

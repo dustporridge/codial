@@ -22,6 +22,12 @@ static RULES: &[&dyn ClassifyRule] = &[
     &Rule("csharp.entry", Priority::Language, 99, ENTRY, |c| {
         !c.unit().routes.is_empty()
     }),
+    &Rule("csharp.handler", Priority::Language, 97, CORE, |c| {
+        c.unit().signals.super_types.iter().any(|t| {
+            let short = t.split('<').next().unwrap_or(t).rsplit('.').next().unwrap_or(t);
+            matches!(short, "IRequestHandler" | "INotificationHandler")
+        })
+    }),
     &Rule("csharp.database", Priority::Language, 96, EXIT, |c| {
         !c.unit().tables.is_empty()
             || c.unit()
@@ -38,12 +44,6 @@ static RULES: &[&dyn ClassifyRule] = &[
             c.unit().declaration_kind.as_str(),
             "record" | "enum" | "struct"
         ) || (c.unit().declaration_kind == "class" && c.unit().methods.is_empty())
-    }),
-    &Rule("csharp.handler", Priority::Language, 85, CORE, |c| {
-        c.unit().signals.super_types.iter().any(|t| {
-            let short = t.split('<').next().unwrap_or(t).rsplit('.').next().unwrap_or(t);
-            matches!(short, "IRequestHandler" | "INotificationHandler")
-        })
     }),
     &Rule("csharp.orchestration", Priority::Language, 74, CORE, |c| {
         let prefix = format!("{}#", c.unit().id);

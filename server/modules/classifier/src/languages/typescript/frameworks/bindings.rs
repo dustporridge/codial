@@ -237,6 +237,20 @@ pub(crate) fn classify(graph: &Graph, units: &mut [CodeUnit]) {
         result.sort();
         result
     };
+    let mut hosts_outlet: HashSet<usize> = units
+        .iter()
+        .enumerate()
+        .filter(|(_, u)| u.signals.frontend.as_ref().is_some_and(|f| f.outlet))
+        .map(|(i, _)| i)
+        .collect();
+    let mut outlet_queue: VecDeque<usize> = hosts_outlet.iter().copied().collect();
+    while let Some(child) = outlet_queue.pop_front() {
+        for &parent in parents.get(&child).into_iter().flatten() {
+            if hosts_outlet.insert(parent) {
+                outlet_queue.push_back(parent);
+            }
+        }
+    }
     for (i, u) in units.iter_mut().enumerate() {
         let Some(f) = u.signals.frontend.as_ref().filter(|f| f.component) else {
             continue;
@@ -245,16 +259,17 @@ pub(crate) fn classify(graph: &Graph, units: &mut [CodeUnit]) {
         let page_unit_ids = collect(reuse.get(&i));
         let owner_unit_ids = collect(owners.get(&i));
         let shared = page_unit_ids.len() > 1;
-        let kind = if pages.contains(&i) {
+        let has_api_effect = why.contains("request") || why.contains("api-call");
+        let kind = if pages.contains(&i) && !(hosts_outlet.contains(&i) && !has_api_effect) {
             why.insert("route");
             "route-view"
         } else if why.contains("coordination") {
             "coordinator"
-        } else if core.contains(&i) {
-            "business-component"
-        } else if f.outlet {
+        } else if hosts_outlet.contains(&i) && !has_api_effect {
             why.insert("outlet");
             "layout"
+        } else if core.contains(&i) {
+            "business-component"
         } else if f.unresolved || contains_core.contains(&i) {
             "component"
         } else if shared {

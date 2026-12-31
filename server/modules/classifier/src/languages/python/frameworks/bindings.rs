@@ -68,7 +68,7 @@ pub(crate) fn bind(
     {
         for base in &u.signals.super_types {
             match qualified(u, base).as_deref() {
-                Some("sqlalchemy.orm.DeclarativeBase") => {
+                Some("sqlalchemy.orm.DeclarativeBase" | "sqlmodel.SQLModel") => {
                     orm.insert(i);
                 }
                 Some(

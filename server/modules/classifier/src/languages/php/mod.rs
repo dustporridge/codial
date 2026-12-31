@@ -61,7 +61,24 @@ fn ns_of(u: &CodeUnit) -> &str {
     u.fqn.rsplit_once('\\').map(|v| v.0).unwrap_or("")
 }
 
-fn in_scope(from: &CodeUnit, to: &CodeUnit, owner: &str) -> bool {
+fn in_scope_route(from: &CodeUnit, to: &CodeUnit, owner: &str) -> bool {
+    if to.stack != "php" {
+        return false;
+    }
+    if owner.is_empty() {
+        return ns_of(from) == ns_of(to)
+            || from.signals.imports.iter().any(|i| {
+                i.source == to.fqn || i.source.ends_with(&format!("\\{}", to.symbol))
+            });
+    }
+    let short = owner.rsplit('\\').next().unwrap_or(owner);
+    if let Some(imp) = from.signals.imports.iter().find(|i| i.local == short) {
+        return imp.source == to.fqn || imp.source.ends_with(&format!("\\{}", to.symbol));
+    }
+    to.symbol == short || to.fqn == owner
+}
+
+fn in_scope_call(from: &CodeUnit, to: &CodeUnit, owner: &str) -> bool {
     to.stack == "php"
         && (owner.is_empty() && ns_of(from) == ns_of(to)
             || to.symbol == owner
@@ -127,7 +144,7 @@ impl LanguageDriver for Php {
         _: Option<(&str, usize)>,
     ) -> CallResolution {
         r.backend_call(i, c, |v| {
-            in_scope(&r.units[i], v, c.owner.as_deref().unwrap_or(""))
+            in_scope_call(&r.units[i], v, c.owner.as_deref().unwrap_or(""))
         })
     }
     fn bind_declarations(
@@ -135,7 +152,7 @@ impl LanguageDriver for Php {
         units: &mut [CodeUnit],
         _: &mut [crate::analysis::facts::Observations],
     ) {
-        bind_routes(units, "php", |u, v, o, _| in_scope(u, v, o));
+        bind_routes(units, "php", |u, v, o, _| in_scope_route(u, v, o));
     }
     fn extract(
         &self,

@@ -8,11 +8,13 @@ pub(super) static RULES: &[&dyn ClassifyRule] = &[
         Role::Data,
         |c| {
             c.has("orm")
-                && c.unit()
+                && (c
+                    .unit()
                     .signals
                     .python
                     .as_ref()
                     .is_some_and(|p| p.table.is_some())
+                    || !c.unit().fields.is_empty())
         },
     ),
     &Rule(
