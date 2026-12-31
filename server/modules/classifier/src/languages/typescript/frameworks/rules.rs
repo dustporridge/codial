@@ -12,7 +12,21 @@ pub(super) static RULES: &[&dyn ClassifyRule] = &[
         c.unit()
             .tables
             .iter()
-            .any(|t| matches!(t.via.as_str(), "prisma" | "drizzle"))
+            .any(|t| matches!(t.via.as_str(), "prisma" | "drizzle" | "typeorm"))
+    }),
+    &Rule("node.entity", Priority::Framework, 94, Role::Data, |c| {
+        c.unit()
+            .signals
+            .annotations
+            .iter()
+            .any(|a| a == "typeorm-entity")
+    }),
+    &Rule("node.infra", Priority::Framework, 93, Role::Support, |c| {
+        c.unit()
+            .signals
+            .annotations
+            .iter()
+            .any(|a| matches!(a.as_str(), "NestModule" | "nest-infra"))
     }),
     &Rule("node.provider", Priority::Framework, 91, CORE, |c| {
         c.unit()

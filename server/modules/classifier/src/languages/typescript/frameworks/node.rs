@@ -24,6 +24,7 @@ impl FrameworkAnalyzer for NodeApi {
             "fastify" => m.has(&["'fastify'", "\"fastify\""]),
             "prisma" => m.has(&["@prisma/client", "PrismaClient"]),
             "drizzle" => m.has(&["drizzle-orm"]),
+            "typeorm" => m.has(&["typeorm", "@nestjs/typeorm"]),
             _ => false,
         }
     }
@@ -44,10 +45,26 @@ impl FrameworkAnalyzer for NodeApi {
             "nestjs" => nest(root, s, u),
             "express" | "fastify" => router(root, s, u, self.0),
             "prisma" | "drizzle" => database(root, s, u, self.0),
+            "typeorm" => typeorm(root, s, u),
             _ => {}
         }
         if u.routes.len() > before && !u.signals.annotations.iter().any(|a| a == "server-route") {
             u.signals.annotations.push("server-route".into());
+        }
+        if u.kind == "composable"
+            && u.signals.annotations.iter().any(|a| {
+                matches!(
+                    a.as_str(),
+                    "server-route"
+                        | "Controller"
+                        | "Injectable"
+                        | "NestModule"
+                        | "nest-infra"
+                        | "typeorm-entity"
+                )
+            })
+        {
+            u.kind = "support".into();
         }
     }
 }
@@ -141,7 +158,32 @@ fn nest(root: Node, s: &str, u: &mut CodeUnit) {
                 }
                 if matches!(kind.as_str(), "Injectable" | "Controller") {
                     u.signals.annotations.push(kind);
+                } else if kind == "Module" {
+                    u.signals.annotations.push("NestModule".into());
                 }
+            } else if let Some(call) = d.named_child(0) {
+                if field(call, "function", s) == "Module" {
+                    u.signals.annotations.push("NestModule".into());
+                }
+            }
+        }
+        for heritage in children(class)
+            .into_iter()
+            .filter(|n| n.kind() == "class_heritage")
+        {
+            let htxt = text(heritage, s);
+            if [
+                "NestMiddleware",
+                "PipeTransform",
+                "CanActivate",
+                "NestInterceptor",
+                "ExceptionFilter",
+            ]
+            .iter()
+            .any(|iface| htxt.contains(iface))
+                && !u.signals.annotations.iter().any(|a| a == "nest-infra")
+            {
+                u.signals.annotations.push("nest-infra".into());
             }
         }
         let Some(base) = base else { continue };
@@ -413,5 +455,144 @@ fn database(root: Node, s: &str, u: &mut CodeUnit, via: &str) {
             u,
             exits::point(ExitKind::Table, via, &key, op, Some(target), line),
         );
+    }
+}
+
+fn enclosing_method(n: Node, s: &str, u: &CodeUnit) -> String {
+    let mut owner = n.parent();
+    while let Some(p) = owner {
+        if matches!(
+            p.kind(),
+            "arrow_function"
+                | "function_expression"
+                | "function_declaration"
+                | "method_definition"
+        ) {
+            if let Some(parent) = p.parent() {
+                let name = match parent.kind() {
+                    "variable_declarator" => field(parent, "name", s),
+                    "pair" => field(parent, "key", s),
+                    _ => field(p, "name", s),
+                };
+                if !name.is_empty() && u.methods.iter().any(|m| m.key() == name) {
+                    return name.into();
+                }
+            }
+            if let Some(m) = u.methods.iter().find(|m| {
+                m.span.as_ref().is_some_and(|span| {
+                    span.start_line == p.start_position().row + 1
+                        && span.end_line == p.end_position().row + 1
+                }) && (field(p, "name", s).is_empty() || m.name == field(p, "name", s))
+            }) {
+                return m.key().to_string();
+            }
+        }
+        owner = p.parent();
+    }
+    String::new()
+}
+
+fn typeorm(root: Node, s: &str, u: &mut CodeUnit) {
+    for class in nodes(root).filter(|n| n.kind() == "class_declaration") {
+        let parent = class.parent().filter(|p| p.kind() == "export_statement");
+        for d in children(class)
+            .into_iter()
+            .chain(parent.into_iter().flat_map(children))
+            .filter(|n| n.kind() == "decorator")
+        {
+            if let Some(call) = d.named_child(0) {
+                if field(call, "function", s) == "Entity"
+                    && !u.signals.annotations.iter().any(|a| a == "typeorm-entity")
+                {
+                    u.signals.annotations.push("typeorm-entity".into());
+                }
+            }
+        }
+    }
+    let mut repos: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for param in nodes(root).filter(|n| n.kind() == "required_parameter") {
+        let name = field(param, "pattern", s);
+        if name.is_empty() {
+            continue;
+        }
+        let ty = field(param, "type", s);
+        if let Some(rest) = ty.split("Repository<").nth(1) {
+            if let Some(entity) = rest.split('>').next().map(str::trim) {
+                if !entity.is_empty() {
+                    repos.insert(name.to_owned(), entity.to_owned());
+                }
+            }
+        }
+        for d in children(param).into_iter().filter(|n| n.kind() == "decorator") {
+            if let Some(call) = d.named_child(0) {
+                if field(call, "function", s) == "InjectRepository" {
+                    if let Some(arg) = args(call).first() {
+                        let entity = text(*arg, s).trim();
+                        if !entity.is_empty() {
+                            repos.insert(name.to_owned(), entity.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for n in nodes(root).filter(|n| n.kind() == "call_expression") {
+        let f = field(n, "function", s);
+        let line = n.start_position().row + 1;
+        if f == "getRepository" || f.ends_with(".getRepository") {
+            if let Some(arg) = args(n)
+                .first()
+                .copied()
+                .filter(|v| matches!(v.kind(), "identifier" | "member_expression"))
+            {
+                let entity = text(arg, s);
+                let key = enclosing_method(n, s, u);
+                table(
+                    u,
+                    exits::point(
+                        ExitKind::Table,
+                        "typeorm",
+                        &key,
+                        "getRepository",
+                        Some(entity),
+                        line,
+                    ),
+                );
+            }
+            continue;
+        }
+        let Some((receiver, op)) = f.rsplit_once('.') else {
+            continue;
+        };
+        if !matches!(
+            op,
+            "find"
+                | "findOne"
+                | "findBy"
+                | "findOneBy"
+                | "findAndCount"
+                | "save"
+                | "insert"
+                | "update"
+                | "delete"
+                | "remove"
+                | "count"
+                | "createQueryBuilder"
+        ) {
+            continue;
+        }
+        let repo_name = receiver
+            .strip_prefix("this.")
+            .unwrap_or(receiver)
+            .rsplit('.')
+            .next()
+            .unwrap_or(receiver);
+        if let Some(entity) = repos.get(repo_name) {
+            let key = enclosing_method(n, s, u);
+            table(
+                u,
+                exits::point(ExitKind::Table, "typeorm", &key, op, Some(entity), line),
+            );
+        }
     }
 }

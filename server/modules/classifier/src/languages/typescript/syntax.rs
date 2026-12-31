@@ -187,7 +187,9 @@ pub(crate) fn typescript_fields(root: Node<'_>, source: &str) -> Vec<FieldFact> 
     let mut groups: Vec<(&str, Vec<Property<'_>>)> = Vec::new();
     for n in nodes(root) {
         let (owner, body) = match n.kind() {
-            "interface_declaration" => (field(n, "name", source), n.child_by_field_name("body")),
+            "interface_declaration" | "class_declaration" => {
+                (field(n, "name", source), n.child_by_field_name("body"))
+            }
             "type_alias_declaration" => (
                 field(n, "name", source),
                 n.child_by_field_name("value")
@@ -198,7 +200,7 @@ pub(crate) fn typescript_fields(root: Node<'_>, source: &str) -> Vec<FieldFact> 
         let Some(body) = body else { continue };
         let props: Vec<_> = children(body)
             .into_iter()
-            .filter(|p| p.kind() == "property_signature")
+            .filter(|p| matches!(p.kind(), "property_signature" | "public_field_definition"))
             .filter_map(|p| {
                 let name = literal(field(p, "name", source));
                 let readonly = text(p, source).trim_start().starts_with("readonly ");

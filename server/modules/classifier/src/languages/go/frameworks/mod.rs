@@ -143,6 +143,12 @@ impl FrameworkAnalyzer for Library {
                     }
                 }
                 "gorm" => {
+                    if imports.contains(owner) && op == "Open" {
+                        if !u.signals.annotations.iter().any(|a| a == "gorm-factory") {
+                            u.signals.annotations.push("gorm-factory".into());
+                        }
+                        continue;
+                    }
                     if !matches!(owner.split('.').next(), Some("db" | "tx" | "orm"))
                         && !owner.contains(".db")
                         && !types.get(owner).is_some_and(|ty| ty.ends_with(".DB"))
@@ -212,6 +218,28 @@ impl FrameworkAnalyzer for Library {
                     }
                 }
                 _ => {
+                    if self.0 != "net-http" && !groups.contains_key(owner) {
+                        if let Some(arg0) = a.first() {
+                            let mounted = if arg0.kind() == "call_expression" {
+                                field(*arg0, "function", s)
+                                    .rsplit_once('.')
+                                    .filter(|(_, call_op)| *call_op == "Group")
+                                    .and_then(|(g, _)| {
+                                        let base = groups.get(g)?;
+                                        let sub = args(*arg0).first().and_then(|v| string(*v, s))?;
+                                        Some(format!("{base}{sub}"))
+                                    })
+                            } else {
+                                groups.get(text(*arg0, s)).cloned()
+                            };
+                            if let Some(prefix) = mounted.filter(|p| !p.is_empty()) {
+                                let ann = format!("mount:{owner}:{op}:{prefix}");
+                                if !u.signals.annotations.iter().any(|a| a == &ann) {
+                                    u.signals.annotations.push(ann);
+                                }
+                            }
+                        }
+                    }
                     let Some(mut path) = a.first().and_then(|v| string(*v, s)) else {
                         continue;
                     };
@@ -264,6 +292,9 @@ impl FrameworkAnalyzer for Library {
                         _ => continue,
                     };
                     register(u, &verb, &path, &key);
+                    if let Some(last) = u.signals.route_templates.last_mut() {
+                        last.raw_path = Some(method.to_owned());
+                    }
                 }
             }
         }
@@ -273,6 +304,59 @@ fn sql_literals(u: &mut CodeUnit, a: &[Node], s: &str, method: &str, line: usize
     for literal in a.iter().filter_map(|v| string(*v, s)) {
         for p in sql::table_exits(&literal, via, method, line) {
             table(u, p);
+        }
+    }
+}
+pub(super) fn bind_group_mounts(units: &mut [CodeUnit]) {
+    let mut mounts: Vec<(String, String, String, String)> = Vec::new();
+    for u in units
+        .iter()
+        .filter(|u| u.stack == "go" && u.signals.scope != Some(SourceScope::Test))
+    {
+        for ann in &u.signals.annotations {
+            let Some(rest) = ann.strip_prefix("mount:") else {
+                continue;
+            };
+            let mut parts = rest.splitn(3, ':');
+            let (Some(owner), Some(func), Some(prefix)) =
+                (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            let pkg_path = u
+                .signals
+                .imports
+                .iter()
+                .find(|i| i.local == owner)
+                .map(|i| i.source.clone())
+                .unwrap_or_else(|| owner.to_owned());
+            mounts.push((
+                super::package(u).to_owned(),
+                pkg_path,
+                func.to_owned(),
+                prefix.trim_end_matches('/').to_owned(),
+            ));
+        }
+    }
+    if mounts.is_empty() {
+        return;
+    }
+    for u in units.iter_mut().filter(|u| u.stack == "go") {
+        let pkg = super::package(u).to_owned();
+        for rt in &mut u.signals.route_templates {
+            let Some(reg_fn) = rt.raw_path.take() else {
+                continue;
+            };
+            let matched = mounts.iter().find(|(from_pkg, target_pkg, func, _)| {
+                *func == reg_fn
+                    && (target_pkg == &pkg
+                        || target_pkg.ends_with(&format!("/{pkg}"))
+                        || (pkg == *from_pkg && target_pkg.is_empty()))
+            });
+            if let Some((_, _, _, prefix)) = matched {
+                let suffix = if rt.path == "/" { "" } else { rt.path.as_str() };
+                rt.path = format!("{prefix}{suffix}");
+            }
         }
     }
 }

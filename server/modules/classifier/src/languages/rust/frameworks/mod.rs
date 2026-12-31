@@ -51,6 +51,24 @@ impl FrameworkAnalyzer for Library {
                 let f = field(call, if macro_call { "macro" } else { "function" }, s);
                 let f = f.split("::<").next().unwrap_or(f);
                 let key = f.strip_prefix("sqlx::").unwrap_or(f);
+                let has_sqlx_import = u
+                    .signals
+                    .imports
+                    .iter()
+                    .any(|i| i.source == "sqlx" || i.source.starts_with("sqlx::"));
+                if !macro_call
+                    && (key == "QueryBuilder::new"
+                        || (has_sqlx_import && f.ends_with(".push")))
+                {
+                    if let Some(literal) = args(call).first().and_then(|v| string(*v, s)) {
+                        for p in
+                            sql::table_exits(&literal, "sqlx", name, call.start_position().row + 1)
+                        {
+                            table(u, p);
+                        }
+                    }
+                    continue;
+                }
                 if !matches!(
                     key,
                     "query"

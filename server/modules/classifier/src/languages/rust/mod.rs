@@ -29,6 +29,33 @@ static RULES: &[&dyn ClassifyRule] = &[
         Role::Support,
         |c| c.unit().signals.contract,
     ),
+    &Rule(
+        "rust.infrastructure",
+        Priority::Language,
+        85,
+        Role::Support,
+        |c| {
+            c.unit().routes.is_empty()
+                && c.unit().tables.is_empty()
+                && c.unit().signals.super_types.iter().any(|t| {
+                    let base = t
+                        .split('<')
+                        .next()
+                        .unwrap_or(t)
+                        .rsplit("::")
+                        .next()
+                        .unwrap_or(t);
+                    matches!(
+                        base,
+                        "Error"
+                            | "IntoResponse"
+                            | "FromRequest"
+                            | "FromRequestParts"
+                            | "ResponseError"
+                    )
+                })
+        },
+    ),
     &Rule("rust.value", Priority::Language, 81, Role::Data, |c| {
         matches!(
             c.unit().declaration_kind.as_str(),
@@ -36,10 +63,15 @@ static RULES: &[&dyn ClassifyRule] = &[
         ) && c.unit().methods.is_empty()
     }),
     &Rule("rust.orchestration", Priority::Language, 76, CORE, |c| {
+        let prefix = format!("{}#", c.unit().id);
         c.unit().methods.iter().any(|m| {
-            m.calls
-                .iter()
-                .any(|v| v.resolution.as_deref() == Some("resolved"))
+            m.calls.iter().any(|v| {
+                v.resolution.as_deref() == Some("resolved")
+                    && !v
+                        .resolved_method_id
+                        .as_deref()
+                        .is_some_and(|id| id.starts_with(&prefix))
+            })
         })
     }),
     &Rule("rust.utility", Priority::Language, 20, Role::Support, |c| {

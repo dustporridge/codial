@@ -21,5 +21,6 @@ pub(super) const FAMILY: super::Family = super::Family {
         &frameworks::node::NodeApi("fastify"),
         &frameworks::node::NodeApi("prisma"),
         &frameworks::node::NodeApi("drizzle"),
+        &frameworks::node::NodeApi("typeorm"),
     ],
 };

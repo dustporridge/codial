@@ -26,6 +26,11 @@ static RULES: &[&dyn ClassifyRule] = &[
     }),
     &Rule("go.database", Priority::Language, 96, EXIT, |c| {
         !c.unit().tables.is_empty()
+            || c.unit()
+                .signals
+                .annotations
+                .iter()
+                .any(|a| a == "gorm-factory")
     }),
     &Rule("go.contract", Priority::Language, 91, Role::Support, |c| {
         c.unit().signals.contract
@@ -34,10 +39,15 @@ static RULES: &[&dyn ClassifyRule] = &[
         c.unit().declaration_kind == "struct" && c.unit().methods.is_empty()
     }),
     &Rule("go.orchestration", Priority::Language, 74, CORE, |c| {
+        let prefix = format!("{}#", c.unit().id);
         c.unit().methods.iter().any(|m| {
-            m.calls
-                .iter()
-                .any(|v| v.resolution.as_deref() == Some("resolved"))
+            m.calls.iter().any(|v| {
+                v.resolution.as_deref() == Some("resolved")
+                    && !v
+                        .resolved_method_id
+                        .as_deref()
+                        .is_some_and(|id| id.starts_with(&prefix))
+            })
         })
     }),
     &Rule("go.utility", Priority::Language, 20, Role::Support, |c| {
@@ -94,7 +104,9 @@ impl LanguageDriver for Go {
         &["go.mod", "go.work"]
     }
     fn skip_file(&self, file: &str) -> bool {
-        file.ends_with(".pb.go") || file.split('/').any(|v| v == "vendor")
+        file.ends_with(".pb.go")
+            || file.ends_with("_test.go")
+            || file.split('/').any(|v| v == "vendor")
     }
     fn declaration(&self) -> &'static str {
         "module"
@@ -133,6 +145,7 @@ impl LanguageDriver for Go {
         units: &mut [CodeUnit],
         _: &mut [crate::analysis::facts::Observations],
     ) {
+        frameworks::bind_group_mounts(units);
         bind_routes(units, "go", |u, v, o, _| in_scope(u, v, o));
         frameworks::bind_grpc(units);
     }

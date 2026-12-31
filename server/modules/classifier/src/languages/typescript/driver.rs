@@ -30,7 +30,14 @@ impl LanguageDriver for Driver {
         &["package.json"]
     }
     fn skip_file(&self, file: &str) -> bool {
-        file.ends_with(".d.ts") || file.ends_with(".min.js")
+        file.ends_with(".d.ts")
+            || file.ends_with(".min.js")
+            || file.ends_with(".spec.ts")
+            || file.ends_with(".test.ts")
+            || file.ends_with(".spec.js")
+            || file.ends_with(".test.js")
+            || file.ends_with(".spec.tsx")
+            || file.ends_with(".test.tsx")
     }
     fn excluded_dirs(&self) -> &'static [&'static str] {
         &["node_modules", ".next"]
