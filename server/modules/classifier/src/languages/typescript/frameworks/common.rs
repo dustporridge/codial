@@ -26,11 +26,39 @@ fn nested_route(mut object: Node<'_>, source: &str) -> Option<String> {
     Some(path)
 }
 
+fn dynamic_route_path(object: Node<'_>, source: &str) -> Option<String> {
+    if let Some(p) = nested_route(object, source) {
+        return Some(p);
+    }
+    // Support React Router v6/v7 `path: paths.app.discussions.path` with `lazy: () => import(...)`.
+    let has_lazy = children(object).into_iter().any(|p| {
+        p.kind() == "pair" && literal(field(p, "key", source)) == "lazy"
+    });
+    if !has_lazy {
+        return None;
+    }
+    let expr = children(object).into_iter().find_map(|p| {
+        if p.kind() != "pair" || literal(field(p, "key", source)) != "path" {
+            return None;
+        }
+        p.child_by_field_name("value").map(|v| text(v, source))
+    })?;
+    let segs: Vec<&str> = expr
+        .split('.')
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !matches!(*s, "paths" | "routes" | "path"))
+        .collect();
+    if segs.is_empty() {
+        return None;
+    }
+    Some(format!("/{}", segs.join("/")))
+}
+
 pub(crate) fn enrich(root: Node, source: &str, _: &str, u: &mut CodeUnit, _: &mut Parser) {
     let mut facts = u.signals.frontend.take().unwrap_or_default();
     facts.component = u.file.ends_with(".vue");
     for n in nodes(root).filter(|c| c.kind() == "object") {
-        let Some(path) = nested_route(n, source) else {
+        let Some(path) = dynamic_route_path(n, source) else {
             continue;
         };
         if u.stack == "vue" && vue::default_child(n, source) {
@@ -61,7 +89,7 @@ pub(crate) fn enrich(root: Node, source: &str, _: &str, u: &mut CodeUnit, _: &mu
                 continue;
             };
             match literal(field(property, "key", source)) {
-                "component" | "Component" | "element" => {
+                "component" | "Component" | "element" | "lazy" | "loadComponent" => {
                     if let Some(name) = extract_component(value) {
                         targets.push(name);
                     }
@@ -82,8 +110,71 @@ pub(crate) fn enrich(root: Node, source: &str, _: &str, u: &mut CodeUnit, _: &mu
             frontend_route(u, path.clone(), name);
         }
     }
+    tanstack_file_routes(root, source, u);
     frontend::analyse(root, source, u, &mut facts);
     u.signals.frontend = Some(facts);
+}
+
+fn tanstack_file_routes(root: Node<'_>, source: &str, u: &mut CodeUnit) {
+    let has_tanstack = u
+        .signals
+        .imports
+        .iter()
+        .any(|i| i.source.starts_with("@tanstack/react-router"));
+    if !has_tanstack {
+        return;
+    }
+    for call in nodes(root).filter(|n| n.kind() == "call_expression") {
+        let Some(outer_fn) = call.child_by_field_name("function") else {
+            continue;
+        };
+        if outer_fn.kind() != "call_expression" {
+            continue;
+        }
+        let inner_callee = field(outer_fn, "function", source);
+        if !matches!(inner_callee, "createFileRoute" | "createLazyFileRoute") {
+            continue;
+        }
+        let raw_path = outer_fn
+            .child_by_field_name("arguments")
+            .and_then(|a| a.named_child(0))
+            .filter(|v| v.kind() == "string")
+            .map(|v| literal(text(v, source)))
+            .unwrap_or("");
+        if raw_path.is_empty() {
+            continue;
+        }
+        let path = {
+            let cleaned: Vec<&str> = raw_path
+                .split('/')
+                .filter(|s| !s.is_empty() && !s.starts_with('_'))
+                .collect();
+            if cleaned.is_empty() {
+                "/".to_string()
+            } else {
+                format!("/{}", cleaned.join("/"))
+            }
+        };
+        let Some(opts) = call
+            .child_by_field_name("arguments")
+            .and_then(|a| a.named_child(0))
+            .filter(|v| v.kind() == "object")
+        else {
+            continue;
+        };
+        for prop in children(opts).into_iter().filter(|p| p.kind() == "pair") {
+            if literal(field(prop, "key", source)) == "component" {
+                if let Some(val) = prop.child_by_field_name("value") {
+                    if let Some(name) = nodes(val)
+                        .find(|v| v.kind() == "identifier")
+                        .map(|v| text(v, source))
+                    {
+                        frontend_route(u, path.clone(), name);
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub(crate) fn frontend_route(u: &mut CodeUnit, path: String, name: &str) {

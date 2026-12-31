@@ -58,7 +58,13 @@ impl FrameworkAnalyzer for NodeApi {
             "typeorm" => typeorm(root, s, u),
             _ => {}
         }
-        if u.routes.len() > before && !u.signals.annotations.iter().any(|a| a == "server-route") {
+        if u.routes.len() > before
+            && !u
+                .signals
+                .annotations
+                .iter()
+                .any(|a| a == "server-route" || a == "file-route-page")
+        {
             u.signals.annotations.push("server-route".into());
         }
         if u.kind == "composable"
@@ -87,7 +93,54 @@ fn next(root: Node, s: &str, u: &mut CodeUnit) {
         return;
     };
     let pages = parts[i] == "pages";
-    if pages && parts.get(i + 1) != Some(&"api") || !pages && parts.last() != Some(&"route") {
+    let last = parts.last().copied().unwrap_or("");
+    let is_api_route = (pages && parts.get(i + 1) == Some(&"api")) || (!pages && last == "route");
+    let is_app_layout = !pages && last == "layout";
+    let is_app_page = !pages && last == "page";
+    let is_pages_page = pages
+        && parts.get(i + 1) != Some(&"api")
+        && !last.starts_with('_');
+
+    if is_app_layout {
+        let f = u.signals.frontend.get_or_insert_with(Default::default);
+        f.component = true;
+        f.outlet = true;
+        if u.kind == "support" || u.kind == "component" {
+            u.kind = "layout".into();
+        }
+        return;
+    }
+
+    if is_app_page || is_pages_page {
+        let end = parts.len() - usize::from(is_app_page || last == "index");
+        let segs: Vec<String> = parts[i + 1..end]
+            .iter()
+            .filter(|p| !p.starts_with('(') && !p.starts_with('@'))
+            .map(|p| {
+                if p.starts_with('[') {
+                    format!("{{{}}}", p.trim_matches(['[', ']']).trim_start_matches('.'))
+                } else {
+                    (*p).to_string()
+                }
+            })
+            .collect();
+        let path = format!("/{}", segs.join("/"));
+        let f = u.signals.frontend.get_or_insert_with(Default::default);
+        f.component = true;
+        if !u.signals.annotations.iter().any(|a| a == "file-route-page") {
+            u.signals.annotations.push("file-route-page".into());
+        }
+        u.routes.push(crate::model::Route {
+            raw_path: None,
+            method: "GET".into(),
+            path,
+            handler: u.symbol.clone(),
+            component: None,
+        });
+        return;
+    }
+
+    if !is_api_route {
         return;
     }
     let end = parts.len() - usize::from(!pages || parts.last() == Some(&"index"));

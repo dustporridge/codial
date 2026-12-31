@@ -40,7 +40,12 @@ pub(super) static RULES: &[&dyn ClassifyRule] = &[
         matches!(
             c.unit().kind.as_str(),
             "route-view" | "coordinator" | "business-component"
-        )
+        ) || (matches!(c.unit().kind.as_str(), "presentation" | "component")
+            && c.unit()
+                .signals
+                .component
+                .as_ref()
+                .is_some_and(|info| info.page_unit_ids.len() == 1 && !info.review))
     }),
     &Rule(
         "web.component.presentation",
@@ -57,7 +62,7 @@ pub(super) static RULES: &[&dyn ClassifyRule] = &[
     &Rule("web.state", Priority::Framework, 89, Role::Data, |c| {
         c.unit().kind == "state-store"
     }),
-    &Rule("web.store", Priority::Framework, 88, CORE, |c| {
+    &Rule("web.store", Priority::Framework, 88, EXIT, |c| {
         c.unit().kind == "store"
     }),
     &Rule("web.client", Priority::Framework, 75, EXIT, |c| {

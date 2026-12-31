@@ -163,7 +163,16 @@ pub(crate) fn classify(graph: &Graph, units: &mut [CodeUnit]) {
     if !units.iter().any(|u| u.signals.frontend.is_some()) {
         return;
     }
-    let pages: HashSet<_> = graph.pages.values().copied().collect();
+    let mut pages: HashSet<_> = graph.pages.values().copied().collect();
+    for (i, u) in units.iter().enumerate() {
+        if u.signals
+            .annotations
+            .iter()
+            .any(|a| a == "file-route-page")
+        {
+            pages.insert(i);
+        }
+    }
     let mut core = pages.clone();
     let mut reasons = HashMap::<usize, Reasons>::new();
     for ((i, _), why) in effects(graph, units) {

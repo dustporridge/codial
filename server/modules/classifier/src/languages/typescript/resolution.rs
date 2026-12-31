@@ -7,9 +7,16 @@ impl Resolver<'_> {
         source: &str,
     ) -> Option<usize> {
         let source = source.split(['?', '#']).next()?;
+        if let Some(name) = source.strip_prefix("$lib/") {
+            let sub = format!("lib/{name}");
+            return alias_roots(&u.file)
+                .into_iter()
+                .find_map(|root| self.lookup(u, root, &sub));
+        }
         if let Some(name) = source
             .strip_prefix("@/")
             .or_else(|| source.strip_prefix("~/"))
+            .or_else(|| source.strip_prefix("src/"))
         {
             // `@/` points at the package's `src`. A monorepo keeps it below a
             // sub-directory (frontend/src), and a scan rooted at src has none.
@@ -71,16 +78,18 @@ impl Resolver<'_> {
             return Some(exact);
         }
         for prefix in ["", "/index"] {
-            let mut hits = ["ts", "js", "mts", "cts", "mjs", "cjs", "vue", "tsx", "jsx"]
-                .iter()
-                .filter_map(|ext| find(&format!("{base}{prefix}.{ext}")));
+            let mut hits = [
+                "ts", "js", "mts", "cts", "mjs", "cjs", "vue", "svelte", "tsx", "jsx",
+            ]
+            .iter()
+            .filter_map(|ext| find(&format!("{base}{prefix}.{ext}")));
             if let Some(first) = hits.next() {
                 return hits.next().is_none().then_some(first);
             }
         }
         for prefix in ["", "/index"] {
             let mut hits = [
-                "", "ts", "js", "mts", "cts", "mjs", "cjs", "vue", "tsx", "jsx",
+                "", "ts", "js", "mts", "cts", "mjs", "cjs", "vue", "svelte", "tsx", "jsx",
             ]
             .iter()
             .flat_map(|ext| {
@@ -89,7 +98,7 @@ impl Resolver<'_> {
                 } else {
                     format!("{base}{prefix}.{ext}")
                 };
-                ["vue", "react", "typescript"]
+                ["vue", "react", "svelte", "typescript"]
                     .into_iter()
                     .filter(move |h| *h != u.stack)
                     .flat_map(move |h| {

@@ -29,7 +29,7 @@ pub(crate) fn constant<'a>(n: Node<'_>, name: &str, source: &'a str) -> Option<&
 /// `export * from './x'` and `export { a as b } from './x'`.
 fn frontend_reexport(n: Node<'_>, source: &str, u: &mut CodeUnit) {
     let path = literal(field(n, "source", source));
-    if path.is_empty() || !path.starts_with(['.', '@', '/', '~']) {
+    if path.is_empty() || (!path.starts_with(['.', '@', '/', '~']) && !path.starts_with("src/")) {
         return;
     }
     if text(n, source).trim_start().starts_with("export type ") {
@@ -95,7 +95,7 @@ fn frontend_import(n: Node<'_>, source: &str, u: &mut CodeUnit) {
             _ => (),
         }
     }
-    if path.starts_with(['.', '@', '/', '~']) {
+    if path.starts_with(['.', '@', '/', '~']) || path.starts_with("src/") {
         u.referenced_symbols.push(file_symbol(path).into());
     }
 }

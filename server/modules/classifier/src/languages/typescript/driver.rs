@@ -17,14 +17,14 @@ impl LanguageDriver for Driver {
     }
     fn profile_key(&self, _stack: &str) -> Option<&'static str> {
         match _stack {
-            "typescript" => Some("web"),
+            "typescript" | "svelte" => Some("web"),
             "react" => Some("react-router"),
             "vue" => Some("vue3"),
             _ => None,
         }
     }
     fn hosts(&self) -> &'static [&'static str] {
-        &["typescript", "vue", "react"]
+        &["typescript", "vue", "react", "svelte"]
     }
     fn manifest_names(&self) -> &'static [&'static str] {
         &["package.json"]
@@ -43,27 +43,44 @@ impl LanguageDriver for Driver {
             || file.ends_with(".mock.js")
             || file.ends_with("-mock.ts")
             || file.ends_with("-mock.js")
+            || file.ends_with(".stories.ts")
+            || file.ends_with(".stories.tsx")
+            || file.ends_with(".stories.js")
+            || file.ends_with(".stories.jsx")
             || file.starts_with("e2e/")
             || file.contains("/e2e/")
+            || file.starts_with("playwright/")
+            || file.contains("/playwright/")
+            || file.starts_with(".storybook/")
+            || file.contains("/.storybook/")
+            || file.starts_with("__mocks__/")
+            || file.contains("/__mocks__/")
             || file.starts_with("tests/")
             || file.contains("/tests/")
             || file.contains("/__tests__/")
+            || base == "mockServiceWorker.js"
             || base.starts_with("jest.config.")
             || base.starts_with("jest.preset.")
             || base.starts_with("vitest.config.")
             || base.starts_with("playwright.config.")
+            || base.starts_with("eslint.config.")
+            || base.starts_with(".eslintrc.")
+            || base == "plopfile.cjs"
+            || base == "plopfile.js"
     }
     fn excluded_dirs(&self) -> &'static [&'static str] {
         &["node_modules", ".next"]
     }
     fn extensions(&self) -> &'static [&'static str] {
-        &["ts", "js", "mjs", "cjs", "mts", "cts", "vue", "tsx", "jsx"]
+        &["ts", "js", "mjs", "cjs", "mts", "cts", "vue", "svelte", "tsx", "jsx"]
     }
     fn stack(&self, ext: &str, known: &[String]) -> &'static str {
         match ext {
             "vue" => "vue",
+            "svelte" => "svelte",
             "tsx" | "jsx" => "react",
             _ if known.iter().any(|s| s == "vue") => "vue",
+            _ if known.iter().any(|s| s == "svelte") => "svelte",
             _ if known.iter().any(|s| s == "react") => "react",
             _ => "typescript",
         }
@@ -120,7 +137,7 @@ impl LanguageDriver for Driver {
         );
     }
     fn grammar(&self, ext: &str) -> (&'static str, Language) {
-        if matches!(ext, "jsx" | "tsx") {
+        if matches!(ext, "js" | "jsx" | "tsx") {
             ("tsx", tree_sitter_typescript::LANGUAGE_TSX.into())
         } else {
             ("ts", tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())

@@ -87,7 +87,10 @@ pub(crate) fn setup(root: Node<'_>, source: &str, unit: &mut CodeUnit) {
             .signals
             .imports
             .iter()
-            .find(|b| b.local == factory && b.source.starts_with(['.', '@', '/', '~']))
+            .find(|b| {
+                b.local == factory
+                    && (b.source.starts_with(['.', '@', '/', '~']) || b.source.starts_with("src/"))
+            })
             .map(|b| b.source.clone())
         else {
             continue;

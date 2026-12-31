@@ -71,7 +71,7 @@ pub(crate) fn jsx_routes(root: Node<'_>, src: &str, u: &mut CodeUnit) {
             };
             match text(key, src) {
                 "path" if val.kind() == "string" => path = Some(literal(text(val, src))),
-                "element" | "Component" => {
+                "element" | "Component" | "component" => {
                     target = nodes(val)
                         .find(|v| v.kind() == "identifier")
                         .map(|v| text(v, src))
@@ -220,8 +220,16 @@ impl<'a> Bindings<'a> {
                     b.clients.insert(&i.local);
                 }
                 "vue" | "vue-router" | "pinia" | "react" | "react-router" | "react-router-dom"
-                | "react-redux" | "@reduxjs/toolkit" => {
+                | "react-redux" | "redux" | "@reduxjs/toolkit" => {
                     b.globals.insert(&i.local, &i.imported);
+                }
+                "zustand" | "zustand/vanilla" | "zustand/traditional" => {
+                    let mapped = match i.imported.as_str() {
+                        "create" | "default" => "zustand_create",
+                        "createStore" => "zustand_createStore",
+                        other => other,
+                    };
+                    b.globals.insert(&i.local, mapped);
                 }
                 _ => (),
             }
@@ -295,7 +303,11 @@ impl<'a> Bindings<'a> {
         let binding = if !known && self.local.contains(receiver) {
             imports
                 .iter()
-                .find(|i| i.local == receiver && i.source.starts_with(['.', '@', '/', '~']))?;
+                .find(|i| {
+                    i.local == receiver
+                        && (i.source.starts_with(['.', '@', '/', '~'])
+                            || i.source.starts_with("src/"))
+                })?;
             Some(receiver.to_owned())
         } else {
             None
@@ -444,7 +456,12 @@ pub(crate) fn analyse(root: Node<'_>, src: &str, u: &mut CodeUnit, f: &mut Front
                         state |= vue::state_only(n, src);
                         store_actions(n, src, f);
                     }
-                    "configureStore" | "createSlice" => store = true,
+                    "configureStore"
+                    | "createSlice"
+                    | "createStore"
+                    | "legacy_createStore"
+                    | "zustand_create"
+                    | "zustand_createStore" => store = true,
                     "onMounted" | "onBeforeMount" | "watchEffect" | "useEffect" | "watch" => {
                         hook = true;
                         if let Some(callback) = n

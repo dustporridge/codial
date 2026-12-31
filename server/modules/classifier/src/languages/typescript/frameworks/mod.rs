@@ -1,8 +1,10 @@
+pub(crate) mod angular;
 mod bindings;
 mod common;
 mod frontend;
 pub(super) mod node;
 pub(crate) mod react;
+pub(crate) mod svelte;
 pub(crate) mod vite;
 pub(crate) mod vue;
 pub(crate) struct Web;

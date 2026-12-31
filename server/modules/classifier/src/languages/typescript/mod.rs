@@ -15,6 +15,8 @@ pub(super) const FAMILY: super::Family = super::Family {
         &frameworks::react::React,
         &frameworks::vite::Vite,
         &frameworks::vue::Vue,
+        &frameworks::angular::Angular,
+        &frameworks::svelte::Svelte,
         &frameworks::node::NodeApi("next"),
         &frameworks::node::NodeApi("nestjs"),
         &frameworks::node::NodeApi("express"),

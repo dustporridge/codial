@@ -571,7 +571,7 @@ fn vue_layers_follow_entry_function_foundation_in_a_monorepo() -> Result<()> {
     assert_eq!(layer("routes.ts"), Some(Layer::Entry));
     assert_eq!(unit("guards.ts").kind, "guard");
     assert_eq!(layer("guards.ts"), Some(Layer::Entry));
-    assert_eq!(layer("stores/auth.ts"), Some(Layer::Function));
+    assert_eq!(layer("stores/auth.ts"), Some(Layer::Foundation));
     assert_eq!(unit("stores/ui.ts").role, Role::Data);
     assert!(a
         .method_edges
