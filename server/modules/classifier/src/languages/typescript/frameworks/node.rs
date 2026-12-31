@@ -22,6 +22,11 @@ impl FrameworkAnalyzer for NodeApi {
             "nestjs" => m.has(&["@nestjs/"]),
             "express" => m.has(&["'express'", "\"express\""]),
             "fastify" => m.has(&["'fastify'", "\"fastify\""]),
+            "hono" => m.has(&["\"hono\"", "'hono'", "hono/"]),
+            "koa" => m.has(&["\"koa\"", "'koa'", "@koa/router", "koa-router"]),
+            "trpc" => m.has(&["@trpc/server"]),
+            "electron" => m.has(&["\"electron\"", "'electron'"]),
+            "react-native" => m.has(&["\"react-native\"", "'react-native'", "@react-navigation/"]),
             "prisma" => m.has(&["@prisma/client", "PrismaClient"]),
             "drizzle" => m.has(&["drizzle-orm"]),
             "typeorm" => m.has(&["typeorm", "@nestjs/typeorm"]),
@@ -44,6 +49,11 @@ impl FrameworkAnalyzer for NodeApi {
             "next" => next(root, s, u),
             "nestjs" => nest(root, s, u),
             "express" | "fastify" => router(root, s, u, self.0),
+            "hono" => hono(root, s, u),
+            "koa" => koa(root, s, u),
+            "trpc" => trpc(root, s, u),
+            "electron" => electron(root, s, u),
+            "react-native" => react_native(root, s, u),
             "prisma" | "drizzle" => database(root, s, u, self.0),
             "typeorm" => typeorm(root, s, u),
             _ => {}
@@ -60,6 +70,7 @@ impl FrameworkAnalyzer for NodeApi {
                         | "Injectable"
                         | "NestModule"
                         | "nest-infra"
+                        | "electron-preload"
                         | "typeorm-entity"
                 )
             })
@@ -593,6 +604,305 @@ fn typeorm(root: Node, s: &str, u: &mut CodeUnit) {
                 u,
                 exits::point(ExitKind::Table, "typeorm", &key, op, Some(entity), line),
             );
+        }
+    }
+}
+
+fn attach_ts_route_handler(u: &mut CodeUnit, verb: &str, path: &str, callback: Node, s: &str) {
+    let handler = match callback.kind() {
+        "identifier" | "member_expression" => {
+            let raw = text(callback, s);
+            let (owner, target) = raw
+                .rsplit_once('.')
+                .map_or((None, raw), |(o, t)| (Some(o), t));
+            if u.signals
+                .imports
+                .iter()
+                .any(|i| i.local == owner.unwrap_or(target))
+            {
+                let name = format!("{verb} {path}");
+                let mut wrapper = method(callback, &name, s, &[]);
+                wrapper.origin = Some(crate::model::MethodOrigin::FrameworkGenerated);
+                wrapper.calls.push(crate::model::Call {
+                    target: target.into(),
+                    owner: owner.map(str::to_owned),
+                    local: owner.is_none(),
+                    trigger: Some("handler".into()),
+                    receiver: None,
+                    argument_types: vec![],
+                    resolution: None,
+                    resolved_method_id: None,
+                    candidates: vec![],
+                    reason: None,
+                    line: Some(callback.start_position().row + 1),
+                });
+                u.methods.push(wrapper);
+                name
+            } else {
+                raw.into()
+            }
+        }
+        "arrow_function" | "function_expression" => {
+            let name = format!("{verb} {path}");
+            u.methods.push(method(callback, &name, s, &[]));
+            name
+        }
+        _ => return,
+    };
+    route(u, verb, path, &handler);
+}
+
+fn hono(root: Node, s: &str, u: &mut CodeUnit) {
+    let has_hono = u
+        .signals
+        .imports
+        .iter()
+        .any(|i| i.source == "hono" || i.source.starts_with("hono/"));
+    if !has_hono {
+        return;
+    }
+    let mut apps = std::collections::HashMap::<String, String>::new();
+    for n in nodes(root).filter(|n| n.kind() == "variable_declarator") {
+        let name = field(n, "name", s);
+        let Some(value) = n.child_by_field_name("value") else {
+            continue;
+        };
+        let raw = text(value, s);
+        if raw.contains("new Hono") || raw.contains(".basePath(") {
+            let mut prefix = String::new();
+            for c in nodes(value).filter(|v| v.kind() == "call_expression") {
+                if field(c, "function", s).ends_with(".basePath") {
+                    if let Some(p) = args(c).first().and_then(|v| string(*v, s)) {
+                        prefix = p;
+                    }
+                }
+            }
+            apps.insert(name.to_owned(), prefix);
+        }
+    }
+    for n in nodes(root).filter(|n| n.kind() == "call_expression") {
+        let Some((owner, op)) = field(n, "function", s).rsplit_once('.') else {
+            continue;
+        };
+        let root_owner = owner.split(['.', '(']).next().unwrap_or(owner);
+        let Some(base) = apps.get(root_owner) else {
+            continue;
+        };
+        let verb = op.to_uppercase();
+        if !http(&verb) && verb != "ALL" {
+            continue;
+        }
+        let a = args(n);
+        let (Some(sub), Some(cb)) = (a.first().and_then(|v| string(*v, s)), a.last().copied())
+        else {
+            continue;
+        };
+        let path = if base.is_empty() {
+            sub
+        } else {
+            format!("{}{}", base.trim_end_matches('/'), sub)
+        };
+        attach_ts_route_handler(u, &verb, &path, cb, s);
+    }
+}
+
+fn koa(root: Node, s: &str, u: &mut CodeUnit) {
+    let router_ctors: HashSet<String> = u
+        .signals
+        .imports
+        .iter()
+        .filter(|i| matches!(i.source.as_str(), "@koa/router" | "koa-router"))
+        .map(|i| i.local.clone())
+        .collect();
+    if router_ctors.is_empty() {
+        return;
+    }
+    let mut routers = std::collections::HashMap::<String, String>::new();
+    for n in nodes(root).filter(|n| n.kind() == "variable_declarator") {
+        let name = field(n, "name", s);
+        let Some(value) = n.child_by_field_name("value") else {
+            continue;
+        };
+        if value.kind() == "new_expression" {
+            let ctor = field(value, "constructor", s);
+            if router_ctors.contains(ctor) {
+                let mut prefix = String::new();
+                if let Some(opt) = args(value).first() {
+                    for p in children(*opt).into_iter().filter(|p| p.kind() == "pair") {
+                        if literal(field(p, "key", s)) == "prefix" {
+                            if let Some(v) = p.child_by_field_name("value").and_then(|v| string(v, s))
+                            {
+                                prefix = v;
+                            }
+                        }
+                    }
+                }
+                routers.insert(name.to_owned(), prefix);
+            }
+        }
+    }
+    for n in nodes(root).filter(|n| n.kind() == "call_expression") {
+        let Some((owner, op)) = field(n, "function", s).rsplit_once('.') else {
+            continue;
+        };
+        if op == "prefix" {
+            if let (Some(slot), Some(p)) = (
+                routers.get_mut(owner),
+                args(n).first().and_then(|v| string(*v, s)),
+            ) {
+                *slot = p;
+            }
+            continue;
+        }
+        let Some(base) = routers.get(owner).cloned() else {
+            continue;
+        };
+        let verb = op.to_uppercase();
+        if !http(&verb) && verb != "ALL" {
+            continue;
+        }
+        let a = args(n);
+        let (Some(sub), Some(cb)) = (a.first().and_then(|v| string(*v, s)), a.last().copied())
+        else {
+            continue;
+        };
+        let path = if base.is_empty() {
+            sub
+        } else {
+            format!("{}{}", base.trim_end_matches('/'), sub)
+        };
+        attach_ts_route_handler(u, &verb, &path, cb, s);
+    }
+}
+
+fn trpc(root: Node, s: &str, u: &mut CodeUnit) {
+    let has_trpc = u
+        .signals
+        .imports
+        .iter()
+        .any(|i| i.source.contains("@trpc/server") || i.imported.contains("Router") || i.imported.contains("Procedure"));
+    if !has_trpc {
+        return;
+    }
+    for n in nodes(root).filter(|n| n.kind() == "call_expression") {
+        let f = field(n, "function", s);
+        let func_name = f.rsplit('.').next().unwrap_or(f);
+        if !matches!(func_name, "router" | "createTRPCRouter" | "mergeRouters") {
+            continue;
+        }
+        let Some(obj) = args(n).first().copied().filter(|v| v.kind() == "object") else {
+            continue;
+        };
+        for pair in children(obj).into_iter().filter(|p| p.kind() == "pair") {
+            let proc_name = literal(field(pair, "key", s));
+            let Some(val) = pair.child_by_field_name("value") else {
+                continue;
+            };
+            let raw = text(val, s);
+            let verb = if raw.contains(".mutation(") {
+                "POST"
+            } else if raw.contains(".query(") {
+                "GET"
+            } else if raw.contains(".subscription(") {
+                "SUB"
+            } else {
+                continue;
+            };
+            let path = format!("/trpc/{proc_name}");
+            let cb = nodes(val)
+                .filter(|c| c.kind() == "call_expression")
+                .find(|c| {
+                    let cf = field(*c, "function", s);
+                    cf.ends_with(".query") || cf.ends_with(".mutation") || cf.ends_with(".subscription")
+                })
+                .and_then(|c| args(c).first().copied());
+            if let Some(cb) = cb {
+                attach_ts_route_handler(u, verb, &path, cb, s);
+            } else {
+                route(u, verb, &path, proc_name);
+            }
+        }
+    }
+}
+
+fn electron(root: Node, s: &str, u: &mut CodeUnit) {
+    let has_electron = u
+        .signals
+        .imports
+        .iter()
+        .any(|i| i.source == "electron");
+    if !has_electron && !s.contains("ipcMain") && !s.contains("ipcRenderer") && !s.contains("contextBridge") {
+        return;
+    }
+    for n in nodes(root).filter(|n| n.kind() == "call_expression") {
+        let f = field(n, "function", s);
+        let Some((owner, op)) = f.rsplit_once('.') else {
+            continue;
+        };
+        let a = args(n);
+        if owner == "ipcMain" && matches!(op, "handle" | "handleOnce" | "on" | "once") {
+            if let (Some(channel), Some(cb)) = (
+                a.first().and_then(|v| string(*v, s)),
+                a.get(1).copied(),
+            ) {
+                let path = format!("/ipc/{}", channel.trim_start_matches('/'));
+                attach_ts_route_handler(u, "IPC", &path, cb, s);
+            }
+        } else if owner == "ipcRenderer" && matches!(op, "invoke" | "send" | "sendSync") {
+            if u.kind == "support" || u.kind.is_empty() {
+                u.kind = "api".into();
+            }
+        } else if owner == "contextBridge" && op == "exposeInMainWorld" {
+            if !u.signals.annotations.iter().any(|a| a == "electron-preload") {
+                u.signals.annotations.push("electron-preload".into());
+            }
+        }
+    }
+}
+
+fn react_native(root: Node, s: &str, u: &mut CodeUnit) {
+    for n in nodes(root).filter(|n| {
+        matches!(n.kind(), "jsx_opening_element" | "jsx_self_closing_element")
+            && field(*n, "name", s).ends_with(".Screen")
+    }) {
+        let (mut name_val, mut comp_val) = (None, None);
+        for prop in children(n)
+            .into_iter()
+            .filter(|p| p.kind() == "jsx_attribute")
+        {
+            let (Some(key), Some(val)) = (prop.named_child(0), prop.named_child(1)) else {
+                continue;
+            };
+            match text(key, s) {
+                "name" if val.kind() == "string" => name_val = Some(literal(text(val, s))),
+                "component" => {
+                    comp_val = nodes(val)
+                        .find(|v| v.kind() == "identifier")
+                        .map(|v| text(v, s));
+                }
+                _ => {}
+            }
+        }
+        if let Some(screen) = name_val {
+            let path = format!("/{}", screen.trim_start_matches('/'));
+            u.routes.push(crate::model::Route {
+                raw_path: None,
+                path,
+                component: comp_val.map(str::to_owned),
+                handler: comp_val.unwrap_or(screen).to_owned(),
+                method: "SCREEN".into(),
+            });
+            u.kind = "router".into();
+        }
+    }
+    for n in nodes(root).filter(|n| n.kind() == "call_expression") {
+        let f = field(n, "function", s);
+        if f == "AppRegistry.registerComponent" {
+            u.kind = "bootstrap".into();
+        } else if f.starts_with("AsyncStorage.") {
+            if u.kind == "support" || u.kind.is_empty() {
+                u.kind = "storage".into();
+            }
         }
     }
 }

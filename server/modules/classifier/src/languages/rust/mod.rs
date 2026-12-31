@@ -12,6 +12,9 @@ pub(super) const FAMILY: super::Family = super::Family {
         &Library("axum", "axum"),
         &Library("actix-web", "actix_web"),
         &Library("sqlx-rust", "sqlx"),
+        &Library("sea-orm", "sea_orm"),
+        &Library("diesel", "diesel"),
+        &Library("tonic", "tonic"),
     ],
 };
 struct Rust;
@@ -21,6 +24,9 @@ static RULES: &[&dyn ClassifyRule] = &[
     }),
     &Rule("rust.database", Priority::Language, 96, EXIT, |c| {
         !c.unit().tables.is_empty()
+    }),
+    &Rule("rust.entity", Priority::Language, 92, Role::Data, |c| {
+        c.unit().signals.annotations.iter().any(|a| a == "orm-entity")
     }),
     &Rule(
         "rust.contract",
@@ -247,6 +253,21 @@ fn module(
         if let Some(body) = n.child_by_field_name("body") {
             if kind == "struct" {
                 item.fields = typed_fields(body, s);
+                let mut prev = n.prev_named_sibling();
+                while let Some(attr) = prev.filter(|a| a.kind() == "attribute_item") {
+                    let raw = text(attr, s);
+                    if raw.contains("sea_orm")
+                        || raw.contains("DeriveEntityModel")
+                        || raw.contains("diesel(")
+                        || (raw.contains("derive(")
+                            && (raw.contains("Queryable") || raw.contains("Insertable")))
+                    {
+                        if !item.signals.annotations.iter().any(|a| a == "orm-entity") {
+                            item.signals.annotations.push("orm-entity".into());
+                        }
+                    }
+                    prev = attr.prev_named_sibling();
+                }
             }
             if kind == "trait" {
                 for f in children(body)
@@ -287,6 +308,27 @@ fn module(
         if let Some(tr) = n.child_by_field_name("trait") {
             target.signals.super_types.push(text(tr, s).into());
         }
+        let mut is_tonic_service = false;
+        let mut prev = n.prev_named_sibling();
+        while let Some(attr) = prev.filter(|a| a.kind() == "attribute_item") {
+            if text(attr, s).contains("tonic::async_trait") {
+                is_tonic_service = true;
+                break;
+            }
+            prev = attr.prev_named_sibling();
+        }
+        let trait_short = n
+            .child_by_field_name("trait")
+            .map(|tr| {
+                text(tr, s)
+                    .split('<')
+                    .next()
+                    .unwrap_or("")
+                    .rsplit("::")
+                    .next()
+                    .unwrap_or("")
+            })
+            .unwrap_or("");
         for f in n
             .child_by_field_name("body")
             .into_iter()
@@ -294,6 +336,12 @@ fn module(
             .filter(|f| f.kind() == "function_item")
         {
             add_method(f, s, target, active);
+            if is_tonic_service && !trait_short.is_empty() {
+                let fn_name = field(f, "name", s);
+                if !fn_name.is_empty() {
+                    route(target, "GRPC", &format!("/{trait_short}/{fn_name}"), fn_name);
+                }
+            }
         }
     }
 }

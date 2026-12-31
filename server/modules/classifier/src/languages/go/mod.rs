@@ -14,6 +14,7 @@ pub(super) const FAMILY: super::Family = super::Family {
         &Library("gin", "gin-gonic/gin"),
         &Library("echo", "labstack/echo"),
         &Library("fiber", "gofiber/fiber"),
+        &Library("chi", "go-chi/chi"),
         &Library("gorm", "gorm.io/"),
         &Library("sqlx-go", "jmoiron/sqlx"),
         &Library("grpc-go", "google.golang.org/grpc"),
@@ -34,6 +35,9 @@ static RULES: &[&dyn ClassifyRule] = &[
     }),
     &Rule("go.contract", Priority::Language, 91, Role::Support, |c| {
         c.unit().signals.contract
+    }),
+    &Rule("go.type_alias", Priority::Language, 82, Role::Support, |c| {
+        c.unit().declaration_kind == "type" && c.unit().methods.is_empty()
     }),
     &Rule("go.record", Priority::Language, 80, Role::Data, |c| {
         c.unit().declaration_kind == "struct" && c.unit().methods.is_empty()

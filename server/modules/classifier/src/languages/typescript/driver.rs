@@ -30,6 +30,7 @@ impl LanguageDriver for Driver {
         &["package.json"]
     }
     fn skip_file(&self, file: &str) -> bool {
+        let base = file.rsplit('/').next().unwrap_or(file);
         file.ends_with(".d.ts")
             || file.ends_with(".min.js")
             || file.ends_with(".spec.ts")
@@ -38,6 +39,19 @@ impl LanguageDriver for Driver {
             || file.ends_with(".test.js")
             || file.ends_with(".spec.tsx")
             || file.ends_with(".test.tsx")
+            || file.ends_with(".mock.ts")
+            || file.ends_with(".mock.js")
+            || file.ends_with("-mock.ts")
+            || file.ends_with("-mock.js")
+            || file.starts_with("e2e/")
+            || file.contains("/e2e/")
+            || file.starts_with("tests/")
+            || file.contains("/tests/")
+            || file.contains("/__tests__/")
+            || base.starts_with("jest.config.")
+            || base.starts_with("jest.preset.")
+            || base.starts_with("vitest.config.")
+            || base.starts_with("playwright.config.")
     }
     fn excluded_dirs(&self) -> &'static [&'static str] {
         &["node_modules", ".next"]

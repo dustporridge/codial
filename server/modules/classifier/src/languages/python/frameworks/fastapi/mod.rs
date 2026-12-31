@@ -321,7 +321,7 @@ impl crate::analysis::core::traits::FrameworkAnalyzer for FastApi {
         "python"
     }
     fn detect(&self, m: &crate::analysis::detect::Manifest) -> bool {
-        m.has(&["fastapi", "@app.", "@router.", "@api.", "@bp."])
+        m.has(&["fastapi", "@app.", "@router.", "@api."])
     }
     fn configure(&self, hooks: &mut dyn std::any::Any) {
         let h = hooks

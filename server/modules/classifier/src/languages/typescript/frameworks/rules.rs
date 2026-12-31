@@ -22,11 +22,9 @@ pub(super) static RULES: &[&dyn ClassifyRule] = &[
             .any(|a| a == "typeorm-entity")
     }),
     &Rule("node.infra", Priority::Framework, 93, Role::Support, |c| {
-        c.unit()
-            .signals
-            .annotations
-            .iter()
-            .any(|a| matches!(a.as_str(), "NestModule" | "nest-infra"))
+        c.unit().signals.annotations.iter().any(|a| {
+            matches!(a.as_str(), "NestModule" | "nest-infra" | "electron-preload")
+        })
     }),
     &Rule("node.provider", Priority::Framework, 91, CORE, |c| {
         c.unit()

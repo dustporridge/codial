@@ -16,14 +16,21 @@ impl FrameworkAnalyzer for Library {
         "go"
     }
     fn detect(&self, m: &Manifest) -> bool {
-        m.has(&[self.1])
+        if self.0 == "gorm" {
+            m.has(&["gorm.io/", "jinzhu/gorm"])
+        } else {
+            m.has(&[self.1])
+        }
     }
     fn declaration(&self, n: Node, s: &str, u: &mut CodeUnit) {
         let imports: HashSet<String> = u
             .signals
             .imports
             .iter()
-            .filter(|v| v.source.contains(self.1))
+            .filter(|v| {
+                v.source.contains(self.1)
+                    || (self.0 == "gorm" && v.source.contains("jinzhu/gorm"))
+            })
             .map(|v| v.local.clone())
             .collect();
         if imports.is_empty() && !matches!(self.0, "gorm" | "sqlx-go" | "grpc-go") {
@@ -31,6 +38,7 @@ impl FrameworkAnalyzer for Library {
         }
         let method = field(n, "name", s);
         let mut groups = HashMap::<String, String>::new();
+        let mut scoped_groups: Vec<(usize, usize, String, String)> = Vec::new();
         let mut types = HashMap::new();
         for param in nodes(n).filter(|v| v.kind() == "parameter_declaration") {
             let ty = field(param, "type", s).trim_start_matches('*');
@@ -71,7 +79,9 @@ impl FrameworkAnalyzer for Library {
                     continue;
                 };
                 if let Some((owner, op)) = field(rhs, "function", s).rsplit_once('.') {
-                    if imports.contains(owner) && matches!(op, "New" | "Default" | "NewServeMux") {
+                    if imports.contains(owner)
+                        && matches!(op, "New" | "Default" | "NewServeMux" | "NewRouter")
+                    {
                         groups.insert(lhs.into(), String::new());
                     } else if op == "Group" {
                         if let (Some(base), Some(path)) = (
@@ -218,19 +228,67 @@ impl FrameworkAnalyzer for Library {
                     }
                 }
                 _ => {
-                    if self.0 != "net-http" && !groups.contains_key(owner) {
+                    let resolve_group = |name: &str, byte_pos: usize| -> Option<String> {
+                        scoped_groups
+                            .iter()
+                            .rev()
+                            .find(|(lo, hi, var, _)| {
+                                var == name && byte_pos >= *lo && byte_pos <= *hi
+                            })
+                            .map(|(_, _, _, p)| p.clone())
+                            .or_else(|| groups.get(name).cloned())
+                    };
+                    if self.0 == "chi" {
+                        if let Some(base) = resolve_group(owner, node.start_byte()) {
+                            if op == "Route" && a.len() >= 2 {
+                                if let (Some(sub), Some(cb)) =
+                                    (string(a[0], s), a.get(1).filter(|v| v.kind() == "func_literal"))
+                                {
+                                    let param = nodes(*cb)
+                                        .find(|v| v.kind() == "parameter_declaration")
+                                        .map(|p| field(p, "name", s))
+                                        .unwrap_or("");
+                                    if !param.is_empty() {
+                                        let combined = format!("{}{}", base.trim_end_matches('/'), sub);
+                                        scoped_groups.push((
+                                            cb.start_byte(),
+                                            cb.end_byte(),
+                                            param.to_owned(),
+                                            combined,
+                                        ));
+                                    }
+                                    continue;
+                                }
+                            } else if op == "Mount" && a.len() >= 2 {
+                                if let Some(sub) = string(a[0], s) {
+                                    let combined = format!("{}{}", base.trim_end_matches('/'), sub);
+                                    if a[1].kind() == "call_expression" {
+                                        let callee = field(a[1], "function", s);
+                                        let (target_owner, target_fn) =
+                                            callee.rsplit_once('.').unwrap_or(("", callee));
+                                        let ann = format!("mount:{target_owner}:{target_fn}:{combined}");
+                                        if !u.signals.annotations.iter().any(|x| x == &ann) {
+                                            u.signals.annotations.push(ann);
+                                        }
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    if self.0 != "net-http" && resolve_group(owner, node.start_byte()).is_none() {
                         if let Some(arg0) = a.first() {
                             let mounted = if arg0.kind() == "call_expression" {
                                 field(*arg0, "function", s)
                                     .rsplit_once('.')
                                     .filter(|(_, call_op)| *call_op == "Group")
                                     .and_then(|(g, _)| {
-                                        let base = groups.get(g)?;
+                                        let base = resolve_group(g, arg0.start_byte())?;
                                         let sub = args(*arg0).first().and_then(|v| string(*v, s))?;
                                         Some(format!("{base}{sub}"))
                                     })
                             } else {
-                                groups.get(text(*arg0, s)).cloned()
+                                resolve_group(text(*arg0, s), arg0.start_byte())
                             };
                             if let Some(prefix) = mounted.filter(|p| !p.is_empty()) {
                                 let ann = format!("mount:{owner}:{op}:{prefix}");
@@ -257,7 +315,7 @@ impl FrameworkAnalyzer for Library {
                             verb = "ALL".into()
                         }
                     } else {
-                        let Some(base) = groups.get(owner) else {
+                        let Some(base) = resolve_group(owner, node.start_byte()) else {
                             continue;
                         };
                         path = format!("{base}{path}");
