@@ -112,7 +112,21 @@ impl FrameworkAnalyzer for Library {
                 let f = field(call, "function", s);
                 let f = f.split("::<").next().unwrap_or(f);
                 let line = call.start_position().row + 1;
+                let has_sea_orm = u
+                    .signals
+                    .imports
+                    .iter()
+                    .any(|i| i.source == "sea_orm" || i.source.starts_with("sea_orm::"));
                 if let Some((owner, op)) = f.rsplit_once("::") {
+                    let tail = owner.rsplit("::").next().unwrap_or(owner);
+                    let is_entity = owner == "Entity"
+                        || owner.ends_with("::Entity")
+                        || (has_sea_orm
+                            && tail.starts_with(char::is_uppercase)
+                            && !matches!(
+                                tail,
+                                "Vec" | "Option" | "Result" | "HashMap" | "BTreeMap" | "String" | "Box" | "Arc"
+                            ));
                     if matches!(
                         op,
                         "find"
@@ -124,12 +138,12 @@ impl FrameworkAnalyzer for Library {
                             | "delete"
                             | "delete_by_id"
                             | "delete_many"
-                    ) && (owner == "Entity" || owner.ends_with("::Entity"))
+                    ) && is_entity
                     {
                         let target = owner
                             .strip_suffix("::Entity")
                             .and_then(|p| p.rsplit("::").next())
-                            .unwrap_or("Entity");
+                            .unwrap_or(tail);
                         table(
                             u,
                             exits::point(
@@ -143,11 +157,6 @@ impl FrameworkAnalyzer for Library {
                         );
                     }
                 } else if let Some((_, op)) = f.rsplit_once('.') {
-                    let has_sea_orm = u
-                        .signals
-                        .imports
-                        .iter()
-                        .any(|i| i.source == "sea_orm" || i.source.starts_with("sea_orm::"));
                     if has_sea_orm
                         && matches!(op, "insert" | "update" | "delete" | "save")
                         && args(call).len() == 1
@@ -328,10 +337,17 @@ fn extract_actix_chain(node: Node, s: &str, u: &mut CodeUnit, inherited_prefix: 
             if is_resource && a.len() == 1 {
                 extract_actix_verbs(a[0], s, u, &prefix);
             } else if a.len() >= 2 {
-                if let Some(sub) = string(a[0], s) {
-                    let full = join_actix_path(&prefix, &sub);
-                    extract_actix_verbs(a[1], s, u, &full);
-                }
+                let sub = string(a[0], s).unwrap_or_else(|| {
+                    let raw = text(a[0], s).trim().trim_start_matches('&');
+                    let leaf = raw.rsplit('.').next().unwrap_or(raw).trim();
+                    if leaf.is_empty() {
+                        "/".to_owned()
+                    } else {
+                        format!("/{leaf}")
+                    }
+                });
+                let full = join_actix_path(&prefix, &sub);
+                extract_actix_verbs(a[1], s, u, &full);
             }
         }
     }

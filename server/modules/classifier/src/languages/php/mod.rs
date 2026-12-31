@@ -20,6 +20,11 @@ static RULES: &[&dyn ClassifyRule] = &[
     }),
     &Rule("php.database", Priority::Language, 96, EXIT, |c| {
         !c.unit().tables.is_empty()
+            || c.unit()
+                .signals
+                .annotations
+                .iter()
+                .any(|a| a == "doctrine-repository")
     }),
     &Rule("php.contract", Priority::Language, 91, Role::Support, |c| {
         c.unit().signals.contract
@@ -81,7 +86,7 @@ impl LanguageDriver for Php {
         &["composer.json"]
     }
     fn excluded_dirs(&self) -> &'static [&'static str] {
-        &["vendor", "storage", "bootstrap", "node_modules"]
+        &["vendor", "node_modules"]
     }
     fn skip_file(&self, file: &str) -> bool {
         file.ends_with("Test.php")
@@ -93,6 +98,8 @@ impl LanguageDriver for Php {
             || file.contains("/factories/")
             || file.starts_with("config/")
             || file.starts_with("public/")
+            || file.starts_with("storage/")
+            || file.starts_with("bootstrap/")
     }
     fn manifest_hint(&self, line: &str) -> bool {
         line.starts_with("use ")

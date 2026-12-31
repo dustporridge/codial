@@ -11,12 +11,14 @@ pub(super) const FAMILY: super::Family = super::Family {
     driver: &Go,
     frameworks: &[
         &Library("net-http", "net/http"),
+        &Library("gorilla-mux", "gorilla/mux"),
         &Library("gin", "gin-gonic/gin"),
         &Library("echo", "labstack/echo"),
         &Library("fiber", "gofiber/fiber"),
         &Library("chi", "go-chi/chi"),
         &Library("gorm", "gorm.io/"),
         &Library("sqlx-go", "jmoiron/sqlx"),
+        &Library("database-sql", "database/sql"),
         &Library("grpc-go", "google.golang.org/grpc"),
     ],
 };
@@ -202,6 +204,20 @@ impl LanguageDriver for Go {
             };
             let mut ty = declaration(&base, name, kind, n);
             ty.fields = typed_fields(body, s);
+            if body.kind() == "struct_type" {
+                for fd in nodes(body).filter(|c| c.kind() == "field_declaration") {
+                    if fd.child_by_field_name("name").is_none() {
+                        if let Some(ft) = fd.child_by_field_name("type") {
+                            let embedded = text(ft, s).trim().trim_start_matches('*');
+                            if !embedded.is_empty()
+                                && !ty.signals.super_types.iter().any(|t| t == embedded)
+                            {
+                                ty.signals.super_types.push(embedded.to_owned());
+                            }
+                        }
+                    }
+                }
+            }
             for spec in children(body)
                 .into_iter()
                 .filter(|n| n.kind() == "method_elem")

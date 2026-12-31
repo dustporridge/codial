@@ -283,6 +283,41 @@ fn symfony(n: Node, s: &str, u: &mut CodeUnit) {
     {
         u.signals.annotations.push("doctrine-entity".into());
     }
+    let is_repo = u.signals.super_types.iter().any(|t| {
+        let short = t.rsplit('\\').next().unwrap_or(t);
+        matches!(short, "ServiceEntityRepository" | "EntityRepository")
+    });
+    if is_repo && !u.signals.annotations.iter().any(|a| a == "doctrine-repository") {
+        u.signals.annotations.push("doctrine-repository".into());
+    }
+    let mut repo_entity: Option<String> = None;
+    if is_repo {
+        let raw = text(n, s);
+        if let Some(pos) = raw.find("::class") {
+            let before = raw[..pos].trim_end();
+            let ent = before
+                .rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '\\'))
+                .next()
+                .unwrap_or("")
+                .rsplit('\\')
+                .next()
+                .unwrap_or("");
+            if !ent.is_empty() && ent != "self" && ent != "static" {
+                repo_entity = Some(ent.to_owned());
+                table(
+                    u,
+                    exits::point(
+                        ExitKind::Table,
+                        "doctrine",
+                        "__construct",
+                        "REPOSITORY",
+                        Some(ent),
+                        n.start_position().row + 1,
+                    ),
+                );
+            }
+        }
+    }
     let mut base = String::new();
     for attr in children(n)
         .into_iter()
@@ -302,6 +337,26 @@ fn symfony(n: Node, s: &str, u: &mut CodeUnit) {
             .filter(|c| c.kind() == "method_declaration")
         {
             let mname = field(member, "name", s);
+            for call in nodes(member).filter(|c| c.kind() == "member_call_expression") {
+                let op = field(call, "name", s);
+                if matches!(
+                    op,
+                    "createQueryBuilder" | "persist" | "remove" | "flush" | "getRepository"
+                ) {
+                    let target = repo_entity.as_deref();
+                    table(
+                        u,
+                        exits::point(
+                            ExitKind::Table,
+                            "doctrine",
+                            mname,
+                            &op.to_ascii_uppercase(),
+                            target,
+                            call.start_position().row + 1,
+                        ),
+                    );
+                }
+            }
             for attr in children(member)
                 .into_iter()
                 .filter(|c| c.kind() == "attribute_list")

@@ -101,7 +101,7 @@ impl LanguageDriver for Dart {
         &["pubspec.yaml"]
     }
     fn excluded_dirs(&self) -> &'static [&'static str] {
-        &[".dart_tool", "build", ".fvm", "ios", "android", "macos", "windows", "linux", "web"]
+        &[".dart_tool", "build", ".fvm"]
     }
     fn skip_file(&self, file: &str) -> bool {
         file.ends_with("_test.dart")
@@ -112,6 +112,12 @@ impl LanguageDriver for Dart {
             || file.starts_with("test/")
             || file.contains("/integration_test/")
             || file.starts_with("integration_test/")
+            || file.starts_with("ios/")
+            || file.starts_with("android/")
+            || file.starts_with("macos/")
+            || file.starts_with("windows/")
+            || file.starts_with("linux/")
+            || file.starts_with("web/")
     }
     fn manifest_hint(&self, line: &str) -> bool {
         line.starts_with("import ")

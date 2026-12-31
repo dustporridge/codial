@@ -33,7 +33,7 @@ impl FrameworkAnalyzer for Library {
             })
             .map(|v| v.local.clone())
             .collect();
-        if imports.is_empty() && !matches!(self.0, "gorm" | "sqlx-go" | "grpc-go") {
+        if imports.is_empty() && !matches!(self.0, "gorm" | "sqlx-go" | "database-sql" | "grpc-go") {
             return;
         }
         let method = field(n, "name", s);
@@ -109,7 +109,7 @@ impl FrameworkAnalyzer for Library {
             };
             let a = args(node);
             let line = node.start_position().row + 1;
-            let method = if matches!(self.0, "gorm" | "sqlx-go") {
+            let method = if matches!(self.0, "gorm" | "sqlx-go" | "database-sql") {
                 let mut parent = node.parent();
                 let mut inline = None;
                 while let Some(p) = parent.filter(|p| *p != n) {
@@ -136,6 +136,21 @@ impl FrameworkAnalyzer for Library {
             .unwrap_or_else(|| method.to_owned());
             let method = method.as_str();
             match self.0 {
+                "database-sql" => {
+                    if matches!(
+                        op,
+                        "Query"
+                            | "QueryContext"
+                            | "QueryRow"
+                            | "QueryRowContext"
+                            | "Exec"
+                            | "ExecContext"
+                            | "Prepare"
+                            | "PrepareContext"
+                    ) {
+                        sql_literals(u, &a, s, method, line, "database-sql");
+                    }
+                }
                 "grpc-go" => {
                     if let (Some(service), Some(server)) = (
                         op.strip_prefix("Register")
@@ -302,7 +317,7 @@ impl FrameworkAnalyzer for Library {
                         continue;
                     };
                     let mut verb = op.to_uppercase();
-                    if self.0 == "net-http" {
+                    if self.0 == "net-http" || self.0 == "gorilla-mux" {
                         if !matches!(op, "Handle" | "HandleFunc")
                             || (!imports.contains(owner) && !groups.contains_key(owner))
                         {
@@ -312,7 +327,18 @@ impl FrameworkAnalyzer for Library {
                             verb = v.into();
                             path = p.into()
                         } else {
-                            verb = "ALL".into()
+                            // Check for gorilla/mux `.Methods("GET", ...)` chained on this call
+                            let mut chained_verb = None;
+                            if let Some(sel) = node.parent().filter(|p| p.kind() == "selector_expression") {
+                                if let Some(outer) = sel.parent().filter(|p| p.kind() == "call_expression") {
+                                    if field(outer, "function", s).ends_with(".Methods") {
+                                        if let Some(v) = args(outer).first().and_then(|v| string(*v, s)) {
+                                            chained_verb = Some(v.to_uppercase());
+                                        }
+                                    }
+                                }
+                            }
+                            verb = chained_verb.unwrap_or_else(|| "ALL".into());
                         }
                     } else {
                         let Some(base) = resolve_group(owner, node.start_byte()) else {
@@ -437,10 +463,23 @@ pub(super) fn bind_grpc(units: &mut [CodeUnit]) {
         .iter_mut()
         .filter(|u| u.stack == "go" && !u.signals.contract)
     {
-        for (pkg, service, ty) in &regs {
-            if pkg != super::package(u) || *ty != u.symbol {
-                continue;
+        let mut services: Vec<String> = regs
+            .iter()
+            .filter(|(pkg, _, ty)| pkg == super::package(u) && *ty == u.symbol)
+            .map(|(_, service, _)| service.clone())
+            .collect();
+        for st in &u.signals.super_types {
+            let short = st.rsplit('.').next().unwrap_or(st);
+            if let Some(service) = short
+                .strip_prefix("Unimplemented")
+                .and_then(|x| x.strip_suffix("Server"))
+            {
+                if !service.is_empty() && !services.iter().any(|s| s == service) {
+                    services.push(service.to_owned());
+                }
             }
+        }
+        for service in &services {
             let methods: Vec<_> = u
                 .methods
                 .iter()

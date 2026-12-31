@@ -23,8 +23,21 @@ impl LanguageDriver for Driver {
             ".pytest_cache",
             ".mypy_cache",
             ".ruff_cache",
-            "migrations",
         ]
+    }
+    fn skip_file(&self, file: &str) -> bool {
+        let base = file.rsplit('/').next().unwrap_or(file);
+        file.starts_with("tests/")
+            || file.contains("/tests/")
+            || file.starts_with("test/")
+            || file.contains("/test/")
+            || file.starts_with("migrations/")
+            || file.contains("/migrations/")
+            || file.starts_with("alembic/")
+            || file.contains("/alembic/")
+            || base.starts_with("test_")
+            || file.ends_with("_test.py")
+            || base == "conftest.py"
     }
     fn extensions(&self) -> &'static [&'static str] {
         &["py"]

@@ -12,6 +12,30 @@ fn is_java_accessor(m: &crate::model::Method) -> bool {
             .is_none_or(|s| s.branches == 0 && s.lines <= 6)
 }
 
+fn is_java_data_annotation(ann: &str) -> bool {
+    matches!(
+        ann,
+        "Data"
+            | "Value"
+            | "Getter"
+            | "Setter"
+            | "Builder"
+            | "NoArgsConstructor"
+            | "AllArgsConstructor"
+            | "RequiredArgsConstructor"
+            | "EqualsAndHashCode"
+            | "ToString"
+            | "JsonRootName"
+            | "JsonIgnoreProperties"
+            | "JsonInclude"
+            | "JsonSerialize"
+            | "JsonDeserialize"
+            | "JsonNaming"
+            | "JsonPropertyOrder"
+            | "SuppressWarnings"
+    )
+}
+
 pub(super) static RULES: &[&dyn ClassifyRule] = &[
     &Rule(
         "java.declaration.data",
@@ -27,7 +51,11 @@ pub(super) static RULES: &[&dyn ClassifyRule] = &[
         Role::Data,
         |c| {
             !c.unit().fields.is_empty()
-                && c.unit().signals.annotations.is_empty()
+                && c.unit()
+                    .signals
+                    .annotations
+                    .iter()
+                    .all(|a| is_java_data_annotation(a))
                 && (c.unit().methods.is_empty()
                     || c.unit().methods.iter().all(is_java_accessor))
         },

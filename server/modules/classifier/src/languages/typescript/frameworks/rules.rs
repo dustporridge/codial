@@ -12,7 +12,7 @@ pub(super) static RULES: &[&dyn ClassifyRule] = &[
         c.unit()
             .tables
             .iter()
-            .any(|t| matches!(t.via.as_str(), "prisma" | "drizzle" | "typeorm"))
+            .any(|t| matches!(t.via.as_str(), "prisma" | "drizzle" | "typeorm" | "knex"))
     }),
     &Rule("node.entity", Priority::Framework, 94, Role::Data, |c| {
         c.unit()

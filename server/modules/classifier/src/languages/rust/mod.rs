@@ -132,6 +132,11 @@ impl LanguageDriver for Rust {
     fn manifest_names(&self) -> &'static [&'static str] {
         &["Cargo.toml"]
     }
+    fn skip_file(&self, file: &str) -> bool {
+        file.ends_with(".pb.rs")
+            || file.starts_with("generated/")
+            || file.contains("/generated/")
+    }
     fn declaration(&self) -> &'static str {
         "module"
     }

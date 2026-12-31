@@ -30,6 +30,7 @@ impl FrameworkAnalyzer for NodeApi {
             "prisma" => m.has(&["@prisma/client", "PrismaClient"]),
             "drizzle" => m.has(&["drizzle-orm"]),
             "typeorm" => m.has(&["typeorm", "@nestjs/typeorm"]),
+            "knex" => m.has(&["\"knex\"", "'knex'"]),
             _ => false,
         }
     }
@@ -56,6 +57,7 @@ impl FrameworkAnalyzer for NodeApi {
             "react-native" => react_native(root, s, u),
             "prisma" | "drizzle" => database(root, s, u, self.0),
             "typeorm" => typeorm(root, s, u),
+            "knex" => knex(root, s, u),
             _ => {}
         }
         if u.routes.len() > before
@@ -308,12 +310,56 @@ fn nest(root: Node, s: &str, u: &mut CodeUnit) {
     }
 }
 
+fn extract_route_path_expr(v: Node, s: &str) -> Option<String> {
+    if let Some(lit) = string(v, s) {
+        return Some(lit);
+    }
+    if v.kind() == "binary_expression" {
+        let mut last_str = None;
+        for c in nodes(v) {
+            if let Some(lit) = string(c, s) {
+                last_str = Some(lit);
+            }
+        }
+        return last_str.map(|p| {
+            if p.starts_with('/') {
+                p
+            } else {
+                format!("/{p}")
+            }
+        });
+    }
+    None
+}
+
 fn router(root: Node, s: &str, u: &mut CodeUnit, framework: &str) {
     let mut factories = HashSet::new();
     for i in u.signals.imports.iter().filter(|i| i.source == framework) {
         factories.insert(i.local.clone());
     }
     let mut routers = HashSet::new();
+    if framework == "fastify" {
+        // Fastify plugins receive the server/fastify instance as the first parameter.
+        for fn_node in nodes(root).filter(|n| {
+            matches!(
+                n.kind(),
+                "function_declaration" | "function_expression" | "arrow_function"
+            )
+        }) {
+            if let Some(params) = fn_node.child_by_field_name("parameters") {
+                if let Some(first) = params.named_child(0) {
+                    let pname = text(first, s)
+                        .split(':')
+                        .next()
+                        .unwrap_or("")
+                        .trim();
+                    if matches!(pname, "fastify" | "server" | "app" | "instance") {
+                        routers.insert(pname.to_owned());
+                    }
+                }
+            }
+        }
+    }
     for n in nodes(root).filter(|n| n.kind() == "variable_declarator") {
         let name = field(n, "name", s);
         let Some(value) = n.child_by_field_name("value") else {
@@ -352,7 +398,9 @@ fn router(root: Node, s: &str, u: &mut CodeUnit, framework: &str) {
                     .and_then(|v| string(v, s))
                     .unwrap_or_default()
                     .to_uppercase(),
-                prop("url").and_then(|v| string(v, s)),
+                prop("url")
+                    .or_else(|| prop("path"))
+                    .and_then(|v| extract_route_path_expr(v, s)),
                 prop("handler"),
             )
         } else {
@@ -878,15 +926,70 @@ fn trpc(root: Node, s: &str, u: &mut CodeUnit) {
     }
 }
 
+fn knex(root: Node, s: &str, u: &mut CodeUnit) {
+    let mut knex_vars: HashSet<String> = HashSet::new();
+    for i in u.signals.imports.iter().filter(|i| i.source == "knex" || i.source.ends_with("/knex")) {
+        knex_vars.insert(i.local.clone());
+    }
+    for n in nodes(root).filter(|n| n.kind() == "variable_declarator") {
+        let name = field(n, "name", s);
+        if let Some(val) = n.child_by_field_name("value") {
+            let raw = text(val, s);
+            if raw.contains("knex") || raw.contains("Knex") {
+                knex_vars.insert(name.to_owned());
+            }
+        }
+    }
+    // Also recognize function parameter `knex` / `db`
+    for n in nodes(root).filter(|n| matches!(n.kind(), "function_declaration" | "function_expression" | "arrow_function")) {
+        if let Some(params) = n.child_by_field_name("parameters") {
+            for p in children(params) {
+                let pname = text(p, s).split(':').next().unwrap_or("").trim();
+                if matches!(pname, "knex" | "db") {
+                    knex_vars.insert(pname.to_owned());
+                }
+            }
+        }
+    }
+    if knex_vars.is_empty() && !s.contains("knex(") && !s.contains(".knex(") {
+        return;
+    }
+    for n in nodes(root).filter(|n| n.kind() == "call_expression") {
+        let f = field(n, "function", s);
+        let tail = f.rsplit('.').next().unwrap_or(f);
+        if tail == "knex" || knex_vars.contains(tail) {
+            if let Some(tbl) = args(n).first().and_then(|v| string(*v, s)) {
+                if !tbl.is_empty() && !tbl.contains(' ') {
+                    let key = enclosing_method(n, s, u);
+                    table(
+                        u,
+                        exits::point(
+                            ExitKind::Table,
+                            "knex",
+                            &key,
+                            "QUERY",
+                            Some(&tbl),
+                            n.start_position().row + 1,
+                        ),
+                    );
+                }
+            }
+        }
+    }
+}
+
 fn electron(root: Node, s: &str, u: &mut CodeUnit) {
     let has_electron = u
         .signals
         .imports
         .iter()
-        .any(|i| i.source == "electron");
+        .any(|i| i.source == "electron")
+        || s.contains("require('electron')")
+        || s.contains("require(\"electron\")");
     if !has_electron && !s.contains("ipcMain") && !s.contains("ipcRenderer") && !s.contains("contextBridge") {
         return;
     }
+    let mut has_browser_window = false;
     for n in nodes(root).filter(|n| n.kind() == "call_expression") {
         let f = field(n, "function", s);
         let Some((owner, op)) = f.rsplit_once('.') else {
@@ -901,6 +1004,8 @@ fn electron(root: Node, s: &str, u: &mut CodeUnit) {
                 let path = format!("/ipc/{}", channel.trim_start_matches('/'));
                 attach_ts_route_handler(u, "IPC", &path, cb, s);
             }
+        } else if owner == "app" && (op == "whenReady" || (op == "on" && a.first().and_then(|v| string(*v, s)).as_deref() == Some("ready"))) {
+            has_browser_window = true;
         } else if owner == "ipcRenderer" && matches!(op, "invoke" | "send" | "sendSync") {
             if u.kind == "support" || u.kind.is_empty() {
                 u.kind = "api".into();
@@ -910,6 +1015,10 @@ fn electron(root: Node, s: &str, u: &mut CodeUnit) {
                 u.signals.annotations.push("electron-preload".into());
             }
         }
+    }
+    if has_browser_window && u.routes.is_empty() {
+        let handler = u.methods.first().map(|m| m.name.clone()).unwrap_or_else(|| "main".into());
+        route(u, "STARTUP", "/electron/main", &handler);
     }
 }
 
@@ -950,7 +1059,56 @@ fn react_native(root: Node, s: &str, u: &mut CodeUnit) {
     }
     for n in nodes(root).filter(|n| n.kind() == "call_expression") {
         let f = field(n, "function", s);
-        if f == "AppRegistry.registerComponent" {
+        let tail = f.rsplit('.').next().unwrap_or(f);
+        if matches!(
+            tail,
+            "createNativeStackNavigator"
+                | "createStackNavigator"
+                | "createBottomTabNavigator"
+                | "createDrawerNavigator"
+                | "createMaterialTopTabNavigator"
+        ) {
+            if let Some(cfg) = args(n).first().copied().filter(|v| v.kind() == "object") {
+                if let Some(screens_obj) = children(cfg)
+                    .into_iter()
+                    .filter(|p| p.kind() == "pair")
+                    .find(|p| literal(field(*p, "key", s)) == "screens")
+                    .and_then(|p| p.child_by_field_name("value"))
+                    .filter(|v| v.kind() == "object")
+                {
+                    for pair in children(screens_obj).into_iter().filter(|p| p.kind() == "pair") {
+                        let screen_name = literal(field(pair, "key", s));
+                        let Some(val) = pair.child_by_field_name("value") else {
+                            continue;
+                        };
+                        let comp = if val.kind() == "identifier" {
+                            Some(text(val, s).to_owned())
+                        } else {
+                            nodes(val)
+                                .filter(|p| p.kind() == "pair" && literal(field(*p, "key", s)) == "screen")
+                                .find_map(|p| {
+                                    p.child_by_field_name("value")
+                                        .filter(|v| v.kind() == "identifier")
+                                        .map(|v| text(v, s).to_owned())
+                                })
+                        };
+                        if !screen_name.is_empty() {
+                            let path = format!("/{}", screen_name.trim_start_matches('/'));
+                            u.routes.push(crate::model::Route {
+                                raw_path: None,
+                                path,
+                                component: comp.clone(),
+                                handler: comp.unwrap_or_else(|| screen_name.to_owned()),
+                                method: "SCREEN".into(),
+                            });
+                            u.kind = "router".into();
+                        }
+                    }
+                }
+            }
+        } else if tail == "createStaticNavigation" && u.kind != "router" {
+            u.kind = "router".into();
+        } else if f == "AppRegistry.registerComponent" {
             u.kind = "bootstrap".into();
         } else if f.starts_with("AsyncStorage.") {
             if u.kind == "support" || u.kind.is_empty() {
