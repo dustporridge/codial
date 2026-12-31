@@ -175,7 +175,6 @@ impl CodialApp {
             root = root.child(
                 tree::row(0)
                     .id(ElementId::Name(SharedString::from(proj_key.clone())))
-                    .tooltip(tree::tooltip(proj_badge.tooltip()))
                     .when(self.selected_node_id.as_deref() == Some(format!("project:{}", proj.project_id).as_str()), |row| row.bg(Theme::bg_selected()))
                     .cursor_pointer()
                     .tooltip(tree::tooltip(proj.project_name.clone()))
