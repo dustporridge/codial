@@ -30,9 +30,8 @@ pub(super) fn schema(name: &str) -> Value {
                     "required": ["role", "kind"],
                     "properties": {
                         "role": {"type": "string", "enum": ["core", "collaborator", "reference"]},
-                        "kind": {"type": "string", "enum": ["workspace", "project", "domain", "module"]},
+                        "kind": {"type": "string", "enum": ["workspace", "project", "module"]},
                         "projectId": string,
-                        "domainId": string,
                         "moduleId": string
                     }
                 }
@@ -55,9 +54,8 @@ pub(super) fn schema(name: &str) -> Value {
             required.push("specId");
         }
         "note_sync_state" => {
-            fields["kind"] = json!({"type": "string", "enum": ["workspace", "project", "domain"], "description": "可选，指定单个节点类型；省略时返回全部三层节点（工作台/工程/业务域）的增量同步队列"});
+            fields["kind"] = json!({"type": "string", "enum": ["workspace", "project"], "description": "可选，指定单个节点类型；省略时返回全部两层节点（工作台/工程）的增量同步队列"});
             fields["projectId"] = json!({"type": "string", "description": "当 kind=project 时必填"});
-            fields["domainId"] = json!({"type": "string", "description": "当 kind=domain 时必填"});
             fields["includeClean"] = json!({"type": "boolean", "description": "可选，设为 true 时也返回 clean 节点的正文与事实摘要（默认仅返回 missing/stale 节点详情以节省上下文）"});
         }
         "note_save" => {
@@ -66,16 +64,14 @@ pub(super) fn schema(name: &str) -> Value {
                 "additionalProperties": false,
                 "required": ["kind", "content"],
                 "properties": {
-                    "kind": {"type": "string", "enum": ["workspace", "project", "domain"]},
+                    "kind": {"type": "string", "enum": ["workspace", "project"]},
                     "projectId": string,
-                    "domainId": string,
                     "content": {"type": "string", "description": "完整的结构化 Markdown 状态文档正文（使用 ## 一级节与 ### 简短标题 + 正文）"},
                     "revision": {"type": "string", "description": "可选，传入 note_sync_state 返回的 revision 用于乐观锁校验"}
                 }
             });
-            fields["kind"] = json!({"type": "string", "enum": ["workspace", "project", "domain"], "description": "单节点写入时传入；批量写入时改用 items 数组"});
+            fields["kind"] = json!({"type": "string", "enum": ["workspace", "project"], "description": "单节点写入时传入；批量写入时改用 items 数组"});
             fields["projectId"] = string.clone();
-            fields["domainId"] = string.clone();
             fields["content"] = json!({"type": "string", "description": "单节点写入时的完整结构化 Markdown 正文"});
             fields["revision"] = json!({"type": "string", "description": "可选，单节点写入时的乐观锁 revision"});
             fields["items"] = json!({"type": "array", "minItems": 1, "items": note_item, "description": "批量写入多个节点状态文档"});
@@ -154,8 +150,8 @@ pub(super) fn schema(name: &str) -> Value {
         "layer_feedback" => {
             fields["resolveId"] = string.clone();
             fields["resolution"] = string.clone();
-            fields["fromLayer"] = json!({"enum":["L1","L2","L3","L4","L5"]});
-            fields["toLayer"] = json!({"enum":["L0","L1","L2","L3","L4"]});
+            fields["fromLayer"] = json!({"enum":["L1","L2","L3","L4"]});
+            fields["toLayer"] = json!({"enum":["L0","L1","L2","L3"]});
             fields["targets"] = json!({
                 "type":"array","minItems":1,
                 "items":{"type":"object","required":["kind","id"],"properties":{"kind":{"enum":["unit","chain","module"]},"id":string}}
@@ -165,77 +161,6 @@ pub(super) fn schema(name: &str) -> Value {
             fields["evidence"] = evidence_arr.clone();
         }
         "change_summary" => {}
-        "business_domains" => {}
-        "business_domain_context" => required.push("id"),
-        "business_domain_plan_apply" => required.push("proposalId"),
-        "business_domain_plan_propose" => {
-            required.extend(["revision", "domains"]);
-            fields["apply"] = json!({"type":"boolean","description":"设为 true 时校验通过后一步直接应用生效，跳过单独 apply 往返"});
-            fields["domains"] = json!({
-                "type":"array","minItems":1,
-                "items":{
-                    "type":"object","additionalProperties":false,
-                    "required":["id","name","summary","rationale","members","evidence"],
-                    "properties":{
-                        "id":string,"name":string,"summary":string,"rationale":string,
-                        "evidence": evidence_arr.clone(),
-                        "members":{
-                            "type":"array","minItems":1,
-                            "items":{
-                                "type":"object","additionalProperties":false,
-                                "required":["projectId","moduleId","coverage"],
-                                "properties":{
-                                    "projectId":string,
-                                    "moduleId":string,
-                                    "coverage":{"enum":["all","selected"]},
-                                    "role":{"enum":["core","support"]},
-                                    "chainIds":{"type":"array","items":string}
-                                }
-                            }
-                        }
-                    }
-                }
-            });
-        }
-        "business_domain_plan_patch" => {
-            required.push("revision");
-            fields["addMembers"] = json!({
-                "type":"array",
-                "items":{
-                    "type":"object","additionalProperties":false,
-                    "required":["domainId","member"],
-                    "properties":{
-                        "domainId":string,
-                        "member":{
-                            "type":"object","additionalProperties":false,
-                            "required":["projectId","moduleId","coverage"],
-                            "properties":{
-                                "projectId":string,
-                                "moduleId":string,
-                                "coverage":{"enum":["all","selected"]},
-                                "role":{"enum":["core","support"]},
-                                "chainIds":{"type":"array","items":string}
-                            }
-                        }
-                    }
-                }
-            });
-            fields["removeMembers"] = json!({
-                "type":"array",
-                "items":{
-                    "type":"object","additionalProperties":false,
-                    "required":["domainId","projectId","moduleId"],
-                    "properties":{"domainId":string,"projectId":string,"moduleId":string}
-                }
-            });
-            fields["removeDomainIds"] = json!({"type":"array","items":string});
-            fields["upsertDomains"] = json!({"type":"array","items":{"type":"object"}});
-        }
-        "business_domain_plan_context" => {
-            fields["offset"] = json!({"type":"integer","minimum":0});
-            fields["limit"] = json!({"type":"integer","minimum":1,"maximum":50});
-            fields["filter"] = json!({"enum":["all","unassigned","dirty"],"description":"增量规划优先传 unassigned 或 dirty，避免全量拉取已确认模块"});
-        }
         "module_plan_context" => {
             required.push("projectId");
             fields["offset"] = json!({"type":"integer","minimum":0});
@@ -381,27 +306,21 @@ pub(super) fn schema(name: &str) -> Value {
     let read =
         Profile::All.read_tools().contains(&name) || Profile::Spec.read_tools().contains(&name);
     let description = match name {
-        "layer_status" => "读取各层健康度概要（<2KB）：解析问题、L1 待复核数、L3 自动模块数、L5 草案与待处理反馈。规划前第一步先调用。",
+        "layer_status" => "读取各层健康度概要（<2KB）：解析问题、L1 待复核数、L3 自动与待确认模块数及待处理反馈。规划前第一步先调用。",
         "sync_state" => "读取分层同步状态。pending 和 needsAgent 只统计 Agent 任务，humanPending 单列人工复核。复用、继承和内部漂移仅供统计。分层写入后重新读取再决定下一层。",
         "method_context"=>"按 unitId 和完整方法键读取声明、签名及调用点。direction 选择 incoming 或 outgoing，按 calls.nextOffset 翻页。",
         "unresolved_calls"=>"按工程分页查看未确定唯一目标的调用点。可能包含外部依赖，不能直接认定为解析错误。",
         "unit_digest" => "按 unitId 读取单个类的完整结构摘要（类/方法注释首句、签名、注解、调用解析状态、读写表、规模、带层级的上下游邻居及判定依据），替代读源码。",
         "source_excerpt" => "受控按需源码摘录：仅在结构化摘要不足以判断时调用。按 unitId + method 返回最多 80 行精确方法切片，必填 reason，禁止用于批量扫描源码。",
         "layer_feedback" => "上行反馈：上层分析发现下层分类/链路/模块错误时提交结构化反馈，提供 fromLayer、toLayer、targets、issue。L1 复核后自动关闭，其他层处理完成后用 resolveId、resolution 关闭。",
-        "change_summary" => "读取最近一次代码扫描的单元、链路、模块、契约变化及受影响的业务域，按需复核新增功能归属。",
-        "spec_targets" => "查询当前工作区的 workspaceId 和可绑定的真实节点列表（每项含 kind 及对应 projectId/domainId/moduleId，空工作区也始终返回工作区自身 kind=workspace 节点），可用 query 按节点标签筛选。",
-        "spec_create" => "仅新建独立草稿，严禁执行。用 spec_targets 返回的 workspaceId 与节点字段（associations 每项传 role、kind 及对应 projectId/domainId/moduleId），至少一个 core（全新空工作区可直接传 {\"role\":\"core\",\"kind\":\"workspace\"}）。需求文档 spec 包含标准 5 节（## 背景、## 目标、## 功能需求、## 验收标准、## 非目标），开发文档 execution 包含标准 5 节（## 设计、## 改造方案、## 任务清单、## 测试、## 风险与回滚）。二级条目可使用「### 主题：一句话摘要」或「### 主题」紧跟「> 概括：一句话摘要」。保留追踪行：- FR1 内容、- AC1 [FR1] 内容、- [ ] T1 [AC1] [N1] 内容、- [ ] V1 [AC1] `测试文件路径` — 说明。相同草稿重试返回原 ID。",
+        "change_summary" => "读取最近一次代码扫描的单元、链路、模块及契约变化，按需复核新增功能归属。",
+        "spec_targets" => "查询当前工作区的 workspaceId 和可绑定的真实节点列表（每项含 kind 及对应 projectId/moduleId，空工作区也始终返回工作区自身 kind=workspace 节点），可用 query 按节点标签筛选。",
+        "spec_create" => "仅新建独立草稿，严禁执行。用 spec_targets 返回的 workspaceId 与节点字段（associations 每项传 role、kind 及对应 projectId/moduleId），至少一个 core（全新空工作区可直接传 {\"role\":\"core\",\"kind\":\"workspace\"}）。需求文档 spec 包含标准 5 节（## 背景、## 目标、## 功能需求、## 验收标准、## 非目标），开发文档 execution 包含标准 5 节（## 设计、## 改造方案、## 任务清单、## 测试、## 风险与回滚）。二级条目可使用「### 主题：一句话摘要」或「### 主题」紧跟「> 概括：一句话摘要」。保留追踪行：- FR1 内容、- AC1 [FR1] 内容、- [ ] T1 [AC1] [N1] 内容、- [ ] V1 [AC1] `测试文件路径` — 说明。相同草稿重试返回原 ID。",
         "spec_update" => "更新已有 Spec 的需求文档、开发文档、补充文档或执行进度（勾选 T* 任务、在 ## 测试 回写 V* 的 PASS/FAIL 结果，并在需要时通过 markRunning: true 推进为 running）。不可将 Spec 设为 done 或 archived，由人工收尾。",
         "spec_get" => "读取 Spec 当前版本、状态、需求、开发与选配文档及 FR、AC、任务、测试、节点之间的引用。",
         "spec_context" => "按独立 specId 读取关联工程知识与功能摘要，仅供设计讨论。",
-        "note_sync_state" => "读取项目整体(workspace)、各工程(project)、跨工程业务域(domain)三层节点状态文档的按需增量同步队列（区分 missing / stale / clean），或读取单个节点的状态文档与最新事实摘要。",
-        "note_save" => "直接保存或批量同步一个或多个三层节点（workspace / project / domain）的结构化状态文档，落盘后自动更新事实指纹为最新状态。",
-        "business_domains" => "列出跨工程业务域、各工程 L3 完成度及待审核草案。人工业务域不可覆盖。",
-        "business_domain_context" => "按业务域 id 查看工程、成员、域内功能关系及失效引用。",
-        "business_domain_plan_context" => "分别用 unassigned 和 dirty 按模块分页读取跨工程业务域规划证据、变更原因与出边，保持 revision 一致，按 nextOffset 翻页至 null。不读取类、方法与源码。",
-        "business_domain_plan_propose" => "提交增量业务域提案，替换上一份草案。仅引用已确认模块（禁用 auto:*），核心成员用 role: core（单功能全局唯一主域），共享能力用 role: support。evidence 用 module（完整模块 ID）、feature、chain、edge 或 contract。",
-        "business_domain_plan_patch" => "对跨工程业务域执行局部增量补丁（addMembers / removeMembers / upsertDomains / removeDomainIds），无需重传未受影响的业务域，自动清除 dirty 标记并校验 core 唯一性。",
-        "business_domain_plan_apply" => "仅在用户明确要求应用时，按 proposalId 应用指定业务域草案，保留未提及项与人工项。",
+        "note_sync_state" => "读取项目整体(workspace)与各工程(project)两层节点状态文档的按需增量同步队列（区分 missing / stale / clean），或读取单个节点的状态文档与最新事实摘要。",
+        "note_save" => "直接保存或批量同步一个或多个两层节点（workspace / project）的结构化状态文档，落盘后自动更新事实指纹为最新状态。",
         "module_plan_context" => "分页读取工程功能、锚点方法摘要、链路质量、L1 健康度、人工锁和待应用提案。按 nextOffset 翻页至 null，用 pending 读取未归属及边界变化的可处理链路，跳过人工锁及纯内部漂移。",
         "module_plan_propose" => "用最新 revision 提交工程级业务模块增量提案。按业务职责归纳核心实现方法。evidence 仅接受 chain 或 feature（chainId）、unit（anchorUnitId）、table 的真实 ID。每条链路仅一个主归属，跳过 locked。apply:true 直接应用，否则返回待应用 proposalId。",
         "module_plan_cleanup" => "按上下文 revision 归档 staleLinks 中已消失且未锁定的模块引用。",

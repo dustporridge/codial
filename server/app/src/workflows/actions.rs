@@ -26,9 +26,9 @@ impl PlatformAction {
 }
 
 const NOTE_DOC_FORMAT: &str = "\
-   - `## 定位与边界`：节点是什么、管什么、不管什么（workspace=项目定位与系统边界；project=工程职责与技术边界；domain=业务域核心职责与非职责边界）；\n\
-   - `## 当前结构`：内部组织现状（workspace=工程列表与总体拓扑；project=技术栈/核心模块分工/构建启动测试命令；domain=贯穿工程模块与核心业务主链路）；\n\
-   - `## 契约与依赖`：对外协作与依赖（workspace=跨工程协议与共享存储；project=暴露接口/端口/上游依赖；domain=核心接口契约/数据模型状态机/上下游域依赖）；\n\
+   - `## 定位与边界`：节点是什么、管什么、不管什么（workspace=项目定位与系统边界；project=工程职责与技术边界）；\n\
+   - `## 当前结构`：内部组织现状（workspace=工程列表、模块拓扑与跨工程协作；project=技术栈/核心模块分工/构建启动测试命令）；\n\
+   - `## 契约与依赖`：对外协作与依赖（workspace=跨工程接口契约与共享存储；project=暴露接口/端口/上下游依赖）；\n\
    - `## 约束与决策`：关键设计取舍、业务不变量、已知陷阱与待演进项；\n\
    - `## 变更记录`：按时间倒序增量追加里程碑演进（只记影响定位/结构/契约/约束的变更，保留最近 10~15 条防膨胀），格式为 `- CH<n> [spec:<specId>] YYYY-MM-DD 一句话摘要`（无关联 Spec 时用 `[sync]`），2 空格缩进子行写 2~3 条要点；\n\
    - 前 4 节每次同步**原地刷新为最新现状**，每个一级节下的要点统一使用 `### 简短标题` + 下方简洁正文，方便桌面端折叠浏览；";
@@ -55,16 +55,15 @@ pub fn expand_action_prompt(
     match kind {
         PlatformAction::Workspace => format!(
             "请对当前项目工作台执行【按需增量】分层同步与节点状态文档同步，并直接应用生效（跳过人工锁定项与已同步项，禁止用本地文件/搜索工具扫描源码，仅在摘要不足时按需调用 codial_source_excerpt）：\n\
-1. 先调用 `codial_sync_state` 查看 L1/L3/L5 增量状态。若 needsScan 为真，先调用 codial_scan，projects 取 scanProjects，再重新读取同步状态。仍待扫描时停止使用旧快照并汇报。若 `needsAgent` 为 false，跳过第 2~4 步直接进入第 5 步；\n\
+1. 先调用 `codial_sync_state` 查看 L1/L3 增量状态。若 needsScan 为真，先调用 codial_scan，projects 取 scanProjects，再重新读取同步状态。仍待扫描时停止使用旧快照并汇报。若 `needsAgent` 为 false，跳过第 2~3 步直接进入第 4 步；\n\
 2. 仅处理 `l1.pending > 0` 的工程，按工程从空串 cursor 开始读取 `codial_classify_queue`，按 nextCursor 分页并批量提交 `codial_classify_units`，保留类和方法的人工锁。写入后重新调用 `codial_sync_state`，按最新状态决定下一层；\n\
 3. 按顺序处理独立待办，每次写入后重读同步状态。对 responsibilityReviews 中未锁定的方法读取 codial_method_context 并用 codial_review_responsibility 复核。对 l3.cleanupPending 大于零的工程读取 codial_module_plan_context 首页，核实后以 revision 和未锁定的 staleLinks 中的 moduleId、chainId 作为 links 调用 codial_module_plan_cleanup 归档。不要把已删除的链路提交归属。仅处理 `l3.pending > 0` 的工程，调用 `codial_module_plan_context(projectId, filter: \"pending\")`，在同一 revision 下按 nextOffset 翻页。只复核未归属和业务边界变化的链路，核实后用 `codial_module_plan_propose`（apply: true，附可校验 evidence ID）提交归属，即使仍属原模块也需确认变化。保留其余归属。写入后重新调用 `codial_sync_state`，若相同任务无进展则单列原因并停止重试；\n\
-4. 若 `l5.unassignedConfirmedModules` 非空，调用 `codial_business_domain_plan_context(filter: \"unassigned\")`；若 `l5.dirtyDomains` 非空，单独调用 `codial_business_domain_plan_context(filter: \"dirty\")` 核查变化原因。按最新 revision 分页，优先使用 `codial_business_domain_plan_patch` 局部更新或确认受影响域，新建域可用 `codial_business_domain_plan_propose` 加 apply: true。每次写入后重新调用 `codial_sync_state`，保留未受影响域和人工裁决，未解决项单列汇报；\n\
-5. 调用 `codial_note_sync_state` 获取三层核心节点（`workspace` / `project` / `domain`）状态文档的同步队列（区分 `missing` / `stale` / `clean`）：\n\
+4. 调用 `codial_note_sync_state` 获取两层核心节点（`workspace` / `project`）状态文档的同步队列（区分 `missing` / `stale` / `clean`）：\n\
    - 若 `needsHuman` 为 true，单独汇报 `summary.humanPending`，保留人工裁决。仅在没有人工待办、`needsAgent` 和文档 `needsSync` 均为 false 时汇报全部已同步。\n\
    - **仅处理 `missing` 与 `stale` 节点，直接跳过 `clean` 节点**；结合每个节点返回的最新 `facts`、关联已完成 Spec（`completedSpecs`）与已有旧文档（保留准确的人工沉淀结论，不编造、不抄录冗长类/文件清单），统一采用固定 5 节结构化 Markdown 规范编写或增量修订：\n\
 {NOTE_DOC_FORMAT}\n\
    - 调用 `codial_note_save`（支持 `items` 批量提交）将更新后的状态文档直接落盘生效。\n\
-全程一步到位无需中途停下等待确认；完成后简洁汇报本次增量变更涉及的分类、模块、业务域与状态文档。\n\
+全程一步到位无需中途停下等待确认；完成后简洁汇报本次增量变更涉及的分类、模块与状态文档。\n\
 当前工作区为 {}，项目工作台涵盖全部工程 {}。{}",
             config.name,
             json!(ids),
@@ -121,7 +120,7 @@ pub fn expand_action_prompt(
                 "请先调用 codial_spec_get(specId: \"{sid}\") 读取该 Spec 的最新需求文档、开发文档与任务清单，直接按方案执行未完成的任务（即使当前状态为 draft 也直接开工，无需因未确认而暂停；仅当遇到无法自行决策的严重阻塞时再向我确认）：\n\
 1. 开始执行时或每完成阶段性任务后，调用 codial_spec_update(specId: \"{sid}\", markRunning: true, execution: \"...\", done: [...]) 同步更新状态与进度；\n\
 2. 按开发文档任务清单逐项落地代码修改，每完成一项运行相关测试，并在 `execution` 的 `## 任务清单` 勾选 `- [x] T*`（保留主行标题与缩进子行格式），在 `## 测试` 章节按 `- [x] V1 [AC1] [projectId] \\`测试文件路径\\` — 一句话说明` 与 `- result: PASS/FAIL (...) @ 日期` 格式登记关联测试文件及真实结果，并通过 codial_spec_update 写回（全部 `T*` 完成且全部 `V*` 通过时服务端将自动流转为 `done`）；\n\
-3. 完成后调用 codial_change_summary 核对实际影响范围；若本次改动影响了关联的 `workspace` / `project` / `domain` 节点的定位、结构、契约或约束，按需调用 `codial_note_sync_state` 与 `codial_note_save` 原地刷新对应节点现状并在 `## 变更记录` 顶部追加一条 `- CH<n> [spec:{sid}] YYYY-MM-DD 一句话摘要`，最后简洁汇报完成情况与测试结果。{extra_note}"
+3. 完成后调用 codial_change_summary 核对实际影响范围；若本次改动影响了关联的 `workspace` / `project` 节点的定位、结构、契约或约束，按需调用 `codial_note_sync_state` 与 `codial_note_save` 原地刷新对应节点现状并在 `## 变更记录` 顶部追加一条 `- CH<n> [spec:{sid}] YYYY-MM-DD 一句话摘要`，最后简洁汇报完成情况与测试结果。{extra_note}"
             )
         }
     }
@@ -172,8 +171,8 @@ mod tests {
                 .0
                 .contains("codial_sync_state"));
         }
-        assert!(wb.contains("filter: \"dirty\""));
-        assert!(!sync.contains("codial_business_domain_plan_context"));
+        assert!(!wb.contains("codial_business_domain_plan"));
+        assert!(!sync.contains("codial_business_domain_plan"));
         assert!(sync.contains("后端服务"));
         assert!(sync.contains("重点检查订单"));
 

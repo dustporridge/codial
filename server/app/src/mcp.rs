@@ -15,7 +15,6 @@ pub enum Profile {
     Project,
     Classify,
     Module,
-    Domain,
     Dev,
     Spec,
     SpecPlan,
@@ -28,7 +27,6 @@ impl Profile {
             "project" => Self::Project,
             "classify" => Self::Classify,
             "module" => Self::Module,
-            "domain" => Self::Domain,
             "dev" => Self::Dev,
             "spec" => Self::Spec,
             "spec-plan" => Self::SpecPlan,
@@ -45,8 +43,6 @@ impl Profile {
                 "note_sync_state",
                 "project_profile",
                 "functional_chains",
-                "business_domains",
-                "business_domain_context",
                 "contract_matches",
                 "relations",
                 "unit_digest",
@@ -57,7 +53,6 @@ impl Profile {
                 "note_sync_state",
                 "project_profile",
                 "functional_chains",
-                "business_domain_context",
                 "contract_matches",
                 "relations",
             ],
@@ -70,8 +65,6 @@ impl Profile {
                 "sync_state",
                 "classify_queue",
                 "module_plan_context",
-                "business_domains",
-                "business_domain_plan_context",
                 "contract_matches",
                 "unit_digest",
                 "method_context",
@@ -114,17 +107,6 @@ impl Profile {
                 "skill_list",
                 "skill_get",
             ],
-            Self::Domain => &[
-                "layer_status",
-                "sync_state",
-                "note_sync_state",
-                "business_domains",
-                "business_domain_context",
-                "business_domain_plan_context",
-                "contract_matches",
-                "skill_list",
-                "skill_get",
-            ],
             Self::Dev => &[
                 "layer_status",
                 "sync_state",
@@ -141,8 +123,6 @@ impl Profile {
                 "unit_digest",
                 "method_context",
                 "unresolved_calls",
-                "business_domains",
-                "business_domain_context",
                 "target_context",
                 "annotations_list",
                 "skill_list",
@@ -178,9 +158,6 @@ impl Profile {
                 "method_context",
                 "unresolved_calls",
                 "source_excerpt",
-                "business_domains",
-                "business_domain_context",
-                "business_domain_plan_context",
                 "module_plan_context",
                 "project_profile",
                 "exit_points",
@@ -210,10 +187,8 @@ impl Profile {
                 "classify_units",
                 "classify_revert",
                 "module_plan_propose",
-                "module_plan_apply", "module_plan_cleanup",
-                "business_domain_plan_propose",
-                "business_domain_plan_patch",
-                "business_domain_plan_apply",
+                "module_plan_apply",
+                "module_plan_cleanup",
                 "layer_feedback",
             ],
             Self::Project => &[
@@ -222,16 +197,15 @@ impl Profile {
                 "classify_units",
                 "classify_revert",
                 "module_plan_propose",
-                "module_plan_apply", "module_plan_cleanup",
+                "module_plan_apply",
+                "module_plan_cleanup",
                 "layer_feedback",
             ],
             Self::Classify => &["review_responsibility", "classify_units", "classify_revert"],
-            Self::Module => &["module_plan_propose", "module_plan_apply", "module_plan_cleanup", "layer_feedback"],
-            Self::Domain => &[
-                "note_save",
-                "business_domain_plan_propose",
-                "business_domain_plan_patch",
-                "business_domain_plan_apply",
+            Self::Module => &[
+                "module_plan_propose",
+                "module_plan_apply",
+                "module_plan_cleanup",
                 "layer_feedback",
             ],
             Self::Dev => &[
@@ -256,11 +230,9 @@ impl Profile {
                 "review_responsibility",
                 "classify_units",
                 "classify_revert",
-                "business_domain_plan_propose",
-                "business_domain_plan_patch",
-                "business_domain_plan_apply",
                 "module_plan_propose",
-                "module_plan_apply", "module_plan_cleanup",
+                "module_plan_apply",
+                "module_plan_cleanup",
                 "layer_feedback",
                 "doc_create",
                 "skill_create",
@@ -485,29 +457,6 @@ fn call(ws: &Workspace, name: &str, args: Value) -> anyhow::Result<Value> {
         }
         "layer_feedback" => ws.submit_layer_feedback(args, &ws.load()?)?,
         "change_summary" => crate::impact::latest(&ws),
-        "business_domains" | "business_domain_context" | "business_domain_plan_context" => {
-            let graph = codial_app::workflows::workbench_view::project(&ws.load()?, &ws.config);
-            codial_app::workflows::business_domains::context(&graph, name, &args)?
-        }
-        "business_domain_plan_propose" => {
-            ws.configure(
-                "business-domains/propose",
-                normalize_domain_plan_args(args),
-                &ws.load()?,
-            )?
-            .1
-        }
-        "business_domain_plan_patch" => {
-            ws.configure(
-                "business-domains/patch",
-                normalize_domain_plan_args(args),
-                &ws.load()?,
-            )?
-            .1
-        }
-        "business_domain_plan_apply" => {
-            ws.configure("business-domains/apply", args, &ws.load()?)?.1
-        }
         "module_plan_context" | "module_plan_propose" | "module_plan_apply" | "module_plan_cleanup" => {
             ws.module_plan(name, &args)?
         }
@@ -663,39 +612,6 @@ pub fn run(ws: &Workspace, read_only: bool, profile: Profile) -> anyhow::Result<
         out.flush()?;
     }
     Ok(())
-}
-
-fn normalize_domain_member(member: &mut Value) {
-    let Some(map) = member.as_object_mut() else {
-        return;
-    };
-    if let Some(cov) = map.remove("coverage") {
-        map.entry("scope".to_owned()).or_insert(cov);
-    } else if !map.contains_key("scope") {
-        map.insert("scope".to_owned(), json!("all"));
-    }
-}
-
-fn normalize_domain_plan_args(mut args: Value) -> Value {
-    for key in ["domains", "upsertDomains"] {
-        if let Some(domains) = args.get_mut(key).and_then(Value::as_array_mut) {
-            for domain in domains.iter_mut() {
-                if let Some(members) = domain.get_mut("members").and_then(Value::as_array_mut) {
-                    for member in members.iter_mut() {
-                        normalize_domain_member(member);
-                    }
-                }
-            }
-        }
-    }
-    if let Some(adds) = args.get_mut("addMembers").and_then(Value::as_array_mut) {
-        for add in adds.iter_mut() {
-            if let Some(member) = add.get_mut("member") {
-                normalize_domain_member(member);
-            }
-        }
-    }
-    args
 }
 
 #[cfg(test)]
@@ -902,11 +818,9 @@ mod tests {
         assert!(classify.contains(&"codial_classify_queue".to_owned()));
         assert!(classify.contains(&"codial_source_excerpt".to_owned()));
         assert!(!classify.contains(&"codial_module_plan_propose".to_owned()));
-
-        let domain = list(Profile::Domain, false);
-        assert!(domain.contains(&"codial_business_domain_plan_context".to_owned()));
-        assert!(!domain.contains(&"codial_source_excerpt".to_owned()));
-        assert!(!domain.contains(&"codial_unit_digest".to_owned()));
+        assert!(!all_rw
+            .iter()
+            .any(|n| n.starts_with("codial_business_domain")));
 
         let plan = list(Profile::Plan, false);
         assert!(plan.contains(&"codial_spec_targets".to_owned()));
@@ -1050,7 +964,7 @@ mod tests {
     }
 
     #[test]
-    fn business_domain_and_module_planning_round_trip() {
+    fn module_planning_and_digest_round_trip() {
         let tmp = tempfile::tempdir().unwrap();
         let spring = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spring");
         init(tmp.path(), &[spring]).unwrap();
@@ -1068,7 +982,7 @@ mod tests {
             }
         };
 
-        // 1. L3 module planning first (confirm a non-auto module)
+        // 1. L3 module planning (confirm a non-auto module)
         let mctx = call_tool(
             Profile::Module,
             "codial_module_plan_context",
@@ -1099,70 +1013,10 @@ mod tests {
         .unwrap();
         assert_eq!(apply_res["applied"], true);
 
-        // 2. L5 business domain planning: reject auto:* module, accept confirmed module
-        let catalog = call_tool(Profile::Domain, "codial_business_domains", json!({})).unwrap();
-        assert!(catalog["businessDomains"].is_array());
-        let dctx = call_tool(
-            Profile::Domain,
-            "codial_business_domain_plan_context",
-            json!({"limit": 10}),
-        )
-        .unwrap();
-        let confirmed = dctx["modules"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|m| m["id"] == "mall-order")
-            .unwrap();
-        let auto_mod = dctx["modules"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|m| m["id"].as_str().is_some_and(|s| s.starts_with("auto:")));
-        if let Some(am) = auto_mod {
-            let bad = json!({
-                "revision": dctx["revision"],
-                "domains": [{
-                    "id": "bd-bad",
-                    "name": "非法自动域",
-                    "summary": "测试",
-                    "rationale": "测试",
-                    "evidence": [{"kind": "module", "id": am["id"]}],
-                    "members": [{"projectId": am["projectId"], "moduleId": am["id"], "scope": "all"}]
-                }]
-            });
-            assert!(
-                call_tool(Profile::Domain, "codial_business_domain_plan_propose", bad).is_err()
-            );
-        }
-
-        let bd_prop = call_tool(
-            Profile::Domain,
-            "codial_business_domain_plan_propose",
-            json!({
-                "revision": dctx["revision"],
-                "domains": [{
-                    "id": "bd-order",
-                    "name": "订单履约",
-                    "summary": "跨工程订单履约域",
-                    "rationale": "以订单模块为核心能力",
-                    "evidence": [{"kind": "module", "id": confirmed["id"]}],
-                    "members": [{"projectId": confirmed["projectId"], "moduleId": confirmed["id"], "scope": "all", "role": "core"}]
-                }]
-            }),
-        )
-        .unwrap();
-        let bd_apply = call_tool(
-            Profile::Domain,
-            "codial_business_domain_plan_apply",
-            json!({"proposalId": bd_prop["proposalId"]}),
-        )
-        .unwrap();
-        assert_eq!(bd_apply["applied"], true);
-
-        // 3. L0 digest + bounded source_excerpt + layer_status
+        // 2. L0 digest + bounded source_excerpt + layer_status
         let status = call_tool(Profile::Classify, "codial_layer_status", json!({})).unwrap();
         assert!(status["l0"]["totalUnits"].as_u64().unwrap() > 0);
+        assert!(status.get("l5").is_none());
         let facts = ws.load().unwrap();
         let uid = facts["units"][0]["id"].as_str().unwrap();
         let digest = call_tool(

@@ -6,7 +6,6 @@ pub(super) struct SyncBadge {
     known: bool,
     units: usize,
     chains: usize,
-    domains: Option<usize>,
     manual: usize,
     reused: usize,
     inherited: usize,
@@ -25,7 +24,6 @@ impl SyncBadge {
             known: s.is_object(),
             units: count(&s["l1Pending"]),
             chains: count(&s["l3Pending"]),
-            domains: Some(count(&s["l5Pending"])),
             manual: count(&s["humanPending"]),
             reused: count(&s["l1Reused"]),
             inherited: count(&s["l1Inherited"]) + count(&s["l3AutoInherited"]),
@@ -46,7 +44,6 @@ impl SyncBadge {
             known: true,
             units: count(&u["pending"]),
             chains: count(&c["pending"]),
-            domains: None,
             manual: count(&u["humanPending"]) + count(&c["humanPending"]),
             reused: count(&u["reusedDecisions"]),
             inherited: count(&u["inheritedDecisions"]) + count(&c["autoInheritedChains"]),
@@ -56,7 +53,7 @@ impl SyncBadge {
     }
 
     pub(super) fn pending(&self) -> usize {
-        self.units + self.chains + self.domains.unwrap_or_default()
+        self.units + self.chains
     }
 
     pub(super) fn label(&self) -> Option<String> {
@@ -79,12 +76,6 @@ impl SyncBadge {
                 ("chains", self.chains.to_string()),
             ],
         )];
-        if let Some(n) = self.domains {
-            lines[0].push_str(&format!(
-                " · {}",
-                t_with("sync-domains", &[("count", n.to_string())])
-            ));
-        }
         lines.push(t_with(
             "sync-reuse",
             &[
@@ -116,11 +107,11 @@ mod tests {
 
     #[test]
     fn human_and_diagnostic_counts_do_not_inflate_slash_tasks() {
-        let state = json!({"summary":{"l1Pending":2,"l3Pending":1,"l5Pending":3,"humanPending":7,"l3Drifted":8,"l1Reused":9},
+        let state = json!({"summary":{"l1Pending":2,"l3Pending":1,"humanPending":7,"l3Drifted":8,"l1Reused":9},
             "projects":[{"projectId":"p","l1":{"humanPending":1},"l3":{"autoInheritedChains":4}}]});
         let wb = SyncBadge::workspace(&state);
-        assert_eq!(wb.pending(), 6);
-        assert_eq!(wb.label().as_deref(), Some("6 !"));
+        assert_eq!(wb.pending(), 3);
+        assert_eq!(wb.label().as_deref(), Some("3 !"));
         let p = SyncBadge::project(&state, "p");
         assert_eq!(p.pending(), 0);
         assert_eq!(p.label().as_deref(), Some("!"));

@@ -7,28 +7,13 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 // Classifier cache metadata does not describe the editable knowledge node.
-fn note_module(module: &Value, domain: Option<&Value>) -> Value {
+fn note_module(module: &Value) -> Value {
     let mut card = module.clone();
-    let selected = domain.and_then(|d| {
-        items(d, "members").iter().find(|a| {
-            a["projectId"] == module["projectId"]
-                && a["moduleId"] == module["id"]
-                && a["scope"] == "selected"
-        })
-    });
     if let Some(obj) = card.as_object_mut() {
         obj.remove("memberFp");
         obj.remove("boundaryFp");
-        if selected.is_some() {
-            // These totals describe the complete module, outside this member's scope.
-            obj.remove("entries");
-            obj.remove("exits");
-        }
     }
     if let Some(features) = card.get_mut("features").and_then(Value::as_array_mut) {
-        if let Some(member) = selected {
-            features.retain(|f| items(member, "chainIds").contains(&f["id"]));
-        }
         for feature in features.iter_mut().filter_map(Value::as_object_mut) {
             feature.remove("stableId");
             feature.remove("boundaryFp");
@@ -39,25 +24,18 @@ fn note_module(module: &Value, domain: Option<&Value>) -> Value {
 
 pub fn snapshot(ws: &Workspace, facts: &Value, target: &Target) -> Value {
     let graph = workbench::project(facts, &ws.config);
-    let domain = items(&graph, "businessDomains")
-        .iter()
-        .find(|d| matches!(&target.scope,Scope::Domain{domain_id} if d["id"]==*domain_id));
     let modules: Vec<_> = items(&graph, "modules")
         .iter()
         .filter(|m| match &target.scope {
             Scope::Workspace => true,
             Scope::Project { project_id } => m["projectId"] == *project_id,
-            Scope::Domain { .. } => domain.is_some_and(|d| {
-                items(d, "members")
-                    .iter()
-                    .any(|a| a["projectId"] == m["projectId"] && a["moduleId"] == m["id"])
-            }),
+            Scope::Domain { .. } => false,
             Scope::Module {
                 project_id,
                 module_id,
             } => m["projectId"] == *project_id && m["id"] == *module_id,
         })
-        .map(|module| note_module(module, domain))
+        .map(|module| note_module(module))
         .collect();
     let ids: BTreeSet<_> = modules
         .iter()
@@ -83,7 +61,7 @@ pub fn snapshot(ws: &Workspace, facts: &Value, target: &Target) -> Value {
         .filter_map(|p| p["id"].as_str())
         .map(|id| (id, &facts["projectVersions"][id]))
         .collect();
-    let mut v = json!({"target":target,"domain":domain,"modules":modules,"features":ids.len(),"edges":edges});
+    let mut v = json!({"target":target,"modules":modules,"features":ids.len(),"edges":edges});
     v["versions"] = json!(versions);
     if matches!(target.scope, Scope::Project { .. } | Scope::Workspace) {
         let mut stacks = std::collections::BTreeMap::new();
@@ -103,7 +81,6 @@ pub fn snapshot(ws: &Workspace, facts: &Value, target: &Target) -> Value {
     }
     if matches!(target.scope, Scope::Workspace) {
         v["projects"] = graph["projects"].clone();
-        v["businessDomains"] = graph["businessDomains"].clone()
     }
     v
 }
@@ -113,16 +90,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selected_domain_notes_ignore_unrelated_features_and_cache_stamps() {
-        let d = json!({"members":[{"moduleId":"m","projectId":"p","scope":"selected","chainIds":["a"]}]});
+    fn module_notes_strip_transient_cache_stamps() {
         let m = json!({"id":"m","projectId":"p","memberFp":"v","boundaryFp":"v","entries":3,"exits":1,
             "features":[{"id":"a","stableId":"a","boundaryFp":"fp"},{"id":"other"}]});
-        assert_eq!(
-            note_module(&m, Some(&d)),
-            json!({"id":"m","projectId":"p","features":[{"id":"a"}]})
-        );
-        let whole = note_module(&m, None);
+        let whole = note_module(&m);
         assert_eq!(whole["entries"], 3);
+        assert!(whole.get("memberFp").is_none());
         assert_eq!(items(&whole, "features").len(), 2);
+        assert!(whole["features"][0].get("boundaryFp").is_none());
     }
 }

@@ -73,8 +73,7 @@ impl Workspace {
             } else if old["generatedAt"].is_string() {
                 let prior =
                     super::snapshot::StaticSnapshot::new(old.clone()).project(self, &reviews)?;
-                let graph = super::workbench_view::project(&prior, &self.config);
-                data["legacyPlans"] = legacy::capture(&prior, &graph, &self.config.extra);
+                data["legacyPlans"] = legacy::capture(&prior, &self.config.extra);
             }
         }
         let upgraded =

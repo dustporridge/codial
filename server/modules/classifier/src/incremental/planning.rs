@@ -1,9 +1,9 @@
-//! Projected ownership and domain checks shared by status and planning contexts.
+//! Projected ownership checks shared by status and planning contexts.
 use super::text;
 use crate::model::records::items;
 use serde::Serialize;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 pub(crate) type Owners<'a> = HashMap<(&'a str, &'a str), (&'a Value, &'a Value)>;
 
@@ -66,70 +66,4 @@ pub struct ModuleChanges {
     pub auto_modules: usize,
     pub human_pending: usize,
     pub pending: usize,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DomainIssue<'a> {
-    pub id: &'a str,
-    pub name: &'a str,
-    pub dirty: bool,
-    pub missing_members: usize,
-    pub reasons: &'a [Value],
-}
-
-#[derive(Default)]
-pub struct DomainChanges<'a> {
-    pub unassigned: Vec<&'a Value>,
-    pub dirty: Vec<DomainIssue<'a>>,
-    pub human: Vec<DomainIssue<'a>>,
-}
-
-impl<'a> DomainChanges<'a> {
-    pub fn evaluate(graph: &'a Value, project: Option<&str>) -> Self {
-        let mut changes = Self::default();
-        let modules = items(graph, "modules");
-        let existing: HashSet<_> = modules.iter().map(|m| text(m, "id")).collect();
-        let mut assigned = HashSet::new();
-        for domain in items(graph, "businessDomains") {
-            let members = items(domain, "members");
-            if project.is_some_and(|p| !members.iter().any(|m| m["projectId"] == p)) {
-                continue;
-            }
-            let mut missing = 0;
-            for member in members {
-                let id = text(member, "moduleId");
-                assigned.insert(id);
-                if !existing.contains(id) {
-                    missing += 1;
-                }
-            }
-            let reasons = items(&graph["domainChanges"], text(domain, "id"));
-            if domain["dirty"] == true || missing > 0 || !reasons.is_empty() {
-                // Same ownership rule as domain patch/propose, including legacy manual domains.
-                let issues = if domain["confirmedBy"] == "agent" {
-                    &mut changes.dirty
-                } else {
-                    &mut changes.human
-                };
-                issues.push(DomainIssue {
-                    id: text(domain, "id"),
-                    name: text(domain, "name"),
-                    dirty: domain["dirty"] == true || !reasons.is_empty(),
-                    reasons,
-                    missing_members: missing,
-                });
-            }
-        }
-        changes.unassigned = modules
-            .iter()
-            .filter(|m| {
-                let id = text(m, "id");
-                project.is_none_or(|p| m["projectId"] == p)
-                    && !id.starts_with("auto:")
-                    && !assigned.contains(id)
-            })
-            .collect();
-        changes
-    }
 }

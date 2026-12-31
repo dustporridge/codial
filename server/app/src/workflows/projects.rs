@@ -66,7 +66,7 @@ impl Workspace {
         Ok(next)
     }
 
-    /// Clean up orphaned references (modules, drafts, business domains, reviews)
+    /// Clean up orphaned references (modules, drafts, reviews)
     /// left behind by previously removed projects, persisting to disk if changed.
     pub fn heal_orphans(&mut self) -> Result<bool> {
         if self.root.as_os_str().is_empty() {
@@ -107,8 +107,8 @@ impl Workspace {
     }
 }
 
-/// Deterministically remove L3 modules, module drafts, domain proposals, and L5
-/// business-domain references belonging to projects no longer in `cfg.projects`.
+/// Deterministically remove L3 modules, module drafts, and domain proposals
+/// belonging to projects no longer in `cfg.projects`.
 pub fn prune_workspace_config(cfg: &mut WorkspaceConfig) -> bool {
     let valid_projects: HashSet<String> = cfg.projects.iter().map(|p| p.id.0.clone()).collect();
     let valid_refs: HashSet<&str> = valid_projects.iter().map(String::as_str).collect();
@@ -152,10 +152,6 @@ pub fn prune_workspace_config(cfg: &mut WorkspaceConfig) -> bool {
         if proposals.len() != before {
             changed = true;
         }
-    }
-
-    if super::business_domains::prune_projects(cfg, &valid_refs) {
-        changed = true;
     }
 
     changed

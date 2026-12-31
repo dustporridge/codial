@@ -8,20 +8,6 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 #[test]
-fn removal_marks_affected_domains_dirty() {
-    use codial_classifier::planning::domains::prune_projects;
-    let mut extra = BTreeMap::from([(
-        "businessDomains".into(),
-        json!([{"id":"catalog","members":[{"projectId":"a","moduleId":"a1"},{"projectId":"b","moduleId":"b1"}]}]),
-    )]);
-    assert!(prune_projects(&mut extra, &["b"].into_iter().collect()));
-    let domain = &extra["businessDomains"][0];
-    assert_eq!(domain["dirty"], true);
-    assert_eq!(domain["members"][0]["projectId"], "b");
-    assert_eq!(domain["members"].as_array().unwrap().len(), 1);
-}
-
-#[test]
 #[ignore = "requires CODIAL_REFERENCE_ROOT and CODIAL_BASELINE_DIR"]
 fn four_projects_workbench_matches_m1_baseline() {
     let root = PathBuf::from(std::env::var("CODIAL_REFERENCE_ROOT").unwrap());

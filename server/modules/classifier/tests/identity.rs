@@ -62,10 +62,8 @@ fn move_then_rename_retains_verified_decisions_and_reference_identity() {
     ]);
     identity::project_references(&warm, &mut extra);
     assert_eq!(extra["modules"][0]["chainIds"][0]["chainId"], "fc:p:b#get");
-    assert_eq!(
-        extra["businessDomains"][0]["members"][0]["chainIds"][0],
-        "fc:p:b#get"
-    );
+    // Legacy businessDomains in workspace extra remain tolerated without crashing.
+    assert!(extra["businessDomains"].is_array());
 }
 
 #[test]

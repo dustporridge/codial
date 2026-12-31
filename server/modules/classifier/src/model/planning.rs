@@ -54,45 +54,6 @@ pub struct BusinessModule {
     pub evidence: Vec<EvidenceRef>,
 }
 
-fn default_member_role() -> String {
-    "core".to_owned()
-}
-
-fn is_false(v: &bool) -> bool {
-    !*v
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct DomainMember {
-    pub project_id: String,
-    pub module_id: String,
-    pub scope: String,
-    #[serde(default = "default_member_role")]
-    pub role: String,
-    #[serde(default)]
-    pub chain_ids: Vec<String>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub invalid: bool,
-}
-
-/// L5 Aggregate Root: a cross-project business domain referencing L3 modules.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct BusinessDomain {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub rationale: String,
-    pub members: Vec<DomainMember>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub evidence: Vec<EvidenceRef>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub dirty: bool,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkbenchProjectLane {
@@ -159,14 +120,6 @@ pub struct LineageModuleRef {
     pub name: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LineageDomainRef {
-    pub id: String,
-    pub name: String,
-    pub role: String,
-}
-
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HierarchyLineage {
@@ -176,6 +129,4 @@ pub struct HierarchyLineage {
     pub features: Vec<LineageFeatureRef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<LineageModuleRef>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub domains: Vec<LineageDomainRef>,
 }

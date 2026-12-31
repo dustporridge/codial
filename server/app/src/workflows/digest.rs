@@ -298,8 +298,6 @@ impl Workspace {
             }));
         }
 
-        let business_domains = items(&graph, "businessDomains").len();
-        let pending_bd = graph.get("pending");
         let feedback_count = data
             .get("layerFeedback")
             .and_then(Value::as_array)
@@ -329,13 +327,6 @@ impl Workspace {
                 "confirmedModules": confirmed_modules,
                 "autoModules": auto_modules,
                 "pendingDrafts": module_drafts
-            },
-            "l5": {
-                "pending": changes.l5.unassigned.len() + changes.l5.dirty.len(),
-                "humanPending": changes.l5.human.len(),
-                "businessDomains": business_domains,
-                "hasPendingDraft": pending_bd.is_some(),
-                "pendingStale": pending_bd.and_then(|p| p["stale"].as_bool()).unwrap_or(false)
             },
             "openFeedback": feedback_count
         }))

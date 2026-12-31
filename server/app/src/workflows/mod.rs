@@ -1,6 +1,5 @@
 //! Cross-module runtime facade & storage coordination built purely on the 4 business modules.
 pub mod actions;
-pub mod business_domains;
 pub mod digest;
 pub mod impact;
 pub mod knowledge;

@@ -1,27 +1,21 @@
 use codial_classifier::planning::{lineage, projection, HierarchyLineage};
 use codial_found::config::WorkspaceConfig;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 pub fn project(data: &Value, config: &WorkspaceConfig) -> Value {
     let graph = projection::project_workbench(data, &super::workbench_input(config));
     let mut graph = serde_json::to_value(graph).expect("WorkbenchGraph serializes");
-    codial_classifier::incremental::domains::annotate(&mut graph, data);
-    super::business_domains::decorate(graph, &super::projected_config(data, config))
+    let revision = blake3::hash(graph.to_string().as_bytes()).to_hex()[..32].to_owned();
+    graph["revision"] = json!(revision);
+    graph
 }
 
-pub fn resolve_lineage(
-    data: &Value,
-    config: &WorkspaceConfig,
-    kind: &str,
-    id: &str,
-) -> HierarchyLineage {
-    lineage::resolve_lineage(data, &project(data, config), kind, id)
+pub fn resolve_lineage(data: &Value, kind: &str, id: &str) -> HierarchyLineage {
+    lineage::resolve_lineage(data, kind, id)
 }
 
 #[test]
-fn resolve_lineage_traces_unit_to_feature_module_and_domain() {
-    use codial_found::config::{ProjectConfig, ProjectId};
-    use serde_json::json;
+fn resolve_lineage_traces_unit_to_feature_and_module() {
     let data = json!({
         "functionalChains": [
             {"id": "fc:api:OrderSvc#create", "projectId": "api", "anchorUnitId": "api:OrderSvc", "label": "OrderSvc.create", "unitIds": ["api:OrderSvc", "api:OrderRepo"]}
@@ -32,40 +26,50 @@ fn resolve_lineage_traces_unit_to_feature_module_and_domain() {
             ]
         }
     });
+    let unit_lin = resolve_lineage(&data, "unit", "api:OrderRepo");
+    assert_eq!(unit_lin.features.len(), 1);
+    assert_eq!(unit_lin.features[0].role, "core");
+    assert_eq!(unit_lin.modules.len(), 1);
+    assert_eq!(unit_lin.modules[0].id, "mod:order");
+
+    let feat_lin = resolve_lineage(&data, "feature", "fc:api:OrderSvc#create");
+    assert_eq!(feat_lin.modules[0].name, "订单模块");
+}
+
+#[test]
+fn legacy_business_domains_in_config_are_silently_ignored_by_workbench() {
+    use codial_found::config::{ProjectConfig, ProjectId};
+    let data = json!({
+        "functionalChains": [{"projectId": "api", "id": "fc:api:OrderSvc#create", "label": "create"}],
+        "domains": {
+            "domains": [{"projectId": "api", "id": "mod:order", "name": "订单模块", "chainIds": [{"chainId": "fc:api:OrderSvc#create"}]}]
+        }
+    });
     let mut extra = std::collections::BTreeMap::new();
     extra.insert(
         "businessDomains".into(),
-        json!([
-            {"id": "domain:trade", "name": "交易域", "members": [{"projectId": "api", "moduleId": "mod:order", "scope": "module", "role": "core"}]}
-        ]),
+        json!([{"id": "legacy:trade", "name": "旧交易域", "members": [{"projectId": "api", "moduleId": "mod:order", "scope": "all"}]}]),
     );
     let cfg = WorkspaceConfig {
-        name: "test".into(),
+        name: "legacy-ws".into(),
         projects: vec![ProjectConfig {
             id: ProjectId("api".into()),
             path: "api".into(),
-            name: Some("api".into()),
+            name: Some("API".into()),
             scan: None,
             extra: Default::default(),
         }],
         extra,
     };
-    let unit_lin = resolve_lineage(&data, &cfg, "unit", "api:OrderRepo");
-    assert_eq!(unit_lin.features.len(), 1);
-    assert_eq!(unit_lin.features[0].role, "core");
-    assert_eq!(unit_lin.modules.len(), 1);
-    assert_eq!(unit_lin.modules[0].id, "mod:order");
-    assert_eq!(unit_lin.domains.len(), 1);
-    assert_eq!(unit_lin.domains[0].id, "domain:trade");
-
-    let feat_lin = resolve_lineage(&data, &cfg, "feature", "fc:api:OrderSvc#create");
-    assert_eq!(feat_lin.modules[0].name, "订单模块");
-    assert_eq!(feat_lin.domains[0].name, "交易域");
+    let graph = project(&data, &cfg);
+    assert!(graph["revision"].as_str().is_some_and(|r| !r.is_empty()));
+    assert_eq!(items(&graph, "projects").len(), 1);
+    assert_eq!(items(&graph, "modules").len(), 1);
+    assert!(graph.get("businessDomains").is_none());
 }
 
 #[test]
 fn projects_only_owned_chains_and_matched_contracts() {
-    use serde_json::json;
     let data = json!({
     "functionalChains":[{"projectId":"web","id":"login","label":"login","calledChainIds":["local","local","gone"]},{"projectId":"web","id":"local"},{"projectId":"api","id":"verify"}],
     "domains":{"domains":[

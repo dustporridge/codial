@@ -36,8 +36,8 @@ pub fn scopes(ws: &Workspace, facts: &Value) -> Vec<Target> {
     targets
 }
 
-/// 3-tier status document targets: Workspace + Project + Business Domain (no Module).
-pub fn note_scopes(ws: &Workspace, facts: &Value) -> Vec<Target> {
+/// 2-tier status document targets: Workspace + Project (no Module or retired Business Domain).
+pub fn note_scopes(ws: &Workspace, _facts: &Value) -> Vec<Target> {
     let mut targets = vec![Target {
         scope: Scope::Workspace,
         label: ws.name.clone(),
@@ -49,19 +49,6 @@ pub fn note_scopes(ws: &Workspace, facts: &Value) -> Vec<Target> {
             },
             label: p.name.clone().unwrap_or_else(|| p.id.0.clone()),
         });
-    }
-    for d in items(
-        &workbench_view::project(facts, &ws.config),
-        "businessDomains",
-    ) {
-        if let Some(id) = d["id"].as_str() {
-            targets.push(Target {
-                scope: Scope::Domain {
-                    domain_id: id.into(),
-                },
-                label: d["name"].as_str().unwrap_or(id).into(),
-            });
-        }
     }
     targets
 }
@@ -180,15 +167,9 @@ fn parse_flat_note_scope(obj: &Value) -> Result<Option<Scope>> {
                 .to_owned();
             Scope::Project { project_id }
         }
-        "domain" => {
-            let domain_id = obj["domainId"]
-                .as_str()
-                .filter(|s| !s.trim().is_empty())
-                .context("domain 节点缺少 domainId")?
-                .to_owned();
-            Scope::Domain { domain_id }
-        }
-        "module" => anyhow::bail!("状态文档仅维护工作台(workspace)、工程(project)与业务域(domain)三层节点，不再为工程内模块(module)单独维护状态文档"),
+        "domain" | "module" => anyhow::bail!(
+            "状态文档仅维护工作台(workspace)与工程(project)两层节点，不再为业务域或工程内模块单独维护状态文档"
+        ),
         other => anyhow::bail!("未知节点类型: {other}"),
     };
     Ok(Some(scope))
@@ -282,7 +263,7 @@ pub fn note_save(ws: &Workspace, facts: &Value, args: Value) -> Result<Value> {
     let mut saved = Vec::new();
     for item in items_list {
         let scope = parse_flat_note_scope(&item)?
-            .context("缺少节点类型 kind（workspace / project / domain）")?;
+            .context("缺少节点类型 kind（workspace / project）")?;
         let target = targets
             .iter()
             .find(|t| t.scope == scope)
@@ -350,7 +331,6 @@ pub fn spec_context(ws: &Workspace, facts: &Value, r: &Record) -> Result<Value> 
         "trace": r.trace(),
         "nodes": nodes,
         "moduleCount": items(&graph, "modules").len(),
-        "domainCount": items(&graph, "businessDomains").len(),
     }))
 }
 

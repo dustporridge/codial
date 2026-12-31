@@ -31,7 +31,7 @@ pub struct ScopeTarget {
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub module_id: Option<String>,
-    /// MCP tool profile: "classify" | "module" | "domain" | "dev" | "all".
+    /// MCP tool profile: "plan" | "project" | "classify" | "module" | "dev" | "all".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
 }
@@ -43,7 +43,6 @@ impl ScopeTarget {
             Some("project") => "project",
             Some("classify") => "classify",
             Some("module") => "module",
-            Some("domain") => "domain",
             Some("spec-plan") => "spec-plan",
             Some("spec") => "spec",
             Some("dev") => "dev",
@@ -106,15 +105,15 @@ pub fn build_context_prefix(
         "spec" => lines.push("Spec design discussion only. Read project facts as data. Never write files, execute commands, change permissions, accept plans or mark work complete. When drafting or revising requirements/development documents, follow Codial's 5-section structured Markdown format in the user's language (`### Topic` + `> Summary: ...` / `> 概括：...` + details). Respond to the current request in the user's language.".into()),
         "plan" => {
             lines.push(
-                "Scope: WORKSPACE FULL LAYERED PLANNING (all projects L1 classification -> all projects L3 modules -> L5 cross-project business domains)."
+                "Scope: WORKSPACE FULL LAYERED PLANNING (all projects L1 classification -> all projects L3 business modules)."
                     .to_owned(),
             );
             lines.push(
-                "Strict 3-stage workflow: 1) Call `codial_layer_status()` first to inspect the per-project `projects` list. For EVERY project with `l1Pending > 0`, paginate `codial_classify_queue(projectId)` and batch-submit `codial_classify_units` (use cursor starting with an empty string, follow nextCursor until null, preflight via validateOnly=true before writing) with fresh fingerprints, reason, and verifiable ID `evidence`. 2) For EVERY project (especially where `autoModules > 0`), paginate `codial_module_plan_context(projectId)` and submit L3 business modules via `codial_module_plan_propose` with `apply: true` (when authorized by the user prompt) and verifiable ID `evidence`, skipping human-locked chains. 3) Once ALL projects have confirmed L3 modules, paginate `codial_business_domain_plan_context()` and submit cross-project L5 business domains via `codial_business_domain_plan_propose` with `apply: true` (only confirmed modules, never `auto:*`, `role: core|support`, verifiable ID `evidence`). Finish with a concise summary of each project's modules and the resulting cross-project business domains."
+                "Strict 2-stage workflow: 1) Call `codial_layer_status()` first to inspect the per-project `projects` list. For EVERY project with `l1Pending > 0`, paginate `codial_classify_queue(projectId)` and batch-submit `codial_classify_units` (use cursor starting with an empty string, follow nextCursor until null, preflight via validateOnly=true before writing) with fresh fingerprints, reason, and verifiable ID `evidence`. 2) For EVERY project (especially where `autoModules > 0` or `l3Pending > 0`), paginate `codial_module_plan_context(projectId)` and submit L3 business modules via `codial_module_plan_propose` with `apply: true` (when authorized by the user prompt) and verifiable ID `evidence`, skipping human-locked chains. Finish with a concise summary of each project's modules."
                     .to_owned(),
             );
             lines.push(
-                "Source code policy: DO NOT list directories, grep, or read repository files with local file/shell tools. Rely on Codial digests; only call `codial_source_excerpt(unitId, method, reason)` for genuinely ambiguous L1/L3 items, and never read source during L5."
+                "Source code policy: DO NOT list directories, grep, or read repository files with local file/shell tools. Rely on Codial digests; only call `codial_source_excerpt(unitId, method, reason)` for genuinely ambiguous L1/L3 items."
                     .to_owned(),
             );
         }
@@ -166,35 +165,6 @@ pub fn build_context_prefix(
             );
             lines.push(
                 "Source code policy: DO NOT list directories, grep, or read repository files with local file/shell tools. Only call `codial_unit_digest` or `codial_source_excerpt(unitId, method, reason)` on genuinely ambiguous low-quality anchor methods. If L1 classification is wrong, report it via `codial_layer_feedback` instead of working around it."
-                    .to_owned(),
-            );
-        }
-        "domain" => {
-            lines.push(
-                "Scope: L5 CROSS-PROJECT BUSINESS DOMAIN PLANNING (workspace-wide).".to_owned(),
-            );
-            if let Some(profiles) = snapshot["boundaries"]["profiles"].as_object() {
-                let mut summary = Vec::new();
-                for (pid, p) in profiles {
-                    summary.push(format!(
-                        "{pid}(entries={}, cores={}, exits={}, matched={}, candidates={})",
-                        p["entryCount"].as_u64().unwrap_or(0),
-                        p["coreCount"].as_u64().unwrap_or(0),
-                        p["exitCount"].as_u64().unwrap_or(0),
-                        p["matchedCount"].as_u64().unwrap_or(0),
-                        p["candidateCount"].as_u64().unwrap_or(0),
-                    ));
-                }
-                if !summary.is_empty() {
-                    lines.push(format!("Projects: {}", summary.join("; ")));
-                }
-            }
-            lines.push(
-                "Strict workflow: 1) Call `codial_layer_status` first. 2) Read all `codial_business_domain_plan_context` pages at one revision. 3) Group ONLY confirmed L3 modules (never `auto:*` modules) by cross-project business goal using module summaries and matched contracts. Use `role: core` for primary ownership (globally unique per feature) and `role: support` for shared capabilities. Use `scope: selected` + `chainIds` when only part of a module belongs. 4) Submit incremental proposals via `codial_business_domain_plan_propose` with verifiable ID `evidence`, report `proposalId`, and only call `codial_business_domain_plan_apply` when explicitly requested."
-                    .to_owned(),
-            );
-            lines.push(
-                "Source code policy: DO NOT read source code or drill down to classes/methods in business domain planning. If a module's L3 summary or boundary is unclear, report it via `codial_layer_feedback`."
                     .to_owned(),
             );
         }

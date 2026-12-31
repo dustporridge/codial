@@ -4,12 +4,10 @@ pub mod projection;
 pub mod relations;
 
 pub use crate::model::planning::{
-    BusinessDomain, BusinessModule, DomainMember, EvidenceRef, HierarchyLineage, LineageDomainRef,
-    LineageFeatureRef, LineageModuleRef, ModuleFeatureRef, ProjectDescriptor, WorkbenchEdge,
-    WorkbenchFeatureItem, WorkbenchGraph, WorkbenchInput, WorkbenchModuleCard,
-    WorkbenchProjectLane,
+    BusinessModule, EvidenceRef, HierarchyLineage, LineageFeatureRef, LineageModuleRef,
+    ModuleFeatureRef, ProjectDescriptor, WorkbenchEdge, WorkbenchFeatureItem, WorkbenchGraph,
+    WorkbenchInput, WorkbenchModuleCard, WorkbenchProjectLane,
 };
-pub mod domains;
 pub mod lineage;
 pub mod modules;
 

@@ -45,14 +45,12 @@ fn import_scan_recover_accept_propose_remove_and_recreate() -> anyhow::Result<()
     let mut r = write(
         json!({"workspace":key,"action":"create","associations":[{"scope":scope,"role":"core"}],"title":"Orders","spec":"- AC1 check","execution":"- T1 fix"}),
     )?;
-    for action in [
-        "confirm", "start", "progress", "review", "progress", "accept",
-    ] {
+    for action in ["run", "progress", "done"] {
         let req = json!({"workspace":key,"action":action,"id":r["id"],"revision":r["revision"],"done":["T1"],"evidence":{"AC1":"verified"}});
         r = write(req.clone())?;
         assert!(write(req).is_err());
     }
-    assert_eq!(r["stage"], "accepted");
+    assert_eq!(r["stage"], "done");
     let mut note = json!({"workspace":key,"scope":scope,"action":"read"});
     let state = spec::note(&ws, &facts, note.clone(), None, false)?;
     note = json!({"workspace":key,"scope":scope,"action":"generate","base":state["revision"],"stamp":state["factStamp"],"specId":r["id"],"revision":r["revision"]});
@@ -70,6 +68,6 @@ fn import_scan_recover_accept_propose_remove_and_recreate() -> anyhow::Result<()
     assert_ne!(ws.projects[0].id.0, "backend");
     let detail = spec::operate(&ws, &facts, json!({"id":r["id"]}), false, false, true)?;
     assert_eq!(detail["invalidScopes"], json!([scope]));
-    assert_eq!(detail["record"]["stage"], "accepted");
+    assert_eq!(detail["record"]["stage"], "done");
     Ok(())
 }

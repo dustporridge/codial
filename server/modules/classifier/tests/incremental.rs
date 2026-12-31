@@ -1,6 +1,6 @@
 use codial_classifier::{
     incremental::{feedback_units, ChangeSet},
-    planning::{domains, modules},
+    planning::modules,
     review::{classify_queue, Decision, Reviews},
 };
 use serde_json::json;
@@ -117,12 +117,8 @@ fn plan_contexts_and_status_agree_for_missing_references_and_locks() -> anyhow::
         ]}
     });
     let graph = json!({"projects":[{"id":"p"},{"id":"q"}],"modules":[
-    {"projectId":"p","id":"a"},{"projectId":"p","id":"auto:b"},
-    {"projectId":"p","id":"c"},{"projectId":"p","id":"manual"}],
-    "businessDomains":[
-        {"id":"changed","confirmedBy":"agent","members":[{"projectId":"p","moduleId":"a"},{"projectId":"p","moduleId":"gone"}]},
-        {"id":"locked","confirmedBy":"human","dirty":true,"members":[{"projectId":"p","moduleId":"manual"}]},
-        {"id":"other","confirmedBy":"agent","dirty":true,"members":[{"projectId":"q","moduleId":"missing"}]}
+        {"projectId":"p","id":"a"},{"projectId":"p","id":"auto:b"},
+        {"projectId":"p","id":"c"},{"projectId":"p","id":"manual"}
     ]});
     let mut extra = BTreeMap::from([(
         "modules".into(),
@@ -146,25 +142,5 @@ fn plan_contexts_and_status_agree_for_missing_references_and_locks() -> anyhow::
         &json!({"filter":"auto"}),
     )?;
     assert_eq!(ctx["total"], l3.pending);
-    assert_eq!(changes.l5.human.len(), 1);
-    assert_eq!(changes.l5.dirty.len(), 1);
-    assert_eq!(changes.l5.dirty[0].missing_members, 1);
-    assert_eq!(changes.l5.unassigned.len(), 1);
-    let context = |filter: &str| {
-        domains::context(
-            &graph,
-            "business_domain_plan_context",
-            &json!({"filter":filter}),
-        )
-    };
-    let dirty = context("dirty")?;
-    assert_eq!(dirty["total"], 1);
-    assert_eq!(dirty["modules"][0]["id"], "a");
-    assert_eq!(
-        dirty["businessDomains"][0]["members"][1]["moduleId"],
-        "gone"
-    );
-    assert_eq!(dirty["businessDomains"][1]["humanLocked"], true);
-    assert_eq!(context("unassigned")?["modules"][0]["id"], "c");
     Ok(())
 }

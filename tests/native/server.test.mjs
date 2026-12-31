@@ -949,17 +949,9 @@ test('SDK module draft is scoped, revision checked and durable', {timeout:30000}
     api=await open();
     assert.ok((await api.domains()).domains.some(d=>d.id==='mall-order'));
     const board=await api.workbench();
-    const domain={id:'bd-orders',name:'订单履约',summary:'查询订单',rationale:'订单模块',
-      evidence:[{kind:'module',id:'mall-order'}],
-      members:[{projectId:'orders',moduleId:'mall-order',scope:'all',role:'core'}]};
-    await assert.rejects(api.saveBusinessDomain('stale',domain));
-    assert.equal((await api.saveBusinessDomain(board.revision,domain)).applied,true);
-    await stop(child); child=null;
-    api=await open();
-    const restored=await api.workbench();
-    assert.ok(restored.businessDomains.some(d=>d.id===domain.id));
-    assert.equal((await api.deleteBusinessDomain(restored.revision,domain.id)).deleted,true);
-    assert.ok(!(await api.workbench()).businessDomains.some(d=>d.id===domain.id));
+    assert.ok(typeof board.revision==='string' && board.revision.length>0);
+    assert.ok(board.modules.some(m=>m.id==='mall-order' && m.projectId==='orders'));
+    assert.equal('businessDomains' in board,false);
   } finally {
     if(child)await stop(child);
     await rm(dir,{recursive:true,force:true,maxRetries:5});

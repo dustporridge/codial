@@ -31,14 +31,13 @@ fn module_scope(project: &str, module: &str) -> Value {
 pub(in crate::ui::app) enum Selection {
     Unit(String),
     Module(String),
-    Domain(String),
     Project(String),
     Workspace,
     Empty,
 }
 
 impl Selection {
-    /// Returns the direct 4-tier node scope (`workspace / project / domain / module`),
+    /// Returns the direct 3-tier node scope (`workspace / project / module`),
     /// or `None` for class-level (`Unit`) focus which has no standalone status document.
     pub(in crate::ui::app) fn direct_scope(
         &self,
@@ -83,7 +82,6 @@ impl Selection {
                 let m = facts.domains.domains.iter().find(|m| m.id == *mid)?;
                 Some(module_scope(&m.project_id, mid))
             }
-            Self::Domain(id) => Some(json!({"kind":"domain","domainId":id})),
             Self::Project(id) => Some(project_scope(id)),
             Self::Workspace => Some(json!({"kind":"workspace"})),
             Self::Empty => None,
@@ -127,9 +125,6 @@ impl CodialApp {
         }
         if let Some(pid) = id.strip_prefix("project:") {
             return Selection::Project(pid.to_owned());
-        }
-        if let Some(did) = &self.domains.active {
-            return Selection::Domain(did.clone());
         }
         if self.has_workspace() { Selection::Workspace } else { Selection::Empty }
     }

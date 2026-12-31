@@ -346,24 +346,6 @@ fn apply_step(value:&Value, extra:&mut BTreeMap<String,Value>) {
             }
         }
     }
-    for d in extra
-        .get_mut("businessDomains")
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-    {
-        evidence(d, &map);
-        for m in d["members"].as_array_mut().into_iter().flatten() {
-            for id in m
-                .get_mut("chainIds")
-                .and_then(Value::as_array_mut)
-                .into_iter()
-                .flatten()
-            {
-                remap(id, &map);
-            }
-        }
-    }
     for f in extra
         .get_mut("layerFeedback")
         .and_then(Value::as_array_mut)

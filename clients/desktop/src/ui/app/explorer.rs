@@ -40,9 +40,7 @@ impl CodialApp {
                     }),
             );
         }
-        let expanded = !self.expanded_nodes.contains("workbench:closed");
         let active = self.layout.workbench_active()
-            && self.domains.active.is_none()
             && matches!(
                 self.inspector_selection(),
                 specs::inspector::Selection::Workspace
@@ -70,26 +68,10 @@ impl CodialApp {
                 .flex()
                 .items_center()
                 .h(px(26.))
-                .px(px(6.))
-                .gap(px(4.))
+                .px(px(8.))
+                .gap(px(6.))
                 .when(active, |r| r.bg(Theme::bg_selected()))
                 .when(!active, |r| r.hover(|s| s.bg(Theme::bg_hover())))
-                .child(
-                    div()
-                        .id("workbench-toggle")
-                        .w(px(16.))
-                        .h(px(18.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.toggle_expand("workbench:closed".into());
-                            cx.notify();
-                        }))
-                        .child(tree::chevron(expanded, Theme::accent_blue())),
-                )
                 .child(glyph(Icon::Module, Theme::accent_purple()))
                 .child(
                     div()
@@ -108,7 +90,7 @@ impl CodialApp {
                         .cursor_pointer()
                         .child(crate::tr!("explorer-workbench"))
                         .on_click(cx.listener(|s, _, _, cx| {
-                            s.enter_workbench_domain(None);
+                            s.enter_workbench();
                             cx.notify();
                         })),
                 )
@@ -129,157 +111,6 @@ impl CodialApp {
                     )
                 }),
         );
-        if expanded {
-            for d in self
-                .facts
-                .workbench
-                .iter()
-                .flat_map(|g| &g.business_domains)
-            {
-                let did = d.id.clone();
-                let dom_open_key = format!("wb-dom-open:{did}");
-                let dom_open = self.expanded_nodes.contains(&dom_open_key);
-                let has_members = !d.members.is_empty();
-                let selected =
-                    self.domains.active.as_ref() == Some(&did) && self.layout.workbench_active();
-                let toggle_key = dom_open_key.clone();
-                let did_click = did.clone();
-                card = card.child(
-                    div()
-                        .id(SharedString::from(format!("wb-dom:{did}")))
-                        .flex()
-                        .items_center()
-                        .h(px(23.))
-                        .pl(px(12.))
-                        .pr(px(8.))
-                        .gap(px(4.))
-                        .text_size(px(11.5))
-                        .cursor_pointer()
-                        .tooltip(tree::tooltip(d.name.clone()))
-                        .when(selected, |r| r.bg(Theme::bg_selected()))
-                        .when(!selected, |r| r.hover(|s| s.bg(Theme::bg_hover())))
-                        .on_click(cx.listener(move |s, _, _, cx| {
-                            s.enter_workbench_domain(Some(did_click.clone()));
-                            cx.notify();
-                        }))
-                        .child(if has_members {
-                            div()
-                                .id(SharedString::from(format!("wb-dom-toggle:{did}")))
-                                .w(px(14.))
-                                .h(px(18.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    cx.stop_propagation();
-                                    s.toggle_expand(toggle_key.clone());
-                                    cx.notify();
-                                }))
-                                .child(tree::chevron(dom_open, Theme::text_muted()))
-                                .into_any_element()
-                        } else {
-                            div().w(px(14.)).flex_none().into_any_element()
-                        })
-                        .child(glyph(Icon::Package, Theme::accent_purple()))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(if selected {
-                                    Theme::accent_blue()
-                                } else {
-                                    Theme::text_primary()
-                                })
-                                .child(d.name.clone()),
-                        )
-                        .when(d.dirty, |r| {
-                            r.child(
-                                div()
-                                    .text_size(px(10.))
-                                    .text_color(Theme::accent_amber())
-                                    .child(crate::i18n::t("directory-pending")),
-                            )
-                        })
-                        .child(
-                            div()
-                                .text_size(px(10.))
-                                .text_color(Theme::text_muted())
-                                .child(d.members.len().to_string()),
-                        ),
-                );
-                if dom_open {
-                    for mem in &d.members {
-                        let mid = mem.module_id.clone();
-                        let project = mem.project_id.clone();
-                        let domain = d.id.clone();
-                        let chosen = self.board.member_highlighted(&domain, &project, &mid);
-                        let mname = self
-                            .facts
-                            .domains
-                            .domains
-                            .iter()
-                            .find(|m| m.id == mem.module_id && m.project_id == mem.project_id)
-                            .map(|m| m.name.clone())
-                            .unwrap_or_else(|| mem.module_id.clone());
-                        let tag = if mem.role == "support" {
-                            crate::i18n::t("directory-support")
-                        } else {
-                            crate::i18n::t("directory-core")
-                        };
-                        let tip = format!("{mname} ({} · {tag})", mem.project_id);
-                        card = card.child(
-                            div()
-                                .id(SharedString::from(format!(
-                                    "wb-dom-mem:{domain}:{project}:{mid}"
-                                )))
-                                .flex()
-                                .items_center()
-                                .h(px(22.))
-                                .pl(px(30.))
-                                .pr(px(8.))
-                                .gap(px(4.))
-                                .text_size(px(11.))
-                                .cursor_pointer()
-                                .tooltip(tree::tooltip(tip))
-                                .when(chosen, |r| r.bg(Theme::bg_selected()))
-                                .when(!chosen, |r| r.hover(|s| s.bg(Theme::bg_hover())))
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    if s.domains.active.as_deref() != Some(domain.as_str())
-                                        || !s.layout.workbench_active()
-                                    {
-                                        s.enter_workbench_domain(Some(domain.clone()));
-                                    }
-                                    s.board.toggle_member(&domain, &project, &mid);
-                                    cx.notify();
-                                }))
-                                .child(glyph(Icon::Layers, Theme::accent_blue()))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(if chosen {
-                                            Theme::accent_blue()
-                                        } else {
-                                            Theme::text_secondary()
-                                        })
-                                        .child(mname),
-                                )
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(px(9.5))
-                                        .text_color(Theme::text_muted())
-                                        .child(format!("{}·{tag}", mem.project_id)),
-                                ),
-                        );
-                    }
-                }
-            }
-        }
         list.child(card)
     }
 

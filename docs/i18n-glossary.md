@@ -8,8 +8,7 @@
 | :--- | :--- | :--- | :--- |
 | `workspace` | 工作区 | Workspace | 顶级目录容器 |
 | `project` | 工程 | Project | 工作区下的单个代码仓库/子工程 |
-| `workbench` | 项目工作台 | Workbench | 跨工程总览画布 |
-| `business_domain` | 业务域 | Business Domain | L5 跨工程业务聚合 |
+| `workbench` | 项目工作台 | Workbench | 跨工程总览画布（工程泳道 + 模块关联图） |
 | `business_module` | 工程模块 / 业务模块 | Module | L3 工程内功能模块 |
 | `feature_flow` | 功能链路 | Feature Flow | 模块内调用链 |
 | `classification` | 基础分类 | Classification | L1 代码角色分类 |
@@ -31,14 +30,14 @@
 | 规范模式 | Spec | Spec |
 | 协作 / 提案 | 采纳提案 | Accept Proposal |
 | 画布节点粒度 | 精简 / 标准 / 完善 | Compact / Standard / Detailed |
-| 画布边过滤 | 同工程 / 域外关联 | Intra-project / External |
+| 画布边过滤与聚焦 | 同工程 / 仅关联 / 双向 / 上游 / 下游 | Intra-project / Related Only / Both / Upstream / Downstream |
 
 ## 不自动翻译的内容边界
 
 - 代码标识符（类名、方法名、变量名、包名）
 - 文件路径、路由地址、API URL
 - MCP 工具名与协议字段
-- 已有的业务模块名与业务域名
+- 已有的业务模块名与工程名
 - 用户编写的 Spec 文档与状态文档
 - 历史 Agent 对话内容（模型随用户输入语言自动适配）
 - 编译器与第三方工具原始日志

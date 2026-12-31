@@ -4,7 +4,7 @@ use codial_classifier::{incremental::ChangeSet, review::Reviews};
 use codial_found::config::WorkspaceConfig;
 use serde_json::{json, Value};
 
-fn action(l1: usize, responsibilities:usize, cleanup:usize, l3: usize, l5: usize) -> &'static str {
+fn action(l1: usize, responsibilities: usize, cleanup: usize, l3: usize) -> &'static str {
     if l1 > 0 {
         "classify_incremental"
     } else if responsibilities > 0 {
@@ -13,8 +13,6 @@ fn action(l1: usize, responsibilities:usize, cleanup:usize, l3: usize, l5: usize
         "module_plan_cleanup"
     } else if l3 > 0 {
         "module_incremental"
-    } else if l5 > 0 {
-        "domain_incremental"
     } else {
         "none"
     }
@@ -47,8 +45,8 @@ pub fn summarize(
     let (mut reused, mut moved, mut orphaned) = (0, 0, 0);
     let (mut drifted, mut changed, mut missing) = (0, 0, 0);
     let (mut confirmed, mut automatic) = (0, 0);
-    let (mut responsibilities, mut cleanup) = (0,0);
-    let mut human = changes.l5.human.len();
+    let (mut responsibilities, mut cleanup) = (0, 0);
+    let mut human = 0;
     for project in &config.projects {
         let pid = project.id.0.as_str();
         let Some(p) = changes.projects.get(pid) else {
@@ -68,26 +66,24 @@ pub fn summarize(
         inherited += p.l3.auto_inherited_chains;
         confirmed += p.l3.confirmed_modules;
         automatic += p.l3.auto_modules;
-        let reviews = p.responsibility_reviews.iter().filter(|r| r["locked"] != true).count();
+        let reviews = p
+            .responsibility_reviews
+            .iter()
+            .filter(|r| r["locked"] != true)
+            .count();
         responsibilities += reviews;
         cleanup += p.l3.cleanup_pending;
-        let manual = p.l1.human_pending + p.l3.human_pending + p.responsibility_reviews.len() - reviews;
+        let manual =
+            p.l1.human_pending + p.l3.human_pending + p.responsibility_reviews.len() - reviews;
         human += manual;
-        let next = action(p.l1.pending,reviews,p.l3.cleanup_pending, p.l3.pending, p.unassigned_modules);
+        let next = action(p.l1.pending, reviews, p.l3.cleanup_pending, p.l3.pending);
         projects.push(json!({
             "projectId":pid,"name":project.name.as_deref().unwrap_or(pid),
-            "l1":p.l1,"l3":p.l3,"responsibilityReviews":p.responsibility_reviews,"l5":{"unassignedConfirmedModules":p.unassigned_modules},
+            "l1":p.l1,"l3":p.l3,"responsibilityReviews":p.responsibility_reviews,
             "needsAgent":next!="none","needsHuman":manual>0,"recommendedAction":next
         }));
     }
-    let unassigned: Vec<_> = changes
-        .l5
-        .unassigned
-        .iter()
-        .map(|m| json!({"id":m["id"],"projectId":m["projectId"],"name":m["name"]}))
-        .collect();
-    let l5 = unassigned.len() + changes.l5.dirty.len();
-    let next = action(l1,responsibilities,cleanup, l3, l5);
+    let next = action(l1, responsibilities, cleanup, l3);
     json!({
         "revision":wb["revision"],
         "parserVersion":codial_classifier::scan::PARSER_VERSION,
@@ -96,15 +92,12 @@ pub fn summarize(
         "parserOutdatedProjects":outdated_projects,
         "needsAgent":next!="none","needsHuman":human>0,"recommendedAction":next,
         "summary":{
-            "l1Pending":l1,"responsibilityPending":responsibilities,"cleanupPending":cleanup,"l3Pending":l3,"l3AutoInherited":inherited,"l5Pending":l5,
+            "l1Pending":l1,"responsibilityPending":responsibilities,"cleanupPending":cleanup,"l3Pending":l3,"l3AutoInherited":inherited,
             "l1Reused":reused,"l1Inherited":moved,"orphanDecisions":orphaned,
             "l3Drifted":drifted,"l3Changed":changed,"staleModuleChains":missing,
-            "humanPending":human,"dirtyDomains":changes.l5.dirty.len(),
-            "unassignedConfirmedModules":unassigned.len(),
+            "humanPending":human,
             "totalConfirmedModules":confirmed,"totalAutoModules":automatic
         },
-        "l5":{"unassignedConfirmedModules":unassigned,"dirtyDomains":changes.l5.dirty,
-            "humanDomains":changes.l5.human},
         "projects":projects
     })
 }
@@ -127,7 +120,7 @@ mod tests {
     }
 
     #[test]
-    fn prune_workspace_config_removes_deleted_project_domains_and_marks_partial_dirty() {
+    fn prune_workspace_config_removes_deleted_project_modules_and_drafts() {
         let mut cfg = WorkspaceConfig {
             name: "ws".into(),
             projects: vec![proj("backend"), proj("frontend")],
@@ -146,64 +139,18 @@ mod tests {
         );
         cfg.extra.insert(
             "businessDomains".into(),
-            json!([
-                {
-                    "id": "domain:eval-only",
-                    "name": "综测域",
-                    "members": [
-                        {"projectId": "idbackend", "moduleId": "idbackend:eval", "scope": "all", "role": "core"}
-                    ],
-                    "evidence": [{"kind": "module", "id": "idbackend:eval"}]
-                },
-                {
-                    "id": "domain:shared",
-                    "name": "共享域",
-                    "members": [
-                        {"projectId": "backend", "moduleId": "backend:auth", "scope": "all", "role": "core"},
-                        {"projectId": "idbackend", "moduleId": "idbackend:eval", "scope": "all", "role": "support"}
-                    ],
-                    "evidence": [
-                        {"kind": "module", "id": "backend:auth"},
-                        {"kind": "module", "id": "idbackend:eval"}
-                    ]
-                },
-                {
-                    "id": "domain:support-only-left",
-                    "name": "仅剩支撑成员",
-                    "members": [
-                        {"projectId": "idbackend", "moduleId": "idbackend:eval", "scope": "all", "role": "core"},
-                        {"projectId": "backend", "moduleId": "backend:auth", "scope": "all", "role": "support"}
-                    ]
-                }
-            ]),
-        );
-        cfg.extra.insert(
-            "businessDomainDraft".into(),
-            json!({
-                "proposalId": "d1",
-                "domains": [{
-                    "id": "domain:draft",
-                    "members": [{"projectId": "idbackend", "moduleId": "idbackend:eval", "scope": "all", "role": "core"}]
-                }]
-            }),
+            json!([{"id": "legacy:domain", "name": "历史域", "members": []}]),
         );
 
         assert!(prune_workspace_config(&mut cfg));
         assert_eq!(cfg.extra["modules"].as_array().unwrap().len(), 1);
         assert!(cfg.extra["moduleDrafts"].get("idbackend").is_none());
         assert!(cfg.extra["moduleDrafts"].get("backend").is_some());
-        assert!(cfg.extra.get("businessDomainDraft").is_none());
-
-        let domains = cfg.extra["businessDomains"].as_array().unwrap();
-        assert_eq!(domains.len(), 1);
-        assert_eq!(domains[0]["id"], "domain:shared");
-        assert_eq!(domains[0]["dirty"], true);
-        assert_eq!(domains[0]["members"].as_array().unwrap().len(), 1);
-        assert_eq!(domains[0]["evidence"].as_array().unwrap().len(), 1);
+        assert!(cfg.extra["businessDomains"].is_array());
     }
 
     #[test]
-    fn summarize_requires_evidence_for_same_anchor_and_unassigned_l5_modules() {
+    fn summarize_requires_evidence_for_same_anchor_l3_modules() {
         let mut cfg = WorkspaceConfig {
             name: "ws".into(),
             projects: vec![proj("backend")],
@@ -237,7 +184,7 @@ mod tests {
         assert_eq!(state["summary"]["l1Pending"], 0);
         assert_eq!(state["summary"]["l3Pending"], 1);
         assert_eq!(state["summary"]["l3AutoInherited"], 0);
-        assert_eq!(state["summary"]["l5Pending"], 1);
+        assert!(state["summary"].get("l5Pending").is_none());
         assert_eq!(state["recommendedAction"], "module_incremental");
     }
 }

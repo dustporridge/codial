@@ -37,6 +37,6 @@ cargo run
 
 桌面端（GPUI 0.3）和 Web 通过 HTTP 与 SSE 访问同一 Rust 服务。`app` 连接客户端、CLI 和 MCP，编排五个业务模块（`found`、`classifier`、`agent`、`spec`、`ui`）；`shared` 提供公共类型、错误码、文件和 SQLite 工具。服务端共七个 crate，只生成一个 `codial` 程序。
 
-一次扫描从 Found 读取工程配置，由 Classifier 生成源码事实、语义分类与调用关系。Agent 通过 ACP 对话并调用 MCP 工具提出修正或实施改动。Spec 按真实节点 ID 关联变更，UI 设计模式通过本地 Vite 沙箱预览组件并把批注与修改快照直连 Agent。业务域成员关系表达协作范围，工程间调用仍须有契约证据。
+一次扫描从 Found 读取工程配置，由 Classifier 生成源码事实、语义分类与调用关系。Agent 通过 ACP 对话并调用 MCP 工具提出修正或实施改动。Spec 按真实节点 ID 关联变更，UI 设计模式通过本地 Vite 沙箱预览组件并把批注与修改快照直连 Agent。项目工作台按工程泳道展示各模块与经过契约验证的跨工程关联，并支持按模块或功能链路做多跳上下游聚焦探索。
 
 [仓库入口](../README.md) · [服务端工作区](../server/Cargo.toml) · [客户端](../clients)

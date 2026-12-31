@@ -25,8 +25,8 @@ impl CodialApp {
             .into_any_element()
     }
 
-    /// Renders the 4-tier bidirectional lineage & detail inspector for any selected
-    /// Class (CodeUnit), FeatureChain, BusinessModule, or BusinessDomain.
+    /// Renders the 3-tier bidirectional lineage & detail inspector for any selected
+    /// Class (CodeUnit), FeatureChain, BusinessModule, Project, or Workspace.
     fn node_structure(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         // 1) Class / Method inspected: keep hierarchy breadcrumb + unit metadata
         if let Some(inspected_id) = self.inspected.as_deref() {
@@ -87,19 +87,6 @@ impl CodialApp {
 
         let project = match self.inspector_selection() {
             Selection::Module(_) => return self.module_inspector(cx).into_any_element(),
-            Selection::Domain(did) => {
-                if let Some(domain) = self
-                    .facts
-                    .workbench
-                    .as_ref()
-                    .and_then(|wb| wb.business_domains.iter().find(|d| d.id == did))
-                {
-                    return self.domain_inspector(domain, cx).into_any_element();
-                }
-                return specs::hint(crate::i18n::t("explorer-domain-changed"))
-                    .p(px(12.))
-                    .into_any_element();
-            }
             Selection::Empty => {
                 return specs::hint(crate::i18n::t("explorer-select-project"))
                     .p(px(12.))
@@ -229,54 +216,28 @@ impl CodialApp {
                 .then_with(|| b.2.cmp(&a.2))
         });
         let modules: Vec<&BusinessModule> = mod_scores.into_iter().map(|x| x.0).collect();
+        let project_id = self
+            .facts
+            .units
+            .iter()
+            .find(|u| u.id == base_id)
+            .map(|u| u.project_id.as_str())
+            .or_else(|| modules.first().map(|m| m.project_id.as_str()));
 
-        // Collect all owning domains, prioritizing active context -> core role -> support role.
-        let mut dom_scores: Vec<(&crate::api::types::BusinessDomain, String)> = Vec::new();
-        let mut seen_doms = HashSet::new();
-        for m in &modules {
-            for d in self
-                .facts
-                .workbench
-                .as_ref()
-                .into_iter()
-                .flat_map(|wb| &wb.business_domains)
-            {
-                if let Some(mem) = d
-                    .members
-                    .iter()
-                    .find(|mem| mem.module_id == m.id && mem.project_id == m.project_id)
-                {
-                    if seen_doms.insert(d.id.as_str()) {
-                        dom_scores.push((d, mem.role.clone()));
-                    }
-                }
-            }
-        }
-        let ctx_dom = self.domains.active.as_deref();
-        dom_scores.sort_by(|a, b| {
-            let a_ctx = ctx_dom == Some(a.0.id.as_str());
-            let b_ctx = ctx_dom == Some(b.0.id.as_str());
-            let a_core = a.1 != "support";
-            let b_core = b.1 != "support";
-            b_ctx.cmp(&a_ctx).then_with(|| b_core.cmp(&a_core))
-        });
-
-        self.render_hierarchy_breadcrumb(&dom_scores,&modules,Some(unit_label),"unit",cx)
+        self.render_hierarchy_breadcrumb(project_id, &modules, Some(unit_label), "unit", cx)
     }
 
-    /// Renders a 3-segment breadcrumb (`业务域 (+N) / 业务模块 (+N) / 具体类`)
+    /// Renders a 3-segment breadcrumb (`工程 / 业务模块 (+N) / 具体类`)
     /// with collapsible multi-owner selectors for jump navigation.
     fn render_hierarchy_breadcrumb(
         &self,
-        domains: &[(&crate::api::types::BusinessDomain, String)],
+        project_id: Option<&str>,
         modules: &[&BusinessModule],
         leaf_label: Option<&str>,
         scope_tag: &str,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
-        let dom_key = format!("crumb:{scope_tag}:domains");
         let mod_key = format!("crumb:{scope_tag}:modules");
-        let dom_open = self.expanded_nodes.contains(&dom_key);
         let mod_open = self.expanded_nodes.contains(&mod_key);
 
         let mut bar = div()
@@ -286,12 +247,18 @@ impl CodialApp {
             .gap(px(4.))
             .text_size(px(11.));
 
-        // Segment 1: Business Domain
-        if let Some((primary, _)) = domains.first() {
-            let did = primary.id.clone();
+        // Segment 1: Project
+        if let Some(pid) = project_id {
+            let pid_owned = pid.to_owned();
+            let pname = self
+                .tree
+                .iter()
+                .find(|p| p.project_id == pid)
+                .map(|p| p.project_name.clone())
+                .unwrap_or_else(|| pid.to_owned());
             bar = bar.child(
                 div()
-                    .id(SharedString::from(format!("crumb-dom-{scope_tag}-{did}")))
+                    .id(SharedString::from(format!("crumb-proj-{scope_tag}-{pid}")))
                     .px(px(5.))
                     .py(px(2.))
                     .rounded(px(4.))
@@ -300,53 +267,18 @@ impl CodialApp {
                     .cursor_pointer()
                     .hover(|s| s.bg(Theme::bg_hover()))
                     .on_click(cx.listener(move |a, _, _, cx| {
-                        a.enter_workbench_domain(Some(did.clone()));
+                        a.inspect_project(pid_owned.clone());
                         cx.notify();
                     }))
-                    .child(primary.name.clone()),
-            );
-            if domains.len() > 1 {
-                let extra = domains.len() - 1;
-                let key = dom_key.clone();
-                bar = bar.child(
-                    div()
-                        .id(SharedString::from(format!("crumb-dom-more-{scope_tag}")))
-                        .px(px(5.))
-                        .py(px(2.))
-                        .rounded(px(4.))
-                        .bg(if dom_open {
-                            Theme::bg_selected()
-                        } else {
-                            Theme::bg_card()
-                        })
-                        .text_size(px(10.))
-                        .text_color(Theme::accent_blue())
-                        .cursor_pointer()
-                        .hover(|s| s.bg(Theme::bg_hover()))
-                        .on_click(cx.listener(move |a, _, _, cx| {
-                            a.toggle_expand(key.clone());
-                            cx.notify();
-                        }))
-                        .flex()
-                        .items_center()
-                        .child(format!("+{extra}"))
-                        .child(icon(if dom_open { Icon::Up } else { Icon::Down })),
-                );
-            }
-        } else {
-            bar = bar.child(
-                div()
-                    .px(px(5.))
-                    .py(px(2.))
-                    .rounded(px(4.))
-                    .text_color(Theme::text_muted())
-                    .child(crate::i18n::t("explorer-no-domain")),
+                    .child(pname),
             );
         }
 
         // Segment 2: Business Module (shown for module & unit views)
         if leaf_label.is_some() || !modules.is_empty() {
-            bar = bar.child(div().text_color(Theme::text_muted()).child("/"));
+            if project_id.is_some() {
+                bar = bar.child(div().text_color(Theme::text_muted()).child("/"));
+            }
             if let Some(primary) = modules.first() {
                 let mid = primary.id.clone();
                 let mname = primary.name.clone();
@@ -431,60 +363,6 @@ impl CodialApp {
 
         let mut wrap = div().flex().flex_col().gap(px(6.)).child(bar);
 
-        // Clean dropdown for multiple domains
-        if dom_open && domains.len() > 1 {
-            let mut menu = div()
-                .id(SharedString::from(format!("crumb-dom-menu-{scope_tag}")))
-                .max_h(px(124.))
-                .overflow_y_scroll()
-                .on_scroll(|_, _, cx| cx.stop_propagation())
-                .flex()
-                .flex_col()
-                .py(px(4.))
-                .rounded(px(6.))
-                .bg(Theme::bg_panel_header())
-                .border_1()
-                .border_color(Theme::border())
-                .text_size(px(11.));
-            for (d, role) in domains {
-                let did = d.id.clone();
-                let key = dom_key.clone();
-                let tag = if role == "support" { "支撑" } else { "核心" };
-                menu = menu.child(
-                    div()
-                        .id(SharedString::from(format!("crumb-pick-dom-{scope_tag}-{did}")))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .px(px(10.))
-                        .py(px(4.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(Theme::bg_hover()))
-                        .on_click(cx.listener(move |a, _, _, cx| {
-                            a.expanded_nodes.remove(&key);
-                            a.enter_workbench_domain(Some(did.clone()));
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(Theme::text_primary())
-                                .child(d.name.clone()),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(10.))
-                                .text_color(Theme::text_muted())
-                                .child(tag),
-                        ),
-                );
-            }
-            wrap = wrap.child(menu);
-        }
-
         // Clean dropdown for multiple modules
         if mod_open && modules.len() > 1 {
             let mut menu = div()
@@ -558,29 +436,7 @@ impl CodialApp {
             .iter()
             .find(|m| self.selected_node_id == Some(format!("module:{}", m.id)))
         {
-            let mut doms: Vec<(&crate::api::types::BusinessDomain, String)> = self
-                .facts
-                .workbench
-                .as_ref()
-                .into_iter()
-                .flat_map(|wb| &wb.business_domains)
-                .filter_map(|dom| {
-                    dom.members
-                        .iter()
-                        .find(|mem| mem.module_id == m.id && mem.project_id == m.project_id)
-                        .map(|mem| (dom, mem.role.clone()))
-                })
-                .collect();
-            let ctx_dom = self.domains.active.as_deref();
-            doms.sort_by(|a, b| {
-                let a_ctx = ctx_dom == Some(a.0.id.as_str());
-                let b_ctx = ctx_dom == Some(b.0.id.as_str());
-                let a_core = a.1 != "support";
-                let b_core = b.1 != "support";
-                b_ctx.cmp(&a_ctx).then_with(|| b_core.cmp(&a_core))
-            });
-
-            // Top breadcrumb: 业务域 (+N) / 业务模块
+            // Top breadcrumb: 工程 / 业务模块
             root = root.child(
                 div()
                     .flex_none()
@@ -588,42 +444,17 @@ impl CodialApp {
                     .py(px(10.))
                     .border_b_1()
                     .border_color(Theme::border())
-                    .child(self.render_hierarchy_breadcrumb(&doms, &[m], None, "module", cx)),
+                    .child(self.render_hierarchy_breadcrumb(
+                        Some(m.project_id.as_str()),
+                        &[m],
+                        None,
+                        "module",
+                        cx,
+                    )),
             );
         }
 
         root.child(self.inspector_note_section(cx))
-    }
-
-    fn domain_inspector(
-        &self,
-        dom: &crate::api::types::BusinessDomain,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let title_bar = div()
-            .flex_none()
-            .px(px(12.))
-            .py(px(10.))
-            .border_b_1()
-            .border_color(Theme::border())
-            .child(
-                div()
-                    .truncate()
-                    .text_size(px(13.5))
-                    .text_color(Theme::text_primary())
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!("业务域 · {}", dom.name)),
-            );
-
-        div()
-            .size_full()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .bg(Theme::bg_panel())
-            .child(title_bar)
-            .child(self.inspector_note_section(cx))
     }
 
     pub(super) fn inspect_card(

@@ -382,6 +382,9 @@ async fn verify_notes(api: &Router, key: &Value, root: &std::path::Path, scope: 
         )
         .await;
     }
+    let refreshed = ok(api, &url, Value::Null).await;
+    assert_eq!(refreshed["factsChanged"], true);
+    body["stamp"] = refreshed["stamp"].clone();
     body["revision"] = r["revision"].clone();
     let proposal = ok(api, path, body.clone()).await;
     assert_eq!(proposal["proposal"]["content"], "# Updated");

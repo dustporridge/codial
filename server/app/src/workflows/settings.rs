@@ -86,12 +86,6 @@ impl Workspace {
                     &body,
                 )?
             }
-            op if op.starts_with("business-domains/") => super::business_domains::update(
-                &mut cfg,
-                facts,
-                &op["business-domains/".len()..],
-                &body,
-            )?,
             "profiles" => {
                 let selection: ProfileSelection = serde_json::from_value(body)?;
                 ensure!(

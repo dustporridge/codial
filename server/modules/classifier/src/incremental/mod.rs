@@ -1,6 +1,5 @@
 //! Read-only evaluation of a projected snapshot. This layer never writes reviews or plans.
 pub mod chains;
-pub mod domains;
 pub mod fingerprint;
 pub mod identity;
 pub mod legacy;
@@ -12,7 +11,7 @@ use crate::model::{
     review::{Author, Reviews},
 };
 use planning::{assignment, owners, Assignment};
-pub use planning::{DomainChanges, ModuleChanges};
+pub use planning::ModuleChanges;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -44,12 +43,10 @@ pub struct ProjectChanges {
     pub l1: ReviewChanges,
     pub l3: ModuleChanges,
     pub responsibility_reviews: Vec<Value>,
-    pub unassigned_modules: usize,
 }
 
 pub struct ChangeSet<'a> {
     pub projects: BTreeMap<&'a str, ProjectChanges>,
-    pub l5: DomainChanges<'a>,
 }
 
 impl<'a> ChangeSet<'a> {
@@ -189,12 +186,6 @@ impl<'a> ChangeSet<'a> {
                 }
             }
         }
-        let l5 = DomainChanges::evaluate(graph, project);
-        for module in &l5.unassigned {
-            if let Some(p) = projects.get_mut(text(module, "projectId")) {
-                p.unassigned_modules += 1;
-            }
-        }
-        Self { projects, l5 }
+        Self { projects }
     }
 }

@@ -8,7 +8,6 @@ mod workbench;
 mod explorer;
 mod code_view;
 use explorer::DirectoryMode;
-mod business_domains;
 mod canvas_tab;
 mod chrome;
 mod sidebar_tree;
@@ -146,7 +145,6 @@ pub struct CodialApp {
     notes: knowledge::Notes,
     inspector_note: knowledge::Notes,
     inspector_drafts: HashMap<String, knowledge::Notes>,
-    domains: business_domains::Browser,
     board: workbench::State,
     ui_design: ui_design::UiDesignState,
     agent: agent::Agent,
@@ -423,7 +421,6 @@ impl CodialApp {
             notes: Default::default(),
             inspector_note: Default::default(),
             inspector_drafts: Default::default(),
-            domains: Default::default(),
             board: Default::default(),
             selected_feature: None,
             connected: false,
@@ -640,6 +637,18 @@ impl CodialApp {
                 result,
             });
         });
+    }
+
+    pub(super) fn enter_workbench(&mut self) {
+        self.board = Default::default();
+        self.board.mode = self.canvas_prefs.canvas_mode;
+        self.layout.show_workbench();
+        let tab = self.layout.active_canvas().map(|(id, _)| id).unwrap_or(0);
+        self.canvas_viewports.remove(&tab);
+        self.inspected = None;
+        self.selected_feature = None;
+        self.selected_node_id = None;
+        self.sync_selection();
     }
 
     fn sync_selection(&mut self) {
@@ -977,7 +986,6 @@ impl CodialApp {
                     self.board.mode = self.canvas_prefs.canvas_mode;
                     self.ui_design.reset_for_workspace(cx);
                     self.code_view.reset_for_workspace();
-                    self.domains = Default::default();
                     self.specs = Default::default();
                     self.notes = Default::default();
                     self.inspector_note = Default::default();
@@ -1030,7 +1038,6 @@ impl CodialApp {
                         self.ui_design.detail = None;
                     }
                 }
-                self.domains.sync(self.facts.workbench.as_ref());
                 self.board.sync(self.facts.workbench.as_ref());
                 if reconnect || !self.agent.initialized() {
                     self.init_agent();

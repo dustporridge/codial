@@ -471,8 +471,6 @@ pub struct SourceLayer {
 #[serde(default, rename_all = "camelCase")]
 pub struct Workbench {
     pub revision: String,
-    pub business_domains: Vec<BusinessDomain>,
-    pub pending: Option<BusinessDraft>,
     pub projects: Vec<BoardProject>,
     pub modules: Vec<BoardModule>,
     pub edges: Vec<BoardEdge>,
@@ -506,42 +504,6 @@ pub struct BoardEdge {
     pub from: String,
     pub to: String,
     pub label: String,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize, Default)]
-#[serde(default, rename_all = "camelCase")]
-pub struct BusinessDomain {
-    pub id: String,
-    pub name: String,
-    pub summary: String,
-    pub rationale: String,
-    pub members: Vec<BusinessMember>,
-    pub confirmed_by: String,
-    #[serde(default)]
-    pub dirty: bool,
-    #[serde(default)]
-    pub progress: Value,
-}
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BusinessMember {
-    pub project_id: String,
-    pub module_id: String,
-    pub scope: String,
-    #[serde(default = "default_member_role")]
-    pub role: String,
-    #[serde(default)]
-    pub chain_ids: Vec<String>,
-}
-fn default_member_role() -> String {
-    "core".to_owned()
-}
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BusinessDraft {
-    pub proposal_id: String,
-    pub stale: bool,
-    pub domains: Vec<BusinessDomain>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]

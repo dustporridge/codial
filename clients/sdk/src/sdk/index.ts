@@ -553,23 +553,7 @@ export class CodialClient {
   }
 
   async workbench() {
-    return this.get<{revision:string; businessDomains:{id:string}[]; pending?:{proposalId:string}}>('/api/workbench');
-  }
-
-  async deleteBusinessDomain(revision: string, id: string) {
-    return this.post<{deleted:boolean}>('/api/business-domains/delete', {revision, id});
-  }
-
-  async saveBusinessDomain(revision: string, domain: Record<string, unknown>) {
-    return this.post<{applied:boolean}>('/api/business-domains/save', {revision, domain});
-  }
-
-  async approveBusinessDomains(proposalId: string) {
-    return this.post('/api/business-domains/approve', {proposalId});
-  }
-
-  async discardBusinessDomains(proposalId: string) {
-    return this.post('/api/business-domains/discard', {proposalId});
+    return this.get<{revision:string; projects:unknown[]; modules:unknown[]; edges:unknown[]}>('/api/workbench');
   }
 
   async search(query: string): Promise<unknown[]> {

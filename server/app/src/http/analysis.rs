@@ -25,10 +25,6 @@ pub(super) fn router() -> Router<App> {
         .route("/api/requirements", get(requirements))
         .route("/api/profiles", get(get_profiles).post(save_profiles))
         .route("/api/intent", get(get_intent).post(save_intent))
-        .route(
-            "/api/business-domains/{action}",
-            post(change_business_domain),
-        )
         .route("/api/layer-status", get(layer_status))
         .route("/api/sync-state", get(sync_state))
         .route("/api/hierarchy/lineage", get(hierarchy_lineage))
@@ -70,15 +66,6 @@ async fn resource(
             }
             ws.module_plan("module_plan_context", &args)
                 .map_err(|e| ApiError::from_anyhow(StatusCode::BAD_REQUEST, e))?
-        }
-        "workbench" if q.contains_key("businessDomainId") => {
-            let graph = codial_app::workflows::workbench_view::project(&data, &ws.config);
-            codial_app::workflows::business_domains::context(
-                &graph,
-                "business_domain_context",
-                &json!({"id":q["businessDomainId"]}),
-            )
-            .map_err(|e| ApiError::from_anyhow(StatusCode::NOT_FOUND, e))?
         }
         "workbench" => codial_app::workflows::workbench_view::project(&data, &ws.config),
         "facts" if q.get("workbench").is_some_and(|v| v == "1") => {
@@ -227,7 +214,7 @@ async fn configure_key(app: App, key: &'static str, body: Value) -> Response {
         let (next, response) = ws
             .configure(key, body, &facts)
             .map_err(|e| ApiError::from_anyhow(StatusCode::BAD_REQUEST, e))?;
-        if key.starts_with("business-domains/") || key.starts_with("module_plan_") {
+        if key.starts_with("module_plan_") {
             codial_app::workflows::derive_views(Arc::make_mut(&mut facts), &next.config);
         }
         *app.current.blocking_write() = (Arc::new(next), facts);
@@ -252,21 +239,6 @@ async fn change_plan(
     configure_key(app, op, body).await
 }
 
-async fn change_business_domain(
-    State(app): State<App>,
-    Path(action): Path<String>,
-    Json(body): Json<Value>,
-) -> Response {
-    let op = match action.as_str() {
-        "save" => "business-domains/save",
-        "delete" => "business-domains/delete",
-        "approve" => "business-domains/approve",
-        "discard" => "business-domains/discard",
-        _ => return Err(ApiError::new(StatusCode::NOT_FOUND, "未知业务域操作")),
-    };
-    configure_key(app, op, body).await
-}
-
 async fn save_profiles(State(app): State<App>, Json(body): Json<Value>) -> Response {
     configure_key(app, "profiles", body).await
 }
@@ -275,10 +247,9 @@ async fn save_intent(State(app): State<App>, Json(body): Json<Value>) -> Respons
 }
 
 async fn hierarchy_lineage(State(app): State<App>, Query(q): Query<Filters>) -> Response {
-    let (ws, data) = app.current.read().await.clone();
+    let (_ws, data) = app.current.read().await.clone();
     let kind = q.get("kind").map(String::as_str).unwrap_or("unit");
     let id = q.get("id").map(String::as_str).unwrap_or("");
-    let lineage =
-        codial_app::workflows::workbench_view::resolve_lineage(&data, &ws.config, kind, id);
+    let lineage = codial_app::workflows::workbench_view::resolve_lineage(&data, kind, id);
     Ok(Json(serde_json::to_value(lineage).unwrap_or_default()))
 }

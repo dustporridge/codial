@@ -63,7 +63,7 @@ Codial 内置本机 MCP 服务，Agent 读取的是真实工程事实，不靠�
 | 工程事实 | `codial_facts`、`codial_unit_digest`、`codial_source_excerpt`、`codial_change_summary` |
 | 增量状态 | `codial_sync_state`、`codial_layer_status`、`codial_classify_queue` |
 | 分类复核 | `codial_classify_units` |
-| 模块与业务域规划 | `codial_module_plan_*`、`codial_business_domain_plan_*` |
+| 业务模块规划 | `codial_module_plan_context`、`codial_module_plan_propose`、`codial_module_plan_apply`、`codial_module_plan_cleanup` |
 | Spec | `codial_spec_targets`、`codial_spec_create`、`codial_spec_get`、`codial_spec_update`、`codial_spec_context` |
 | 状态文档 | `codial_note_sync_state`、`codial_note_save` |
 | 会话交接 | `codial_chat_context`、`codial_chat_history`、`codial_chat_sync_complete` |
@@ -74,7 +74,7 @@ Codial 内置本机 MCP 服务，Agent 读取的是真实工程事实，不靠�
 
 | 指令 | 作用 |
 |---|---|
-| `/codial` → 工作台 / 工程 | 增量同步：复核分类 → 归纳业务模块 → 规划业务域 → 同步缺失或过期的节点状态文档 |
+| `/codial` → 工作台 / 工程 | 增量同步：复核分类 → 归纳业务模块与清理陈旧链路 → 同步缺失或过期的节点状态文档 |
 | `/spec-create` | 基于真实节点创建结构化 Spec 草稿 |
 | `/spec-update` | 修订已有 Spec 的需求或开发文档 |
 | `/spec-run` | 按任务清单实施修改、运行测试，回写进度 |

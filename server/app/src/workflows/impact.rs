@@ -82,16 +82,7 @@ pub fn delta(ws: &Workspace, old: &Value, new: &Value) -> Value {
             }
         }
     }
-    let domains: Vec<_> = items(&after, "businessDomains")
-        .iter()
-        .filter(|d| {
-            items(d, "members")
-                .iter()
-                .any(|m| affected.contains(id(m, "moduleId")))
-        })
-        .map(|d| &d["id"])
-        .collect();
-    json!({"baseRevision":before["revision"],"revision":after["revision"],"modules":modules,"edges":edges,"features":features,"units":units,"affectedModules":affected,"affectedDomains":domains,"affectedChains":impacted,"at":new["generatedAt"]})
+    json!({"baseRevision":before["revision"],"revision":after["revision"],"modules":modules,"edges":edges,"features":features,"units":units,"affectedModules":affected,"affectedChains":impacted,"at":new["generatedAt"]})
 }
 
 pub fn publish(ws: &Workspace, old: &Value, data: &mut Value) {

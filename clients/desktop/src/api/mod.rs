@@ -26,7 +26,7 @@ fn api_error_message(path: &str, text: &str) -> Option<String> {
     let resource = path.strip_prefix("/api/")?.split(['/', '?']).next()?;
     if !matches!(
         resource,
-        "workspace" | "workspaces" | "projects" | "business-domains" | "spec" | "specs" | "ui"
+        "workspace" | "workspaces" | "projects" | "spec" | "specs" | "ui"
     ) {
         return None;
     }
