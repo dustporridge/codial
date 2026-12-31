@@ -25,6 +25,7 @@ pub(super) fn router() -> Router<App> {
         .route("/api/requirements", get(requirements))
         .route("/api/profiles", get(get_profiles).post(save_profiles))
         .route("/api/intent", get(get_intent).post(save_intent))
+        .route("/api/status-docs", get(get_status_docs).post(save_status_docs))
         .route("/api/layer-status", get(layer_status))
         .route("/api/sync-state", get(sync_state))
         .route("/api/hierarchy/lineage", get(hierarchy_lineage))
@@ -241,6 +242,12 @@ async fn change_plan(
 
 async fn save_profiles(State(app): State<App>, Json(body): Json<Value>) -> Response {
     configure_key(app, "profiles", body).await
+}
+async fn get_status_docs(State(app): State<App>, Query(q): Query<Filters>) -> Response {
+    inspect_key(app, "status-docs", q).await
+}
+async fn save_status_docs(State(app): State<App>, Json(body): Json<Value>) -> Response {
+    configure_key(app, "status_docs", body).await
 }
 async fn save_intent(State(app): State<App>, Json(body): Json<Value>) -> Response {
     configure_key(app, "intent", body).await

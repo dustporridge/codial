@@ -21,7 +21,23 @@ pub fn key(ws: &Workspace) -> String {
 }
 
 pub fn scopes(ws: &Workspace, facts: &Value) -> Vec<Target> {
-    let mut targets = note_scopes(ws, facts);
+    note_scopes(ws, facts)
+}
+
+/// 3-tier status document targets: Workspace + Project + Module.
+pub fn note_scopes(ws: &Workspace, facts: &Value) -> Vec<Target> {
+    let mut targets = vec![Target {
+        scope: Scope::Workspace,
+        label: ws.name.clone(),
+    }];
+    for p in &ws.projects {
+        targets.push(Target {
+            scope: Scope::Project {
+                project_id: p.id.0.clone(),
+            },
+            label: p.name.clone().unwrap_or_else(|| p.id.0.clone()),
+        });
+    }
     for m in items(&facts["domains"], "domains") {
         if let (Some(pid), Some(id)) = (m["projectId"].as_str(), m["id"].as_str()) {
             targets.push(Target {
@@ -36,21 +52,14 @@ pub fn scopes(ws: &Workspace, facts: &Value) -> Vec<Target> {
     targets
 }
 
-/// 2-tier status document targets: Workspace + Project (no Module or retired Business Domain).
-pub fn note_scopes(ws: &Workspace, _facts: &Value) -> Vec<Target> {
-    let mut targets = vec![Target {
-        scope: Scope::Workspace,
-        label: ws.name.clone(),
-    }];
-    for p in &ws.projects {
-        targets.push(Target {
-            scope: Scope::Project {
-                project_id: p.id.0.clone(),
-            },
-            label: p.name.clone().unwrap_or_else(|| p.id.0.clone()),
-        });
+fn scope_auto_update_enabled(ws: &Workspace, scope: &Scope) -> bool {
+    let cfg = ws.config.status_doc_auto_update();
+    match scope {
+        Scope::Workspace => cfg.workspace,
+        Scope::Project { .. } => cfg.project,
+        Scope::Module { .. } => cfg.module,
+        Scope::Domain { .. } => false,
     }
-    targets
 }
 
 fn completed_specs_for(ws: &Workspace) -> Vec<Record> {
@@ -90,6 +99,16 @@ fn note_snapshot(ws: &Workspace, facts: &Value, target: &Target, done_specs: &[R
                         (Scope::Project { project_id }, Scope::Module { project_id: p, .. }) => {
                             project_id == p
                         }
+                        (
+                            Scope::Module {
+                                project_id,
+                                module_id,
+                            },
+                            Scope::Module {
+                                project_id: p,
+                                module_id: m,
+                            },
+                        ) => project_id == p && module_id == m,
                         (Scope::Domain { domain_id }, Scope::Domain { domain_id: d }) => {
                             domain_id == d
                         }
@@ -143,11 +162,13 @@ pub fn note_nodes_summary(ws: &Workspace, facts: &Value) -> Vec<Value> {
                 ),
                 Err(_) => ("missing", String::new()),
             };
+            let auto_update = scope_auto_update_enabled(ws, &target.scope);
             json!({
                 "scope": target.scope,
                 "label": target.label,
                 "status": status,
                 "path": path,
+                "autoUpdate": auto_update,
             })
         })
         .collect()
@@ -167,8 +188,24 @@ fn parse_flat_note_scope(obj: &Value) -> Result<Option<Scope>> {
                 .to_owned();
             Scope::Project { project_id }
         }
-        "domain" | "module" => anyhow::bail!(
-            "状态文档仅维护工作台(workspace)与工程(project)两层节点，不再为业务域或工程内模块单独维护状态文档"
+        "module" => {
+            let project_id = obj["projectId"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .context("module 节点缺少 projectId")?
+                .to_owned();
+            let module_id = obj["moduleId"]
+                .as_str()
+                .filter(|s| !s.trim().is_empty())
+                .context("module 节点缺少 moduleId")?
+                .to_owned();
+            Scope::Module {
+                project_id,
+                module_id,
+            }
+        }
+        "domain" => anyhow::bail!(
+            "状态文档仅维护工作台(workspace)、工程(project)与模块(module)三层节点，不再为业务域单独维护状态文档"
         ),
         other => anyhow::bail!("未知节点类型: {other}"),
     };
@@ -188,8 +225,23 @@ pub fn note_sync_state(ws: &Workspace, facts: &Value, args: &Value) -> Result<Va
             .find(|t| &t.scope == wanted)
             .context("未找到对应的状态文档节点")?;
         vec![found]
+    } else if let Some(pid) = args["projectId"].as_str().filter(|s| !s.trim().is_empty()) {
+        targets
+            .into_iter()
+            .filter(|t| {
+                scope_auto_update_enabled(ws, &t.scope)
+                    && match &t.scope {
+                        Scope::Project { project_id } => project_id == pid,
+                        Scope::Module { project_id, .. } => project_id == pid,
+                        _ => false,
+                    }
+            })
+            .collect()
     } else {
         targets
+            .into_iter()
+            .filter(|t| scope_auto_update_enabled(ws, &t.scope))
+            .collect()
     };
 
     let mut missing = 0usize;
@@ -223,6 +275,14 @@ pub fn note_sync_state(ws: &Workspace, facts: &Value, args: &Value) -> Result<Va
         if let Scope::Project { project_id } = &target.scope {
             entry["projectId"] = json!(project_id);
         }
+        if let Scope::Module {
+            project_id,
+            module_id,
+        } = &target.scope
+        {
+            entry["projectId"] = json!(project_id);
+            entry["moduleId"] = json!(module_id);
+        }
         if let Scope::Domain { domain_id } = &target.scope {
             entry["domainId"] = json!(domain_id);
         }
@@ -241,6 +301,7 @@ pub fn note_sync_state(ws: &Workspace, facts: &Value, args: &Value) -> Result<Va
 
     Ok(json!({
         "workspaceId": key(ws),
+        "autoUpdate": ws.config.status_doc_auto_update(),
         "total": missing + stale + clean,
         "missing": missing,
         "stale": stale,
@@ -263,7 +324,7 @@ pub fn note_save(ws: &Workspace, facts: &Value, args: Value) -> Result<Value> {
     let mut saved = Vec::new();
     for item in items_list {
         let scope = parse_flat_note_scope(&item)?
-            .context("缺少节点类型 kind（workspace / project）")?;
+            .context("缺少节点类型 kind（workspace / project / module）")?;
         let target = targets
             .iter()
             .find(|t| t.scope == scope)

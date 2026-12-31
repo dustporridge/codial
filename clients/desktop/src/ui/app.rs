@@ -16,12 +16,14 @@ mod specs;
 mod documents;
 mod knowledge;
 mod collaboration;
+mod node_panel;
 mod terminal_panel;
 use crate::{
     api::{
         CodialClient, ServerEvent, try_launch_local_server,
         types::{
-            FactsSnapshot, HealthResponse, RelationView, UnitDetail, WorkspaceInfo, WorkspaceRecord,
+            FactsSnapshot, HealthResponse, RelationView, StatusDocAutoUpdate, UnitDetail,
+            WorkspaceInfo, WorkspaceRecord,
         },
     },
     domain::project_tree::{TreeProjectBranch, build_project_tree},
@@ -74,6 +76,7 @@ enum AsyncMsg {
     WorkspaceSwitched(Result<(), String>),
     WorkspaceMutated(Result<String, String>),
     ProjectMutated(Result<String, String>),
+    StatusDocsSaved(Result<StatusDocAutoUpdate, String>),
     DirectoryPicked(Result<Option<String>, String>),
     ServerLaunched(Result<String, String>),
     Sse(ServerEvent),
@@ -126,6 +129,7 @@ pub(super) enum BottomPanelTab {
     #[default]
     Terminal,
     Spec,
+    Node,
 }
 
 #[derive(Debug, Clone)]
@@ -144,8 +148,10 @@ pub struct CodialApp {
     specs: specs::Manager,
     notes: knowledge::Notes,
     inspector_note: knowledge::Notes,
+    node_panel_note: knowledge::Notes,
     inspector_drafts: HashMap<String, knowledge::Notes>,
     board: workbench::State,
+    node_panel: node_panel::NodePanelState,
     ui_design: ui_design::UiDesignState,
     agent: agent::Agent,
     agent_epoch: u64,
@@ -182,6 +188,8 @@ pub struct CodialApp {
     bottom_panel_maximized: bool,
     bottom_panel_height: f32,
     bottom_panel_resizing: Option<(f32, f32)>,
+    pub(super) bottom_right_list_width: f32,
+    pub(super) bottom_right_list_resizing: Option<(f32, f32)>,
     terminal_tabs: Vec<gpui::Entity<crate::ui::terminal::TerminalView>>,
     terminal_active_tab: usize,
     terminal_next_id: u64,
@@ -198,6 +206,8 @@ pub struct CodialApp {
     workspaces: Vec<WorkspaceRecord>,
     workspace_menu_open: bool,
     locale_menu_open: bool,
+    status_docs_menu_open: bool,
+    status_docs_auto: StatusDocAutoUpdate,
     project_context_menu: Option<(String, String, gpui::Point<gpui::Pixels>)>,
     directory_mode: Option<DirectoryMode>,
     directory_busy: bool,
@@ -403,6 +413,8 @@ impl CodialApp {
             bottom_panel_maximized: false,
             bottom_panel_height: 260.,
             bottom_panel_resizing: None,
+            bottom_right_list_width: 220.,
+            bottom_right_list_resizing: None,
             terminal_tabs: Vec::new(),
             terminal_active_tab: 0,
             terminal_next_id: 1,
@@ -420,8 +432,10 @@ impl CodialApp {
             specs: Default::default(),
             notes: Default::default(),
             inspector_note: Default::default(),
+            node_panel_note: Default::default(),
             inspector_drafts: Default::default(),
             board: Default::default(),
+            node_panel: Default::default(),
             selected_feature: None,
             connected: false,
             loading: true,
@@ -431,6 +445,8 @@ impl CodialApp {
             workspaces: Vec::new(),
             workspace_menu_open: false,
             locale_menu_open: false,
+            status_docs_menu_open: false,
+            status_docs_auto: StatusDocAutoUpdate::default(),
             project_context_menu: None,
             directory_mode: None,
             directory_busy: false,
@@ -469,15 +485,30 @@ impl CodialApp {
         }
     }
 
+    pub(super) fn default_viewport_for(&self, tab_id: u64) -> CanvasViewport {
+        if tab_id == node_panel::NODE_PREVIEW_TAB_ID {
+            return CanvasViewport {
+                auto_fit: true,
+                filter: crate::ui::canvas_pane::CanvasDisplayFilter {
+                    mode: CanvasNodeMode::Minimal,
+                    show_data: true,
+                    show_support: true,
+                },
+                ..CanvasViewport::default()
+            };
+        }
+        self.default_viewport()
+    }
+
     fn viewport_for(&self, tab_id: u64) -> CanvasViewport {
         self.canvas_viewports
             .get(&tab_id)
             .cloned()
-            .unwrap_or_else(|| self.default_viewport())
+            .unwrap_or_else(|| self.default_viewport_for(tab_id))
     }
 
     pub(super) fn viewport_mut(&mut self, tab_id: u64) -> &mut CanvasViewport {
-        let default = self.default_viewport();
+        let default = self.default_viewport_for(tab_id);
         self.canvas_viewports.entry(tab_id).or_insert(default)
     }
 
@@ -486,7 +517,10 @@ impl CodialApp {
         self.canvas_prefs.canvas_mode = mode;
         save_canvas_prefs(&self.canvas_prefs);
         self.board.set_mode(mode);
-        for v in self.canvas_viewports.values_mut() {
+        for (&tid, v) in self.canvas_viewports.iter_mut() {
+            if tid == node_panel::NODE_PREVIEW_TAB_ID {
+                continue;
+            }
             v.filter.mode = mode;
             v.initialized = false;
         }
@@ -648,7 +682,67 @@ impl CodialApp {
         self.inspected = None;
         self.selected_feature = None;
         self.selected_node_id = None;
+        self.sync_node_panel_workspace();
         self.sync_selection();
+    }
+
+    pub(super) fn open_project_board(&mut self, project_id: &str, title: &str) {
+        let center = format!("project:{project_id}");
+        self.interface_popover = None;
+        self.inspected = None;
+        self.selected_feature = None;
+        self.selected_node_id = Some(center.clone());
+        let changed = self.layout.active_canvas_center() != Some(&center);
+        if let Some(tab) = self
+            .layout
+            .focus_canvas_center(center, title.to_owned())
+        {
+            if changed {
+                let default_vp = self.default_viewport();
+                *self.viewport_mut(tab) = default_vp;
+            }
+        }
+        self.sync_node_panel_project(project_id);
+        self.sync_selection();
+    }
+
+    pub(super) fn select_sidebar_module(&mut self, project_id: &str, module_id: &str) {
+        let center = format!("module:{module_id}");
+        self.interface_popover = None;
+        self.inspected = None;
+        self.selected_feature = None;
+        self.selected_node_id = Some(center);
+        if self.layout.workbench_active()
+            || self.layout.active_canvas_center() == Some(&format!("project:{project_id}"))
+        {
+            self.board.focus_card(project_id, module_id, None);
+        }
+        self.sync_node_panel_module(module_id);
+        self.sync_selection();
+    }
+
+    pub(super) fn toggle_status_doc_auto(&mut self, field: &'static str) {
+        match field {
+            "workspace" => self.status_docs_auto.workspace = !self.status_docs_auto.workspace,
+            "project" => self.status_docs_auto.project = !self.status_docs_auto.project,
+            "module" => self.status_docs_auto.module = !self.status_docs_auto.module,
+            _ => return,
+        }
+        let next = self.status_docs_auto;
+        let client = self.client.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let body = serde_json::json!({
+                "workspace": next.workspace,
+                "project": next.project,
+                "module": next.module,
+            });
+            let res = client
+                .post_json("/api/status-docs", &body)
+                .and_then(|v| serde_json::from_value::<StatusDocAutoUpdate>(v).map_err(Into::into))
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(AsyncMsg::StatusDocsSaved(res));
+        });
     }
 
     fn sync_selection(&mut self) {
@@ -989,6 +1083,7 @@ impl CodialApp {
                     self.specs = Default::default();
                     self.notes = Default::default();
                     self.inspector_note = Default::default();
+                    self.node_panel_note = Default::default();
                     self.inspector_drafts.clear();
                     self.linked = Default::default();
                     self.relations_cache.clear();
@@ -996,7 +1091,14 @@ impl CodialApp {
                     self.selected_node_id = None;
                     self.inspected = None;
                     self.selected_feature = None;
+                    self.node_panel = Default::default();
                 }
+                self.status_docs_auto = data
+                    .workspace
+                    .workspace
+                    .as_ref()
+                    .map(|w| w.status_docs)
+                    .unwrap_or_default();
                 let reconnect = !self.connected;
                 self.connected = true;
                 self.loading = false;
@@ -1120,6 +1222,13 @@ impl CodialApp {
             AsyncMsg::ProjectMutated(Err(err)) => {
                 self.loading = false;
                 self.status_message = format!("工程操作失败: {err}");
+            }
+            AsyncMsg::StatusDocsSaved(Ok(cfg)) => {
+                self.status_docs_auto = cfg;
+                self.status_message = "已保存状态文档自动更新设置".into();
+            }
+            AsyncMsg::StatusDocsSaved(Err(err)) => {
+                self.status_message = format!("保存状态文档设置失败: {err}");
             }
             AsyncMsg::DirectorySubmitted(result) => {
                 self.directory_busy = false;
@@ -1750,6 +1859,7 @@ impl CodialApp {
     pub(super) fn has_webview_occluding_overlay(&self) -> bool {
         self.workspace_menu_open
             || self.locale_menu_open
+            || self.status_docs_menu_open
             || self.mode_picker_menu.is_some()
             || self.pane_add_menu.is_some()
             || self.project_context_menu.is_some()
@@ -1766,6 +1876,7 @@ impl Render for CodialApp {
         self.follow_inspector();
         self.follow_note();
         self.follow_inspector_note();
+        self.follow_node_panel_note();
         if let Some(tr) = &self.mode_transition {
             let elapsed_ms = tr.started_at.elapsed().as_secs_f32() * 1000.0;
             if elapsed_ms < tr.duration_ms {
@@ -1895,6 +2006,14 @@ impl Render for CodialApp {
                     cx.notify();
                     return;
                 }
+                if let Some((start_x, init_w)) = this.bottom_right_list_resizing {
+                    let cur_x: f32 = ev.position.x.into();
+                    let win_w: f32 = window.bounds().size.width.into();
+                    let max_w = (win_w * 0.45).clamp(240.0, 460.0);
+                    this.bottom_right_list_width = (init_w + (start_x - cur_x)).clamp(140.0, max_w);
+                    cx.notify();
+                    return;
+                }
                 if let Some(resize) = &this.resizing {
                     let cur: f32 = match resize.axis {
                         SplitAxis::Horizontal => ev.position.x.into(),
@@ -1933,6 +2052,7 @@ impl Render for CodialApp {
                     this.left_resizing = None;
                     this.canvas_side_resizing = None;
                     this.bottom_panel_resizing = None;
+                    this.bottom_right_list_resizing = None;
                 }),
             )
             .child(self.render_topbar(cx))
@@ -2164,6 +2284,9 @@ impl Render for CodialApp {
             .child(self.render_statusbar(cx))
             .when(self.locale_menu_open, |d| {
                 self.append_locale_dropdown(d, cx)
+            })
+            .when(self.status_docs_menu_open, |d| {
+                self.append_status_docs_dropdown(d, cx)
             })
             .when_some(self.project_context_menu.clone(), |d, (pid, pname, pos)| {
                 let detail_pid = pid.clone();

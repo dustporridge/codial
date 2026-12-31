@@ -419,6 +419,25 @@ impl CodialApp {
             content: "✦ codial · 工作台".into(),
             action: Some("sync_workspace".into()),
             action_project_id: None,
+            action_module_id: None,
+            action_spec_id: None,
+        });
+    }
+
+    pub(in crate::ui::app) fn trigger_codial_module_note(
+        &mut self,
+        project_id: String,
+        module_id: String,
+        module_name: String,
+    ) {
+        self.init_agent();
+        let label = format!("✦ 更新模块状态文档 · {module_name}");
+        self.dispatch_turn(QueuedTurn {
+            display: label.clone(),
+            content: label,
+            action: Some("sync_module_note".into()),
+            action_project_id: Some(project_id),
+            action_module_id: Some(module_id),
             action_spec_id: None,
         });
     }
@@ -449,6 +468,7 @@ impl CodialApp {
                     content,
                     action: Some("sync_workspace".into()),
                     action_project_id: None,
+                    action_module_id: None,
                     action_spec_id: None,
                 }),
                 ToolChip::CodialProject { project_id, .. } => Some(QueuedTurn {
@@ -456,6 +476,7 @@ impl CodialApp {
                     content,
                     action: Some("sync_project".into()),
                     action_project_id: Some(project_id.clone()),
+                    action_module_id: None,
                     action_spec_id: None,
                 }),
                 ToolChip::SpecCreate => {
@@ -467,6 +488,7 @@ impl CodialApp {
                         content: trimmed,
                         action: Some("spec_create".into()),
                         action_project_id: None,
+                        action_module_id: None,
                         action_spec_id: None,
                     })
                 }
@@ -479,6 +501,7 @@ impl CodialApp {
                         content: trimmed,
                         action: Some("spec_update".into()),
                         action_project_id: None,
+                        action_module_id: None,
                         action_spec_id: Some(spec_id.clone()),
                     })
                 }
@@ -487,6 +510,7 @@ impl CodialApp {
                     content,
                     action: Some("spec_run".into()),
                     action_project_id: None,
+                    action_module_id: None,
                     action_spec_id: Some(spec_id.clone()),
                 }),
                 ToolChip::UiDesign { snapshot_id, .. } => {
@@ -496,6 +520,7 @@ impl CodialApp {
                         content: compiled,
                         action: None,
                         action_project_id: None,
+                        action_module_id: None,
                         action_spec_id: None,
                     })
                 }
@@ -539,6 +564,7 @@ impl CodialApp {
             content,
             action: None,
             action_project_id: None,
+            action_module_id: None,
             action_spec_id: None,
         })
     }

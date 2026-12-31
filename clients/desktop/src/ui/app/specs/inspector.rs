@@ -244,14 +244,9 @@ impl CodialApp {
             return root.child(hint("打开工作区后可查看 Spec").p(px(12.)));
         }
 
-        if m.side_mode == SpecSideMode::Nodes {
-            return root.child(self.inspector_note_section(cx));
-        }
-
         // Single minimalist header row: Title + unified stage indicator + view selector dropdown + MD toggle
         let r = &m.record;
         let d = &r["definition"];
-        let spec_nodes = if !r.is_null() { nodes(d) } else { Vec::new() };
         let view_menu_open = !r.is_null() && m.dropdown == "view";
 
         let active_spec_label = if !r.is_null() {
@@ -265,14 +260,7 @@ impl CodialApp {
             "暂无 Spec".to_owned()
         };
 
-        let current_view_label = if m.pane_mode == "nodes" {
-            let active_scope = if !self.notes.pin.is_null() {
-                &self.notes.pin
-            } else {
-                &self.notes.scope
-            };
-            format!("节点 · {}", m.name(active_scope))
-        } else if m.tab == "trace" {
+        let current_view_label = if m.tab == "trace" {
             "Spec 追踪".to_owned()
         } else {
             m.title(m.tab)
@@ -360,81 +348,6 @@ impl CodialApp {
                             )
                         }),
                 );
-            }
-
-            menu = menu
-                .child(div().w_full().h(px(1.0)).bg(Theme::border()).my(px(4.0)))
-                .child(
-                    div()
-                        .px(px(10.0))
-                        .py(px(3.0))
-                        .text_size(px(10.0))
-                        .text_color(Theme::text_muted())
-                        .child("关联节点"),
-                );
-
-            if spec_nodes.is_empty() {
-                menu = menu.child(
-                    div()
-                        .px(px(10.0))
-                        .py(px(5.0))
-                        .text_size(px(11.0))
-                        .text_color(Theme::text_muted())
-                        .child("暂无关联节点"),
-                );
-            } else {
-                let active_node_scope = if !self.notes.pin.is_null() {
-                    &self.notes.pin
-                } else {
-                    &self.notes.scope
-                };
-                for (idx, node) in spec_nodes.iter().enumerate() {
-                    let scope = node["scope"].clone();
-                    let name = m.name(&scope);
-                    let role_txt = role_label(text(&node["role"]));
-                    let selected = m.pane_mode == "nodes" && *active_node_scope == scope;
-                    menu = menu.child(
-                        div()
-                            .id(("bottom-view-node-opt", idx))
-                            .px(px(10.0))
-                            .py(px(5.0))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(8.0))
-                            .bg(if selected {
-                                Theme::bg_selected()
-                            } else {
-                                gpui::rgba(0x00000000)
-                            })
-                            .cursor_pointer()
-                            .hover(|s| s.bg(Theme::bg_hover()))
-                            .on_click(cx.listener(move |a, _, _, cx| {
-                                a.show_note(scope.clone());
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(11.5))
-                                    .text_color(if selected {
-                                        Theme::accent_blue()
-                                    } else {
-                                        Theme::text_primary()
-                                    })
-                                    .child(SharedString::from(name)),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(10.0))
-                                    .text_color(Theme::text_muted())
-                                    .child(role_txt),
-                            ),
-                    );
-                }
             }
 
             Some(gpui::deferred(menu).with_priority(9).into_any_element())

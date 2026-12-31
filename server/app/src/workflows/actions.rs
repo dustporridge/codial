@@ -8,6 +8,7 @@ use serde_json::json;
 pub enum PlatformAction {
     Workspace,
     Project,
+    SyncModuleNote,
     Create,
     Update,
     Run,
@@ -17,6 +18,7 @@ impl PlatformAction {
         Some(match value {
             "sync_workspace" => Self::Workspace,
             "sync_project" => Self::Project,
+            "sync_module_note" => Self::SyncModuleNote,
             "spec_plan" | "spec_create" => Self::Create,
             "spec_update" => Self::Update,
             "spec_run" => Self::Run,
@@ -26,9 +28,9 @@ impl PlatformAction {
 }
 
 const NOTE_DOC_FORMAT: &str = "\
-   - `## 定位与边界`：节点是什么、管什么、不管什么（workspace=项目定位与系统边界；project=工程职责与技术边界）；\n\
-   - `## 当前结构`：内部组织现状（workspace=工程列表、模块拓扑与跨工程协作；project=技术栈/核心模块分工/构建启动测试命令）；\n\
-   - `## 契约与依赖`：对外协作与依赖（workspace=跨工程接口契约与共享存储；project=暴露接口/端口/上下游依赖）；\n\
+   - `## 定位与边界`：节点是什么、管什么、不管什么（workspace=项目定位与系统边界；project=工程职责与技术边界；module=模块业务职责与边界）；\n\
+   - `## 当前结构`：内部组织现状（workspace=工程列表、模块拓扑与跨工程协作；project=技术栈/核心模块分工/构建启动测试命令；module=核心功能链路与内部层次分工）；\n\
+   - `## 契约与依赖`：对外协作与依赖（workspace=跨工程接口契约与共享存储；project=暴露接口/端口/上下游依赖；module=暴露入口、依赖的外部服务/表/其他模块）；\n\
    - `## 约束与决策`：关键设计取舍、业务不变量、已知陷阱与待演进项；\n\
    - `## 变更记录`：按时间倒序增量追加里程碑演进（只记影响定位/结构/契约/约束的变更，保留最近 10~15 条防膨胀），格式为 `- CH<n> [spec:<specId>] YYYY-MM-DD 一句话摘要`（无关联 Spec 时用 `[sync]`），2 空格缩进子行写 2~3 条要点；\n\
    - 前 4 节每次同步**原地刷新为最新现状**，每个一级节下的要点统一使用 `### 简短标题` + 下方简洁正文，方便桌面端折叠浏览；";
@@ -39,6 +41,7 @@ pub fn expand_action_prompt(
     action: &str,
     config: &WorkspaceConfig,
     project_id: Option<&str>,
+    module_id: Option<&str>,
     spec_id: Option<&str>,
     user_content: &str,
 ) -> String {
@@ -58,7 +61,7 @@ pub fn expand_action_prompt(
 1. 先调用 `codial_sync_state` 查看 L1/L3 增量状态。若 needsScan 为真，先调用 codial_scan，projects 取 scanProjects，再重新读取同步状态。仍待扫描时停止使用旧快照并汇报。若 `needsAgent` 为 false，跳过第 2~3 步直接进入第 4 步；\n\
 2. 仅处理 `l1.pending > 0` 的工程，按工程从空串 cursor 开始读取 `codial_classify_queue`，按 nextCursor 分页并批量提交 `codial_classify_units`，保留类和方法的人工锁。写入后重新调用 `codial_sync_state`，按最新状态决定下一层；\n\
 3. 按顺序处理独立待办，每次写入后重读同步状态。对 responsibilityReviews 中未锁定的方法读取 codial_method_context 并用 codial_review_responsibility 复核。对 l3.cleanupPending 大于零的工程读取 codial_module_plan_context 首页，核实后以 revision 和未锁定的 staleLinks 中的 moduleId、chainId 作为 links 调用 codial_module_plan_cleanup 归档。不要把已删除的链路提交归属。仅处理 `l3.pending > 0` 的工程，调用 `codial_module_plan_context(projectId, filter: \"pending\")`，在同一 revision 下按 nextOffset 翻页。只复核未归属和业务边界变化的链路，核实后用 `codial_module_plan_propose`（apply: true，附可校验 evidence ID）提交归属，即使仍属原模块也需确认变化。保留其余归属。写入后重新调用 `codial_sync_state`，若相同任务无进展则单列原因并停止重试；\n\
-4. 调用 `codial_note_sync_state` 获取两层核心节点（`workspace` / `project`）状态文档的同步队列（区分 `missing` / `stale` / `clean`）：\n\
+4. 调用 `codial_note_sync_state` 获取当前已开启自动更新的节点（工作台 `workspace` / 工程 `project` / 模块 `module`，按工作区自动更新开关过滤）状态文档同步队列（区分 `missing` / `stale` / `clean`）：\n\
    - 若 `needsHuman` 为 true，单独汇报 `summary.humanPending`，保留人工裁决。仅在没有人工待办、`needsAgent` 和文档 `needsSync` 均为 false 时汇报全部已同步。\n\
    - **仅处理 `missing` 与 `stale` 节点，直接跳过 `clean` 节点**；结合每个节点返回的最新 `facts`、关联已完成 Spec（`completedSpecs`）与已有旧文档（保留准确的人工沉淀结论，不编造、不抄录冗长类/文件清单），统一采用固定 5 节结构化 Markdown 规范编写或增量修订：\n\
 {NOTE_DOC_FORMAT}\n\
@@ -82,12 +85,24 @@ pub fn expand_action_prompt(
 1. 先调用 `codial_sync_state(projectId: \"{pid}\")` 查看该工程 L1/L3 增量状态。若 needsScan 为真，先调用 codial_scan，projects 取 scanProjects，再重新读取同步状态。仍待扫描时停止使用旧快照并汇报。若 `needsAgent` 为 false，跳过第 2~3 步直接进入第 4 步；\n\
 2. 仅处理 `l1.pending > 0` 的工程，按工程从空串 cursor 开始读取 `codial_classify_queue`，按 nextCursor 分页并批量提交 `codial_classify_units`，保留类和方法的人工锁。写入后重新调用 `codial_sync_state(projectId: \"{pid}\")`，按最新状态决定下一层；\n\
 3. 按顺序处理独立待办，每次写入后重读同步状态。对 responsibilityReviews 中未锁定的方法读取 codial_method_context 并用 codial_review_responsibility 复核。对 l3.cleanupPending 大于零的工程读取 codial_module_plan_context 首页，核实后以 revision 和未锁定的 staleLinks 中的 moduleId、chainId 作为 links 调用 codial_module_plan_cleanup 归档。不要把已删除的链路提交归属。仅处理 `l3.pending > 0` 的工程，调用 `codial_module_plan_context(projectId: \"{pid}\", filter: \"pending\")`，在同一 revision 下按 nextOffset 翻页。只复核未归属和业务边界变化的链路，核实后用 `codial_module_plan_propose`（apply: true，附可校验 evidence ID）提交归属，即使仍属原模块也需确认变化。保留其余归属。写入后重新调用 `codial_sync_state(projectId: \"{pid}\")`，若相同任务无进展则单列原因并停止重试；\n\
-4. 调用 `codial_note_sync_state(kind: \"project\", projectId: \"{pid}\")` 检查该工程状态文档：\n\
-   - 单列工程 L1 和 L3 的 `humanPending`，保留人工裁决。仅在工程没有待办且文档为 `clean` 时汇报全部已同步。\n\
-   - 若为 `missing` 或 `stale`，结合最新 `facts`、`completedSpecs` 与已有旧文档，按固定 5 节结构化 Markdown 规范编写或增量修订：\n\
+4. 调用 `codial_note_sync_state(projectId: \"{pid}\")` 检查该工程已开启自动更新的状态文档（按工作区开关包含工程与/或模块文档）：\n\
+   - 单列工程 L1 和 L3 的 `humanPending`，保留人工裁决。仅在工程没有待办且返回的文档队列 `needsSync` 为 false 时汇报全部已同步。\n\
+   - 对队列中 `missing` 或 `stale` 的节点，结合最新 `facts`、`completedSpecs` 与已有旧文档，按固定 5 节结构化 Markdown 规范编写或增量修订：\n\
 {NOTE_DOC_FORMAT}\n\
-   - 调用 `codial_note_save` 将该工程状态文档落盘生效。\n\
-完成后简洁汇报本次增量修正的分类、新增归属的业务模块与工程状态文档更新情况。{extra_note}"
+   - 调用 `codial_note_save` 将更新后的状态文档落盘生效。\n\
+完成后简洁汇报本次增量修正的分类、新增归属的业务模块与状态文档更新情况。{extra_note}"
+            )
+        }
+        PlatformAction::SyncModuleNote => {
+            let pid = project_id.unwrap_or_default();
+            let mid = module_id.unwrap_or_default();
+            format!(
+                "请为工程 `{pid}` 下的模块 `{mid}` 生成或增量更新模块状态文档，并直接落盘生效（禁止用本地文件/搜索工具扫描源码，仅在摘要不足时按需调用 codial_source_excerpt）：\n\
+1. 调用 `codial_note_sync_state(kind: \"module\", projectId: \"{pid}\", moduleId: \"{mid}\", includeClean: true)` 读取该模块的最新事实摘要（`facts`）、已完成关联 Spec（`completedSpecs`）与现有状态文档；\n\
+2. 结合最新事实与已有文档（保留准确的人工沉淀结论，不编造、不抄录冗长类/文件清单），按固定 5 节结构化 Markdown 规范编写或更新：\n\
+{NOTE_DOC_FORMAT}\n\
+3. 调用 `codial_note_save(kind: \"module\", projectId: \"{pid}\", moduleId: \"{mid}\", content: \"...\", revision: \"...\")` 保存落盘。\n\
+完成后简洁汇报本次模块状态文档的更新摘要。{extra_note}"
             )
         }
         PlatformAction::Create => format!(
@@ -149,16 +164,26 @@ mod tests {
     #[test]
     fn expands_platform_actions_with_optional_notes() {
         let cfg = sample_cfg();
-        let wb = expand_action_prompt("sync_workspace", &cfg, None, None, "✦ codial · 工作台");
+        let wb = expand_action_prompt("sync_workspace", &cfg, None, None, None, "✦ codial · 工作台");
         assert!(wb.contains("codial_sync_state"));
         assert!(wb.contains("codial_note_sync_state"));
         assert!(wb.contains("codial_note_save"));
         assert!(!wb.contains("补充说明"));
 
         let sync =
-            expand_action_prompt("sync_project", &cfg, Some("backend"), None, "重点检查订单");
+            expand_action_prompt("sync_project", &cfg, Some("backend"), None, None, "重点检查订单");
         assert!(sync.contains("codial_sync_state(projectId: \"backend\")"));
-        assert!(sync.contains("codial_note_sync_state(kind: \"project\", projectId: \"backend\")"));
+        assert!(sync.contains("codial_note_sync_state(projectId: \"backend\")"));
+        let mod_note = expand_action_prompt(
+            "sync_module_note",
+            &cfg,
+            Some("backend"),
+            Some("mod-order"),
+            None,
+            "",
+        );
+        assert!(mod_note.contains("kind: \"module\""));
+        assert!(mod_note.contains("moduleId: \"mod-order\""));
         for prompt in [&wb, &sync] {
             let (before, after) = prompt.split_once("codial_classify_units").unwrap();
             assert!(before.contains("codial_sync_state"));
@@ -176,7 +201,7 @@ mod tests {
         assert!(sync.contains("后端服务"));
         assert!(sync.contains("重点检查订单"));
 
-        let run = expand_action_prompt("spec_run", &cfg, None, Some("spec-1"), "先做 T1");
+        let run = expand_action_prompt("spec_run", &cfg, None, None, Some("spec-1"), "先做 T1");
         assert!(run.contains("codial_spec_get(specId: \"spec-1\")"));
         assert!(run.contains("先做 T1"));
     }

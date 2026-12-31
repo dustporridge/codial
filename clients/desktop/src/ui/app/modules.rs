@@ -484,7 +484,6 @@ impl CodialApp {
                     let p = &project.project_id;
                     self.expanded_nodes.extend([
                         format!("proj:{p}"),
-                        format!("base:{p}"),
                         format!("cat:{p}:{}", cat.category),
                     ]);
                     return;
@@ -606,13 +605,148 @@ impl CodialApp {
             .filter(|m| &m.project_id == pid)
             .collect();
         let key = format!("modules:{pid}");
+        let open = self.expanded_nodes.contains(&key);
+        let toggle_key = key.clone();
+        let board_pid = pid.clone();
+        let board_pname = project.project_name.clone();
+        let board_active =
+            self.selected_node_id.as_deref() == Some(format!("project:{pid}").as_str());
+        let modules_header = div()
+            .flex_none()
+            .w_full()
+            .h(px(28.0))
+            .pl(px(16.0))
+            .pr(px(6.0))
+            .flex()
+            .items_center()
+            .gap(px(4.0))
+            .child(
+                div()
+                    .id(SharedString::from(format!("modules-toggle-{pid}")))
+                    .w(px(20.0))
+                    .h(px(22.0))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.0))
+                    .bg(Theme::bg_card())
+                    .border_1()
+                    .border_color(Theme::border())
+                    .cursor_pointer()
+                    .hover(|s| {
+                        s.bg(Theme::bg_hover())
+                            .border_color(Theme::border_strong())
+                    })
+                    .tooltip(tree::tooltip(if open {
+                        "收起工程模块列表"
+                    } else {
+                        "展开工程模块列表"
+                    }))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.toggle_expand(toggle_key.clone());
+                        cx.notify();
+                    }))
+                    .child(tree::chevron(open, Theme::text_secondary())),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("modules-open-{pid}")))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(22.0))
+                    .px(px(7.0))
+                    .rounded(px(4.0))
+                    .bg(if board_active {
+                        Theme::bg_selected()
+                    } else {
+                        Theme::bg_card()
+                    })
+                    .border_1()
+                    .border_color(if board_active {
+                        Theme::accent_blue()
+                    } else {
+                        Theme::border()
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(6.0))
+                    .cursor_pointer()
+                    .hover(|s| {
+                        s.bg(if board_active {
+                            Theme::bg_selected()
+                        } else {
+                            Theme::bg_hover()
+                        })
+                        .border_color(if board_active {
+                            Theme::accent_blue()
+                        } else {
+                            Theme::border_strong()
+                        })
+                    })
+                    .tooltip(tree::tooltip(format!(
+                        "打开「{}」工程泳道图",
+                        project.project_name
+                    )))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_project_board(&board_pid, &board_pname);
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.0))
+                            .child(glyph(
+                                Icon::Layers,
+                                if board_active {
+                                    Theme::accent_blue()
+                                } else {
+                                    Theme::text_secondary()
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if board_active {
+                                        Theme::accent_blue()
+                                    } else {
+                                        Theme::text_primary()
+                                    })
+                                    .child(crate::i18n::t("explorer-business-modules")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(px(4.0))
+                            .rounded(px(3.0))
+                            .bg(Theme::bg_panel())
+                            .text_size(px(10.0))
+                            .text_color(if board_active {
+                                Theme::accent_blue()
+                            } else {
+                                Theme::text_muted()
+                            })
+                            .child(modules.len().to_string()),
+                    ),
+            );
         let mut body = div()
             .flex_none()
             .w_full()
             .flex()
             .flex_col()
             .gap(px(0.0))
-            .child(self.section(1, key.clone(), crate::i18n::t("explorer-business-modules"), modules.len(), cx));
+            .child(modules_header);
         if self.expanded_nodes.contains(&key) {
             let mut remaining: Vec<_> = self
                 .facts
@@ -668,13 +802,7 @@ impl CodialApp {
                 );
             }
         }
-        body.child(self.section(
-            1,
-            format!("base:{pid}"),
-            crate::i18n::t("explorer-base-categories"),
-            project.categories.iter().map(|c| c.units.len()).sum(),
-            cx,
-        ))
+        body
     }
 
     fn module_row(
@@ -684,6 +812,7 @@ impl CodialApp {
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let id = m.id.clone();
+        let pid = m.project_id.clone();
         let name = m.name.clone();
         let key = format!("module:{id}");
         let active = self.selected_node_id.as_ref() == Some(&key);
@@ -740,7 +869,7 @@ impl CodialApp {
                         .child(glyph(Icon::Layers, Theme::accent_blue()))
                         .child(div().min_w_0().flex_1().truncate().child(name.clone()))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_module(&id, &name, None);
+                            this.select_sidebar_module(&pid, &id);
                             cx.notify();
                         })),
                 )

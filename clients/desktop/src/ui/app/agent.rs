@@ -20,6 +20,7 @@ struct QueuedTurn {
     content: String,
     action: Option<String>,
     action_project_id: Option<String>,
+    action_module_id: Option<String>,
     action_spec_id: Option<String>,
 }
 
@@ -30,6 +31,7 @@ impl QueuedTurn {
             content: text,
             action: None,
             action_project_id: None,
+            action_module_id: None,
             action_spec_id: None,
         }
     }
@@ -1283,6 +1285,9 @@ impl CodialApp {
         }
         if let Some(pid) = turn.action_project_id {
             prompt["projectId"] = json!(pid);
+        }
+        if let Some(mid) = turn.action_module_id {
+            prompt["moduleId"] = json!(mid);
         }
         if let Some(sid_spec) = turn.action_spec_id {
             prompt["specId"] = json!(sid_spec);

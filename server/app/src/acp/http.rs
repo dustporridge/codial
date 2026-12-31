@@ -682,6 +682,7 @@ async fn send_prompt(
             act,
             &ws.config,
             body.project_id.as_deref(),
+            body.module_id.as_deref(),
             body.spec_id.as_deref(),
             &body.content,
         )

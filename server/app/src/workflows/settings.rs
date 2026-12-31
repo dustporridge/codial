@@ -35,6 +35,7 @@ impl Workspace {
                 let content=self.config.extra.get("intent").and_then(Value::as_str);
                 json!({"exists":content.is_some(),"content":content.unwrap_or_default()})
             }
+            "status-docs" => json!(self.config.status_doc_auto_update()),
             "search"=>{
                 let query=q.get("q").context("请输入关键词")?.trim().to_lowercase();
                 ensure!(!query.is_empty(),"请输入关键词");
@@ -109,6 +110,20 @@ impl Workspace {
                 let content = body["content"].as_str().context("请提供说明")?;
                 cfg.extra.insert("intent".into(), json!(content));
                 json!({"content":content,"exists":true})
+            }
+            "status_docs" => {
+                let mut current = self.config.status_doc_auto_update();
+                if let Some(v) = body.get("workspace").and_then(Value::as_bool) {
+                    current.workspace = v;
+                }
+                if let Some(v) = body.get("project").and_then(Value::as_bool) {
+                    current.project = v;
+                }
+                if let Some(v) = body.get("module").and_then(Value::as_bool) {
+                    current.module = v;
+                }
+                cfg.extra.insert("statusDocs".into(), json!(current));
+                json!(current)
             }
             _ => bail!("未知配置"),
         };

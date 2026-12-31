@@ -263,11 +263,7 @@ impl CodialApp {
                 continue;
             }
 
-            let base = format!("base:{}", proj.project_id);
             root = root.child(self.project_sections(proj, cx));
-            if !self.expanded_nodes.contains(&base) {
-                continue;
-            }
             for cat in &proj.categories {
                 let cat_key = format!("cat:{}:{}", proj.project_id, cat.category);
                 let cat_open = self.expanded_nodes.contains(&cat_key);
@@ -275,7 +271,7 @@ impl CodialApp {
                 let cat_color = Theme::layer_color(cat.category);
 
                 root = root.child(
-                    tree::row(2)
+                    tree::row(1)
                         .id(ElementId::Name(SharedString::from(cat_key.clone())))
                         .justify_between()
                         .cursor_pointer()
@@ -323,7 +319,7 @@ impl CodialApp {
                         method_count > 0 && self.expanded_nodes.contains(&methods_key);
                     let methods_key_click = methods_key.clone();
 
-                    let mut row = tree::row(3)
+                    let mut row = tree::row(2)
                         .id(ElementId::Name(SharedString::from(format!(
                             "row-{}",
                             unit.unit_id
@@ -474,7 +470,7 @@ impl CodialApp {
                         let ulabel = unit.label.clone();
                         let is_helper = m.helper;
                         root = root.child(
-                            tree::row(4)
+                            tree::row(3)
                                 .id(ElementId::Name(SharedString::from(format!(
                                     "tree-m-{mid}"
                                 ))))

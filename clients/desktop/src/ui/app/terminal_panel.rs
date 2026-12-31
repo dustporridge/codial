@@ -87,6 +87,9 @@ impl CodialApp {
         self.bottom_panel_open = true;
         self.bottom_panel_tab = tab;
         self.terminal_cwd_menu_open = false;
+        if tab == BottomPanelTab::Node {
+            self.ensure_node_panel_loaded();
+        }
         if tab == BottomPanelTab::Terminal {
             if self.terminal_tabs.is_empty() {
                 let (label, cwd) = self.default_terminal_cwd();
@@ -138,16 +141,41 @@ impl CodialApp {
         cx.notify();
     }
 
+    pub(super) fn render_bottom_right_resize_handle(&self, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        let init_w = self.bottom_right_list_width;
+        div()
+            .id("bottom-right-list-resize-divider")
+            .w(px(5.0))
+            .h_full()
+            .flex_none()
+            .flex()
+            .justify_center()
+            .cursor_col_resize()
+            .group("bottom-right-res-div")
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.bottom_right_list_resizing = Some((ev.position.x.into(), init_w));
+                }),
+            )
+            .child(
+                div()
+                    .w(px(1.0))
+                    .h_full()
+                    .bg(Theme::border())
+                    .group_hover("bottom-right-res-div", |s| s.bg(Theme::accent_blue())),
+            )
+    }
+
     fn render_terminal_right_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let active_idx = self.terminal_active_tab;
         let mut list_col = div()
             .id("term-side-list")
-            .w(px(164.0))
+            .w(px(self.bottom_right_list_width))
             .flex_none()
             .h_full()
             .bg(Theme::bg_panel())
-            .border_l_1()
-            .border_color(Theme::border())
             .py(px(4.0))
             .px(px(4.0))
             .flex()
@@ -253,16 +281,15 @@ impl CodialApp {
     }
 
     fn render_spec_right_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let side_mode = self.specs.side_mode;
         let entries = self.specs.entries();
         let active_id = specs::text(&self.specs.record["id"]);
         let filter = self.specs.list_filter;
 
-        let make_mode_btn = |id: &'static str,
-                             label: String,
-                             target: specs::SpecSideMode,
-                             cx: &mut Context<Self>| {
-            let selected = side_mode == target;
+        let make_filter_btn = |id: &'static str,
+                               label: String,
+                               target: specs::SpecListFilter,
+                               cx: &mut Context<Self>| {
+            let selected = filter == target;
             div()
                 .id(id)
                 .px(px(6.0))
@@ -274,233 +301,6 @@ impl CodialApp {
                 } else {
                     gpui::rgba(0x00000000)
                 })
-                .text_size(px(11.0))
-                .font_weight(if selected {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if selected {
-                    Theme::text_primary()
-                } else {
-                    Theme::text_muted()
-                })
-                .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
-                .on_click(cx.listener(move |a, _, _, cx| {
-                    a.specs.side_mode = target;
-                    a.specs.dropdown = "";
-                    if target == specs::SpecSideMode::Nodes {
-                        a.follow_inspector_note();
-                    } else {
-                        a.specs.pane_mode = "docs";
-                    }
-                    cx.notify();
-                }))
-                .child(label)
-        };
-
-        let header = div()
-            .flex_none()
-            .h(px(30.0))
-            .px(px(6.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .border_b_1()
-            .border_color(Theme::border())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.0))
-                    .child(make_mode_btn(
-                        "spec-side-mode-specs",
-                        "Spec".into(),
-                        specs::SpecSideMode::Specs,
-                        cx,
-                    ))
-                    .child(make_mode_btn(
-                        "spec-side-mode-nodes",
-                        crate::i18n::t("panel-nodes"),
-                        specs::SpecSideMode::Nodes,
-                        cx,
-                    )),
-            )
-            .child(
-                div()
-                    .id("bottom-spec-list-reload")
-                    .w(px(20.0))
-                    .h(px(20.0))
-                    .rounded(px(4.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor_pointer()
-                    .text_size(px(12.0))
-                    .text_color(Theme::text_muted())
-                    .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
-                    .tooltip(tree::tooltip(if side_mode == specs::SpecSideMode::Nodes {
-                        crate::i18n::t("panel-refresh-nodes")
-                    } else {
-                        crate::i18n::t("panel-refresh-spec")
-                    }))
-                    .on_click(cx.listener(|a, _, _, cx| {
-                        if a.specs.side_mode == specs::SpecSideMode::Nodes {
-                            a.inspector_note.scope = serde_json::Value::Null;
-                            a.follow_inspector_note();
-                            a.spec_request("list", String::new(), serde_json::Value::Null);
-                        } else {
-                            a.spec_request("list", String::new(), serde_json::Value::Null);
-                        }
-                        cx.notify();
-                    }))
-                    .child(icon(Icon::Refresh)),
-            );
-
-        if side_mode == specs::SpecSideMode::Nodes {
-            let targets = self.note_doc_nodes();
-            let active_scope = self.active_node_doc_scope();
-
-            let mut node_scroll = div()
-                .id("node-doc-side-list")
-                .flex_1()
-                .min_h_0()
-                .py(px(4.0))
-                .px(px(4.0))
-                .flex()
-                .flex_col()
-                .gap(px(1.0))
-                .overflow_y_scroll();
-
-            if targets.is_empty() {
-                node_scroll = node_scroll.child(
-                    div()
-                        .px(px(8.0))
-                        .py(px(8.0))
-                        .text_size(px(11.0))
-                        .text_color(Theme::text_muted())
-                        .child(crate::i18n::t("panel-no-nodes")),
-                );
-            } else {
-                for (idx, target) in targets.iter().enumerate() {
-                    let scope = target["scope"].clone();
-                    let kind = specs::text(&scope["kind"]);
-                    let status = specs::text(&target["status"]);
-                    let name = {
-                        let l = specs::text(&target["label"]);
-                        if l.is_empty() {
-                            specs::label(target)
-                        } else {
-                            l.to_owned()
-                        }
-                    };
-                    let kind_badge = match kind {
-                        "workspace" => crate::i18n::t("panel-workbench"),
-                        "project" => crate::i18n::t("panel-project"),
-                        "domain" => crate::i18n::t("panel-domain"),
-                        _ => crate::i18n::t("panel-nodes"),
-                    };
-                    let dot_color = match status {
-                        "clean" => Theme::accent_green(),
-                        "stale" => Theme::accent_amber(),
-                        "missing" => Theme::text_muted(),
-                        _ => match kind {
-                            "workspace" => Theme::accent_purple(),
-                            "project" => Theme::accent_blue(),
-                            "domain" => Theme::accent_green(),
-                            _ => Theme::text_muted(),
-                        },
-                    };
-                    let status_tip = match status {
-                        "clean" => crate::i18n::t("panel-latest"),
-                        "stale" => crate::i18n::t("panel-stale"),
-                        "missing" => crate::i18n::t("panel-missing"),
-                        _ => String::new(),
-                    };
-                    let is_active = active_scope.as_ref() == Some(&scope);
-                    let tip = if status_tip.is_empty() { specs::label(target).to_string() } else { format!("{} · {status_tip}", specs::label(target)) };
-                    node_scroll = node_scroll.child(
-                        div()
-                            .id(("bottom-node-doc-item", idx))
-                            .h(px(24.0))
-                            .px(px(6.0))
-                            .rounded(px(4.0))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.0))
-                            .bg(if is_active {
-                                Theme::bg_selected()
-                            } else {
-                                gpui::rgba(0x00000000)
-                            })
-                            .cursor_pointer()
-                            .hover(|s| s.bg(Theme::bg_hover()))
-                            .tooltip(tree::tooltip(tip))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_node_doc(scope.clone());
-                                cx.notify();
-                            }))
-                            .child(div().flex_none().size(px(6.0)).rounded(px(99.0)).bg(dot_color))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_size(px(11.5))
-                                    .text_color(if is_active {
-                                        Theme::text_primary()
-                                    } else if status == "missing" {
-                                        Theme::text_muted()
-                                    } else {
-                                        Theme::text_secondary()
-                                    })
-                                    .child(SharedString::from(name)),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(9.5))
-                                    .text_color(if status == "stale" {
-                                        Theme::accent_amber()
-                                    } else {
-                                        Theme::text_muted()
-                                    })
-                                    .child(if status == "stale" {
-                                        crate::i18n::t("panel-stale-badge")
-                                    } else {
-                                        kind_badge
-                                    }),
-                            ),
-                    );
-                }
-            }
-
-            return div()
-                .w(px(200.0))
-                .flex_none()
-                .h_full()
-                .bg(Theme::bg_panel())
-                .border_l_1()
-                .border_color(Theme::border())
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .child(header)
-                .child(node_scroll)
-                .into_any_element();
-        }
-
-        let make_filter_btn = |id: &'static str,
-                               label: String,
-                               target: specs::SpecListFilter,
-                               cx: &mut Context<Self>| {
-            let selected = filter == target;
-            div()
-                .id(id)
-                .px(px(5.0))
-                .py(px(1.5))
-                .rounded(px(3.0))
-                .cursor_pointer()
                 .text_size(px(10.5))
                 .font_weight(if selected {
                     FontWeight::SEMIBOLD
@@ -522,31 +322,59 @@ impl CodialApp {
 
         let filter_bar = div()
             .flex_none()
-            .h(px(26.0))
+            .h(px(28.0))
             .px(px(6.0))
+            .bg(Theme::bg_panel_header())
             .flex()
             .items_center()
-            .gap(px(2.0))
+            .justify_between()
+            .gap(px(4.0))
             .border_b_1()
             .border_color(Theme::border())
-            .child(make_filter_btn(
-                "spec-filter-all",
-                crate::i18n::t("panel-all"),
-                specs::SpecListFilter::All,
-                cx,
-            ))
-            .child(make_filter_btn(
-                "spec-filter-incomplete",
-                crate::i18n::t("panel-incomplete"),
-                specs::SpecListFilter::Incomplete,
-                cx,
-            ))
-            .child(make_filter_btn(
-                "spec-filter-done",
-                crate::i18n::t("panel-done"),
-                specs::SpecListFilter::Done,
-                cx,
-            ));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.0))
+                    .child(make_filter_btn(
+                        "spec-filter-all",
+                        crate::i18n::t("panel-all"),
+                        specs::SpecListFilter::All,
+                        cx,
+                    ))
+                    .child(make_filter_btn(
+                        "spec-filter-incomplete",
+                        crate::i18n::t("panel-incomplete"),
+                        specs::SpecListFilter::Incomplete,
+                        cx,
+                    ))
+                    .child(make_filter_btn(
+                        "spec-filter-done",
+                        crate::i18n::t("panel-done"),
+                        specs::SpecListFilter::Done,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .id("bottom-spec-list-reload")
+                    .w(px(20.0))
+                    .h(px(20.0))
+                    .rounded(px(4.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .text_size(px(12.0))
+                    .text_color(Theme::text_muted())
+                    .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                    .tooltip(tree::tooltip(crate::i18n::t("panel-refresh-spec")))
+                    .on_click(cx.listener(|a, _, _, cx| {
+                        a.spec_request("list", String::new(), serde_json::Value::Null);
+                        cx.notify();
+                    }))
+                    .child(icon(Icon::Refresh)),
+            );
 
         let filtered: Vec<&serde_json::Value> = entries
             .iter()
@@ -721,16 +549,13 @@ impl CodialApp {
         }
 
         div()
-            .w(px(200.0))
+            .w(px(self.bottom_right_list_width))
             .flex_none()
             .h_full()
             .bg(Theme::bg_panel())
-            .border_l_1()
-            .border_color(Theme::border())
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(header)
             .child(filter_bar)
             .child(list_scroll)
             .into_any_element()
@@ -790,10 +615,10 @@ impl CodialApp {
                 .when_some(dot, |d, c| {
                     d.child(div().size(px(5.5)).rounded(px(99.0)).bg(c))
                 })
-                .child(icon(if tab == BottomPanelTab::Terminal {
-                    Icon::Terminal
-                } else {
-                    Icon::Spec
+                .child(icon(match tab {
+                    BottomPanelTab::Terminal => Icon::Terminal,
+                    BottomPanelTab::Spec => Icon::Spec,
+                    BottomPanelTab::Node => Icon::Layers,
                 }))
                 .child(label)
         };
@@ -826,6 +651,13 @@ impl CodialApp {
                         "bottom-tab-spec",
                         BottomPanelTab::Spec,
                         "Spec".into(),
+                        None,
+                        cx,
+                    ))
+                    .child(make_tab_btn(
+                        "bottom-tab-node",
+                        BottomPanelTab::Node,
+                        "Node".into(),
                         None,
                         cx,
                     )),
@@ -1061,6 +893,7 @@ impl CodialApp {
                             .overflow_hidden()
                             .when_some(active_entity, |d, entity| d.child(entity)),
                     )
+                    .child(self.render_bottom_right_resize_handle(cx))
                     .child(self.render_terminal_right_list(cx))
                     .into_any_element()
             }
@@ -1080,8 +913,10 @@ impl CodialApp {
                         .overflow_hidden()
                         .child(self.render_spec_bottom_panel(cx)),
                 )
+                .child(self.render_bottom_right_resize_handle(cx))
                 .child(self.render_spec_right_list(cx))
                 .into_any_element(),
+            BottomPanelTab::Node => self.render_node_panel(cx),
         };
 
         div()

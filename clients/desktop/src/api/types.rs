@@ -28,6 +28,31 @@ pub struct WorkspaceRecord {
     pub has_workspace: bool,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusDocAutoUpdate {
+    #[serde(default = "default_true")]
+    pub workspace: bool,
+    #[serde(default = "default_true")]
+    pub project: bool,
+    #[serde(default)]
+    pub module: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for StatusDocAutoUpdate {
+    fn default() -> Self {
+        Self {
+            workspace: true,
+            project: true,
+            module: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceConfig {
@@ -35,6 +60,8 @@ pub struct WorkspaceConfig {
     pub name: String,
     #[serde(default)]
     pub projects: Vec<WorkspaceProject>,
+    #[serde(default)]
+    pub status_docs: StatusDocAutoUpdate,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]

@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 pub(super) enum NoteSlot {
     Spec,
     Inspector,
+    NodePanel,
 }
 
 #[derive(Default)]
@@ -33,6 +34,7 @@ pub(super) struct Notes {
     agents: bool,
 }
 impl CodialApp {
+    #[allow(dead_code)]
     pub(super) fn show_note(&mut self, scope: Value) {
         self.open_canvas_spec();
         self.specs.pane_mode = "nodes";
@@ -95,12 +97,14 @@ impl CodialApp {
         match slot {
             NoteSlot::Spec => &self.notes,
             NoteSlot::Inspector => &self.inspector_note,
+            NoteSlot::NodePanel => &self.node_panel_note,
         }
     }
     fn note_slot_mut(&mut self, slot: NoteSlot) -> &mut Notes {
         match slot {
             NoteSlot::Spec => &mut self.notes,
             NoteSlot::Inspector => &mut self.inspector_note,
+            NoteSlot::NodePanel => &mut self.node_panel_note,
         }
     }
     pub(super) fn note_doc_nodes(&self) -> Vec<Value> {
@@ -108,32 +112,23 @@ impl CodialApp {
         if !nodes.is_empty() {
             return nodes.to_vec();
         }
-        list(&self.specs.index["targets"])
-            .iter()
-            .filter(|t| text(&t["scope"]["kind"]) != "module")
-            .cloned()
-            .collect()
+        list(&self.specs.index["targets"]).to_vec()
     }
     pub(super) fn note_sync_pending_count(&self) -> usize {
         self.note_doc_nodes()
             .iter()
-            .filter(|n| matches!(text(&n["status"]), "missing" | "stale"))
+            .filter(|n| {
+                n["autoUpdate"].as_bool().unwrap_or(true)
+                    && matches!(text(&n["status"]), "missing" | "stale")
+            })
             .count()
     }
     pub(super) fn active_node_doc_scope(&self) -> Option<Value> {
-        if !self.inspector_note.pin.is_null() && text(&self.inspector_note.pin["kind"]) != "module"
-        {
+        if !self.inspector_note.pin.is_null() {
             return Some(self.inspector_note.pin.clone());
         }
         if let Some(direct) = self.inspector_selection().direct_scope(&self.facts) {
-            if text(&direct["kind"]) == "module" {
-                let pid = text(&direct["projectId"]);
-                if !pid.is_empty() {
-                    return Some(json!({"kind": "project", "projectId": pid}));
-                }
-            } else {
-                return Some(direct);
-            }
+            return Some(direct);
         }
         self.note_doc_nodes()
             .first()
@@ -184,6 +179,35 @@ impl CodialApp {
         n.scope = scope;
         n.generation = self.generation;
         self.note_request_for(NoteSlot::Inspector, "read", Value::Null);
+    }
+    pub(super) fn follow_node_panel_note(&mut self) {
+        if !self.connected
+            || !self.bottom_panel_open
+            || self.bottom_panel_tab != BottomPanelTab::Node
+            || !self.node_panel.show_doc
+            || self.specs.workspace().is_empty()
+        {
+            return;
+        }
+        let Some(scope) = self.node_panel_doc_scope() else {
+            return;
+        };
+        let n = &mut self.node_panel_note;
+        if n.busy {
+            return;
+        }
+        if scope == n.scope && n.generation == self.generation {
+            return;
+        }
+        if scope != n.scope {
+            n.source = Value::Null;
+            n.agents = false;
+            n.data = Value::Null;
+            n.message.clear();
+        }
+        n.scope = scope;
+        n.generation = self.generation;
+        self.note_request_for(NoteSlot::NodePanel, "read", Value::Null);
     }
     fn note_request(&mut self, action: &'static str, extra: Value) {
         self.note_request_for(NoteSlot::Spec, action, extra);
@@ -248,8 +272,25 @@ impl CodialApp {
 
     /// Status document panel rendered inside the bottom Spec drawer when viewing Node docs.
     pub(super) fn inspector_note_section(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let n = &self.inspector_note;
-        let active_scope = self.active_node_doc_scope();
+        self.render_note_panel_body(
+            NoteSlot::Inspector,
+            self.active_node_doc_scope(),
+            "insp-note",
+            None,
+            cx,
+        )
+    }
+
+    /// Reusable status document panel for both Inspector/Spec drawer and bottom Node tab.
+    pub(super) fn render_note_panel_body(
+        &self,
+        slot: NoteSlot,
+        active_scope: Option<Value>,
+        id_prefix: &'static str,
+        extra_bar_btn: Option<gpui::AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let n = self.note_slot(slot);
         let synced = active_scope.as_ref() == Some(&n.scope);
         let node_title = active_scope
             .as_ref()
@@ -294,6 +335,7 @@ impl CodialApp {
             .px(px(10.))
             .border_b_1()
             .border_color(Theme::border())
+            .bg(Theme::bg_panel_header())
             .child(
                 div()
                     .flex_1()
@@ -308,7 +350,7 @@ impl CodialApp {
                             .text_size(px(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(Theme::text_primary())
-                            .child(SharedString::from(node_title)),
+                            .child(SharedString::from(node_title.clone())),
                     )
                     .when(!status_badge.is_empty(), |d| {
                         d.child(
@@ -329,6 +371,10 @@ impl CodialApp {
             .gap(px(4.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
+        if let Some(btn) = extra_bar_btn {
+            actions = actions.child(btn);
+        }
+
         if synced {
             let parsed_for_bar = if !current.trim().is_empty() {
                 Some(documents::markdown::parse_structured(current))
@@ -342,7 +388,7 @@ impl CodialApp {
                 let is_raw = n.raw_mode;
                 actions = actions.child(
                     div()
-                        .id("insp-note-md-toggle")
+                        .id(SharedString::from(format!("{id_prefix}-md-toggle")))
                         .flex_none()
                         .px(px(6.))
                         .py(px(2.))
@@ -370,8 +416,9 @@ impl CodialApp {
                         } else {
                             "打开 Markdown 格式"
                         }))
-                        .on_click(cx.listener(|a, _, _, cx| {
-                            a.inspector_note.raw_mode = !a.inspector_note.raw_mode;
+                        .on_click(cx.listener(move |a, _, _, cx| {
+                            let st = a.note_slot_mut(slot);
+                            st.raw_mode = !st.raw_mode;
                             cx.notify();
                         }))
                         .child("MD"),
@@ -379,9 +426,40 @@ impl CodialApp {
             }
         }
         if self.connected && self.health.as_ref().is_some_and(|h| !h.read_only) {
+            if let Some(scope) = active_scope.as_ref().filter(|s| text(&s["kind"]) == "module") {
+                let pid = text(&scope["projectId"]).to_owned();
+                let mid = text(&scope["moduleId"]).to_owned();
+                let mname = node_title.clone();
+                if !pid.is_empty() && !mid.is_empty() {
+                    actions = actions.child(
+                        div()
+                            .id(SharedString::from(format!("{id_prefix}-sync-module")))
+                            .flex_none()
+                            .px(px(7.))
+                            .py(px(2.))
+                            .rounded(px(4.))
+                            .bg(Theme::bg_selected())
+                            .cursor_pointer()
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(Theme::accent_blue())
+                            .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
+                            .tooltip(tree::tooltip("通过 Agent 手动生成或更新当前模块状态文档"))
+                            .on_click(cx.listener(move |a, _, _, cx| {
+                                a.trigger_codial_module_note(
+                                    pid.clone(),
+                                    mid.clone(),
+                                    mname.clone(),
+                                );
+                                cx.notify();
+                            }))
+                            .child("更新模块文档"),
+                    );
+                }
+            }
             actions = actions.child(
                 div()
-                    .id("insp-note-sync-all")
+                    .id(SharedString::from(format!("{id_prefix}-sync-all")))
                     .flex_none()
                     .px(px(7.))
                     .py(px(2.))
@@ -423,6 +501,7 @@ impl CodialApp {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
+                .bg(Theme::bg_panel())
                 .child(bar)
                 .child(
                     div()
@@ -438,7 +517,7 @@ impl CodialApp {
         }
 
         let mut body = div()
-            .id(SharedString::from(format!("insp-note-body-{}", n.scope)))
+            .id(SharedString::from(format!("{id_prefix}-body-{}", n.scope)))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -459,6 +538,7 @@ impl CodialApp {
                 .flex()
                 .flex_col()
                 .overflow_hidden()
+                .bg(Theme::bg_panel())
                 .child(bar)
                 .child(body);
         }
@@ -488,10 +568,14 @@ impl CodialApp {
                 ));
             } else {
                 let parsed = documents::markdown::parse_structured(current);
+                let md_seed = match slot {
+                    NoteSlot::NodePanel => 7_600_000,
+                    _ => 7_500_000,
+                };
                 if n.raw_mode || parsed.sections.is_empty() {
-                    body = body.child(render_markdown(7_500_000, current, cx));
+                    body = body.child(render_markdown(md_seed, current, cx));
                 } else {
-                    let doc_key = format!("node-note:{}", n.scope);
+                    let doc_key = format!("{id_prefix}:{}", n.scope);
                     body = body.child(self.render_structured_doc(&doc_key, None, &parsed, cx));
                 }
             }
@@ -503,6 +587,7 @@ impl CodialApp {
             .flex()
             .flex_col()
             .overflow_hidden()
+            .bg(Theme::bg_panel())
             .child(bar)
             .child(body)
     }

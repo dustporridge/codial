@@ -93,7 +93,7 @@ impl Default for State {
             only_related: false,
             direction: FocusDirection::Both,
             depth: FocusDepth::Hop1,
-            show_internal: false,
+            show_internal: true,
             hover_wire: None,
             selected_wire: None,
         }
@@ -995,7 +995,6 @@ impl CodialApp {
     ) -> gpui::Stateful<gpui::Div> {
         let id = m.id.clone();
         let project = m.project_id.clone();
-        let name = m.name.clone();
         let keep_project = project_view.map(str::to_owned);
         let key = SharedString::from(format!("board-row-{project:?}-{id:?}-{feature:?}"));
         let selected = self
@@ -1023,7 +1022,7 @@ impl CodialApp {
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, _, cx| {
                 cx.stop_propagation();
                 if e.click_count() > 1 {
-                    this.open_module(&id, &name, feature.clone());
+                    this.focus_node_panel_module_from_workbench(&project, &id, feature.clone());
                 } else if let Some(pid) = keep_project.as_deref() {
                     if feature.is_none() {
                         this.board.toggle_project_module(pid, &id);
@@ -1272,7 +1271,7 @@ impl CodialApp {
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let state = &self.board;
-        let scene = layout(g, state, project_view.is_some());
+        let scene = layout(g, state, false);
         let (z, dx, dy) = (vp.zoom, vp.pan_x, vp.pan_y);
         if state.hover_wire.is_some() {
             surface = surface.cursor_pointer();
@@ -2202,6 +2201,8 @@ mod tests {
             .unwrap(),
         );
         let mut state = State::default();
+        assert!(state.show_internal);
+        state.show_internal = false;
         let before = layout(&g, &state, false);
         state.selected_wire = Some(("a".into(), "b".into()));
         state.focus_card("api", "a", None);
@@ -2292,7 +2293,9 @@ mod tests {
     fn aggregation_focus_and_partial_expansion() {
         let g = sample();
         let mut s = State::default();
-        // Default is Standard: only features used by active cross-project edges are shown.
+        assert!(s.show_internal);
+        // When internal edges are off in Standard mode, only cross-project edges are shown.
+        s.show_internal = false;
         let std_scene = layout(&g, &s, false);
         assert_eq!(std_scene.lane_order, vec![0, 1]);
         assert_eq!(std_scene.visible_features[0], vec![0, 1]);

@@ -80,6 +80,44 @@ impl CodialApp {
                     })
                     .child(
                         div()
+                            .id("status-docs-dropdown-btn")
+                            .h(px(24.0))
+                            .px(px(7.0))
+                            .rounded(px(4.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(4.))
+                            .bg(if self.status_docs_menu_open {
+                                Theme::bg_selected()
+                            } else {
+                                Theme::bg_card()
+                            })
+                            .border_1()
+                            .border_color(if self.status_docs_menu_open {
+                                Theme::accent_blue()
+                            } else {
+                                Theme::border()
+                            })
+                            .text_size(px(11.0))
+                            .text_color(if self.status_docs_menu_open {
+                                Theme::accent_blue()
+                            } else {
+                                Theme::text_primary()
+                            })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(Theme::bg_hover()))
+                            .tooltip(tree::tooltip("状态文档自动更新开关（工作台 / 工程 / 模块）"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.status_docs_menu_open = !this.status_docs_menu_open;
+                                this.locale_menu_open = false;
+                                cx.notify();
+                            }))
+                            .child(icon(Icon::Spec))
+                            .child("文档同步")
+                            .child(icon(Icon::Down)),
+                    )
+                    .child(
+                        div()
                             .id("locale-dropdown-btn")
                             .h(px(24.0))
                             .px(px(7.0))
@@ -108,6 +146,7 @@ impl CodialApp {
                             .tooltip(tree::tooltip(crate::tr!("topbar-locale-tooltip")))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.locale_menu_open = !this.locale_menu_open;
+                                this.status_docs_menu_open = false;
                                 cx.notify();
                             }))
                             .flex()
@@ -149,6 +188,162 @@ impl CodialApp {
 
     fn theme_toggle_icon(is_dark: bool, color: gpui::Rgba) -> gpui::Svg {
         glyph(if is_dark { Icon::Sun } else { Icon::Moon }, color)
+    }
+
+    pub(super) fn append_status_docs_dropdown(
+        &self,
+        parent: gpui::Div,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let cfg = self.status_docs_auto;
+        let editable = self.connected
+            && self.has_workspace()
+            && self.health.as_ref().is_some_and(|h| !h.read_only);
+        let options = [
+            (
+                "status-doc-opt-ws",
+                "workspace",
+                "项目工作台状态文档",
+                "调用 /codial 时自动更新（默认开）",
+                cfg.workspace,
+            ),
+            (
+                "status-doc-opt-proj",
+                "project",
+                "工程状态文档",
+                "调用 /codial 时自动更新（默认开）",
+                cfg.project,
+            ),
+            (
+                "status-doc-opt-mod",
+                "module",
+                "模块状态文档",
+                "调用 /codial 时自动更新（默认关，可手动更新）",
+                cfg.module,
+            ),
+        ];
+
+        let mut menu = div()
+            .id("status-docs-dropdown-menu")
+            .occlude()
+            .absolute()
+            .top(px(38.0))
+            .right(px(110.0))
+            .w(px(248.0))
+            .p(px(6.0))
+            .rounded(px(6.0))
+            .bg(Theme::bg_popover())
+            .border_1()
+            .border_color(Theme::border_strong())
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .gap(px(3.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .px(px(6.0))
+                    .py(px(3.0))
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(Theme::text_muted())
+                    .child("/codial 自动更新状态文档"),
+            );
+
+        for (id, field, title, desc, enabled) in options {
+            menu = menu.child(
+                div()
+                    .id(id)
+                    .px(px(8.0))
+                    .py(px(6.0))
+                    .rounded(px(4.0))
+                    .when(editable, |d| d.cursor_pointer().hover(|s| s.bg(Theme::bg_hover())))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        if editable {
+                            this.toggle_status_doc_auto(field);
+                            cx.notify();
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(Theme::text_primary())
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(10.0))
+                                    .text_color(Theme::text_muted())
+                                    .child(desc),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(28.0))
+                            .h(px(16.0))
+                            .rounded(px(99.0))
+                            .p(px(2.0))
+                            .bg(if enabled {
+                                Theme::accent_blue()
+                            } else {
+                                Theme::border_strong()
+                            })
+                            .flex()
+                            .items_center()
+                            .when(enabled, |d| d.justify_end())
+                            .when(!enabled, |d| d.justify_start())
+                            .child(
+                                div()
+                                    .size(px(12.0))
+                                    .rounded(px(99.0))
+                                    .bg(Theme::primary_fg()),
+                            ),
+                    ),
+            );
+        }
+
+        parent
+            .child(
+                gpui::deferred(
+                    div()
+                        .id("status-docs-dropdown-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .occlude()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.status_docs_menu_open = false;
+                                cx.notify();
+                            }),
+                        )
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.status_docs_menu_open = false;
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .with_priority(7),
+            )
+            .child(gpui::deferred(menu).with_priority(8))
     }
 
     pub(super) fn append_locale_dropdown(
@@ -309,10 +504,10 @@ impl CodialApp {
                 .when_some(dot, |btn, color| {
                     btn.child(div().size(px(5.5)).rounded(px(99.0)).bg(color))
                 })
-                .child(icon(if tab == BottomPanelTab::Terminal {
-                    Icon::Terminal
-                } else {
-                    Icon::Spec
+                .child(icon(match tab {
+                    BottomPanelTab::Terminal => Icon::Terminal,
+                    BottomPanelTab::Spec => Icon::Spec,
+                    BottomPanelTab::Node => Icon::Layers,
                 }))
                 .child(SharedString::from(label))
         };
@@ -346,6 +541,14 @@ impl CodialApp {
                         BottomPanelTab::Spec,
                         "Spec".to_owned(),
                         crate::i18n::t("chrome-toggle-spec"),
+                        None,
+                        cx,
+                    ))
+                    .child(status_tab_btn(
+                        "statusbar-node-toggle",
+                        BottomPanelTab::Node,
+                        "Node".to_owned(),
+                        "切换节点详情子画布面板".to_owned(),
                         None,
                         cx,
                     ))

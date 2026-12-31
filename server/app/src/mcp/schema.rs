@@ -54,8 +54,9 @@ pub(super) fn schema(name: &str) -> Value {
             required.push("specId");
         }
         "note_sync_state" => {
-            fields["kind"] = json!({"type": "string", "enum": ["workspace", "project"], "description": "可选，指定单个节点类型；省略时返回全部两层节点（工作台/工程）的增量同步队列"});
-            fields["projectId"] = json!({"type": "string", "description": "当 kind=project 时必填"});
+            fields["kind"] = json!({"type": "string", "enum": ["workspace", "project", "module"], "description": "可选，指定单个节点类型；省略时返回当前已开启自动更新的节点增量同步队列"});
+            fields["projectId"] = json!({"type": "string", "description": "当 kind=project 或 kind=module 时必填；省略 kind 时传入则只查询该工程已开启自动更新的节点"});
+            fields["moduleId"] = json!({"type": "string", "description": "当 kind=module 时必填"});
             fields["includeClean"] = json!({"type": "boolean", "description": "可选，设为 true 时也返回 clean 节点的正文与事实摘要（默认仅返回 missing/stale 节点详情以节省上下文）"});
         }
         "note_save" => {
@@ -64,14 +65,16 @@ pub(super) fn schema(name: &str) -> Value {
                 "additionalProperties": false,
                 "required": ["kind", "content"],
                 "properties": {
-                    "kind": {"type": "string", "enum": ["workspace", "project"]},
+                    "kind": {"type": "string", "enum": ["workspace", "project", "module"]},
                     "projectId": string,
+                    "moduleId": string,
                     "content": {"type": "string", "description": "完整的结构化 Markdown 状态文档正文（使用 ## 一级节与 ### 简短标题 + 正文）"},
                     "revision": {"type": "string", "description": "可选，传入 note_sync_state 返回的 revision 用于乐观锁校验"}
                 }
             });
-            fields["kind"] = json!({"type": "string", "enum": ["workspace", "project"], "description": "单节点写入时传入；批量写入时改用 items 数组"});
+            fields["kind"] = json!({"type": "string", "enum": ["workspace", "project", "module"], "description": "单节点写入时传入；批量写入时改用 items 数组"});
             fields["projectId"] = string.clone();
+            fields["moduleId"] = string.clone();
             fields["content"] = json!({"type": "string", "description": "单节点写入时的完整结构化 Markdown 正文"});
             fields["revision"] = json!({"type": "string", "description": "可选，单节点写入时的乐观锁 revision"});
             fields["items"] = json!({"type": "array", "minItems": 1, "items": note_item, "description": "批量写入多个节点状态文档"});
@@ -319,8 +322,8 @@ pub(super) fn schema(name: &str) -> Value {
         "spec_update" => "更新已有 Spec 的需求文档、开发文档、补充文档或执行进度（勾选 T* 任务、在 ## 测试 回写 V* 的 PASS/FAIL 结果，并在需要时通过 markRunning: true 推进为 running）。不可将 Spec 设为 done 或 archived，由人工收尾。",
         "spec_get" => "读取 Spec 当前版本、状态、需求、开发与选配文档及 FR、AC、任务、测试、节点之间的引用。",
         "spec_context" => "按独立 specId 读取关联工程知识与功能摘要，仅供设计讨论。",
-        "note_sync_state" => "读取项目整体(workspace)与各工程(project)两层节点状态文档的按需增量同步队列（区分 missing / stale / clean），或读取单个节点的状态文档与最新事实摘要。",
-        "note_save" => "直接保存或批量同步一个或多个两层节点（workspace / project）的结构化状态文档，落盘后自动更新事实指纹为最新状态。",
+        "note_sync_state" => "读取工作台(workspace)、工程(project)与模块(module)三层节点状态文档的按需增量同步队列（按工作区自动更新开关过滤，区分 missing / stale / clean），或读取单个节点的状态文档与最新事实摘要。",
+        "note_save" => "直接保存或批量同步一个或多个三层节点（workspace / project / module）的结构化状态文档，落盘后自动更新事实指纹为最新状态。",
         "module_plan_context" => "分页读取工程功能、锚点方法摘要、链路质量、L1 健康度、人工锁和待应用提案。按 nextOffset 翻页至 null，用 pending 读取未归属及边界变化的可处理链路，跳过人工锁及纯内部漂移。",
         "module_plan_propose" => "用最新 revision 提交工程级业务模块增量提案。按业务职责归纳核心实现方法。evidence 仅接受 chain 或 feature（chainId）、unit（anchorUnitId）、table 的真实 ID。每条链路仅一个主归属，跳过 locked。apply:true 直接应用，否则返回待应用 proposalId。",
         "module_plan_cleanup" => "按上下文 revision 归档 staleLinks 中已消失且未锁定的模块引用。",

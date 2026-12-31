@@ -88,6 +88,7 @@ impl CodialApp {
             return self.render_project_board(pid, surface, tab_id, vp, bounds, cx);
         }
         if let Some(raw_view) = view_opt {
+            let is_subcanvas = tab_id == node_panel::NODE_PREVIEW_TAB_ID;
             let enriched_view = enrich_interface_methods(raw_view, &self.facts);
             let view = &enriched_view;
             let diagram = layout_relation_view_filtered(view, vp.vertical, vp.filter);
@@ -426,10 +427,10 @@ impl CodialApp {
                 .size_full(),
             );
             let (gw, gh) = (diagram.width, diagram.height);
-            let center_changed = vp.last_center.as_deref() != center_id;
+            let next_center = center_id.map(str::to_string);
+            let center_changed = vp.last_center != next_center;
             if (!vp.initialized || center_changed || vp.auto_fit) && gw > 0. {
                 let entity = cx.entity();
-                let next_center = center_id.map(str::to_string);
                 surface = surface.child(
                     canvas(
                         move |b, window, _| {
@@ -1117,10 +1118,12 @@ impl CodialApp {
 
                 surface = surface.child(card);
             }
-            surface = surface.child(left_info).child(right_toolbar).when_some(
-                self.render_node_mode_dropdown_menu(tab_id, cur_mode, cx),
-                |s, menu| s.child(menu),
-            );
+            if !is_subcanvas {
+                surface = surface.child(left_info).child(right_toolbar).when_some(
+                    self.render_node_mode_dropdown_menu(tab_id, cur_mode, cx),
+                    |s, menu| s.child(menu),
+                );
+            }
         } else {
             surface = surface
                 .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, _, cx| {

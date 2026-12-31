@@ -28,6 +28,31 @@ pub struct ScanSettings {
     pub extra: BTreeMap<String, Value>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct StatusDocAutoUpdate {
+    #[serde(default = "default_true")]
+    pub workspace: bool,
+    #[serde(default = "default_true")]
+    pub project: bool,
+    #[serde(default)]
+    pub module: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for StatusDocAutoUpdate {
+    fn default() -> Self {
+        Self {
+            workspace: true,
+            project: true,
+            module: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkspaceConfig {
     pub name: String,
@@ -83,6 +108,13 @@ impl fmt::Display for ProjectError {
 impl std::error::Error for ProjectError {}
 
 impl WorkspaceConfig {
+    pub fn status_doc_auto_update(&self) -> StatusDocAutoUpdate {
+        self.extra
+            .get("statusDocs")
+            .and_then(|v| serde_json::from_value::<StatusDocAutoUpdate>(v.clone()).ok())
+            .unwrap_or_default()
+    }
+
     pub fn validate(&self) -> Result<(), ProjectError> {
         let mut ids = HashSet::new();
         for p in &self.projects {
