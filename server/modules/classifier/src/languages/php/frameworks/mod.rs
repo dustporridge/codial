@@ -38,8 +38,51 @@ fn first_php_string(n: Node, s: &str) -> Option<String> {
 }
 
 fn laravel(n: Node, s: &str, u: &mut CodeUnit) {
-    // 1. Route files (`Route::get('/articles', [ArticleController::class, 'index'])` or `'ArticleController@index'`)
+    // 1. Route files (`Route::get/post/...`, `Route::prefix('api')->group(...)`, `Route::group(['prefix' => 'api'], ...)`, `Route::apiResource(...)`)
     if n.kind() == "program" {
+        let mut group_scopes: Vec<(usize, usize, String)> = Vec::new();
+        // Collect `Route::group(['prefix' => '...'], function () { ... })`
+        for call in nodes(n).filter(|c| c.kind() == "scoped_call_expression") {
+            let scope = call
+                .child_by_field_name("scope")
+                .map(|o| text(o, s).trim())
+                .unwrap_or("");
+            if (scope == "Route" || scope.ends_with("\\Route")) && field(call, "name", s) == "group" {
+                let raw = text(call, s);
+                if let Some(pos) = raw.find("prefix") {
+                    let after = &raw[pos + 6..];
+                    if let Some(arrow) = after.find("=>") {
+                        let tail = after[arrow + 2..].trim();
+                        if let Some(q) = tail.chars().next().filter(|c| *c == '\'' || *c == '"') {
+                            if let Some(end) = tail[1..].find(q) {
+                                let pref = tail[1..1 + end].trim_matches('/');
+                                if !pref.is_empty() {
+                                    group_scopes.push((call.start_byte(), call.end_byte(), format!("/{pref}")));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Collect `Route::prefix('api')->group(function () { ... })`
+        for call in nodes(n).filter(|c| c.kind() == "member_call_expression") {
+            if field(call, "name", s) == "group" {
+                let raw = text(call, s);
+                if let Some(pos) = raw.find("prefix(") {
+                    let tail = raw[pos + 7..].trim();
+                    if let Some(q) = tail.chars().next().filter(|c| *c == '\'' || *c == '"') {
+                        if let Some(end) = tail[1..].find(q) {
+                            let pref = tail[1..1 + end].trim_matches('/');
+                            if !pref.is_empty() {
+                                group_scopes.push((call.start_byte(), call.end_byte(), format!("/{pref}")));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         for call in nodes(n).filter(|c| c.kind() == "scoped_call_expression") {
             let scope = call
                 .child_by_field_name("scope")
@@ -49,10 +92,6 @@ fn laravel(n: Node, s: &str, u: &mut CodeUnit) {
                 continue;
             }
             let op = field(call, "name", s);
-            let verb = op.to_uppercase();
-            if !http(&verb) && verb != "ANY" {
-                continue;
-            }
             let Some(args_node) = call.child_by_field_name("arguments") else {
                 continue;
             };
@@ -66,8 +105,48 @@ fn laravel(n: Node, s: &str, u: &mut CodeUnit) {
             let Some(raw_path) = first_php_string(arg_list[0], s) else {
                 continue;
             };
-            let path = format!("/{}", raw_path.trim_start_matches('/'));
+            let prefix: String = group_scopes
+                .iter()
+                .filter(|(lo, hi, _)| call.start_byte() >= *lo && call.end_byte() <= *hi)
+                .map(|(_, _, p)| p.as_str())
+                .collect();
+            let path = if prefix.is_empty() {
+                format!("/{}", raw_path.trim_start_matches('/'))
+            } else {
+                format!(
+                    "{}/{}",
+                    prefix.trim_end_matches('/'),
+                    raw_path.trim_start_matches('/')
+                )
+            };
             let target_raw = text(arg_list[1], s).trim();
+            if matches!(op, "resource" | "apiResource") {
+                let ctrl = target_raw
+                    .split("::class")
+                    .next()
+                    .unwrap_or(target_raw)
+                    .trim_matches(['\'', '"'])
+                    .rsplit('\\')
+                    .next()
+                    .unwrap_or("");
+                if !ctrl.is_empty() {
+                    let base = path.trim_end_matches('/');
+                    for (v, p, act) in [
+                        ("GET", base.to_owned(), "index"),
+                        ("POST", base.to_owned(), "store"),
+                        ("GET", format!("{base}/{{id}}"), "show"),
+                        ("PUT", format!("{base}/{{id}}"), "update"),
+                        ("DELETE", format!("{base}/{{id}}"), "destroy"),
+                    ] {
+                        register(u, v, &p, &format!("{ctrl}.{act}"));
+                    }
+                }
+                continue;
+            }
+            let verb = op.to_uppercase();
+            if !http(&verb) && verb != "ANY" {
+                continue;
+            }
             let handler = if let Some((ctrl, action)) = target_raw
                 .trim_matches(['\'', '"'])
                 .split_once('@')

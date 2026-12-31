@@ -29,6 +29,13 @@ static RULES: &[&dyn ClassifyRule] = &[
             .iter()
             .any(|a| matches!(a.as_str(), "django-model" | "drf-serializer"))
     }),
+    &Rule("django.infra", Priority::Framework, 91, Role::Support, |c| {
+        c.unit()
+            .signals
+            .annotations
+            .iter()
+            .any(|a| a == "django-infra")
+    }),
 ];
 
 pub(crate) struct Django;
@@ -88,7 +95,23 @@ impl FrameworkAnalyzer for Django {
                 if positional[0].kind() == "string" {
                     let raw_path = text(positional[0], s);
                     let view_expr = text(positional[1], s).trim();
+                    let path = clean_django_path(raw_path);
                     if view_expr.starts_with("include(") {
+                        if let Some(inc_str) =
+                            nodes(positional[1]).find(|v| v.kind() == "string")
+                        {
+                            let target_mod = literal(
+                                text(inc_str, s)
+                                    .trim_start_matches(['r', 'R', 'u', 'U', 'b', 'B', 'f', 'F']),
+                            );
+                            if !target_mod.is_empty() && !path.is_empty() && path != "/" {
+                                u.signals.router_mounts.push(crate::model::RouterMount {
+                                    parent: "urlpatterns".into(),
+                                    child: target_mod.to_owned(),
+                                    prefix: path,
+                                });
+                            }
+                        }
                         continue;
                     }
                     let handler = view_expr
@@ -98,7 +121,6 @@ impl FrameworkAnalyzer for Django {
                         .next()
                         .unwrap_or(view_expr)
                         .trim();
-                    let path = clean_django_path(raw_path);
                     if !handler.is_empty() {
                         u.signals.route_templates.push(Route {
                             raw_path: Some(raw_path.to_owned()),
@@ -129,19 +151,79 @@ impl FrameworkAnalyzer for Django {
     }
 
     fn prepare_project(&self, units: &mut [CodeUnit]) {
+        // 1. Collect `include('some.app.urls')` mounts and prepend prefixes to included url modules
+        let mut inc_mounts: Vec<(String, String)> = Vec::new();
+        for u in units.iter().filter(|u| u.stack == "python") {
+            for m in &u.signals.router_mounts {
+                if m.parent == "urlpatterns" && !m.prefix.is_empty() {
+                    inc_mounts.push((m.child.clone(), m.prefix.clone()));
+                }
+            }
+        }
         // Collect route_templates mapped to target handler names (view classes or functions)
         let mut target_paths: HashMap<String, Vec<String>> = HashMap::new();
         for u in units.iter().filter(|u| u.stack == "python") {
+            let mod_prefix = inc_mounts
+                .iter()
+                .find(|(child, _)| u.fqn == *child || u.fqn.ends_with(&format!(".{child}")))
+                .map(|(_, p)| p.as_str())
+                .unwrap_or("");
             for rt in &u.signals.route_templates {
                 let short = rt.handler.rsplit('.').next().unwrap_or(&rt.handler);
+                let full_path = if mod_prefix.is_empty() {
+                    rt.path.clone()
+                } else {
+                    format!(
+                        "{}/{}",
+                        mod_prefix.trim_end_matches('/'),
+                        rt.path.trim_start_matches('/')
+                    )
+                };
                 target_paths
                     .entry(short.to_owned())
                     .or_default()
-                    .push(rt.path.clone());
+                    .push(full_path);
             }
         }
 
         for u in units.iter_mut().filter(|u| u.stack == "python") {
+            // Classify Django scaffolding / infrastructure modules & classes
+            let base_file = u.file.rsplit('/').next().unwrap_or(&u.file);
+            let is_scaffold_file = u.declaration_kind == "module"
+                && u.routes.is_empty()
+                && matches!(
+                    base_file,
+                    "manage.py"
+                        | "settings.py"
+                        | "wsgi.py"
+                        | "asgi.py"
+                        | "apps.py"
+                        | "admin.py"
+                        | "urls.py"
+                        | "renderers.py"
+                        | "backends.py"
+                        | "exceptions.py"
+                );
+            let is_infra_class = u.signals.super_types.iter().any(|b| {
+                let short = b.rsplit('.').next().unwrap_or(b);
+                matches!(
+                    short,
+                    "AppConfig"
+                        | "BaseCommand"
+                        | "BasePermission"
+                        | "BaseAuthentication"
+                        | "JSONRenderer"
+                        | "BaseRenderer"
+                        | "ModelAdmin"
+                        | "BaseUserManager"
+                        | "Manager"
+                )
+            });
+            if (is_scaffold_file || is_infra_class)
+                && !u.signals.annotations.iter().any(|a| a == "django-infra")
+            {
+                u.signals.annotations.push("django-infra".into());
+            }
             // Classify Django models and DRF serializers
             let is_model = u.signals.super_types.iter().any(|b| {
                 let short = b.rsplit('.').next().unwrap_or(b);

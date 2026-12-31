@@ -101,14 +101,43 @@ fn swift_network(n: Node, s: &str, u: &mut CodeUnit) {
             ),
         );
     }
+    let has_session_field = u
+        .fields
+        .iter()
+        .any(|f| f.ty.contains("URLSession") || f.name.to_ascii_lowercase().contains("session"));
+    let is_web_repo = u
+        .signals
+        .super_types
+        .iter()
+        .any(|t| t.contains("WebRepository") || t.contains("APIClient") || t.contains("NetworkService"));
+    if is_web_repo {
+        if !u.signals.annotations.iter().any(|a| a == "swift-http-client") {
+            u.signals.annotations.push("swift-http-client".into());
+        }
+        table(
+            u,
+            exits::point(
+                ExitKind::Http,
+                "urlsession",
+                &u.symbol,
+                "HTTP",
+                Some(&u.symbol),
+                n.start_position().row + 1,
+            ),
+        );
+    }
     for call in nodes(n).filter(|c| c.kind() == "call_expression") {
         let Some(callee) = call.named_child(0) else {
             continue;
         };
         let raw = text(callee, s);
         let line = call.start_position().row + 1;
-        if raw.contains("URLSession")
-            && (raw.ends_with(".data") || raw.ends_with(".dataTask") || raw.ends_with(".upload") || raw.ends_with(".download"))
+        if raw.ends_with(".dataTaskPublisher")
+            || ((raw.contains("URLSession") || (has_session_field && raw.to_ascii_lowercase().contains("session")))
+                && (raw.ends_with(".data")
+                    || raw.ends_with(".dataTask")
+                    || raw.ends_with(".upload")
+                    || raw.ends_with(".download")))
         {
             if !u.signals.annotations.iter().any(|a| a == "swift-http-client") {
                 u.signals.annotations.push("swift-http-client".into());

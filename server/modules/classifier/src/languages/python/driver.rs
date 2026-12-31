@@ -23,6 +23,7 @@ impl LanguageDriver for Driver {
             ".pytest_cache",
             ".mypy_cache",
             ".ruff_cache",
+            "migrations",
         ]
     }
     fn extensions(&self) -> &'static [&'static str] {

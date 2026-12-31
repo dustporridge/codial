@@ -2,19 +2,30 @@ use crate::analysis::{
     classify::rule::*,
     core::traits::FrameworkAnalyzer,
     detect::Manifest,
+    exits,
+    shared::backend::table,
     syntax::{children, field, literal, nodes, text},
 };
-use crate::model::{CodeUnit, Route, RouterMount};
+use crate::model::{CodeUnit, ExitKind, Role, Route, RouterMount};
 use std::collections::HashMap;
 use tree_sitter::{Node, Parser};
 
-static RULES: &[&dyn ClassifyRule] = &[&Rule(
-    "flask.route",
-    Priority::Framework,
-    100,
-    ENTRY,
-    |c| c.unit().routes.iter().any(|r| r.method != "SCRIPT"),
-)];
+static RULES: &[&dyn ClassifyRule] = &[
+    &Rule("flask.route", Priority::Framework, 100, ENTRY, |c| {
+        c.unit().routes.iter().any(|r| r.method != "SCRIPT")
+    }),
+    &Rule("flask.orm", Priority::Framework, 96, EXIT, |c| {
+        c.unit()
+            .tables
+            .iter()
+            .any(|t| t.via == "flask-sqlalchemy")
+    }),
+    &Rule("flask.data", Priority::Framework, 94, Role::Data, |c| {
+        c.unit().signals.annotations.iter().any(|a| {
+            matches!(a.as_str(), "flask-model" | "marshmallow-schema")
+        })
+    }),
+];
 
 pub(crate) struct Flask;
 
@@ -150,7 +161,7 @@ impl FrameworkAnalyzer for Flask {
     }
 
     fn prepare_project(&self, units: &mut [CodeUnit]) {
-        // Apply `register_blueprint(bp, url_prefix=...)` prefixes to matching blueprint units
+        // 1. Apply `register_blueprint(bp, url_prefix=...)` prefixes to matching blueprint units
         let mut bp_mounts = Vec::<(String, String)>::new();
         for u in units.iter().filter(|u| u.stack == "python") {
             for m in &u.signals.router_mounts {
@@ -160,18 +171,94 @@ impl FrameworkAnalyzer for Flask {
                 }
             }
         }
-        if bp_mounts.is_empty() {
-            return;
-        }
         for u in units.iter_mut().filter(|u| u.stack == "python") {
-            for r in &mut u.routes {
-                if let Some(receiver) = r.raw_path.as_deref() {
-                    if let Some((_, prefix)) = bp_mounts.iter().find(|(bp, _)| bp == receiver) {
-                        if !r.path.starts_with(prefix) {
-                            r.path = join_flask_path(prefix, &r.path);
+            if !bp_mounts.is_empty() {
+                for r in &mut u.routes {
+                    if let Some(receiver) = r.raw_path.as_deref() {
+                        if let Some((_, prefix)) = bp_mounts.iter().find(|(bp, _)| bp == receiver) {
+                            if !r.path.starts_with(prefix) {
+                                r.path = join_flask_path(prefix, &r.path);
+                            }
                         }
                     }
                 }
+            }
+            // 2. Flask-SQLAlchemy models & Marshmallow schemas
+            let is_model = u.signals.super_types.iter().any(|b| {
+                let short = b.rsplit('.').next().unwrap_or(b);
+                matches!(short, "Model" | "SurrogatePK" | "PkModel" | "CRUDMixin")
+                    || b.ends_with("db.Model")
+            });
+            if is_model && !u.signals.annotations.iter().any(|a| a == "flask-model") {
+                u.signals.annotations.push("flask-model".into());
+            }
+            let is_schema = u.signals.super_types.iter().any(|b| {
+                let short = b.rsplit('.').next().unwrap_or(b);
+                short == "Schema" || short.ends_with("Schema")
+            });
+            if is_schema
+                && !u
+                    .signals
+                    .annotations
+                    .iter()
+                    .any(|a| a == "marshmallow-schema")
+            {
+                u.signals.annotations.push("marshmallow-schema".into());
+            }
+            // 3. Flask-SQLAlchemy query & db.session exits
+            let mut orm_exits = Vec::new();
+            for m in &u.methods {
+                for c in &m.calls {
+                    if let Some(owner) = c.owner.as_deref() {
+                        if let Some(model) = owner.strip_suffix(".query") {
+                            if matches!(
+                                c.target.as_str(),
+                                "filter"
+                                    | "filter_by"
+                                    | "get"
+                                    | "get_or_404"
+                                    | "first"
+                                    | "first_or_404"
+                                    | "all"
+                                    | "one"
+                                    | "one_or_none"
+                                    | "count"
+                                    | "paginate"
+                                    | "order_by"
+                                    | "join"
+                                    | "delete"
+                                    | "update"
+                            ) {
+                                let target = model.rsplit('.').next().unwrap_or(model);
+                                orm_exits.push(exits::point(
+                                    ExitKind::Table,
+                                    "flask-sqlalchemy",
+                                    &m.name,
+                                    &c.target.to_ascii_uppercase(),
+                                    Some(target),
+                                    c.line.unwrap_or(0),
+                                ));
+                            }
+                        } else if (owner == "db.session" || owner.ends_with(".session"))
+                            && matches!(
+                                c.target.as_str(),
+                                "add" | "add_all" | "commit" | "delete" | "execute" | "query" | "flush" | "merge"
+                            )
+                        {
+                            orm_exits.push(exits::point(
+                                ExitKind::Table,
+                                "flask-sqlalchemy",
+                                &m.name,
+                                &c.target.to_ascii_uppercase(),
+                                None,
+                                c.line.unwrap_or(0),
+                            ));
+                        }
+                    }
+                }
+            }
+            for p in orm_exits {
+                table(u, p);
             }
         }
     }
