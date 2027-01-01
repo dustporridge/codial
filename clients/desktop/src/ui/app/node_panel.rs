@@ -18,7 +18,7 @@ pub(super) struct NodePanelState {
     pub(super) mode: NodePanelMode,
     pub(super) show_doc: bool,
     pub(super) preview_module_id: Option<String>,
-    pub(super) collapsed_projects: HashSet<String>,
+    pub(super) expanded_projects: HashSet<String>,
 }
 
 impl Default for NodePanelState {
@@ -27,7 +27,7 @@ impl Default for NodePanelState {
             mode: NodePanelMode::Workspace,
             show_doc: true,
             preview_module_id: None,
-            collapsed_projects: HashSet::new(),
+            expanded_projects: HashSet::new(),
         }
     }
 }
@@ -125,7 +125,7 @@ impl CodialApp {
         let changed = self.node_panel.preview_module_id.as_deref() != Some(module_id);
         self.node_panel.show_doc = false;
         self.node_panel.preview_module_id = Some(module_id.to_owned());
-        self.node_panel.collapsed_projects.remove(project_id);
+        self.node_panel.expanded_projects.insert(project_id.to_owned());
         let default_vp = self.default_viewport_for(NODE_PREVIEW_TAB_ID);
         let vp = self.viewport_mut(NODE_PREVIEW_TAB_ID);
         if changed {
@@ -534,7 +534,7 @@ impl CodialApp {
                 } else {
                     for proj in &self.tree {
                         let pid = proj.project_id.clone();
-                        let open = !self.node_panel.collapsed_projects.contains(&pid);
+                        let open = self.node_panel.expanded_projects.contains(&pid);
                         let mods: Vec<_> = self
                             .facts
                             .domains
@@ -555,9 +555,9 @@ impl CodialApp {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(Theme::bg_hover()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !this.node_panel.collapsed_projects.remove(&pid_toggle) {
+                                    if !this.node_panel.expanded_projects.remove(&pid_toggle) {
                                         this.node_panel
-                                            .collapsed_projects
+                                            .expanded_projects
                                             .insert(pid_toggle.clone());
                                     }
                                     cx.notify();

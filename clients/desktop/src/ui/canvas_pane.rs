@@ -91,11 +91,27 @@ impl CanvasViewport {
         self.zoom = next;
     }
     pub fn fit(&mut self, width: f32, height: f32, graph_w: f32, graph_h: f32) {
-        self.zoom = ((width - 48.) / graph_w.max(1.))
-            .min((height - 96.) / graph_h.max(1.))
-            .clamp(0.2, 1.15);
-        self.pan_x = ((width - graph_w * self.zoom) / 2.).max(12.);
-        self.pan_y = ((height - graph_h * self.zoom) / 2.).max(40.);
+        self.fit_with_padding(width, height, graph_w, graph_h, 48., 96., 12., 40.);
+    }
+    pub fn fit_compact(&mut self, width: f32, height: f32, graph_w: f32, graph_h: f32) {
+        self.fit_with_padding(width, height, graph_w, graph_h, 12., 12., 6., 6.);
+    }
+    fn fit_with_padding(
+        &mut self,
+        width: f32,
+        height: f32,
+        graph_w: f32,
+        graph_h: f32,
+        pad_x: f32,
+        pad_y: f32,
+        min_x: f32,
+        min_y: f32,
+    ) {
+        self.zoom = ((width - pad_x).max(1.) / graph_w.max(1.))
+            .min((height - pad_y).max(1.) / graph_h.max(1.))
+            .clamp(0.15, 1.25);
+        self.pan_x = ((width - graph_w * self.zoom) / 2.).max(min_x);
+        self.pan_y = ((height - graph_h * self.zoom) / 2.).max(min_y);
     }
 }
 

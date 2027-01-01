@@ -448,7 +448,11 @@ impl CodialApp {
                                         || (gw - vp.last_content.0).abs() > 2.
                                         || (gh - vp.last_content.1).abs() > 2.;
                                     if !vp.initialized || changed || (vp.auto_fit && resized) {
-                                        vp.fit(width, height, gw, gh);
+                                        if tab_id == node_panel::NODE_PREVIEW_TAB_ID {
+                                            vp.fit_compact(width, height, gw, gh);
+                                        } else {
+                                            vp.fit(width, height, gw, gh);
+                                        }
                                         vp.initialized = true;
                                         vp.last_bounds = (width, height);
                                         vp.last_content = (gw, gh);
@@ -778,7 +782,11 @@ impl CodialApp {
                             if v.auto_fit {
                                 let w: f32 = size.width.into();
                                 let h: f32 = size.height.into();
-                                v.fit(w, h, gw, gh);
+                                if tab_id == node_panel::NODE_PREVIEW_TAB_ID {
+                                    v.fit_compact(w, h, gw, gh);
+                                } else {
+                                    v.fit(w, h, gw, gh);
+                                }
                                 v.last_bounds = (w, h);
                                 v.last_content = (gw, gh);
                             }

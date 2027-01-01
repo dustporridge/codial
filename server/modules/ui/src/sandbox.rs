@@ -811,7 +811,7 @@ fn spawn_vite_runner(runner_path: &Path, project_root: &Path, port: u16) -> Resu
     }
 }
 
-const RUNNER_MJS: &str = r#"import { createRequire } from 'node:module';
+const RUNNER_MJS: &str = r##"import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1087,6 +1087,9 @@ function buildShellHtml(file, framework, propsRaw, embed, inferredProps) {
       border: 2px solid #fff; box-shadow: 0 2px 8px rgba(0,0,0,0.35);
       cursor: pointer; user-select: none;
     }
+    .__codial-pin-dot.edit-dot {
+      background: #10b981;
+    }
     .__codial-pin-pop {
       position: fixed; z-index: 2147483643; width: 260px; padding: 10px;
       background: #161b22; color: #e6edf3; border: 1px solid #30363d; border-radius: 8px;
@@ -1102,6 +1105,59 @@ function buildShellHtml(file, framework, propsRaw, embed, inferredProps) {
       background: #21262d; color: #e6edf3; font-size: 11px; cursor: pointer;
     }
     .__codial-pin-pop button.primary { background: #2563eb; border-color: #3b82f6; color: #fff; }
+    .__codial-edit-pop {
+      position: fixed; z-index: 2147483644; width: 300px; padding: 10px 12px;
+      background: #161b22; color: #e6edf3; border: 1px solid #30363d; border-radius: 8px;
+      box-shadow: 0 12px 32px rgba(0,0,0,0.52); font-size: 11.5px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .__codial-edit-pop .ce-hdr {
+      display: flex; align-items: center; justify-content: space-between;
+      font-weight: 600; color: #60a5fa; margin-bottom: 8px; padding-bottom: 6px;
+      border-bottom: 1px solid #262c36; cursor: grab; user-select: none;
+    }
+    .__codial-edit-pop .ce-hdr:active { cursor: grabbing; }
+    .__codial-edit-pop .ce-sec {
+      font-size: 10.5px; color: #8b949e; margin: 7px 0 4px; font-weight: 600;
+    }
+    .__codial-edit-pop .ce-grid {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+    }
+    .__codial-edit-pop .ce-field {
+      display: flex; flex-direction: column; gap: 3px; min-width: 0;
+    }
+    .__codial-edit-pop .ce-field label { font-size: 10.5px; color: #9ca3af; }
+    .__codial-edit-pop input[type="text"], .__codial-edit-pop select {
+      width: 100%; height: 24px; padding: 2px 6px; background: #0d1117; color: #e6edf3;
+      border: 1px solid #30363d; border-radius: 4px; font-size: 11px; outline: none;
+    }
+    .__codial-edit-pop input[type="text"]:focus, .__codial-edit-pop select:focus {
+      border-color: #3b82f6;
+    }
+    .__codial-edit-pop .ce-color-row { display: flex; align-items: center; gap: 4px; }
+    .__codial-edit-pop input[type="color"] {
+      width: 24px; height: 24px; padding: 1px; border: 1px solid #30363d;
+      border-radius: 4px; background: #0d1117; cursor: pointer; flex: none;
+    }
+    .__codial-edit-pop .ce-muted {
+      font-size: 10.5px; color: #6e7681; padding: 4px 6px; background: #0d1117;
+      border: 1px dashed #30363d; border-radius: 4px;
+    }
+    .__codial-edit-pop .ce-foot {
+      display: flex; justify-content: flex-end; gap: 6px; margin-top: 10px;
+      padding-top: 8px; border-top: 1px solid #262c36;
+    }
+    .__codial-edit-pop button {
+      padding: 4px 10px; border-radius: 5px; border: 1px solid #30363d;
+      background: #21262d; color: #e6edf3; font-size: 11px; cursor: pointer;
+    }
+    .__codial-edit-pop button:hover { background: #30363d; }
+    .__codial-edit-pop button.primary { background: #2563eb; border-color: #3b82f6; color: #fff; }
+    .__codial-edit-pop button.primary:hover { background: #1d4ed8; }
+    .__codial-edit-pop .ce-close {
+      padding: 0 5px; border: 0; background: transparent; color: #8b949e; font-size: 14px; line-height: 1;
+    }
+    .__codial-edit-pop .ce-close:hover { color: #e6edf3; background: transparent; }
     .__codial-ctx-menu {
       position: fixed; z-index: 2147483645; min-width: 196px; padding: 5px;
       background: #161b22; color: #e6edf3; border: 1px solid #30363d; border-radius: 8px;
@@ -1473,13 +1529,15 @@ applyPropsBtn?.addEventListener('click', () => {
 
   let mode = 'browse'; // 'browse' | 'inspect' | 'pin' | 'edit'
   let altDown = false;
+  let hoverHighlight = new URLSearchParams(window.location.search).get('hover') === '1';
+  let highlightLocked = false;
   let pinSeq = 1;
   let apiMocks = [];
-  const undoStack = []; // { type: 'text', el, before, after, id } | { type: 'pin', dot, id }
+  const undoStack = []; // { type: 'text', el, before, after, id } | { type: 'pin', dot, id } | { type: 'component', ... }
 
   const isOverlayEl = (el) => {
     if (!el || !el.closest) return false;
-    return !!el.closest('.__codial-ov-box, .__codial-ov-tip, .__codial-pin-dot, .__codial-pin-pop, .__codial-ctx-menu, .codial-bar, .codial-panel');
+    return !!el.closest('.__codial-ov-box, .__codial-ov-tip, .__codial-pin-dot, .__codial-pin-pop, .__codial-edit-pop, .__codial-ctx-menu, .codial-bar, .codial-panel');
   };
 
   const ovBox = document.createElement('div');
@@ -1505,6 +1563,8 @@ applyPropsBtn?.addEventListener('click', () => {
   }
 
   let activePop = null;
+  let activePopCancel = null;
+  let activePopCleanup = null;
   let activeMenu = null;
   const hideHover = () => {
     ovBox.style.display = 'none';
@@ -1512,11 +1572,100 @@ applyPropsBtn?.addEventListener('click', () => {
   };
   const closeMenu = () => {
     if (activeMenu) { activeMenu.remove(); activeMenu = null; }
-    if (mode === 'browse' && !altDown) hideHover();
+    if (mode === 'browse' && !altDown && !hoverHighlight && !activePop && !highlightLocked) hideHover();
   };
-  const closePop = () => {
+  const closePop = (rollback = true) => {
+    if (typeof activePopCleanup === 'function') {
+      try { activePopCleanup(); } catch {}
+    }
+    activePopCleanup = null;
+    if (rollback && typeof activePopCancel === 'function') {
+      try { activePopCancel(); } catch {}
+    }
+    activePopCancel = null;
     if (activePop) { activePop.remove(); activePop = null; }
+    if (mode === 'browse' && !altDown && !hoverHighlight && !activeMenu && !highlightLocked) hideHover();
   };
+
+  function placePopoverAvoidRect(pop, el, clickOx, clickOy, maxW, maxH) {
+    const { sx, sy } = getOverlayScale();
+    const r = el.getBoundingClientRect();
+    const er = {
+      left: r.left / sx,
+      top: r.top / sy,
+      right: r.right / sx,
+      bottom: r.bottom / sy,
+    };
+    const pw = pop.offsetWidth || 300;
+    const ph = pop.offsetHeight || 340;
+    const gap = 10;
+    const pad = 8;
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(Math.max(lo, hi), v));
+
+    let left = null;
+    let top = null;
+    if (er.right + gap + pw <= maxW - pad) {
+      left = er.right + gap;
+      top = clamp(er.top, pad, maxH - ph - pad);
+    } else if (er.left - gap - pw >= pad) {
+      left = er.left - gap - pw;
+      top = clamp(er.top, pad, maxH - ph - pad);
+    } else if (er.bottom + gap + ph <= maxH - pad) {
+      left = clamp(er.left, pad, maxW - pw - pad);
+      top = er.bottom + gap;
+    } else if (er.top - gap - ph >= pad) {
+      left = clamp(er.left, pad, maxW - pw - pad);
+      top = er.top - gap - ph;
+    } else {
+      // Large element occupying most of viewport: place in corner away from click point
+      left = clickOx < maxW / 2 ? Math.max(pad, maxW - pw - pad) : pad;
+      top = clickOy < maxH / 2 ? Math.max(pad, maxH - ph - pad) : pad;
+    }
+    pop.style.left = left + 'px';
+    pop.style.top = top + 'px';
+  }
+
+  function makeDraggable(pop, handle) {
+    if (!handle) return () => {};
+    let dragging = false;
+    let startX = 0;
+    let startY = 0;
+    let startLeft = 0;
+    let startTop = 0;
+    const onMove = (ev) => {
+      if (!dragging) return;
+      const { sx, sy } = getOverlayScale();
+      const maxW = window.innerWidth / sx;
+      const maxH = window.innerHeight / sy;
+      const pw = pop.offsetWidth || 300;
+      const ph = pop.offsetHeight || 200;
+      const nx = startLeft + (ev.clientX - startX) / sx;
+      const ny = startTop + (ev.clientY - startY) / sy;
+      pop.style.left = Math.max(4, Math.min(Math.max(4, maxW - pw - 4), nx)) + 'px';
+      pop.style.top = Math.max(4, Math.min(Math.max(4, maxH - ph - 4), ny)) + 'px';
+    };
+    const onUp = () => {
+      dragging = false;
+    };
+    const onDown = (ev) => {
+      if (ev.button !== 0) return;
+      if (ev.target && ev.target.closest && ev.target.closest('button, input, select, textarea')) return;
+      ev.preventDefault();
+      dragging = true;
+      startX = ev.clientX;
+      startY = ev.clientY;
+      startLeft = parseFloat(pop.style.left) || 0;
+      startTop = parseFloat(pop.style.top) || 0;
+    };
+    handle.addEventListener('mousedown', onDown);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      handle.removeEventListener('mousedown', onDown);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }
 
   function buildSelector(el) {
     if (!el || el.nodeType !== 1) return '';
@@ -1611,11 +1760,35 @@ applyPropsBtn?.addEventListener('click', () => {
     ovTip.style.top = Math.max(4, top > 30 ? top - 26 : bottom + 4) + 'px';
   }
 
-  document.addEventListener('keydown', (e) => { if (e.key === 'Alt') altDown = true; });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Alt') altDown = true;
+    if (e.ctrlKey || e.metaKey) {
+      if (e.key === '0' || e.code === 'Digit0' || e.code === 'Numpad0') {
+        e.preventDefault();
+        postToHost('codial:zoom', { action: 'reset' });
+      } else if (e.key === '+' || e.key === '=' || e.code === 'Equal' || e.code === 'NumpadAdd') {
+        e.preventDefault();
+        postToHost('codial:zoom', { action: 'in' });
+      } else if (e.key === '-' || e.key === '_' || e.code === 'Minus' || e.code === 'NumpadSubtract') {
+        e.preventDefault();
+        postToHost('codial:zoom', { action: 'out' });
+      }
+    }
+  }, true);
+  let lastZoomTs = 0;
+  window.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey && !e.metaKey) return;
+    e.preventDefault();
+    const now = performance.now();
+    if (now - lastZoomTs < 35) return;
+    lastZoomTs = now;
+    if (e.deltaY === 0) return;
+    postToHost('codial:zoom', { action: e.deltaY < 0 ? 'in' : 'out' });
+  }, { passive: false, capture: true });
   document.addEventListener('keyup', (e) => {
     if (e.key === 'Alt') {
       altDown = false;
-      if (mode === 'browse' && !activeMenu) hideHover();
+      if (mode === 'browse' && !hoverHighlight && !activeMenu && !activePop && !highlightLocked) hideHover();
     }
     if (e.key === 'Escape') { closePop(); closeMenu(); }
   });
@@ -1623,12 +1796,26 @@ applyPropsBtn?.addEventListener('click', () => {
   document.addEventListener('mousedown', (e) => {
     if (activeMenu && !activeMenu.contains(e.target)) closeMenu();
   }, true);
-  window.addEventListener('blur', closeMenu);
-  window.addEventListener('scroll', closeMenu, true);
+  window.addEventListener('blur', () => {
+    altDown = false;
+    closeMenu();
+    if (mode === 'browse' && !hoverHighlight && !activePop && !highlightLocked) hideHover();
+  });
+  window.addEventListener('scroll', () => {
+    closeMenu();
+    scheduleRepositionDots();
+  }, true);
+  window.addEventListener('resize', scheduleRepositionDots);
+  document.addEventListener('mouseleave', () => {
+    if (!activeMenu && !activePop && !highlightLocked) hideHover();
+  });
 
   document.addEventListener('mousemove', (e) => {
-    if (activeMenu) return;
-    if (mode === 'browse' && !altDown) return;
+    if (activeMenu || activePop || highlightLocked) return;
+    if (mode === 'browse' && !hoverHighlight && !altDown) {
+      if (ovBox.style.display !== 'none') hideHover();
+      return;
+    }
     const el = document.elementFromPoint(e.clientX, e.clientY);
     showHover(el);
   }, true);
@@ -1672,27 +1859,125 @@ applyPropsBtn?.addEventListener('click', () => {
       pinPlaceholder: '输入修改意见，如：按钮改为蓝色、间距加宽…',
       cancel: '取消',
       add: '添加',
+      confirm: '确认修改',
       textEditPrefix: '文案修改：',
       ctxPin: '📌 在此处批注',
-      ctxTextEdit: '✎ 修改此元素文案',
-      ctxInspect: '🎯 拾取元素（定位源码）',
-      ctxDevtools: '🛠 检查元素 (DevTools)',
-      ctxReload: '↻ 重新加载预览',
+      ctxCompEdit: '✎ 修改组件',
+      editTitle: '✎ 修改组件 · ',
+      secText: '文案',
+      secSize: '尺寸',
+      secTypo: '排版',
+      secAppearance: '外观',
+      lblText: '文本内容',
+      containerTextHint: '容器元素（含子标签），此处仅调整样式',
+      lblWidth: '宽度',
+      lblHeight: '高度',
+      lblFontSize: '字号',
+      lblFontWeight: '字重',
+      lblColor: '文字颜色',
+      lblBg: '背景色',
+      lblBorderWidth: '边框宽度',
+      lblBorderColor: '边框颜色',
+      lblRadius: '圆角',
+      weightDefault: '保持默认',
     };
     const en = {
       pinTitle: '📌 Add Annotation · ',
       pinPlaceholder: 'Describe the change, e.g. make button blue, increase spacing…',
       cancel: 'Cancel',
       add: 'Add',
+      confirm: 'Apply',
       textEditPrefix: 'Text edit: ',
       ctxPin: '📌 Annotate here',
-      ctxTextEdit: '✎ Edit element text',
-      ctxInspect: '🎯 Inspect element (locate source)',
-      ctxDevtools: '🛠 Inspect Element (DevTools)',
-      ctxReload: '↻ Reload preview',
+      ctxCompEdit: '✎ Edit component',
+      editTitle: '✎ Edit Component · ',
+      secText: 'Text',
+      secSize: 'Size',
+      secTypo: 'Typography',
+      secAppearance: 'Appearance',
+      lblText: 'Text content',
+      containerTextHint: 'Container element (has children); style only',
+      lblWidth: 'Width',
+      lblHeight: 'Height',
+      lblFontSize: 'Font size',
+      lblFontWeight: 'Font weight',
+      lblColor: 'Text color',
+      lblBg: 'Background',
+      lblBorderWidth: 'Border width',
+      lblBorderColor: 'Border color',
+      lblRadius: 'Border radius',
+      weightDefault: 'Default',
     };
     return (__codialLang() === 'en' ? en : zh)[k] || k;
   };
+
+  let dotRepositionRaf = 0;
+  function repositionDots() {
+    dotRepositionRaf = 0;
+    const { sx, sy } = getOverlayScale();
+    const maxW = window.innerWidth / sx;
+    const maxH = window.innerHeight / sy;
+    const compCountByEl = new Map();
+    for (const entry of undoStack) {
+      if (!entry.dot) continue;
+      if (!entry.el || !document.contains(entry.el)) {
+        entry.dot.style.display = 'none';
+        continue;
+      }
+      const r = entry.el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) {
+        entry.dot.style.display = 'none';
+        continue;
+      }
+      let x = 0;
+      let y = 0;
+      if (entry.type === 'pin') {
+        const relX = typeof entry.relX === 'number' ? entry.relX : r.width / 2;
+        const relY = typeof entry.relY === 'number' ? entry.relY : r.height / 2;
+        x = (r.left + relX) / sx;
+        y = (r.top + relY) / sy;
+      } else {
+        const k = compCountByEl.get(entry.el) || 0;
+        compCountByEl.set(entry.el, k + 1);
+        x = r.right / sx - k * 20;
+        y = r.top / sy;
+      }
+      if (x < -12 || x > maxW + 12 || y < -12 || y > maxH + 12) {
+        entry.dot.style.display = 'none';
+      } else {
+        entry.dot.style.display = 'flex';
+        entry.dot.style.left = Math.max(12, Math.min(maxW - 12, x)) + 'px';
+        entry.dot.style.top = Math.max(12, Math.min(maxH - 12, y)) + 'px';
+      }
+    }
+  }
+  function scheduleRepositionDots() {
+    if (dotRepositionRaf) return;
+    dotRepositionRaf = requestAnimationFrame(repositionDots);
+  }
+
+  function renumberDots() {
+    let seq = 1;
+    for (const entry of undoStack) {
+      if (entry.dot) {
+        entry.dot.textContent = String(seq);
+      }
+      seq += 1;
+    }
+    pinSeq = seq;
+    repositionDots();
+  }
+
+  function createBadgeDot(num, ox, oy, title, isEdit) {
+    const dot = document.createElement('div');
+    dot.className = isEdit ? '__codial-pin-dot edit-dot' : '__codial-pin-dot';
+    dot.textContent = String(num);
+    dot.title = title || '';
+    dot.style.left = ox + 'px';
+    dot.style.top = oy + 'px';
+    document.body.appendChild(dot);
+    return dot;
+  }
 
   function runPin(el, clientX, clientY) {
     const m = elementMeta(el, clientX, clientY);
@@ -1716,20 +2001,18 @@ applyPropsBtn?.addEventListener('click', () => {
     activePop = pop;
     const ta = pop.querySelector('textarea');
     ta.focus();
+    const elRectAtClick = el.getBoundingClientRect();
+    const relX = clientX - elRectAtClick.left;
+    const relY = clientY - elRectAtClick.top;
     const commit = () => {
       const comment = (ta.value || '').trim();
       closePop();
       if (!comment) return;
-      const num = pinSeq++;
+      const num = undoStack.length + 1;
       const id = 'pin-' + Date.now() + '-' + num;
-      const dot = document.createElement('div');
-      dot.className = '__codial-pin-dot';
-      dot.textContent = String(num);
-      dot.title = comment;
-      dot.style.left = ox + 'px';
-      dot.style.top = oy + 'px';
-      document.body.appendChild(dot);
-      undoStack.push({ type: 'pin', dot, id });
+      const dot = createBadgeDot(num, ox, oy, comment, false);
+      undoStack.push({ type: 'pin', dot, el, relX, relY, id });
+      renumberDots();
       postToHost('codial:pin_added', {
         id,
         kind: 'pin',
@@ -1751,42 +2034,252 @@ applyPropsBtn?.addEventListener('click', () => {
     });
   }
 
-  function runTextEdit(el, clientX, clientY) {
-    const m = elementMeta(el, clientX, clientY);
-    const before = (el.innerText || '').trim();
-    el.setAttribute('contenteditable', 'true');
-    el.style.outline = '2px solid #10b981';
-    el.focus();
-    const finish = () => {
-      el.removeAttribute('contenteditable');
-      el.style.outline = '';
-      el.removeEventListener('blur', finish);
-      el.removeEventListener('keydown', onKey);
-      const after = (el.innerText || '').trim();
-      if (after !== before) {
-        const id = 'txt-' + Date.now();
-        undoStack.push({ type: 'text', el, before, after, id });
-        postToHost('codial:text_edit', {
-          id,
-          kind: 'text_edit',
-          selector: m.selector,
-          tag: m.tag,
-          sourceHint: m.sourceHint,
-          x: m.xPct,
-          y: m.yPct,
-          comment: __codialStr('textEditPrefix') + '「' + before.slice(0, 40) + '」→「' + after.slice(0, 40) + '」',
-          beforeText: before,
-          afterText: after,
-          computedBox: m.box,
-        });
+  function cssColorToHex(str) {
+    if (!str) return null;
+    const s = String(str).trim();
+    if (s.startsWith('#')) {
+      if (s.length === 4) {
+        return '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
       }
+      if (s.length === 7) return s.toLowerCase();
+      return null;
+    }
+    const m = s.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/i);
+    if (!m) return null;
+    if (m[4] !== undefined && parseFloat(m[4]) === 0) return 'transparent';
+    const hex = (n) => Math.max(0, Math.min(255, parseInt(n, 10))).toString(16).padStart(2, '0');
+    return '#' + hex(m[1]) + hex(m[2]) + hex(m[3]);
+  }
+
+  function normalizePxInput(val) {
+    const v = String(val || '').trim();
+    if (!v) return '';
+    if (/^-?\d+(?:\.\d+)?$/.test(v)) return v + 'px';
+    return v;
+  }
+
+  function runComponentEdit(el, clientX, clientY) {
+    closePop(true);
+    const m = elementMeta(el, clientX, clientY);
+    const cs = window.getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    const tag = m.tag;
+    const nonTextTags = ['img', 'svg', 'path', 'input', 'textarea', 'select', 'canvas', 'video', 'iframe', 'hr', 'br'];
+    const canEditText = el.children.length === 0 && !nonTextTags.includes(tag);
+    const origText = canEditText ? (el.textContent || '') : '';
+
+    const STYLE_SPECS = [
+      { key: 'width', camel: 'width', css: 'width', init: Math.round(rect.width) + 'px', px: true, labelZh: '宽', labelEn: 'W' },
+      { key: 'height', camel: 'height', css: 'height', init: Math.round(rect.height) + 'px', px: true, labelZh: '高', labelEn: 'H' },
+      { key: 'fontSize', camel: 'fontSize', css: 'font-size', init: cs.fontSize || '', px: true, labelZh: '字号', labelEn: 'font' },
+      { key: 'fontWeight', camel: 'fontWeight', css: 'font-weight', init: String(cs.fontWeight || '400'), px: false, labelZh: '字重', labelEn: 'weight' },
+      { key: 'color', camel: 'color', css: 'color', init: cssColorToHex(cs.color) || cs.color || '', px: false, color: true, labelZh: '字色', labelEn: 'color' },
+      { key: 'backgroundColor', camel: 'backgroundColor', css: 'background-color', init: cssColorToHex(cs.backgroundColor) || cs.backgroundColor || '', px: false, color: true, labelZh: '背景', labelEn: 'bg' },
+      { key: 'borderWidth', camel: 'borderWidth', css: 'border-width', init: cs.borderTopWidth || '0px', px: true, labelZh: '边框宽', labelEn: 'border' },
+      { key: 'borderColor', camel: 'borderColor', css: 'border-color', init: cssColorToHex(cs.borderTopColor) || cs.borderTopColor || '', px: false, color: true, labelZh: '边框色', labelEn: 'borderColor' },
+      { key: 'borderRadius', camel: 'borderRadius', css: 'border-radius', init: cs.borderTopLeftRadius || '0px', px: true, labelZh: '圆角', labelEn: 'radius' },
+    ];
+
+    const origInline = { borderStyle: el.style.borderStyle };
+    for (const sp of STYLE_SPECS) origInline[sp.camel] = el.style[sp.camel];
+    const origBorderStyleComputed = cs.borderTopStyle || cs.borderStyle || 'none';
+    const touched = new Set();
+
+    const rollback = () => {
+      if (canEditText && touched.has('text')) el.textContent = origText;
+      for (const [k, v] of Object.entries(origInline)) el.style[k] = v;
     };
-    const onKey = (ke) => {
-      if (ke.key === 'Enter' && !ke.shiftKey) { ke.preventDefault(); el.blur(); }
-      if (ke.key === 'Escape') { el.innerText = before; el.blur(); }
+
+    const { sx, sy } = getOverlayScale();
+    const ox = clientX / sx;
+    const oy = clientY / sy;
+    const maxW = window.innerWidth / sx;
+    const maxH = window.innerHeight / sy;
+    const pop = document.createElement('div');
+    pop.className = '__codial-edit-pop';
+    const escAttr = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+
+    const initColorPicker = (hex) => (hex && /^#[0-9a-f]{6}$/i.test(hex)) ? hex : '#ffffff';
+    const curWeight = ['400', '500', '600', '700', '800'].includes(String(cs.fontWeight)) ? String(cs.fontWeight) : '';
+
+    pop.innerHTML =
+      '<div class="ce-hdr">'
+      + '<span>' + __codialStr('editTitle') + '&lt;' + tag + '&gt;</span>'
+      + '<button type="button" class="ce-close" data-act="cancel">×</button>'
+      + '</div>'
+      + '<div class="ce-sec">' + __codialStr('secText') + '</div>'
+      + (canEditText
+        ? '<div class="ce-field"><input type="text" data-k="text" value="' + escAttr(origText.trim()) + '" /></div>'
+        : '<div class="ce-muted">' + __codialStr('containerTextHint') + '</div>')
+      + '<div class="ce-sec">' + __codialStr('secSize') + '</div>'
+      + '<div class="ce-grid">'
+      + '<div class="ce-field"><label>' + __codialStr('lblWidth') + '</label><input type="text" data-k="width" value="' + escAttr(STYLE_SPECS[0].init) + '" placeholder="120px / 100%" /></div>'
+      + '<div class="ce-field"><label>' + __codialStr('lblHeight') + '</label><input type="text" data-k="height" value="' + escAttr(STYLE_SPECS[1].init) + '" placeholder="36px / auto" /></div>'
+      + '</div>'
+      + '<div class="ce-sec">' + __codialStr('secTypo') + '</div>'
+      + '<div class="ce-grid">'
+      + '<div class="ce-field"><label>' + __codialStr('lblFontSize') + '</label><input type="text" data-k="fontSize" value="' + escAttr(STYLE_SPECS[2].init) + '" placeholder="14px" /></div>'
+      + '<div class="ce-field"><label>' + __codialStr('lblFontWeight') + '</label><select data-k="fontWeight">'
+      + '<option value="">' + __codialStr('weightDefault') + ' (' + escAttr(String(cs.fontWeight || '400')) + ')</option>'
+      + ['400', '500', '600', '700', '800'].map((w) => '<option value="' + w + '"' + (curWeight === w ? ' selected' : '') + '>' + w + '</option>').join('')
+      + '</select></div>'
+      + '<div class="ce-field" style="grid-column:span 2;"><label>' + __codialStr('lblColor') + '</label><div class="ce-color-row">'
+      + '<input type="color" data-cp="color" value="' + initColorPicker(STYLE_SPECS[4].init) + '" />'
+      + '<input type="text" data-k="color" value="' + escAttr(STYLE_SPECS[4].init) + '" placeholder="#111827" />'
+      + '</div></div>'
+      + '</div>'
+      + '<div class="ce-sec">' + __codialStr('secAppearance') + '</div>'
+      + '<div class="ce-grid">'
+      + '<div class="ce-field"><label>' + __codialStr('lblBg') + '</label><div class="ce-color-row">'
+      + '<input type="color" data-cp="backgroundColor" value="' + initColorPicker(STYLE_SPECS[5].init) + '" />'
+      + '<input type="text" data-k="backgroundColor" value="' + escAttr(STYLE_SPECS[5].init) + '" placeholder="transparent" />'
+      + '</div></div>'
+      + '<div class="ce-field"><label>' + __codialStr('lblRadius') + '</label><input type="text" data-k="borderRadius" value="' + escAttr(STYLE_SPECS[8].init) + '" placeholder="6px" /></div>'
+      + '<div class="ce-field"><label>' + __codialStr('lblBorderWidth') + '</label><input type="text" data-k="borderWidth" value="' + escAttr(STYLE_SPECS[6].init) + '" placeholder="1px" /></div>'
+      + '<div class="ce-field"><label>' + __codialStr('lblBorderColor') + '</label><div class="ce-color-row">'
+      + '<input type="color" data-cp="borderColor" value="' + initColorPicker(STYLE_SPECS[7].init) + '" />'
+      + '<input type="text" data-k="borderColor" value="' + escAttr(STYLE_SPECS[7].init) + '" placeholder="#d1d5db" />'
+      + '</div></div>'
+      + '</div>'
+      + '<div class="ce-foot">'
+      + '<button type="button" data-act="cancel">' + __codialStr('cancel') + '</button>'
+      + '<button type="button" class="primary" data-act="ok">' + __codialStr('confirm') + '</button>'
+      + '</div>';
+
+    document.body.appendChild(pop);
+    placePopoverAvoidRect(pop, el, ox, oy, maxW, maxH);
+    activePop = pop;
+    activePopCancel = rollback;
+    activePopCleanup = makeDraggable(pop, pop.querySelector('.ce-hdr'));
+    showHover(el);
+
+    const specByKey = Object.fromEntries(STYLE_SPECS.map((s) => [s.key, s]));
+    const applyLive = (key, rawVal) => {
+      touched.add(key);
+      if (key === 'text') {
+        if (canEditText) el.textContent = rawVal;
+      } else {
+        const sp = specByKey[key];
+        if (!sp) return;
+        const val = sp.px ? normalizePxInput(rawVal) : String(rawVal || '').trim();
+        el.style[sp.camel] = val;
+        if (key === 'borderWidth') {
+          const num = parseFloat(val);
+          if (!isNaN(num) && num > 0 && origBorderStyleComputed === 'none' && !el.style.borderStyle) {
+            el.style.borderStyle = 'solid';
+          }
+        }
+      }
+      showHover(el);
+      scheduleRepositionDots();
     };
-    el.addEventListener('blur', finish);
-    el.addEventListener('keydown', onKey);
+
+    pop.querySelectorAll('[data-k]').forEach((inp) => {
+      const k = inp.getAttribute('data-k');
+      const evt = inp.tagName === 'SELECT' ? 'change' : 'input';
+      inp.addEventListener(evt, () => {
+        applyLive(k, inp.value);
+        const cp = pop.querySelector('[data-cp="' + k + '"]');
+        if (cp) {
+          const hex = cssColorToHex(inp.value);
+          if (hex && /^#[0-9a-f]{6}$/i.test(hex)) cp.value = hex;
+        }
+      });
+    });
+    pop.querySelectorAll('[data-cp]').forEach((cp) => {
+      const k = cp.getAttribute('data-cp');
+      cp.addEventListener('input', () => {
+        const txt = pop.querySelector('[data-k="' + k + '"]');
+        if (txt) txt.value = cp.value;
+        applyLive(k, cp.value);
+      });
+    });
+
+    const commit = () => {
+      const isEn = __codialLang() === 'en';
+      const textInp = pop.querySelector('[data-k="text"]');
+      const afterText = canEditText && textInp ? textInp.value.trim() : '';
+      const beforeTextTrim = origText.trim();
+      const textChanged = canEditText && touched.has('text') && afterText !== beforeTextTrim;
+
+      const styleBefore = {};
+      const styleAfter = {};
+      const inlineBefore = {};
+      const summaryParts = [];
+
+      if (textChanged) {
+        summaryParts.push((isEn ? 'Text ' : '文案') + '「' + beforeTextTrim.slice(0, 16) + '」→「' + afterText.slice(0, 16) + '」');
+      }
+
+      for (const sp of STYLE_SPECS) {
+        if (!touched.has(sp.key)) continue;
+        const inp = pop.querySelector('[data-k="' + sp.key + '"]');
+        if (!inp) continue;
+        const nextVal = sp.px ? normalizePxInput(inp.value) : String(inp.value || '').trim();
+        if (!nextVal || nextVal.toLowerCase() === String(sp.init || '').toLowerCase()) {
+          el.style[sp.camel] = origInline[sp.camel];
+          continue;
+        }
+        styleBefore[sp.css] = sp.init;
+        styleAfter[sp.css] = nextVal;
+        inlineBefore[sp.camel] = origInline[sp.camel];
+        summaryParts.push((isEn ? sp.labelEn : sp.labelZh) + ' ' + nextVal);
+      }
+      if (styleAfter['border-width'] && origBorderStyleComputed === 'none' && el.style.borderStyle === 'solid') {
+        inlineBefore.borderStyle = origInline.borderStyle;
+      }
+
+      const hasStyleChange = Object.keys(styleAfter).length > 0;
+      if (!textChanged && !hasStyleChange) {
+        closePop(true);
+        return;
+      }
+
+      closePop(false);
+      const num = undoStack.length + 1;
+      const id = 'cmp-' + Date.now() + '-' + num;
+      const comment = summaryParts.join('，');
+      const curRect = el.getBoundingClientRect();
+      const sameElCount = undoStack.filter((u) => u.type === 'component' && u.el === el).length;
+      const dotX = Math.max(12, Math.min(maxW - 12, curRect.right / sx - sameElCount * 20));
+      const dotY = Math.max(12, Math.min(maxH - 12, curRect.top / sy));
+      const dot = createBadgeDot(num, dotX, dotY, comment, true);
+      undoStack.push({
+        type: 'component',
+        el,
+        dot,
+        id,
+        textChanged,
+        beforeText: origText,
+        afterText,
+        inlineBefore,
+      });
+      renumberDots();
+      postToHost('codial:component_edit', {
+        id,
+        kind: hasStyleChange ? 'component_edit' : 'text_edit',
+        selector: m.selector,
+        tag: m.tag,
+        sourceHint: m.sourceHint,
+        x: m.xPct,
+        y: m.yPct,
+        comment,
+        beforeText: textChanged ? beforeTextTrim : null,
+        afterText: textChanged ? afterText : null,
+        styleBefore: hasStyleChange ? styleBefore : null,
+        styleAfter: hasStyleChange ? styleAfter : null,
+        computedBox: getComputedBox(el),
+      });
+    };
+
+    pop.querySelectorAll('[data-act="cancel"]').forEach((b) => b.addEventListener('click', () => closePop(true)));
+    pop.querySelector('[data-act="ok"]').addEventListener('click', commit);
+    pop.addEventListener('keydown', (ke) => {
+      if (ke.key === 'Escape') { ke.stopPropagation(); closePop(true); }
+      if (ke.key === 'Enter' && (ke.ctrlKey || ke.metaKey)) { ke.preventDefault(); commit(); }
+    });
+    const firstInp = pop.querySelector('input[type="text"]');
+    if (firstInp) firstInp.focus();
   }
 
   // Right-click context menu on any preview element (Shift+RightClick keeps native menu)
@@ -1832,11 +2325,7 @@ applyPropsBtn?.addEventListener('click', () => {
     };
 
     addItem(__codialStr('ctxPin'), () => runPin(el, cx, cy));
-    addItem(__codialStr('ctxTextEdit'), () => runTextEdit(el, cx, cy));
-    addItem(__codialStr('ctxInspect'), () => runInspect(el, cx, cy));
-    addSep();
-    addItem(__codialStr('ctxDevtools'), () => postToHost('codial:open_devtools', {}));
-    addItem(__codialStr('ctxReload'), () => postToHost('codial:reload', {}));
+    addItem(__codialStr('ctxCompEdit'), () => runComponentEdit(el, cx, cy));
 
     document.body.appendChild(menu);
     const { sx, sy } = getOverlayScale();
@@ -1858,7 +2347,7 @@ applyPropsBtn?.addEventListener('click', () => {
     const el = e.target;
     if (mode === 'inspect') { runInspect(el, e.clientX, e.clientY); return; }
     if (mode === 'pin') { runPin(el, e.clientX, e.clientY); return; }
-    if (mode === 'edit') { runTextEdit(el, e.clientX, e.clientY); }
+    if (mode === 'edit') { runComponentEdit(el, e.clientX, e.clientY); }
   }, true);
 
   // ── API Mock & Request Logger (fetch + XHR) ──
@@ -1933,29 +2422,144 @@ applyPropsBtn?.addEventListener('click', () => {
     setMode(next) {
       mode = next || 'browse';
       closePop();
-      if (mode === 'browse') {
+      if (mode === 'browse' && !hoverHighlight) {
         ovBox.style.display = 'none';
         ovTip.style.display = 'none';
       }
       document.body.style.cursor = mode === 'browse' ? '' : mode === 'pin' ? 'crosshair' : mode === 'edit' ? 'text' : 'pointer';
+    },
+    setHoverHighlight(enabled) {
+      hoverHighlight = !!enabled;
+      if (!hoverHighlight && mode === 'browse' && !altDown && !activeMenu && !activePop && !highlightLocked) {
+        hideHover();
+      }
     },
     undo() {
       const last = undoStack.pop();
       if (!last) return false;
       if (last.type === 'text' && last.el) {
         last.el.innerText = last.before;
+      } else if (last.type === 'component' && last.el) {
+        if (last.textChanged) last.el.textContent = last.beforeText;
+        if (last.inlineBefore) {
+          for (const [k, v] of Object.entries(last.inlineBefore)) last.el.style[k] = v;
+        }
+        if (last.dot) last.dot.remove();
       } else if (last.type === 'pin' && last.dot) {
         last.dot.remove();
       }
+      renumberDots();
       postToHost('codial:undone', { id: last.id });
       return true;
     },
-    resetAll() {
+    removeItem(id) {
+      const idx = undoStack.findIndex((entry) => entry.id === id);
+      if (idx === -1) return false;
+      const [entry] = undoStack.splice(idx, 1);
+      if (entry.type === 'text' && entry.el) {
+        entry.el.innerText = entry.before;
+      } else if (entry.type === 'component' && entry.el) {
+        if (entry.textChanged) entry.el.textContent = entry.beforeText;
+        if (entry.inlineBefore) {
+          for (const [k, v] of Object.entries(entry.inlineBefore)) entry.el.style[k] = v;
+        }
+        if (entry.dot) entry.dot.remove();
+      } else if (entry.type === 'pin' && entry.dot) {
+        entry.dot.remove();
+      }
+      renumberDots();
+      if (ovBox) ovBox.style.display = 'none';
+      if (ovTip) ovTip.style.display = 'none';
+      return true;
+    },
+    mergeItems(groups) {
+      if (!Array.isArray(groups)) return false;
+      for (const g of groups) {
+        if (!g || !g.keepId || !Array.isArray(g.dropIds) || g.dropIds.length === 0) continue;
+        const keepEntry = undoStack.find((e) => e.id === g.keepId);
+        const dropSet = new Set(g.dropIds);
+        const dropEntries = undoStack.filter((e) => dropSet.has(e.id));
+        if (keepEntry) {
+          if (keepEntry.type === 'component') {
+            keepEntry.inlineBefore = keepEntry.inlineBefore || {};
+            for (const de of dropEntries) {
+              if (de.type !== 'component') continue;
+              if (de.textChanged) {
+                if (!keepEntry.textChanged) {
+                  keepEntry.textChanged = true;
+                  keepEntry.beforeText = de.beforeText;
+                }
+                keepEntry.afterText = de.afterText;
+              }
+              if (de.inlineBefore) {
+                for (const [k, v] of Object.entries(de.inlineBefore)) {
+                  if (!(k in keepEntry.inlineBefore)) {
+                    keepEntry.inlineBefore[k] = v;
+                  }
+                }
+              }
+            }
+          }
+          if (keepEntry.dot && g.comment) {
+            keepEntry.dot.title = g.comment;
+          }
+        }
+        for (const de of dropEntries) {
+          if (de.dot) de.dot.remove();
+        }
+        for (let i = undoStack.length - 1; i >= 0; i--) {
+          if (dropSet.has(undoStack[i].id)) undoStack.splice(i, 1);
+        }
+      }
+      renumberDots();
+      return true;
+    },
+    highlightItem(id, selector) {
       closePop();
+      closeMenu();
+      const entry = undoStack.find((e) => e.id === id);
+      let target = (entry && entry.el && document.contains(entry.el))
+        ? entry.el
+        : (entry && entry.dot && document.contains(entry.dot))
+          ? entry.dot
+          : null;
+      if (!target && selector) {
+        try { target = document.querySelector(selector); } catch {}
+      }
+      if (!target) return false;
+      try {
+        target.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'center' });
+      } catch {}
+      const applyBox = () => {
+        highlightLocked = true;
+        showHover(target);
+        ovBox.style.borderColor = '#3b82f6';
+        ovBox.style.background = 'rgba(59, 130, 246, 0.14)';
+        ovBox.style.boxShadow = '0 0 0 3px rgba(59, 130, 246, 0.45)';
+      };
+      applyBox();
+      setTimeout(applyBox, 180);
+      clearTimeout(window.__codialHighlightTimer);
+      window.__codialHighlightTimer = setTimeout(() => {
+        highlightLocked = false;
+        ovBox.style.boxShadow = '';
+        ovBox.style.display = 'none';
+        ovTip.style.display = 'none';
+      }, 2600);
+      return true;
+    },
+    resetAll() {
+      closePop(true);
       while (undoStack.length) {
         const last = undoStack.pop();
         if (last.type === 'text' && last.el) last.el.innerText = last.before;
-        else if (last.type === 'pin' && last.dot) last.dot.remove();
+        else if (last.type === 'component' && last.el) {
+          if (last.textChanged) last.el.textContent = last.beforeText;
+          if (last.inlineBefore) {
+            for (const [k, v] of Object.entries(last.inlineBefore)) last.el.style[k] = v;
+          }
+          if (last.dot) last.dot.remove();
+        } else if (last.type === 'pin' && last.dot) last.dot.remove();
       }
       pinSeq = 1;
       postToHost('codial:reset', {});
@@ -2061,4 +2665,4 @@ try {
   console.log('CODIAL_SANDBOX_ERROR ' + (err?.message || String(err)));
   process.exit(1);
 }
-"#;
+"##;

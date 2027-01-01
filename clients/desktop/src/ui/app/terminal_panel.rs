@@ -135,6 +135,27 @@ impl CodialApp {
         cx.notify();
     }
 
+    pub(super) fn set_bottom_panel_maximized(&mut self, max: bool) {
+        if max == self.bottom_panel_maximized {
+            return;
+        }
+        self.bottom_panel_maximized = max;
+        if max {
+            self.left_sidebar_collapsed_before_max = Some(self.left_sidebar_collapsed);
+            self.left_sidebar_collapsed = true;
+            self.bottom_max_hint_started = None;
+        } else {
+            if let Some(prev) = self.left_sidebar_collapsed_before_max.take() {
+                self.left_sidebar_collapsed = prev;
+            }
+            if self.bottom_panel_open && self.bottom_panel_tab == BottomPanelTab::UiDesign {
+                self.bottom_max_hint_started = Some(std::time::Instant::now());
+            } else {
+                self.bottom_max_hint_started = None;
+            }
+        }
+    }
+
     pub(super) fn close_terminal_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
         if idx >= self.terminal_tabs.len() {
             return;
@@ -144,7 +165,7 @@ impl CodialApp {
             self.terminal_active_tab = 0;
             if self.bottom_panel_tab == BottomPanelTab::Terminal {
                 self.bottom_panel_open = false;
-                self.bottom_panel_maximized = false;
+                self.set_bottom_panel_maximized(false);
             }
         } else if self.terminal_active_tab >= self.terminal_tabs.len() {
             self.terminal_active_tab = self.terminal_tabs.len() - 1;
@@ -788,33 +809,24 @@ impl CodialApp {
                         let hint_active = active_tab == BottomPanelTab::UiDesign && !maximized;
                         let pulse = if hint_active {
                             self.bottom_max_hint_started
-                                .map(|t| {
-                                    let elapsed = t.elapsed().as_secs_f32();
-                                    if elapsed < 3.6 {
-                                        (elapsed * 5.2).sin().abs()
-                                    } else {
-                                        0.35
-                                    }
-                                })
-                                .unwrap_or(0.35)
+                                .map(|t| (t.elapsed().as_secs_f32() * 4.8).sin() * 0.5 + 0.5)
+                                .unwrap_or(0.5)
                         } else {
                             0.0
                         };
                         let accent = Theme::accent_blue();
-                        let hint_bg = gpui::Rgba {
+                        let corner_color = gpui::Rgba {
                             r: accent.r,
                             g: accent.g,
                             b: accent.b,
-                            a: 0.12 + 0.28 * pulse,
+                            a: 0.55 + 0.45 * pulse,
                         };
-                        let hint_border = gpui::Rgba {
-                            r: accent.r,
-                            g: accent.g,
-                            b: accent.b,
-                            a: 0.45 + 0.55 * pulse,
-                        };
+                        // Animate corner brackets pulsing inward/outward around the button
+                        let inset = 1.5 - 2.5 * pulse;
+                        let arm = px(5.0);
                         div()
                             .id("bottom-panel-max-btn")
+                            .relative()
                             .w(px(22.0))
                             .h(px(20.0))
                             .rounded(px(4.0))
@@ -822,13 +834,19 @@ impl CodialApp {
                             .items_center()
                             .justify_center()
                             .text_size(px(11.0))
-                            .when(hint_active, |d| {
-                                d.bg(hint_bg)
+                            .when(maximized, |d| {
+                                d.bg(Theme::bg_selected())
                                     .border_1()
-                                    .border_color(hint_border)
+                                    .border_color(accent)
                                     .text_color(accent)
                             })
-                            .when(!hint_active, |d| d.text_color(Theme::text_secondary()))
+                            .when(!maximized, |d| {
+                                d.text_color(if hint_active {
+                                    accent
+                                } else {
+                                    Theme::text_secondary()
+                                })
+                            })
                             .cursor_pointer()
                             .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
                             .tooltip(tree::tooltip(if maximized {
@@ -839,8 +857,8 @@ impl CodialApp {
                                 crate::i18n::t("panel-maximize")
                             }))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.bottom_panel_maximized = !this.bottom_panel_maximized;
-                                this.bottom_max_hint_started = None;
+                                let next = !this.bottom_panel_maximized;
+                                this.set_bottom_panel_maximized(next);
                                 cx.notify();
                             }))
                             .child(icon(if maximized {
@@ -848,6 +866,52 @@ impl CodialApp {
                             } else {
                                 Icon::Maximize
                             }))
+                            .when(hint_active, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .top(px(inset))
+                                        .left(px(inset))
+                                        .w(arm)
+                                        .h(arm)
+                                        .border_t_1()
+                                        .border_l_1()
+                                        .border_color(corner_color),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .top(px(inset))
+                                        .right(px(inset))
+                                        .w(arm)
+                                        .h(arm)
+                                        .border_t_1()
+                                        .border_r_1()
+                                        .border_color(corner_color),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .bottom(px(inset))
+                                        .left(px(inset))
+                                        .w(arm)
+                                        .h(arm)
+                                        .border_b_1()
+                                        .border_l_1()
+                                        .border_color(corner_color),
+                                )
+                                .child(
+                                    div()
+                                        .absolute()
+                                        .bottom(px(inset))
+                                        .right(px(inset))
+                                        .w(arm)
+                                        .h(arm)
+                                        .border_b_1()
+                                        .border_r_1()
+                                        .border_color(corner_color),
+                                )
+                            })
                     })
                     .child(
                         div()
@@ -865,6 +929,7 @@ impl CodialApp {
                             .tooltip(tree::tooltip(crate::i18n::t("panel-collapse")))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.bottom_panel_open = false;
+                                this.set_bottom_panel_maximized(false);
                                 this.terminal_cwd_menu_open = false;
                                 this.bottom_max_hint_started = None;
                                 cx.notify();

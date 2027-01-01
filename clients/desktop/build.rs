@@ -21,6 +21,7 @@ fn main() {
     let entries = files.into_values().collect::<String>();
     let output = format!(
         r#"
+        #[allow(dead_code)]
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum IconName {{ {variants} }}
         impl IconName {{

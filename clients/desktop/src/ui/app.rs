@@ -1,4 +1,4 @@
-use crate::ui::components::{Icon, glyph, icon, labeled};
+use crate::ui::components::{Icon, glyph, icon};
 mod agent;
 use super::composer::Composer;
 use gpui::AppContext;
@@ -114,16 +114,6 @@ fn split_ratio_mut<'a>(mut node: &'a mut PaneNode, path: &[bool]) -> Option<&'a 
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum CanvasSidePane {
-    Design,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ModePickerMenu {
-    Design,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum BottomPanelTab {
     #[default]
@@ -131,17 +121,6 @@ pub(super) enum BottomPanelTab {
     Spec,
     Node,
     UiDesign,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct ModeTransition {
-    pub(super) started_at: std::time::Instant,
-    pub(super) duration_ms: f32,
-    pub(super) from_left_w: f32,
-    pub(super) to_left_w: f32,
-    pub(super) from_side_ratio: f32,
-    pub(super) to_side_ratio: f32,
-    pub(super) exiting_pane: Option<CanvasSidePane>,
 }
 
 pub struct CodialApp {
@@ -173,17 +152,9 @@ pub struct CodialApp {
     reveal_target: Option<String>,
     left_sidebar_width: f32,
     left_sidebar_collapsed: bool,
+    left_sidebar_collapsed_before_max: Option<bool>,
     left_resizing: Option<(f32, f32)>,
-    mode_picker_menu: Option<ModePickerMenu>,
     node_mode_dropdown_tab: Option<u64>,
-    design_picker_selection: Vec<String>,
-    mode_dir_expanded_projects: std::collections::HashSet<String>,
-    mode_transition: Option<ModeTransition>,
-    canvas_side_pane: Option<CanvasSidePane>,
-    canvas_inspector_width: f32,
-    canvas_design_ratio: f32,
-    canvas_side_resizing: Option<(f32, f32, bool)>,
-    canvas_center_width: std::rc::Rc<std::cell::Cell<f32>>,
     bottom_panel_open: bool,
     bottom_panel_tab: BottomPanelTab,
     bottom_panel_maximized: bool,
@@ -399,17 +370,9 @@ impl CodialApp {
             reveal_target: None,
             left_sidebar_width: 180.,
             left_sidebar_collapsed: false,
+            left_sidebar_collapsed_before_max: None,
             left_resizing: None,
-            mode_picker_menu: None,
             node_mode_dropdown_tab: None,
-            design_picker_selection: Vec::new(),
-            mode_dir_expanded_projects: std::collections::HashSet::new(),
-            mode_transition: None,
-            canvas_side_pane: None,
-            canvas_inspector_width: 340.,
-            canvas_design_ratio: 0.84,
-            canvas_side_resizing: None,
-            canvas_center_width: std::rc::Rc::new(std::cell::Cell::new(960.)),
             bottom_panel_open: false,
             bottom_panel_tab: BottomPanelTab::Terminal,
             bottom_panel_maximized: false,
@@ -988,60 +951,6 @@ impl CodialApp {
             .child(icon(if open { Icon::BottomClose } else { Icon::BottomOpen }))
     }
 
-    pub(super) fn toggle_mode_picker(&mut self, menu: ModePickerMenu) {
-        if self.mode_picker_menu == Some(menu) {
-            self.mode_picker_menu = None;
-            return;
-        }
-        let all_ids: Vec<String> = self.tree.iter().map(|p| p.project_id.clone()).collect();
-        match menu {
-            ModePickerMenu::Design => {
-                if let Some(dm) = &self.ui_design.design_mode {
-                    self.design_picker_selection = dm
-                        .project_ids
-                        .iter()
-                        .filter(|id| all_ids.contains(id))
-                        .cloned()
-                        .collect();
-                } else {
-                    self.design_picker_selection.retain(|id| all_ids.contains(id));
-                }
-                if self.design_picker_selection.is_empty() {
-                    self.design_picker_selection = all_ids;
-                }
-            }
-        }
-        self.mode_picker_menu = Some(menu);
-    }
-
-    pub(super) fn start_mode_transition(
-        &mut self,
-        from_left_w: f32,
-        to_left_w: f32,
-        from_side_ratio: f32,
-        to_side_ratio: f32,
-        exiting_pane: Option<CanvasSidePane>,
-    ) {
-        self.mode_transition = Some(ModeTransition {
-            started_at: std::time::Instant::now(),
-            duration_ms: 220.0,
-            from_left_w,
-            to_left_w,
-            from_side_ratio,
-            to_side_ratio,
-            exiting_pane,
-        });
-    }
-
-    pub(super) fn mode_transition_values(&self) -> Option<(f32, f32, Option<CanvasSidePane>)> {
-        let tr = self.mode_transition.as_ref()?;
-        let raw = (tr.started_at.elapsed().as_secs_f32() * 1000.0 / tr.duration_ms).clamp(0.0, 1.0);
-        let eased = 1.0 - (1.0 - raw).powi(3);
-        let lw = tr.from_left_w + (tr.to_left_w - tr.from_left_w) * eased;
-        let sr = tr.from_side_ratio + (tr.to_side_ratio - tr.from_side_ratio) * eased;
-        Some((lw, sr, tr.exiting_pane))
-    }
-
     fn handle_async_msg(&mut self, msg: AsyncMsg, cx: &mut Context<Self>) {
         match msg {
             AsyncMsg::Link(epoch, event) => {
@@ -1463,6 +1372,11 @@ impl CodialApp {
         for (idx, tab) in group.tabs.iter().enumerate() {
             let is_agent = tab.kind == TabKind::Agent;
             let settings = tab.kind == TabKind::AgentSettings;
+            let is_workbench_tab = tab.kind == TabKind::Workbench;
+            let canvas_center_target = match &tab.kind {
+                TabKind::Canvas { center_id, .. } => center_id.clone(),
+                _ => None,
+            };
             let is_code_preview = matches!(tab.kind, TabKind::Code { preview: true, .. });
             let code_target = match &tab.kind {
                 TabKind::Code {
@@ -1520,6 +1434,14 @@ impl CodialApp {
                             this.open_settings(cx);
                         } else if is_agent {
                             this.init_agent();
+                        } else if is_workbench_tab {
+                            this.sync_node_panel_workspace();
+                        } else if let Some(cid) = canvas_center_target.as_deref() {
+                            if let Some(pid) = cid.strip_prefix("project:") {
+                                this.sync_node_panel_project(pid);
+                            } else if let Some(mid) = cid.strip_prefix("module:") {
+                                this.sync_node_panel_module(mid);
+                            }
                         }
                         this.sync_selection();
                         cx.notify();
@@ -1865,20 +1787,17 @@ impl CodialApp {
 
     pub(super) fn has_webview_occluding_overlay(&self) -> bool {
         let in_bottom = self.is_bottom_ui_design_active();
-        let bottom_occludes_side = !in_bottom && self.bottom_panel_open && self.bottom_panel_maximized;
         let resizing_bottom = in_bottom
             && (self.bottom_panel_resizing.is_some() || self.bottom_right_list_resizing.is_some());
         self.workspace_menu_open
             || self.locale_menu_open
             || self.status_docs_menu_open
-            || self.mode_picker_menu.is_some()
             || self.pane_add_menu.is_some()
             || self.project_context_menu.is_some()
-            || self.ui_design.lane_context_menu.is_some()
             || self.directory_mode.is_some()
+            || self.ui_design.reset_confirm_open
             || self.ui_design.lightbox.is_some()
             || self.terminal_cwd_menu_open
-            || bottom_occludes_side
             || resizing_bottom
     }
 }
@@ -1889,42 +1808,21 @@ impl Render for CodialApp {
         self.follow_note();
         self.follow_inspector_note();
         self.follow_node_panel_note();
-        if let Some(tr) = &self.mode_transition {
-            let elapsed_ms = tr.started_at.elapsed().as_secs_f32() * 1000.0;
-            if elapsed_ms < tr.duration_ms {
-                window.request_animation_frame();
-            } else {
-                let exiting = tr.exiting_pane;
-                self.mode_transition = None;
-                match exiting {
-                    Some(CanvasSidePane::Design) => {
-                        self.ui_design.design_mode = None;
-                    }
-                    None => {}
-                }
-            }
-        }
-        let design_in_side =
-            self.canvas_side_pane == Some(CanvasSidePane::Design) && self.mode_transition.is_none();
         let design_in_bottom = self.is_bottom_ui_design_active();
-        if (!design_in_side && !design_in_bottom)
+        if !design_in_bottom
             || self.ui_design.design_mode.is_none()
             || self.has_webview_occluding_overlay()
         {
             self.ui_design.webview.borrow_mut().hide();
         }
         if design_in_bottom && !self.bottom_panel_maximized {
-            if let Some(started) = self.bottom_max_hint_started {
-                if started.elapsed().as_secs_f32() < 3.6 {
-                    window.request_animation_frame();
-                }
+            if self.bottom_max_hint_started.is_none() {
+                self.bottom_max_hint_started = Some(std::time::Instant::now());
             }
+            window.request_animation_frame();
         }
-        let anim_left_w = self.mode_transition_values().map(|(lw, _, _)| lw);
         let total_width: f32 = window.bounds().size.width.into();
-        let left_occupied = if let Some(lw) = anim_left_w {
-            lw + if lw > 32.0 { 4.0 } else { 0.0 }
-        } else if self.left_sidebar_collapsed {
+        let left_occupied = if self.left_sidebar_collapsed {
             28.0
         } else {
             self.left_sidebar_width + 4.0
@@ -2001,21 +1899,6 @@ impl Render for CodialApp {
                     cx.notify();
                     return;
                 }
-                if let Some((start_x, init_val, is_ratio)) = this.canvas_side_resizing {
-                    let cur: f32 = ev.position.x.into();
-                    let center_w = this.canvas_center_width.get().max(400.0);
-                    if is_ratio {
-                        let next_ratio =
-                            (init_val + (start_x - cur) / center_w).clamp(0.40, 0.84);
-                        this.canvas_design_ratio = next_ratio;
-                    } else {
-                        let max_w = (center_w - 220.0).max(260.0).min(780.0);
-                        this.canvas_inspector_width =
-                            (init_val + (start_x - cur)).clamp(240.0, max_w);
-                    }
-                    cx.notify();
-                    return;
-                }
                 if let Some((start_x, init_w)) = this.left_resizing {
                     let cur: f32 = ev.position.x.into();
                     this.left_sidebar_width = (init_w + (cur - start_x)).clamp(180.0, 440.0);
@@ -2074,7 +1957,6 @@ impl Render for CodialApp {
                     }
                     this.resizing = None;
                     this.left_resizing = None;
-                    this.canvas_side_resizing = None;
                     this.bottom_panel_resizing = None;
                     this.bottom_right_list_resizing = None;
                 }),
@@ -2088,43 +1970,7 @@ impl Render for CodialApp {
                     .flex()
                     .flex_row()
                     .overflow_hidden()
-                    .child(if let Some(lw) = anim_left_w {
-                        if lw <= 32.0 {
-                            let icon_expand_left = Self::sidebar_toggle_icon(true, false);
-                            div()
-                                .w(px(lw.max(28.0)))
-                                .h_full()
-                                .flex_none()
-                                .flex()
-                                .flex_col()
-                                .bg(Theme::bg_panel_header())
-                                .border_r_1()
-                                .border_color(Theme::border())
-                                .child(
-                                    div()
-                                        .h(px(28.0))
-                                        .w_full()
-                                        .flex_none()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .border_b_1()
-                                        .border_color(Theme::border())
-                                        .child(icon_expand_left),
-                                )
-                                .into_any_element()
-                        } else {
-                            div()
-                                .w(px(lw))
-                                .h_full()
-                                .flex_none()
-                                .overflow_hidden()
-                                .border_r_1()
-                                .border_color(Theme::border())
-                                .child(self.render_left_sidebar(cx))
-                                .into_any_element()
-                        }
-                    } else if self.left_sidebar_collapsed {
+                    .child(if self.left_sidebar_collapsed {
                         let icon_expand_left = Self::sidebar_toggle_icon(true, false);
                         div()
                             .w(px(28.0))
@@ -2412,82 +2258,8 @@ impl Render for CodialApp {
             .when_some(self.render_spec_delete_modal(cx), |d, modal| {
                 d.child(gpui::deferred(modal).with_priority(11))
             })
-            .when_some(self.render_mode_picker_popover(cx), |d, pop| {
-                d.child(gpui::deferred(pop).with_priority(12))
-            })
-            .when_some(self.ui_design.lane_context_menu.clone(), |d, (lpid, lpname, pos)| {
-                let in_design = self
-                    .ui_design
-                    .design_mode
-                    .as_ref()
-                    .is_some_and(|dm| dm.project_id == lpid);
-                d.child(
-                    gpui::deferred(
-                        div()
-                            .id("lane-ctx-backdrop")
-                            .absolute()
-                            .inset_0()
-                            .occlude()
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, _, _, cx| {
-                                    this.ui_design.lane_context_menu = None;
-                                    cx.notify();
-                                }),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(|this, _, _, cx| {
-                                    this.ui_design.lane_context_menu = None;
-                                    cx.notify();
-                                }),
-                            ),
-                    )
-                    .with_priority(8),
-                )
-                .child(
-                    gpui::deferred(
-                        div()
-                            .id("lane-ctx-menu")
-                            .absolute()
-                            .left(pos.x)
-                            .top(pos.y)
-                            .w(px(164.0))
-                            .p(px(4.0))
-                            .rounded(px(6.0))
-                            .bg(Theme::bg_popover())
-                            .border_1()
-                            .border_color(Theme::border_strong())
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .occlude()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .child(
-                                div()
-                                    .id("lane-ctx-design-mode")
-                                    .px(px(8.0))
-                                    .py(px(6.0))
-                                    .rounded(px(4.0))
-                                    .cursor_pointer()
-                                    .text_size(px(11.5))
-                                    .text_color(Theme::accent_purple())
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .hover(|s| s.bg(Theme::bg_hover()))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.ui_design.lane_context_menu = None;
-                                        if in_design {
-                                            this.exit_design_mode();
-                                        } else {
-                                            this.enter_design_mode(lpid.clone(), lpname.clone());
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(labeled(Icon::Design,if in_design { crate::i18n::t("chrome-exit-design") } else { crate::i18n::t("chrome-enter-design") })),
-                            ),
-                    )
-                    .with_priority(9),
-                )
+            .when_some(self.render_design_reset_confirm_modal(cx), |d, modal| {
+                d.child(gpui::deferred(modal).with_priority(11))
             })
             .when_some(self.render_preview_lightbox(cx), |d, modal| {
                 d.child(gpui::deferred(modal).with_priority(12))

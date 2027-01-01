@@ -65,17 +65,23 @@ impl CodialApp {
         let wb_badge = self.workspace_sync_badge();
         card = card.child(
             div()
+                .id("workbench-overview")
                 .flex()
                 .items_center()
                 .h(px(26.))
                 .px(px(8.))
                 .gap(px(6.))
+                .cursor_pointer()
                 .when(active, |r| r.bg(Theme::bg_selected()))
                 .when(!active, |r| r.hover(|s| s.bg(Theme::bg_hover())))
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.enter_workbench();
+                    cx.notify();
+                }))
                 .child(glyph(Icon::Module, Theme::accent_purple()))
                 .child(
                     div()
-                        .id("workbench-overview")
+                        .id("workbench-overview-label")
                         .tooltip(tree::tooltip(wb_badge.tooltip()))
                         .flex_1()
                         .min_w_0()
@@ -87,12 +93,7 @@ impl CodialApp {
                         } else {
                             Theme::text_primary()
                         })
-                        .cursor_pointer()
-                        .child(crate::tr!("explorer-workbench"))
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            s.enter_workbench();
-                            cx.notify();
-                        })),
+                        .child(crate::tr!("explorer-workbench")),
                 )
                 .when_some(wb_badge.label(), |r, label| {
                     r.child(

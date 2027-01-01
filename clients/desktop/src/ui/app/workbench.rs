@@ -1,4 +1,4 @@
-use crate::ui::components::{Icon, glyph, icon, labeled};
+use crate::ui::components::{Icon, glyph, icon};
 use super::*;
 use crate::api::types::{BoardEdge, BoardModule, Workbench};
 use std::collections::{BTreeMap, VecDeque};
@@ -1223,22 +1223,6 @@ impl CodialApp {
             });
         }
         let source = g;
-        if let Some(dm) = self.ui_design.design_mode.as_ref() {
-            if let Some(single) = self.project_board_view(&dm.project_id) {
-                let board_key = Some(format!("workbench:design:{}", dm.project_id));
-                return self.render_board_scene(
-                    &single,
-                    &single,
-                    board_key,
-                    None,
-                    surface,
-                    tab,
-                    vp,
-                    bounds,
-                    cx,
-                );
-            }
-        }
         let filtered = self.board.focused_view(g, false);
         let view = filtered.as_ref().unwrap_or(g);
         let board_key = Some(if self.board.only_related && self.board.focus.is_some() {
@@ -1331,15 +1315,6 @@ impl CodialApp {
         for (col, &orig_idx) in scene.lane_order.iter().enumerate() {
             let p = &g.projects[orig_idx];
             let n = scene.counts[col];
-            let lane_pid = p.id.clone();
-            let lane_pname = p.name.clone();
-            let lane_pid_btn = p.id.clone();
-            let lane_pname_btn = p.name.clone();
-            let in_design = self
-                .ui_design
-                .design_mode
-                .as_ref()
-                .is_some_and(|dm| dm.project_id == p.id);
             surface = surface.child(
                 div()
                     .id(SharedString::from(format!("wb-lane-{}", p.id)))
@@ -1350,25 +1325,8 @@ impl CodialApp {
                     .h(px(scene.h * z))
                     .rounded(px(9. * z))
                     .border_1()
-                    .border_color(if in_design {
-                        Theme::accent_purple()
-                    } else {
-                        Theme::border()
-                    })
+                    .border_color(Theme::border())
                     .bg(Theme::bg_app())
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.project_context_menu = None;
-                            this.ui_design.lane_context_menu = Some((
-                                lane_pid.clone(),
-                                lane_pname.clone(),
-                                ev.position,
-                            ));
-                            cx.notify();
-                        }),
-                    )
                     .child(
                         div()
                             .flex()
@@ -1378,12 +1336,8 @@ impl CodialApp {
                             .h(px(39. * z))
                             .bg(Theme::bg_panel_header())
                             .text_size(px(13. * z))
-                            .text_color(if in_design {
-                                Theme::accent_purple()
-                            } else {
-                                Theme::accent_blue()
-                            })
-                            .child(icon(if in_design { Icon::Design } else { Icon::Package }))
+                            .text_color(Theme::accent_blue())
+                            .child(icon(Icon::Package))
                             .child(
                                 div()
                                     .flex_1()
@@ -1397,42 +1351,6 @@ impl CodialApp {
                                     .text_size(px(11. * z))
                                     .text_color(Theme::text_muted())
                                     .child(format!("{n} 个模块")),
-                            )
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("wb-lane-design-{}", p.id)))
-                                    .px(px(6. * z))
-                                    .py(px(2. * z))
-                                    .rounded(px(4. * z))
-                                    .cursor_pointer()
-                                    .text_size(px(10.5 * z))
-                                    .when(in_design, |d| {
-                                        d.bg(Theme::accent_purple_dim())
-                                            .text_color(Theme::accent_purple())
-                                    })
-                                    .when(!in_design, |d| {
-                                        d.text_color(Theme::text_secondary())
-                                            .hover(|s| {
-                                                s.bg(Theme::bg_hover())
-                                                    .text_color(Theme::accent_purple())
-                                            })
-                                    })
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        cx.stop_propagation();
-                                        if in_design {
-                                            this.exit_design_mode();
-                                        } else {
-                                            this.enter_design_mode(
-                                                lane_pid_btn.clone(),
-                                                lane_pname_btn.clone(),
-                                            );
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .child(labeled(Icon::Design,if in_design { crate::i18n::t("uidesign-exit") } else { crate::i18n::t("workbench-design") })),
                             ),
                     )
                     .when(n == 0, |d| {
@@ -1895,43 +1813,6 @@ impl CodialApp {
                         .text_size(px(11.))
                         .text_color(Theme::text_secondary())
                         .child(format!("{} 模块", g.modules.len())),
-                )
-            })
-            .when(project_view.is_none(), |v| {
-                let design_open = self.mode_picker_menu == Some(ModePickerMenu::Design);
-                v.child(
-                    div()
-                        .id("wb-hud-mode-design")
-                        .flex_none()
-                        .px(px(7.))
-                        .py(px(2.))
-                        .rounded(px(4.))
-                        .bg(if design_open {
-                            Theme::accent_purple_dim()
-                        } else {
-                            gpui::rgba(0x00000000)
-                        })
-                        .text_size(px(11.))
-                        .text_color(if design_open {
-                            Theme::accent_purple()
-                        } else {
-                            Theme::text_secondary()
-                        })
-                        .cursor_pointer()
-                        .hover(|s| s.bg(Theme::bg_hover()).text_color(Theme::text_primary()))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.toggle_mode_picker(ModePickerMenu::Design);
-                            cx.notify();
-                        }))
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(labeled(
-                            Icon::Design,
-                            crate::tr!("workbench-enter-ui-design"),
-                        ))
-                        .child(icon(Icon::Down)),
                 )
             })
             .when(has_focus, |v| {
