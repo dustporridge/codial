@@ -792,6 +792,7 @@ pub fn merge_selection_highlights(
     out
 }
 
+#[cfg(feature = "devtools")]
 pub fn selectable_text(id: impl Into<String>, text: impl Into<String>) -> Stateful<gpui::Div> {
     selectable_styled_text_with_format(id, text, Vec::new(), BlockFormat::default())
 }

@@ -6,7 +6,16 @@ import { join, resolve } from 'node:path';
 import { once } from 'node:events';
 // Compile before starting the fixture. A cold GPUI build can take several minutes.
 const desktop = resolve(import.meta.dirname, '../../clients/desktop');
-execFileSync('cargo', ['test', '--locked', '--no-run'], {cwd: desktop, stdio: 'inherit'});
+const runner = process.env.CODIAL_DESKTOP_TEST_BINARY || buildRunner();
+function buildRunner() {
+    const artifacts = execFileSync('cargo', ['test', '--locked', '--no-run', '--message-format=json-render-diagnostics'], {
+        cwd: desktop, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'], maxBuffer: 16 * 1024 * 1024
+    });
+    return artifacts.trim().split('\n').map(line => JSON.parse(line))
+        .find(a => a.target?.name === 'codial-desktop' && a.profile?.test && a.executable)?.executable;
+}
+if (!runner) throw Error('Missing desktop test executable');
+const tests = execFileSync(runner, ['--list'], {cwd: desktop, encoding: 'utf8'}).split(/\r?\n/);
 const root = await mkdtemp(join(tmpdir(), 'codial-desktop-acp-'));
 const binary = process.env.CODIAL_TEST_BINARY || resolve(import.meta.dirname, '../../server/target/debug', process.platform === 'win32' ? 'codial.exe' : 'codial');
 const env = { ...process.env, CODIAL_HOME: join(root, 'home') };
@@ -43,7 +52,9 @@ try {
     });
     if (!res.ok) throw new Error(await res.text());
     async function run(name) {
-        const test = spawn('cargo', ['test','--locked','--offline',name,'--','--ignored','--nocapture'],
+        const matches = tests.filter(line => line.endsWith('::' + name + ': test'));
+        if (matches.length !== 1) throw Error('Expected one test for ' + name);
+        const test = spawn(runner, [matches[0].replace(/: test$/, ''), '--exact', '--ignored', '--nocapture'],
             {cwd:desktop, stdio:'inherit', env:{...env,CODIAL_FIXTURE_URL:url,CODIAL_SERVER_URL:url},timeout:120000});
         if ((await once(test,'exit'))[0] !== 0) throw new Error(name + ' failed');
     }
