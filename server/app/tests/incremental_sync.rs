@@ -261,7 +261,16 @@ fn legacy_workspace_domains_and_historical_domain_specs_remain_compatible() -> a
         "expected cross-project edge in workbench: {wb}"
     );
 
-    // 2-tier status documents (workspace + 2 projects = 3 nodes).
+    // Keep historical data readable, but reject new feedback from the retired layer.
+    let error = reopened
+        .submit_layer_feedback(json!({"fromLayer":"L5","toLayer":"L3"}), &facts)
+        .unwrap_err();
+    assert!(error.to_string().contains("fromLayer"));
+
+    let targets = spec_bridge::note_scopes(&reopened, &facts);
+    assert!(targets.iter().any(|t| matches!(t.scope, Scope::Module { .. })));
+    assert!(!targets.iter().any(|t| matches!(t.scope, Scope::Domain { .. })));
+    // By default only workspace and project notes auto-update.
     let notes = spec_bridge::note_sync_state(&reopened, &facts, &json!({}))?;
     assert_eq!(notes["total"], 3);
 

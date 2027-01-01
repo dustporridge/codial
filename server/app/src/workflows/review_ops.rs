@@ -243,7 +243,7 @@ impl Workspace {
         let from_layer = args["fromLayer"].as_str().context("请指定 fromLayer")?;
         let to_layer = args["toLayer"].as_str().context("请指定 toLayer")?;
         ensure!(
-            matches!(from_layer, "L1" | "L2" | "L3" | "L4" | "L5"),
+            matches!(from_layer, "L1" | "L2" | "L3" | "L4"),
             "无效的 fromLayer：{from_layer}"
         );
         ensure!(

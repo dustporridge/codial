@@ -43,57 +43,21 @@ flowchart LR
 | **Agent 协作** | 摆脱多工具割裂与重复解释上下文 | 11 种 ACP Agent 托管安装与认证；主会话 + 子会话无缝切换；`/codial`、`/spec-create`、`/spec-run`、`/ui-design` 等平台斜杠指令 |
 | **UI 设计模式** | 不再靠纯文字向 AI 描述界面改动 | Vite + Vue 3 / React 组件沙箱预览；Props 自动推断与场景 Mock；右键拾取 / 批注 / 改文案；修改快照直连 Agent |
 
-详细产品介绍与宣传取材见 **[Codial 功能介绍](docs/功能介绍/README.md)** 与 **[完整功能地图](docs/功能介绍/功能地图.md)**。
+## 从源码启动桌面端
 
----
+安装 Rust 工具链。Windows 还需要 Visual Studio Build Tools 的 C++ 桌面开发组件、Windows SDK 和 WebView2 Runtime。使用 UI 设计模式时需要 Node.js 和前端工程依赖。
 
-## 快速开始
-
-### 环境准备
-
-- Rust 工具链（Windows 需安装 Visual Studio Build Tools 的 C++ 桌面开发组件与 Windows SDK）
-- Web 客户端（可选）：Node.js 22.13+
-
-### 1. 启动纯 Rust 原生桌面端（推荐）
+在仓库根目录依次执行以下命令，先构建本机服务，再启动桌面端。
 
 ```powershell
-cd clients/desktop
-cargo run
+cargo build --manifest-path server/Cargo.toml --locked
+cargo run --manifest-path clients/desktop/Cargo.toml --locked
 ```
 
-桌面端内置 Sidecar 启动逻辑，可一键拉起本机 `codial` 服务端；开发调试时也可先单独启动服务端：
+桌面端默认连接 `http://127.0.0.1:3780`。打开工作区，导入本地工程目录并扫描。点击工作台的模块查看相关上下游，在单工程视图中查看方法调用和源码。
 
-```powershell
-cd server
-cargo run -- serve
-```
+## 开发入口
 
-默认服务地址为 `http://127.0.0.1:3780`。打开工作区、导入任意本地工程目录即可开始扫描与浏览。
-
-### 2. 启动 Web 客户端（可选）
-
-```powershell
-cd clients
-npm ci
-cd web
-npm run dev:ui
-```
-
-浏览器访问 `http://127.0.0.1:5199`（Vite 自动代理 `/api` 到 `127.0.0.1:3780`）。
-
-### 3. 生产构建
-
-```powershell
-cd server
-cargo build --release --locked
-```
-
-Windows x64 / macOS 便携版打包与分发说明见 [构建与发布](docs/server/构建与发布.md)。
-
----
-
-## 文档导航
-
-- **[产品功能介绍](docs/功能介绍/README.md)**：五大模块详解、使用场景与差异化亮点
-- **[开发文档总览](docs/README.md)**：架构协作、模块规范与维护指南
-- **[Classifier 代码分析与验收](docs/classifier/README.md)** · **[Spec 驱动开发](docs/spec/README.md)** · **[Agent 协作](docs/agent/README.md)** · **[UI 设计模式](docs/ui/README.md)** · **[桌面客户端](docs/client/README.md)**
+- [桌面端运行与测试](clients/desktop/README.md) · [代码分类与回归](server/modules/classifier/README.md)
+- [Windows 打包脚本](clients/desktop/packaging/build-windows.ps1) · [macOS 打包脚本](clients/desktop/packaging/build-macos.sh)
+- [实验性 Web 客户端](clients/web/README.md) 与 [SDK](clients/sdk/) 独立维护，桌面端启动无需构建它们。

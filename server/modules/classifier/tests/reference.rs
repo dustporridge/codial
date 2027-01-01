@@ -14,7 +14,7 @@ fn edge(a: &Analysis, from: &str, to: &str) {
 }
 
 #[test]
-#[ignore = "set CODIAL_REFERENCE_ROOT to the Attribution_Analysis checkout"]
+#[ignore = "set CODIAL_REFERENCE_ROOT to a reference checkout with frontend, backend and quantor"]
 fn cancel_materialization() -> Result<()> {
     let root = PathBuf::from(
         std::env::var_os("CODIAL_REFERENCE_ROOT").context("missing CODIAL_REFERENCE_ROOT")?,

@@ -1,5 +1,7 @@
 # @dustporridge/codial
 
+> 实验性客户端。首次使用建议从[桌面端](../desktop/README.md)开始。
+
 Codial 本地工程工作台预览版。安装包内含 Web 页面、HTTP SDK 和打包时选定平台的 Rust 程序。运行时无需 Rust 工具链。
 
 直接运行 `codial`，打开 [本地工作台](http://127.0.0.1:3780)。通过顶栏「工程」选择或输入目录，Web 会自动扫描新增工程。未指定目录时优先使用 `CODIAL_WORKSPACE`、当前目录中的工作区、最近选中的工作区。首次启动时会在 `~/.codial/default` 建立默认工作区，可通过 `CODIAL_HOME` 更改存储根目录。

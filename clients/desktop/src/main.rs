@@ -25,6 +25,7 @@ fn main() {
     gpui_platform::application()
         .with_assets(foundation::icons::Assets)
         .run(|cx: &mut App| {
+            #[cfg(feature = "devtools")]
             ui::devtools::install(cx);
             ui::selectable::install(cx);
             ui::terminal::install(cx);

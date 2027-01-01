@@ -223,23 +223,18 @@ fn virtual_vite_component_sandbox_serves_real_frontend_component() {
 }
 
 #[test]
+#[ignore = "requires CODIAL_VUE_ROOT and CODIAL_VUE_COMPONENTS with relative component paths"]
 fn real_vue_element_plus_dialog_and_table_render_cleanly() {
-    let fe_root = std::path::PathBuf::from(r"D:\codes\version2\Attribution_Analysis\frontend");
-    if !fe_root.join("node_modules").join("element-plus").is_dir() {
-        return;
-    }
+    let fe_root =
+        std::path::PathBuf::from(std::env::var_os("CODIAL_VUE_ROOT").expect("CODIAL_VUE_ROOT"));
+    assert!(fe_root.join("node_modules/element-plus").is_dir());
+    let files = std::env::var("CODIAL_VUE_COMPONENTS").expect("CODIAL_VUE_COMPONENTS");
     let mgr = SandboxManager::new();
-    for file in [
-        "src/features/agent/components/ModelConfigListDialog.vue",
-        "src/features/schedule/components/ScheduleTable.vue",
-        "src/features/experimental/data-faces/DataFaces.vue",
-    ] {
-        if !fe_root.join(file).is_file() {
-            continue;
-        }
+    for file in files.split(',').map(str::trim) {
+        assert!(fe_root.join(file).is_file(), "missing component: {file}");
         let shot = mgr
             .screenshot_component(ComponentScreenshotRequest {
-                project_id: "attr-fe-test".into(),
+                project_id: "vue-reference".into(),
                 project_root: fe_root.clone(),
                 file: file.into(),
                 framework: None,
@@ -253,5 +248,5 @@ fn real_vue_element_plus_dialog_and_table_render_cleanly() {
         let bytes = std::fs::read(&shot.image_path).unwrap();
         assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G']));
     }
-    mgr.stop(Some("attr-fe-test"));
+    mgr.stop(Some("vue-reference"));
 }

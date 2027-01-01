@@ -1,4 +1,11 @@
+#[cfg(feature = "devtools")]
 pub mod netlog;
+
+#[cfg(not(feature = "devtools"))]
+mod netlog {
+    // Keep call sites identical without retaining request or response bodies.
+    pub fn record(_: &str, _: &str, _: Option<u16>, _: bool, _: u64, _: Option<&str>, _: &str) {}
+}
 pub mod types;
 
 use anyhow::{Context, Result, anyhow};

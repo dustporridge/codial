@@ -1,4 +1,4 @@
-//! L3 module grouping & L4/L5 workbench canvas projection.
+//! L3 module grouping & L4 workbench canvas projection.
 use crate::planning::{
     boundaries, WorkbenchEdge, WorkbenchFeatureItem, WorkbenchGraph, WorkbenchInput,
     WorkbenchModuleCard, WorkbenchProjectLane,

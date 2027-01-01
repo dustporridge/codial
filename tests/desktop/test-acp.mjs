@@ -1,11 +1,14 @@
-// Run from clients/desktop after building the debug server. No real providers involved.
+// Run after building the debug server. No real providers involved.
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { once } from 'node:events';
+// Compile before starting the fixture. A cold GPUI build can take several minutes.
+const desktop = resolve(import.meta.dirname, '../../clients/desktop');
+execFileSync('cargo', ['test', '--locked', '--no-run'], {cwd: desktop, stdio: 'inherit'});
 const root = await mkdtemp(join(tmpdir(), 'codial-desktop-acp-'));
-const binary = process.env.CODIAL_TEST_BINARY || resolve('../../server/target/debug', process.platform === 'win32' ? 'codial.exe' : 'codial');
+const binary = process.env.CODIAL_TEST_BINARY || resolve(import.meta.dirname, '../../server/target/debug', process.platform === 'win32' ? 'codial.exe' : 'codial');
 const env = { ...process.env, CODIAL_HOME: join(root, 'home') };
 const auth = join(root, 'authorized');
 delete env.CODIAL_WORKSPACE;
@@ -36,12 +39,12 @@ try {
     const res = await fetch(url + '/api/acp/agents/desktop-fixture', {
         method: 'PUT', headers: {'Content-Type':'application/json'},
         body: JSON.stringify({id:'desktop-fixture', name:'Desktop fixture', command:process.execPath,
-            args:[resolve('../../tests/native/fixtures/acp-agent.mjs'), auth], permissionPolicy:'ask-all'})
+            args:[resolve(import.meta.dirname, '../native/fixtures/acp-agent.mjs'), auth], permissionPolicy:'ask-all'})
     });
     if (!res.ok) throw new Error(await res.text());
     async function run(name) {
         const test = spawn('cargo', ['test','--locked','--offline',name,'--','--ignored','--nocapture'],
-            {stdio:'inherit', env:{...env,CODIAL_FIXTURE_URL:url,CODIAL_SERVER_URL:url},timeout:120000});
+            {cwd:desktop, stdio:'inherit', env:{...env,CODIAL_FIXTURE_URL:url,CODIAL_SERVER_URL:url},timeout:120000});
         if ((await once(test,'exit'))[0] !== 0) throw new Error(name + ' failed');
     }
     async function builtinTools() {
@@ -77,25 +80,14 @@ try {
     }
     // Use real HTTP and a scanned project, without touching the user's workspace.
     async function verifyWorkspaceWorkbench() {
-        const post = async (path, data) => {
-            const res = await fetch(url + path, {method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(data)});
-            if (!res.ok) throw Error(await res.text());
-            return res.json();
-        };
         const get = async path => {
             const res = await fetch(url + path);
             if (!res.ok) throw Error(await res.text());
             return res.json();
         };
-        const {root, workspace: {projects}} = await get('/api/workspace');
-        const projectIds = projects.map(p => p.id);
-        const first = await get('/api/workbench');
-        if (first.projects.length !== 1 || !first.modules.length || first.workbenches)
-            throw Error('Every project should be included without configuring a board');
-        const domain = {id:'shared-a', name:'Ping', members:[{projectId:projectIds[0], moduleId:first.modules[0].id, scope:'all', role:'core'}]};
-        await post('/api/business-domains/save', {root, revision:first.revision, domain});
         const board = await get('/api/workbench');
-        if (board.businessDomains.length !== 1) throw Error('Missing workspace domain');
+        if (board.projects.length !== 1 || !board.modules.length || 'businessDomains' in board)
+            throw Error('Expected automatic module projection without business domains');
         const sync = await get('/api/sync-state');
         if (sync.revision !== board.revision) throw Error('Mismatch between sync state and workbench');
         const {targets} = await get('/api/specs');
@@ -107,9 +99,10 @@ try {
     await run('mock_acp_round_trip');
     // Only the first turn carries the context unless the workspace context changes.
     const prompt = await readFile(auth + '.hello-prompt', 'utf8');
-    if (!prompt.includes('codial_business_domain_plan_context')) throw Error('Missing business domain ACP instructions');
+    if (!prompt.includes('[Codial Workspace Context]') || prompt.includes('codial_business_domain')) throw Error('Unexpected module planning instructions');
     const plan = await builtinTools();
-    for (const name of ['business_domains','business_domain_plan_context','business_domain_plan_propose','business_domain_plan_patch','business_domain_plan_apply']) {
+    if ([...plan].some(name => name.startsWith('codial_business_domain'))) throw Error('Obsolete planning tools');
+    for (const name of ['layer_status','classify_queue','module_plan_context','module_plan_propose']) {
         if (!plan.has('codial_' + name)) throw Error('Missing MCP tool ' + name);
     }
     await run('mock_spec_round_trip');
@@ -117,7 +110,7 @@ try {
     for (const name of ['codial_spec_get', 'codial_spec_context']) {
         if (!spec.has(name)) throw Error('Missing Spec tool ' + name);
     }
-    const readOnly = new Set(['spec_get','spec_context','project_profile','functional_chains','business_domain_context','contract_matches','relations'].map(name => 'codial_' + name));
+    const readOnly = new Set(['spec_get','spec_context','note_sync_state','project_profile','functional_chains','contract_matches','relations'].map(name => 'codial_' + name));
     for (const name of spec) {
         if (!readOnly.has(name)) throw Error('Unexpected Spec tool ' + name);
     }

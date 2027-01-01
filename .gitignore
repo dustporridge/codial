@@ -64,6 +64,10 @@ Desktop.ini
 !codial/.gitkeep
 # Codial home（daemon、workspaces 注册表、sqlite）
 .codial-home/
+.codial/
+*.sqlite3-wal
+*.sqlite3-shm
+.local/
 # ★ 旧名残留（改名前的 ecp）—— 同样不入库
 **/ecp/
 .ecp-home/

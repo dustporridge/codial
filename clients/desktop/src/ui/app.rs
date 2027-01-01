@@ -1940,12 +1940,14 @@ impl Render for CodialApp {
         {
             *ratio = (1. - (self.sidebar_width + 4.) / main_width).clamp(0.28, 0.9);
         }
-        div()
+        let root = div()
             .flex()
             .flex_col()
             .size_full()
             .bg(Theme::bg_app())
-            .text_color(Theme::text_primary())
+            .text_color(Theme::text_primary());
+        #[cfg(feature = "devtools")]
+        let root = root
             .on_action(cx.listener(
                 |_, _: &crate::ui::devtools::ToggleDevTools, window, cx| {
                     cx.stop_propagation();
@@ -1957,7 +1959,8 @@ impl Render for CodialApp {
                     cx.stop_propagation();
                     crate::ui::devtools::handle_f12(window, cx);
                 },
-            ))
+            ));
+        root
             .capture_any_mouse_down(cx.listener(|this, _, _, _| {
                 this.ui_design.webview.borrow().focus_parent();
             }))

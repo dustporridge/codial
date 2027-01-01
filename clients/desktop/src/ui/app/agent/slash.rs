@@ -164,7 +164,7 @@ impl CodialApp {
                     SlashOption {
                         icon: Icon::Sparkles,
                         name: "codial".into(),
-                        description: "按需增量同步分类/模块/业务域与节点状态文档".into(),
+                        description: crate::tr!("slash-sync-description").into(),
                         badge: (codial_pending > 0).then(|| format!("{codial_pending}")),
                         is_platform: true,
                         action: SlashOptionAction::EnterStage(SlashStage::CodialTarget),
@@ -237,8 +237,8 @@ impl CodialApp {
                 let total_pending = wb_pending + self.note_sync_pending_count();
                 opts.push(SlashOption {
                     icon: Icon::Design,
-                    name: "全部工作台".into(),
-                    description: "自底向上按需同步全部工程、跨工程业务域与节点状态文档".into(),
+                    name: crate::tr!("slash-sync-workspace").into(),
+                    description: crate::tr!("slash-sync-workspace-description").into(),
                     badge: Some(if total_pending > 0 {
                         format!("{total_pending} 待同步")
                     } else {
