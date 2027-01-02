@@ -22,8 +22,8 @@ use crate::{
     api::{
         CodialClient, ServerEvent, try_launch_local_server,
         types::{
-            FactsSnapshot, HealthResponse, RelationView, StatusDocAutoUpdate, UnitDetail,
-            WorkspaceInfo, WorkspaceRecord,
+            BatchProjectItem, DiscoveryResult, FactsSnapshot, HealthResponse, RelationView,
+            StatusDocAutoUpdate, UnitDetail, WorkspaceInfo, WorkspaceRecord,
         },
     },
     domain::project_tree::{TreeProjectBranch, build_project_tree},
@@ -56,6 +56,7 @@ use std::{
 
 enum AsyncMsg {
     DirectorySubmitted(Result<(), String>),
+    ProjectsDiscovered(String, Result<DiscoveryResult, String>),
     Note(u64, knowledge::NoteSlot, u64, Result<serde_json::Value, String>),
     Link(u64, collaboration::Update),
     Specs((u64, u64), &'static str, Result<serde_json::Value,String>),
@@ -185,6 +186,8 @@ pub struct CodialApp {
     directory_mode: Option<DirectoryMode>,
     directory_busy: bool,
     directory_error: Option<String>,
+    directory_discovery: Option<DiscoveryResult>,
+    directory_selected: std::collections::BTreeSet<String>,
     directory_path: gpui::Entity<Composer>,
     directory_name: gpui::Entity<Composer>,
 
@@ -416,6 +419,8 @@ impl CodialApp {
             directory_mode: None,
             directory_busy: false,
             directory_error: None,
+            directory_discovery: None,
+            directory_selected: std::collections::BTreeSet::new(),
             directory_path,
             directory_name,
             facts: FactsSnapshot::default(),
@@ -1146,15 +1151,54 @@ impl CodialApp {
                 match result {
                     Ok(()) => {
                         self.directory_mode = None;
+                        self.directory_discovery = None;
+                        self.directory_selected.clear();
                         self.trigger_refresh();
                     }
                     Err(error) => self.directory_error = Some(error),
                 }
             }
+            AsyncMsg::ProjectsDiscovered(_req_path, result) => {
+                self.directory_busy = false;
+                if self.directory_mode != Some(DirectoryMode::Import) {
+                    return;
+                }
+                match result {
+                    Ok(res) if res.mode == "multi" && res.candidates.len() >= 2 => {
+                        let mut selected: std::collections::BTreeSet<String> = res
+                            .candidates
+                            .iter()
+                            .filter(|c| c.recommended && !c.already_imported)
+                            .map(|c| c.path.clone())
+                            .collect();
+                        if selected.is_empty() {
+                            selected = res
+                                .candidates
+                                .iter()
+                                .filter(|c| !c.already_imported)
+                                .map(|c| c.path.clone())
+                                .collect();
+                        }
+                        self.directory_selected = selected;
+                        self.directory_discovery = Some(res);
+                        self.directory_error = None;
+                    }
+                    Ok(_) => {
+                        self.submit_single_import(cx);
+                    }
+                    Err(err) => {
+                        self.directory_error = Some(err);
+                    }
+                }
+            }
             AsyncMsg::DirectoryPicked(result) => {
                 self.directory_busy = false;
                 match result {
-                    Ok(Some(path)) => self.directory_path.update(cx, |c, cx| c.set(path, cx)),
+                    Ok(Some(path)) => {
+                        self.directory_discovery = None;
+                        self.directory_selected.clear();
+                        self.directory_path.update(cx, |c, cx| c.set(path, cx));
+                    }
                     Ok(None) => {}
                     Err(err) => self.directory_error = Some(format!("打开目录选择框失败: {err}")),
                 }

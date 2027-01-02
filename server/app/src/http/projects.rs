@@ -1,6 +1,8 @@
 use super::{run_blocking, try_lock_mutation, ApiError, App, Response};
 use crate::{
-    contract::{AddProject, RemoveProject, WorkspaceProject},
+    contract::{
+        AddProject, BatchAddProjects, DiscoverProjects, RemoveProject, WorkspaceProject,
+    },
     projects::{self as app_projects, Change},
     query::{items, matching, Filters},
 };
@@ -16,6 +18,8 @@ use std::sync::Arc;
 pub(super) fn router() -> Router<App> {
     Router::new()
         .route("/api/projects", get(projects).post(add_project))
+        .route("/api/projects/discover", post(discover_projects))
+        .route("/api/projects/batch", post(add_projects_batch))
         .route("/api/projects/remove", post(remove_project))
         .route("/api/projects/{id}/units", get(project_units))
         .route("/api/projects/{id}/profile", get(project_profile))
@@ -64,6 +68,72 @@ pub(crate) async fn remove_project(
         false,
         None,
     )
+    .await
+}
+
+pub(crate) async fn discover_projects(
+    State(app): State<App>,
+    Json(input): Json<DiscoverProjects>,
+) -> Response {
+    run_blocking("Project discovery failed", move || {
+        let (ws, _) = app.current.blocking_read().clone();
+        if input
+            .root
+            .as_deref()
+            .is_some_and(|r| r != ws.root.to_string_lossy())
+        {
+            return Err(super::error(StatusCode::CONFLICT, "工作区已切换，请刷新"));
+        }
+        let result = ws
+            .discover_projects(&input.path)
+            .map_err(|e| ApiError::from_anyhow(StatusCode::BAD_REQUEST, e))?;
+        Ok(Json(json!(result)))
+    })
+    .await
+}
+
+pub(crate) async fn add_projects_batch(
+    State(app): State<App>,
+    Json(input): Json<BatchAddProjects>,
+) -> Response {
+    let guard = try_lock_mutation(&app, "Workspace is busy")?;
+    run_blocking("Batch project import failed", move || {
+        let _guard = guard;
+        let (ws, facts) = app.current.blocking_read().clone();
+        if input
+            .root
+            .as_deref()
+            .is_some_and(|r| r != ws.root.to_string_lossy())
+        {
+            return Err(super::error(StatusCode::CONFLICT, "工作区已切换，请刷新"));
+        }
+        let items: Vec<app_projects::AddProject> = input
+            .projects
+            .into_iter()
+            .map(|p| app_projects::AddProject {
+                path: p.path,
+                id: p.id,
+                name: p.name,
+                stacks: p.stacks,
+            })
+            .collect();
+        let (next, scanned) = ws
+            .import_projects(items, input.scan)
+            .map_err(|e| ApiError::from_anyhow(StatusCode::BAD_REQUEST, e))?;
+        let data = match scanned {
+            Some(facts) => facts,
+            None => {
+                let mut data = (*facts).clone();
+                next.reconcile(&mut data);
+                codial_app::workflows::derive_views(&mut data, &next.config);
+                data
+            }
+        };
+        let projects = json!(next.projects);
+        *app.current.blocking_write() = (Arc::new(next), Arc::new(data));
+        app.changes.send_replace(());
+        Ok(Json(projects))
+    })
     .await
 }
 

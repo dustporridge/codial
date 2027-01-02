@@ -88,6 +88,41 @@ pub struct WorkspaceInfo {
     pub default_project_dir: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredProject {
+    pub path: String,
+    pub relative_path: String,
+    pub name: String,
+    #[serde(default)]
+    pub stacks: Vec<String>,
+    #[serde(default)]
+    pub signals: Vec<String>,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub recommended: bool,
+    #[serde(default)]
+    pub already_imported: bool,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveryResult {
+    pub root: String,
+    pub mode: String,
+    #[serde(default)]
+    pub candidates: Vec<DiscoveredProject>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchProjectItem {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct FactsSnapshot {

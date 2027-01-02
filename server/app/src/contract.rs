@@ -38,6 +38,32 @@ pub struct RemoveProject {
     pub id: String,
 }
 
+#[derive(Deserialize, ToSchema)]
+pub struct DiscoverProjects {
+    pub root: Option<String>,
+    pub path: String,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct BatchProjectItem {
+    pub path: String,
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub stacks: Option<Vec<String>>,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct BatchAddProjects {
+    pub root: Option<String>,
+    #[serde(default = "default_true")]
+    pub scan: bool,
+    pub projects: Vec<BatchProjectItem>,
+}
+
 #[derive(Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspaceProject {

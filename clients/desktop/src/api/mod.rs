@@ -22,9 +22,10 @@ use std::{
     time::{Duration, Instant},
 };
 use types::{
-    FactsSnapshot, HealthResponse, ProjectFileContent, ProjectFilesResponse, RelationView,
-    UiComponentPreset, UiComponentPresetListResponse, UiProjectMockConfig, UiSnapshot,
-    UiSnapshotListResponse, UnitDetail, WorkspaceInfo, WorkspaceRecord,
+    BatchProjectItem, DiscoveryResult, FactsSnapshot, HealthResponse, ProjectFileContent,
+    ProjectFilesResponse, RelationView, UiComponentPreset, UiComponentPresetListResponse,
+    UiProjectMockConfig, UiSnapshot, UiSnapshotListResponse, UnitDetail, WorkspaceInfo,
+    WorkspaceRecord,
 };
 
 pub const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:3780";
@@ -625,6 +626,24 @@ impl CodialClient {
             body["parentDir"] = serde_json::json!(parent.trim());
         }
         self.post_json("/api/projects", &body)
+    }
+
+    pub fn discover_projects(&self, root: &str, path: &str) -> Result<DiscoveryResult> {
+        self.post_json(
+            "/api/projects/discover",
+            &serde_json::json!({ "root": root, "path": path }),
+        )
+    }
+
+    pub fn add_projects_batch(
+        &self,
+        root: &str,
+        projects: &[BatchProjectItem],
+    ) -> Result<serde_json::Value> {
+        self.post_json(
+            "/api/projects/batch",
+            &serde_json::json!({ "root": root, "scan": true, "projects": projects }),
+        )
     }
 
     pub fn remove_project(&self, id: &str) -> Result<serde_json::Value> {

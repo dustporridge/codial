@@ -16,6 +16,48 @@ impl Workspace {
             codial_classifier::supported,
         )
     }
+    pub fn discover_projects(&self, path: &str) -> Result<codial_found::discovery::DiscoveryResult> {
+        ensure!(!self.root.as_os_str().is_empty(), "请先打开工作区");
+        codial_found::discovery::discover_projects(
+            &self.root,
+            &self.config,
+            path,
+            codial_classifier::scan::detect_stacks,
+        )
+    }
+    pub fn import_projects(
+        &self,
+        inputs: Vec<AddProject>,
+        scan: bool,
+    ) -> Result<(Self, Option<serde_json::Value>)> {
+        ensure!(!self.root.as_os_str().is_empty(), "请先打开工作区");
+        ensure!(!inputs.is_empty(), "请至少选择一个工程");
+        let mut cfg = self.config.clone();
+        let mut new_ids = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            let project = codial_found::projects::build_project(
+                &self.root,
+                &cfg,
+                input,
+                codial_classifier::scan::detect_stacks,
+                codial_classifier::supported,
+            )?;
+            new_ids.push(project.id.0.clone());
+            cfg.projects.push(project);
+        }
+        let next = Self::from_config(self.root.clone(), cfg)?;
+        if scan {
+            let options = codial_classifier::ScanOptions {
+                projects: new_ids,
+                ..Default::default()
+            };
+            let facts = next.scan_and_commit(options, &self.config)?;
+            Ok((next, Some(facts)))
+        } else {
+            codial_found::registration::save(&self.root, &self.config, &next.config)?;
+            Ok((next, None))
+        }
+    }
     pub fn import_project(&self, input: AddProject) -> Result<(Self, serde_json::Value)> {
         let project = self.build_project(input)?;
         let options = codial_classifier::ScanOptions {

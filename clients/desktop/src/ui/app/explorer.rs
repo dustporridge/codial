@@ -137,6 +137,8 @@ impl CodialApp {
         self.project_context_menu = None;
         self.directory_mode = Some(mode);
         self.directory_error = None;
+        self.directory_discovery = None;
+        self.directory_selected.clear();
         let initial_path = if mode == DirectoryMode::Create {
             self.default_project_parent_dir()
         } else {
@@ -147,6 +149,34 @@ impl CodialApp {
         self.directory_name
             .update(cx, |c, cx| c.set(String::new(), cx));
         cx.notify();
+    }
+
+    pub(super) fn submit_single_import(&mut self, cx: &mut Context<Self>) {
+        if self.directory_busy {
+            return;
+        }
+        let path = self.directory_path.read(cx).text.trim().to_owned();
+        let name = self.directory_name.read(cx).text.trim().to_owned();
+        if !std::path::Path::new(&path).is_absolute() {
+            self.directory_error = Some(crate::i18n::t("directory-missing-path"));
+            return;
+        }
+        let root = self
+            .workspace
+            .as_ref()
+            .map(|w| w.root.clone())
+            .unwrap_or_default();
+        self.directory_busy = true;
+        self.directory_error = None;
+        let client = self.client.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let result = client
+                .add_project(&root, &path, Some(&name), None, false)
+                .map(|_| ())
+                .map_err(|e| format!("{e:#}"));
+            let _ = tx.send(AsyncMsg::DirectorySubmitted(result));
+        });
     }
 
     pub(super) fn submit_directory(&mut self, cx: &mut Context<Self>) {
@@ -175,6 +205,49 @@ impl CodialApp {
             .as_ref()
             .map(|w| w.root.clone())
             .unwrap_or_default();
+
+        if mode == DirectoryMode::Import {
+            if let Some(disc) = self.directory_discovery.as_ref() {
+                let items: Vec<BatchProjectItem> = disc
+                    .candidates
+                    .iter()
+                    .filter(|c| !c.already_imported && self.directory_selected.contains(&c.path))
+                    .map(|c| BatchProjectItem {
+                        path: c.path.clone(),
+                        name: Some(c.name.clone()),
+                    })
+                    .collect();
+                if items.is_empty() {
+                    self.directory_error =
+                        Some(crate::i18n::t("directory-discover-select-at-least-one"));
+                    return;
+                }
+                self.directory_busy = true;
+                self.directory_error = None;
+                let client = self.client.clone();
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    let result = client
+                        .add_projects_batch(&root, &items)
+                        .map(|_| ())
+                        .map_err(|e| format!("{e:#}"));
+                    let _ = tx.send(AsyncMsg::DirectorySubmitted(result));
+                });
+                return;
+            }
+            self.directory_busy = true;
+            self.directory_error = None;
+            let client = self.client.clone();
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                let result = client
+                    .discover_projects(&root, &path)
+                    .map_err(|e| format!("{e:#}"));
+                let _ = tx.send(AsyncMsg::ProjectsDiscovered(path, result));
+            });
+            return;
+        }
+
         self.directory_busy = true;
         self.directory_error = None;
         let client = self.client.clone();
@@ -183,7 +256,7 @@ impl CodialApp {
             let result = match mode {
                 DirectoryMode::Workspace => client.create_workspace(&name),
                 DirectoryMode::Create => client.add_project(&root, &name, None, Some(&path), true),
-                DirectoryMode::Import => client.add_project(&root, &path, Some(&name), None, false),
+                DirectoryMode::Import => unreachable!(),
             }
             .map(|_| ())
             .map_err(|e| format!("{e:#}"));
@@ -197,6 +270,17 @@ impl CodialApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let busy = self.directory_busy;
+        let discovery = if mode == DirectoryMode::Import {
+            self.directory_discovery.as_ref()
+        } else {
+            None
+        };
+        let selected_count = discovery.map_or(0, |d| {
+            d.candidates
+                .iter()
+                .filter(|c| !c.already_imported && self.directory_selected.contains(&c.path))
+                .count()
+        });
         let preview_path = if mode == DirectoryMode::Create {
             let parent = self.directory_path.read(cx).text.trim().to_owned();
             let leaf = self.directory_name.read(cx).text.trim().to_owned();
@@ -221,8 +305,16 @@ impl CodialApp {
             ),
             DirectoryMode::Import => (
                 crate::i18n::t("directory-add"),
-                crate::i18n::t("directory-scan"),
-                crate::i18n::t("directory-import-help"),
+                if discovery.is_some() {
+                    crate::tr!("directory-discover-import-selected", count = selected_count)
+                } else {
+                    crate::i18n::t("directory-scan")
+                },
+                if let Some(d) = discovery {
+                    crate::tr!("directory-discover-summary", count = d.candidates.len())
+                } else {
+                    crate::i18n::t("directory-import-help")
+                },
             ),
             DirectoryMode::Create => (
                 crate::i18n::t("directory-add"),
@@ -246,6 +338,7 @@ impl CodialApp {
                 .bg(Theme::bg_card())
                 .child(editor)
         };
+        let modal_w = if discovery.is_some() { px(580.) } else { px(448.) };
         div()
             .id("directory-overlay")
             .absolute()
@@ -258,13 +351,15 @@ impl CodialApp {
             .on_click(cx.listener(|s, _, _, cx| {
                 if !s.directory_busy {
                     s.directory_mode = None;
+                    s.directory_discovery = None;
+                    s.directory_selected.clear();
                     cx.notify();
                 }
             }))
             .child(
                 div()
                     .id("directory-form")
-                    .w(px(448.))
+                    .w(modal_w)
                     .p(px(18.))
                     .rounded(px(9.))
                     .bg(Theme::bg_popover())
@@ -283,7 +378,7 @@ impl CodialApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(title),
                     )
-                    .when(!workspace, |d| {
+                    .when(!workspace && discovery.is_none(), |d| {
                         d.child(
                             div()
                                 .flex()
@@ -313,60 +408,284 @@ impl CodialApp {
                         )
                     })
                     .child(div().text_color(Theme::text_muted()).child(hint))
-                    .when(!workspace, |d| {
-                        d.child(if create {
-                            crate::i18n::t("directory-parent-location")
-                        } else {
-                            crate::i18n::t("directory-project-path")
-                        })
-                        .child(
+                    .when_some(discovery, |d, disc| {
+                        let mut list = div()
+                            .id("directory-discover-list")
+                            .max_h(px(300.))
+                            .overflow_y_scroll()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(Theme::border())
+                            .bg(Theme::bg_card())
+                            .flex()
+                            .flex_col();
+                        for (idx, item) in disc.candidates.iter().enumerate() {
+                            let path_key = item.path.clone();
+                            let checked = !item.already_imported
+                                && self.directory_selected.contains(&item.path);
+                            let imported = item.already_imported;
+                            let is_lib = item.kind == "library";
+                            let stacks_label = item.stacks.join(", ");
+                            list = list.child(
+                                div()
+                                    .id(("discover-row", idx))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .px(px(10.))
+                                    .py(px(6.))
+                                    .border_b_1()
+                                    .border_color(Theme::border())
+                                    .when(!imported, |r| {
+                                        r.cursor_pointer()
+                                            .hover(|s| s.bg(Theme::bg_hover()))
+                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                                if s.directory_busy {
+                                                    return;
+                                                }
+                                                if !s.directory_selected.remove(&path_key) {
+                                                    s.directory_selected.insert(path_key.clone());
+                                                }
+                                                s.directory_error = None;
+                                                cx.notify();
+                                            }))
+                                    })
+                                    .when(imported, |r| r.opacity(0.55))
+                                    .child(glyph(
+                                        if checked {
+                                            Icon::Checked
+                                        } else {
+                                            Icon::Circle
+                                        },
+                                        if checked {
+                                            Theme::accent_blue()
+                                        } else {
+                                            Theme::text_muted()
+                                        },
+                                    ))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(
+                                                div()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .truncate()
+                                                    .child(item.name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.))
+                                                    .text_color(Theme::text_muted())
+                                                    .truncate()
+                                                    .child(item.relative_path.clone()),
+                                            ),
+                                    )
+                                    .when(!stacks_label.is_empty(), |r| {
+                                        r.child(
+                                            div()
+                                                .flex_none()
+                                                .px(px(5.))
+                                                .py(px(1.))
+                                                .rounded(px(4.))
+                                                .bg(Theme::bg_hover())
+                                                .text_size(px(10.))
+                                                .text_color(Theme::text_secondary())
+                                                .child(stacks_label),
+                                        )
+                                    })
+                                    .when(is_lib, |r| {
+                                        r.child(
+                                            div()
+                                                .flex_none()
+                                                .px(px(5.))
+                                                .py(px(1.))
+                                                .rounded(px(4.))
+                                                .bg(Theme::bg_hover())
+                                                .text_size(px(10.))
+                                                .text_color(Theme::text_muted())
+                                                .child(crate::i18n::t("directory-discover-library")),
+                                        )
+                                    })
+                                    .when(imported, |r| {
+                                        r.child(
+                                            div()
+                                                .flex_none()
+                                                .px(px(5.))
+                                                .py(px(1.))
+                                                .rounded(px(4.))
+                                                .bg(Theme::bg_hover())
+                                                .text_size(px(10.))
+                                                .text_color(Theme::text_muted())
+                                                .child(crate::i18n::t("directory-discover-imported")),
+                                        )
+                                    }),
+                            );
+                        }
+                        d.child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(8.))
-                                .child(field(self.directory_path.clone()))
-                                .child(button(
-                                    "browse-directory",
-                                    crate::i18n::t("directory-browse"),
-                                    false,
-                                    cx,
-                                    |s, _| {
-                                        if !s.directory_busy {
-                                            s.trigger_pick_directory();
-                                        }
-                                    },
-                                )),
+                                .justify_between()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap(px(6.))
+                                        .child(button(
+                                            "discover-select-all",
+                                            crate::i18n::t("directory-discover-select-all"),
+                                            false,
+                                            cx,
+                                            |s, cx| {
+                                                if let Some(d) = s.directory_discovery.as_ref() {
+                                                    s.directory_selected = d
+                                                        .candidates
+                                                        .iter()
+                                                        .filter(|c| !c.already_imported)
+                                                        .map(|c| c.path.clone())
+                                                        .collect();
+                                                    s.directory_error = None;
+                                                    cx.notify();
+                                                }
+                                            },
+                                        ))
+                                        .child(button(
+                                            "discover-select-rec",
+                                            crate::i18n::t("directory-discover-select-recommended"),
+                                            false,
+                                            cx,
+                                            |s, cx| {
+                                                if let Some(d) = s.directory_discovery.as_ref() {
+                                                    s.directory_selected = d
+                                                        .candidates
+                                                        .iter()
+                                                        .filter(|c| {
+                                                            c.recommended && !c.already_imported
+                                                        })
+                                                        .map(|c| c.path.clone())
+                                                        .collect();
+                                                    s.directory_error = None;
+                                                    cx.notify();
+                                                }
+                                            },
+                                        ))
+                                        .child(button(
+                                            "discover-clear",
+                                            crate::i18n::t("directory-discover-clear"),
+                                            false,
+                                            cx,
+                                            |s, cx| {
+                                                s.directory_selected.clear();
+                                                cx.notify();
+                                            },
+                                        )),
+                                )
+                                .when(!busy, |row| {
+                                    row.child(button(
+                                        "discover-back",
+                                        crate::i18n::t("directory-discover-back"),
+                                        false,
+                                        cx,
+                                        |s, cx| {
+                                            s.directory_discovery = None;
+                                            s.directory_selected.clear();
+                                            s.directory_error = None;
+                                            cx.notify();
+                                        },
+                                    ))
+                                }),
                         )
+                        .child(list)
                     })
-                    .child(if workspace {
-                        crate::i18n::t("directory-workspace-name")
-                    } else if create {
-                        crate::i18n::t("directory-folder-name")
-                    } else {
-                        crate::i18n::t("directory-project-name")
+                    .when(discovery.is_none(), |d| {
+                        d.when(!workspace, |d| {
+                            d.child(if create {
+                                crate::i18n::t("directory-parent-location")
+                            } else {
+                                crate::i18n::t("directory-project-path")
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.))
+                                    .child(field(self.directory_path.clone()))
+                                    .child(button(
+                                        "browse-directory",
+                                        crate::i18n::t("directory-browse"),
+                                        false,
+                                        cx,
+                                        |s, _| {
+                                            if !s.directory_busy {
+                                                s.trigger_pick_directory();
+                                            }
+                                        },
+                                    )),
+                            )
+                        })
+                        .child(if workspace {
+                            crate::i18n::t("directory-workspace-name")
+                        } else if create {
+                            crate::i18n::t("directory-folder-name")
+                        } else {
+                            crate::i18n::t("directory-project-name")
+                        })
+                        .child(div().flex().child(field(self.directory_name.clone())))
                     })
-                    .child(div().flex().child(field(self.directory_name.clone())))
                     .when_some(self.directory_error.as_ref(), |d, e| {
                         d.child(div().text_color(Theme::accent_red()).child(e.clone()))
                     })
                     .child(
                         div()
                             .flex()
-                            .justify_end()
+                            .items_center()
+                            .justify_between()
                             .gap(px(8.))
                             .pt(px(4.))
-                            .when(!busy, |d| {
-                                d.child(button("directory-cancel", crate::i18n::t("directory-cancel"), false, cx, |s, _| {
-                                    s.directory_mode = None
-                                }))
-                            })
-                            .child(button(
-                                "directory-submit",
-                                if busy { crate::i18n::t("directory-busy") } else { submit },
-                                true,
-                                cx,
-                                |s, cx| s.submit_directory(cx),
-                            )),
+                            .child(
+                                div().when(discovery.is_some() && !busy, |d| {
+                                    d.child(button(
+                                        "directory-import-single",
+                                        crate::i18n::t("directory-discover-import-single"),
+                                        false,
+                                        cx,
+                                        |s, cx| s.submit_single_import(cx),
+                                    ))
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap(px(8.))
+                                    .when(!busy, |d| {
+                                        d.child(button(
+                                            "directory-cancel",
+                                            crate::i18n::t("directory-cancel"),
+                                            false,
+                                            cx,
+                                            |s, _| {
+                                                s.directory_mode = None;
+                                                s.directory_discovery = None;
+                                                s.directory_selected.clear();
+                                            },
+                                        ))
+                                    })
+                                    .child(button(
+                                        "directory-submit",
+                                        if busy {
+                                            crate::i18n::t("directory-busy")
+                                        } else {
+                                            submit
+                                        },
+                                        true,
+                                        cx,
+                                        |s, cx| s.submit_directory(cx),
+                                    )),
+                            ),
                     ),
             )
     }
