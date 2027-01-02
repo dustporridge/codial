@@ -656,20 +656,28 @@ fn write_runner_script(project_id: &str) -> Result<PathBuf> {
 }
 
 fn spawn_vite_runner(runner_path: &Path, project_root: &Path, port: u16) -> Result<Child> {
-    let mut child = Command::new("node")
-        .arg(runner_path)
+    let node_exe = codial_shared::node_runtime::resolve_node_executable();
+    let mut cmd = Command::new(&node_exe);
+    cmd.arg(runner_path)
         .arg(project_root)
         .arg(port.to_string())
         .current_dir(project_root)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            CodialError::internal(format!(
-                "启动 Node.js 失败（请确认本机已安装 node 并在 PATH 中）: {e}"
-            ))
-        })?;
+        .stderr(Stdio::piped());
+    if let Some(path_env) = codial_shared::node_runtime::enriched_path_with_dir(node_exe.parent()) {
+        cmd.env("PATH", path_env);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().map_err(|e| {
+        CodialError::internal(format!(
+            "启动 Node.js 失败（未找到系统或 Codial 托管 Node.js）: {e}"
+        ))
+    })?;
 
     let stdout = child
         .stdout

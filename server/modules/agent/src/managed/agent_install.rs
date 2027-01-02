@@ -341,14 +341,24 @@ fn npm_search_dirs() -> Vec<PathBuf> {
 }
 
 fn find_npm_executable() -> Option<PathBuf> {
-    let dirs = npm_search_dirs();
+    let mut dirs = npm_search_dirs();
+    // System Node.js always takes precedence; fall back to Codial-managed Node if installed.
+    if let Some(managed) = codial_shared::node_runtime::managed_node_bin_dir() {
+        dirs.push(managed);
+    }
     #[cfg(windows)]
     {
         find_npm(dirs)
     }
     #[cfg(not(windows))]
     {
-        find_npm_unix(dirs).or_else(|| find_npm_unix(probe_unix_login_shell_path()))
+        find_npm_unix(dirs).or_else(|| {
+            let mut fallback = probe_unix_login_shell_path();
+            if let Some(managed) = codial_shared::node_runtime::managed_node_bin_dir() {
+                fallback.push(managed);
+            }
+            find_npm_unix(fallback)
+        })
     }
 }
 
@@ -421,14 +431,10 @@ pub fn npm_available() -> bool {
     find_npm_executable().is_some()
 }
 
-fn npm_command() -> Result<Command> {
-    let executable = find_npm_executable().context(
-        "未检测到 Node.js / npm，请先安装 Node.js（推荐 v20+）后点击刷新或重启 Codial",
-    )?;
-
+fn build_npm_command(executable: PathBuf) -> Command {
     let mut cmd = Command::new(&executable);
     // Prepend npm's parent dir to child PATH so `npm.cmd` / `npm` can locate `node`
-    // even when Node.js was installed after the Codial server started.
+    // even when Node.js was installed after the Codial server started or is Codial-managed.
     if let Some(parent) = executable.parent() {
         let mut combined = vec![parent.to_path_buf()];
         if let Some(existing) = std::env::var_os("PATH") {
@@ -438,7 +444,269 @@ fn npm_command() -> Result<Command> {
             cmd.env("PATH", joined);
         }
     }
-    Ok(cmd)
+    cmd
+}
+
+#[cfg(test)]
+fn npm_command() -> Result<Command> {
+    let executable = find_npm_executable().context(
+        "未检测到 Node.js / npm，请先安装 Node.js（推荐 v20+）后点击刷新或重启 Codial",
+    )?;
+    Ok(build_npm_command(executable))
+}
+
+/// Ensures a usable `npm` executable is available:
+/// 1. System-installed Node.js / npm (preferred)
+/// 2. Previously downloaded Codial-managed Node.js (`~/.codial/runtime/node/<ver>/`)
+/// 3. On-demand download of official Node.js LTS (with mirror fallback & SHA-256 verification)
+pub fn ensure_managed_node(monitor: &dyn Monitor) -> Result<PathBuf> {
+    if let Some(npm) = find_npm_executable() {
+        return Ok(npm);
+    }
+
+    static NODE_DOWNLOAD_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> =
+        std::sync::OnceLock::new();
+    let _guard = NODE_DOWNLOAD_LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .map_err(|_| anyhow::anyhow!("托管 Node.js 下载锁异常"))?;
+
+    if let Some(npm) = find_npm_executable() {
+        return Ok(npm);
+    }
+
+    let version = codial_shared::node_runtime::managed_node_version();
+    let archive_name = codial_shared::node_runtime::platform_archive_name(&version)
+        .map_err(|e| anyhow::anyhow!(e))?;
+    let target_root = codial_shared::node_runtime::managed_node_root()
+        .context("无法确定 Codial 托管运行时目录")?;
+    let runtime_parent = target_root
+        .parent()
+        .context("无效的托管 Node.js 目录")?
+        .to_path_buf();
+    let downloads_dir = runtime_parent.join(".downloads");
+    fs::create_dir_all(&downloads_dir)?;
+
+    let mirrors = codial_shared::node_runtime::mirror_base_urls(&version);
+    let mut last_err: Option<anyhow::Error> = None;
+
+    for (idx, base_url) in mirrors.iter().enumerate() {
+        ensure!(!monitor.cancelled(), "已取消");
+        let source_label = if base_url.contains("npmmirror.com") {
+            "npmmirror 镜像"
+        } else {
+            "Node.js 官方源"
+        };
+        monitor.report_percent(
+            "download",
+            &format!("未检测到本机 Node.js，正在获取托管运行环境 {version} 校验信息（{source_label}）…"),
+            0,
+            None,
+            Some(2),
+        );
+
+        let shasums_url = format!("{base_url}/SHASUMS256.txt");
+        let mut sha_cmd = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
+        sha_cmd.args([
+            "-q",
+            "-sS",
+            "--fail",
+            "-L",
+            "--connect-timeout",
+            "15",
+            "--max-time",
+            "30",
+            &shasums_url,
+        ]);
+        apply_configured_proxy(&mut sha_cmd);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            sha_cmd.creation_flags(0x0800_0000);
+        }
+        let sha_output = match sha_cmd.output() {
+            Ok(out) if out.status.success() => out,
+            Ok(out) => {
+                let err = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+                last_err = Some(anyhow::anyhow!("获取 SHASUMS256.txt 失败（{source_label}）: {err}"));
+                continue;
+            }
+            Err(e) => {
+                last_err = Some(anyhow::anyhow!("调用 curl 获取 SHASUMS256.txt 失败: {e}"));
+                continue;
+            }
+        };
+        let shasums_text = String::from_utf8_lossy(&sha_output.stdout);
+        let Some(expected_sha) =
+            codial_shared::node_runtime::parse_shasums256(&shasums_text, &archive_name)
+        else {
+            last_err = Some(anyhow::anyhow!(
+                "SHASUMS256.txt 中未找到 {archive_name} 的校验值（{source_label}）"
+            ));
+            continue;
+        };
+
+        let part_path = downloads_dir.join(format!("{archive_name}.part"));
+        let headers_path = downloads_dir.join(format!("{archive_name}.headers"));
+        let existing = part_path.metadata().map(|m| m.len()).unwrap_or(0);
+        let archive_url = format!("{base_url}/{archive_name}");
+
+        let mut curl = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
+        curl.args([
+            "-q",
+            "-sS",
+            "--fail",
+            "-L",
+            "--connect-timeout",
+            "20",
+            "--retry",
+            "2",
+            "--retry-delay",
+            "1",
+        ]);
+        if existing > 0 {
+            curl.args(["-C", "-"]);
+        }
+        curl.arg("--output")
+            .arg(&part_path)
+            .arg("--dump-header")
+            .arg(&headers_path)
+            .arg(&archive_url);
+        let proxy_label = apply_configured_proxy(&mut curl);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            curl.creation_flags(0x0800_0000);
+        }
+        monitor.report_percent(
+            "download",
+            &format!("正在下载托管 Node.js {version}（{source_label} · {proxy_label}）…"),
+            existing,
+            None,
+            Some(5),
+        );
+        if let Err(err) = run(&mut curl, monitor, Some((&part_path, &headers_path, existing))) {
+            if monitor.cancelled() {
+                return Err(err);
+            }
+            if existing > 0 {
+                let _ = fs::remove_file(&part_path);
+            }
+            let _ = fs::remove_file(&headers_path);
+            last_err = Some(err);
+            continue;
+        }
+
+        monitor.report_percent(
+            "verify",
+            &format!("校验托管 Node.js {version} 完整性…"),
+            0,
+            None,
+            Some(82),
+        );
+        match verify_file_sha256(&part_path, &expected_sha) {
+            Ok(true) => {}
+            Ok(false) => {
+                let _ = fs::remove_file(&part_path);
+                let _ = fs::remove_file(&headers_path);
+                last_err = Some(anyhow::anyhow!(
+                    "托管 Node.js {version} 校验和不匹配（{source_label}）"
+                ));
+                continue;
+            }
+            Err(e) => {
+                last_err = Some(e);
+                continue;
+            }
+        }
+
+        monitor.report_percent(
+            "extract",
+            &format!("正在解压托管 Node.js {version}…"),
+            0,
+            None,
+            Some(88),
+        );
+        let stage = tempfile::tempdir_in(&runtime_parent)?;
+        let mut tar = Command::new(if cfg!(windows) { "tar.exe" } else { "tar" });
+        if cfg!(windows) {
+            tar.args(["-xf"]);
+        } else {
+            tar.args(["-xzf"]);
+        }
+        tar.arg(&part_path)
+            .arg("-C")
+            .arg(stage.path())
+            .args(["--strip-components=1"]);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            tar.creation_flags(0x0800_0000);
+        }
+        let tar_out = tar.output().context("无法调用 tar 解压托管 Node.js")?;
+        if !tar_out.status.success() {
+            let err_msg = String::from_utf8_lossy(&tar_out.stderr).trim().to_owned();
+            last_err = Some(anyhow::anyhow!("解压托管 Node.js 失败：{err_msg}"));
+            if idx + 1 < mirrors.len() {
+                continue;
+            }
+            break;
+        }
+
+        #[cfg(windows)]
+        let staged_node = stage.path().join("node.exe");
+        #[cfg(not(windows))]
+        let staged_node = stage.path().join("bin").join("node");
+
+        let mut check = Command::new(&staged_node);
+        check.arg("--version");
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            check.creation_flags(0x0800_0000);
+        }
+        let check_out = check.output().context("托管 Node.js 自检失败")?;
+        ensure!(
+            check_out.status.success(),
+            "托管 Node.js 自检退出异常：{}",
+            String::from_utf8_lossy(&check_out.stderr).trim()
+        );
+
+        if target_root.exists() {
+            let _ = fs::remove_dir_all(&target_root);
+        }
+        let kept = stage.keep();
+        fs::rename(&kept, &target_root).with_context(|| {
+            format!(
+                "无法将托管 Node.js 落盘到 {}",
+                target_root.display()
+            )
+        })?;
+        let _ = fs::remove_file(&part_path);
+        let _ = fs::remove_file(&headers_path);
+
+        monitor.report_percent(
+            "install",
+            &format!("托管 Node.js {version} 已就绪，继续安装 Agent…"),
+            0,
+            None,
+            Some(95),
+        );
+        return find_npm_executable()
+            .context("托管 Node.js 已解压但未找到 npm 可执行文件");
+    }
+
+    Err(last_err.unwrap_or_else(|| {
+        anyhow::anyhow!("自动下载托管 Node.js {version} 失败，请检查网络连接或手动安装 Node.js")
+    }))
+}
+
+fn npm_command_for_monitor(monitor: &dyn Monitor) -> Result<Command> {
+    let executable = match find_npm_executable() {
+        Some(p) => p,
+        None => ensure_managed_node(monitor)?,
+    };
+    Ok(build_npm_command(executable))
 }
 
 fn strip_ansi(input: &str) -> String {
@@ -1194,7 +1462,7 @@ impl Package {
         let stage = tempfile::tempdir_in(&base)?;
         if let Some(name) = self.npm {
             fs::write(stage.path().join("package.json"), r#"{"private":true}"#)?;
-            let mut cmd = npm_command()?;
+            let mut cmd = npm_command_for_monitor(monitor)?;
             cmd.current_dir(stage.path()).args([
                 "install",
                 "--global=false",

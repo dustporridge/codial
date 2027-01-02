@@ -1,6 +1,7 @@
 pub mod error;
 pub mod fs;
 pub mod id;
+pub mod node_runtime;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 
