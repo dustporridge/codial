@@ -675,7 +675,7 @@ fn spawn_vite_runner(runner_path: &Path, project_root: &Path, port: u16) -> Resu
     }
     let mut child = cmd.spawn().map_err(|e| {
         CodialError::internal(format!(
-            "启动 Node.js 失败（未找到系统或 Codial 托管 Node.js）: {e}"
+            "启动 Node.js 失败：请前往「Agent 设置 → Node.js 运行环境」配置本机 Node.js 或切换为「Codial 自托管 Node」并下载（{e}）"
         ))
     })?;
 

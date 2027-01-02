@@ -141,6 +141,7 @@ pub(super) enum Request {
     CapSave,
     Probe,
     Discover,
+    NodeMode,
     Mode,
     Prepare,
     StopTask,
@@ -544,6 +545,20 @@ impl Agent {
             Request::Probe => {
                 self.settings.tools = v;
                 self.settings.notice = "已读取工具列表".into();
+            }
+            Request::NodeMode => {
+                if v["nodeRuntime"].is_object() {
+                    self.settings.discovery["nodeRuntime"] = v["nodeRuntime"].clone();
+                }
+                if v["npmAvailable"].is_boolean() {
+                    self.settings.discovery["npmAvailable"] = v["npmAvailable"].clone();
+                }
+                let label = if self.settings.discovery["nodeRuntime"]["mode"] == "managed" {
+                    "已切换为 Codial 自托管 Node.js"
+                } else {
+                    "已切换为系统 Node.js"
+                };
+                self.settings.notice = label.into();
             }
             Request::Mode => {
                 if let Some(mode @ ("auto" | "review" | "turbo")) = v["permissionMode"].as_str() {
@@ -1027,6 +1042,7 @@ impl CodialApp {
                             kind,
                             Request::Agents
                                 | Request::Discover
+                                | Request::NodeMode
                                 | Request::Save
                                 | Request::CapSave
                                 | Request::Probe

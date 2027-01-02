@@ -707,24 +707,328 @@ impl CodialApp {
             .child(filters);
         body = body.child(controls);
 
-        if st.discovery["npmAvailable"] == false {
-            body = body.child(inline_alert(
-                "未检测到 Node.js / npm：Antigravity 可直接下载，其余托管 Agent 需先安装 Node.js（推荐 v20+），安装后点「刷新」。",
-                Theme::accent_amber(),
-                Some(
-                    settings_btn(
-                        "open-nodejs-org",
-                        "下载 Node.js",
+        // Node.js runtime mode selector & managed runtime status card
+        {
+            let nr = &st.discovery["nodeRuntime"];
+            let mode = field(nr, "mode");
+            let is_managed = mode == "managed";
+            let sys_avail = nr["systemAvailable"] == true;
+            let sys_ver = field(nr, "systemVersion");
+            let sys_ver_ok = nr["systemVersionOk"] == true;
+            let sys_path = field(nr, "systemPath");
+            let managed_installed = nr["managedInstalled"] == true;
+            let managed_ver = {
+                let v = field(nr, "managedVersion");
+                if v.is_empty() { "v24.24.0" } else { v }
+            };
+            let managed_path = field(nr, "managedPath");
+            let min_ver = {
+                let v = field(nr, "minRecommendedVersion");
+                if v.is_empty() { "v22.15.0" } else { v }
+            };
+            let node_task = a.tasks.get("__node__");
+            let node_running = node_task.is_some_and(|t| {
+                matches!(field(t, "status"), "running" | "saving" | "cancelling")
+            });
+
+            let mut node_card = div()
+                .p(px(space::MD))
+                .rounded(px(radius::LG))
+                .bg(Theme::bg_card())
+                .border_1()
+                .border_color(Theme::border())
+                .flex()
+                .flex_col()
+                .gap(px(space::SM));
+
+            // Header row: title + mode switcher
+            let header = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(space::SM))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::SM))
+                        .child(
+                            div()
+                                .text_size(px(text_size::BODY))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(Theme::text_primary())
+                                .child("Node.js 运行环境"),
+                        )
+                        .child(muted_text("供 npm 类 Agent 与 UI-D 预览使用")),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(space::XS))
+                        .child(settings_btn(
+                            "node-mode-system",
+                            "系统 Node",
+                            if !is_managed {
+                                BtnKind::Soft
+                            } else {
+                                BtnKind::Secondary { on_card: true }
+                            },
+                            ro || node_running,
+                            cx,
+                            |s, _| {
+                                s.agent_request(
+                                    Request::NodeMode,
+                                    "PUT",
+                                    "node-mode".into(),
+                                    json!({"mode": "system"}),
+                                );
+                            },
+                        ))
+                        .child(settings_btn(
+                            "node-mode-managed",
+                            "Codial 自托管",
+                            if is_managed {
+                                BtnKind::Soft
+                            } else {
+                                BtnKind::Secondary { on_card: true }
+                            },
+                            ro || node_running,
+                            cx,
+                            |s, _| {
+                                s.agent_request(
+                                    Request::NodeMode,
+                                    "PUT",
+                                    "node-mode".into(),
+                                    json!({"mode": "managed"}),
+                                );
+                            },
+                        )),
+                );
+            node_card = node_card.child(header);
+
+            // Detail / Action row
+            if node_running {
+                let t = node_task.unwrap();
+                let pct = task_percent(t);
+                let msg = field(t, "message");
+                let seq = t["id"].as_u64();
+                let mut row = div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(space::SM))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(text_size::BODY))
+                                    .text_color(Theme::text_secondary())
+                                    .truncate()
+                                    .child(format!("{msg} ({pct}%)")),
+                            )
+                            .child(
+                                div()
+                                    .h(px(4.0))
+                                    .w_full()
+                                    .rounded(px(2.0))
+                                    .bg(Theme::bg_panel())
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(gpui::relative((pct as f32 / 100.0).clamp(0.03, 1.0)))
+                                            .rounded(px(2.0))
+                                            .bg(Theme::accent_blue()),
+                                    ),
+                            ),
+                    );
+                if let Some(seq) = seq {
+                    row = row.child(settings_btn(
+                        "cancel-node-task",
+                        "取消",
                         BtnKind::Secondary { on_card: true },
                         false,
                         cx,
-                        |_, cx| {
-                            cx.open_url("https://nodejs.org/");
+                        move |s, _| {
+                            s.agent_request(
+                                Request::StopTask,
+                                "POST",
+                                format!("tasks/{seq}/cancel"),
+                                json!({}),
+                            );
                         },
+                    ));
+                }
+                node_card = node_card.child(row);
+            } else if !is_managed {
+                let (dot_color, status_text, show_switch) = if sys_avail && sys_ver_ok {
+                    (
+                        Theme::accent_green(),
+                        format!(
+                            "已检测到系统 Node.js {}{}",
+                            sys_ver,
+                            if sys_path.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" · {sys_path}")
+                            }
+                        ),
+                        false,
                     )
-                    .into_any_element(),
-                ),
-            ));
+                } else if sys_avail {
+                    (
+                        Theme::accent_amber(),
+                        format!(
+                            "系统 Node.js {} 版本偏低（建议 ≥ {}），部分 Agent 可能启动失败，建议升级或切换为「Codial 自托管」",
+                            if sys_ver.is_empty() { "未知版本" } else { sys_ver },
+                            min_ver
+                        ),
+                        true,
+                    )
+                } else {
+                    (
+                        Theme::accent_amber(),
+                        format!(
+                            "未检测到系统 Node.js，请自行安装（推荐 ≥ {min_ver}）后点刷新，或切换为「Codial 自托管」"
+                        ),
+                        true,
+                    )
+                };
+                let mut row = div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(space::SM))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(div().w(px(7.0)).h(px(7.0)).rounded(px(99.0)).bg(dot_color))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(text_size::BODY))
+                                    .text_color(Theme::text_secondary())
+                                    .child(status_text),
+                            ),
+                    );
+                if show_switch && !ro {
+                    row = row.child(settings_btn(
+                        "quick-switch-managed-node",
+                        "切换为自托管",
+                        BtnKind::Soft,
+                        false,
+                        cx,
+                        |s, _| {
+                            s.agent_request(
+                                Request::NodeMode,
+                                "PUT",
+                                "node-mode".into(),
+                                json!({"mode": "managed"}),
+                            );
+                        },
+                    ));
+                }
+                node_card = node_card.child(row);
+            } else {
+                let (dot_color, status_text) = if managed_installed {
+                    (
+                        Theme::accent_green(),
+                        format!(
+                            "托管 Node.js {} 已就绪{}",
+                            managed_ver,
+                            if managed_path.is_empty() {
+                                String::new()
+                            } else {
+                                format!(" · {managed_path}")
+                            }
+                        ),
+                    )
+                } else {
+                    (
+                        Theme::accent_amber(),
+                        format!(
+                            "尚未下载托管 Node.js {managed_ver}（约 30 MB，仅存于 ~/.codial/runtime/，不修改系统环境）"
+                        ),
+                    )
+                };
+                let mut row = div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(space::SM))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .child(div().w(px(7.0)).h(px(7.0)).rounded(px(99.0)).bg(dot_color))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(text_size::BODY))
+                                    .text_color(Theme::text_secondary())
+                                    .child(status_text),
+                            ),
+                    );
+                if !ro {
+                    if managed_installed {
+                        let ver_owned = managed_ver.to_owned();
+                        row = row.child(settings_btn(
+                            "uninstall-managed-node",
+                            "卸载",
+                            BtnKind::Secondary { on_card: true },
+                            false,
+                            cx,
+                            move |s, cx| {
+                                s.agent.settings.confirm = Some((
+                                    "node-uninstall".into(),
+                                    "__node__".into(),
+                                    ver_owned.clone(),
+                                ));
+                                cx.notify();
+                            },
+                        ));
+                    } else {
+                        row = row.child(settings_btn(
+                            "download-managed-node",
+                            (Icon::Download, format!("下载托管 Node ({managed_ver})")),
+                            BtnKind::Soft,
+                            false,
+                            cx,
+                            |s, _| {
+                                s.start_task("__node__".into(), json!({"action": "install"}));
+                            },
+                        ));
+                    }
+                }
+                node_card = node_card.child(row);
+            }
+
+            if let Some(t) = node_task {
+                if field(t, "status") == "failed" && !field(t, "message").is_empty() {
+                    node_card = node_card.child(
+                        div()
+                            .text_size(px(text_size::BODY))
+                            .text_color(Theme::accent_red())
+                            .child(format!("上次操作失败：{}", field(t, "message"))),
+                    );
+                }
+            }
+
+            body = body.child(node_card);
         }
         if let Some(err) = st.discovery["error"].as_str() {
             body = body.child(inline_alert(
@@ -865,16 +1169,29 @@ impl CodialApp {
             } else if !ro {
                 if !installed && !preset.is_null() {
                     let key = id.clone();
+                    let needs_node = info["source"] != "binary" && id != "antigravity";
                     right_actions = right_actions.child(settings_btn(
                         format!("install-{id}"),
                         (Icon::Download, "下载"),
                         BtnKind::Soft,
                         false,
                         cx,
-                        move |s, _| {
-                            if !s.agent.task_running_for(&key) {
-                                s.start_task(key.clone(), json!({"action":"install"}));
+                        move |s, cx| {
+                            if s.agent.task_running_for(&key) {
+                                return;
                             }
+                            let nr = &s.agent.settings.discovery["nodeRuntime"];
+                            if needs_node && nr["ready"] == false {
+                                let mode = field(nr, "mode").to_owned();
+                                s.agent.settings.confirm = Some((
+                                    "node-missing".into(),
+                                    key.clone(),
+                                    if mode.is_empty() { "system".into() } else { mode },
+                                ));
+                                cx.notify();
+                                return;
+                            }
+                            s.start_task(key.clone(), json!({"action":"install"}));
                         },
                     ));
                 } else if installed {
@@ -1135,6 +1452,7 @@ impl CodialApp {
         let readonly = self.health.as_ref().is_none_or(|h| h.read_only) || !self.connected;
         let is_logout = action == "logout";
         let is_uninstall = action == "uninstall";
+        let is_node_missing = action == "node-missing";
         let clear_host = self.agent.settings.confirm_clear_data;
 
         let (title, desc, confirm_label) = match action.as_str() {
@@ -1152,6 +1470,21 @@ impl CodialApp {
                 format!("确认移除 {id}"),
                 "将从已配置 Agent 列表中移除此条目。".to_string(),
                 "确认移除",
+            ),
+            "node-missing" if detail == "managed" => (
+                "尚未下载 Codial 自托管 Node.js".to_string(),
+                "当前已选择「Codial 自托管 Node」，请先下载托管 Node.js 运行环境（不修改系统环境），完成后即可下载安装该 Agent。".to_string(),
+                "下载托管 Node",
+            ),
+            "node-missing" => (
+                "未检测到系统 Node.js".to_string(),
+                "下载该 Agent 需要 Node.js 运行环境。你可以切换为「Codial 自托管 Node」下载使用（不修改系统环境），或自行安装本机 Node.js（推荐 v22.15+）后点击刷新。".to_string(),
+                "切换为自托管 Node",
+            ),
+            "node-uninstall" => (
+                "确认卸载托管 Node.js".to_string(),
+                format!("将删除 Codial 托管的 Node.js {detail}（~/.codial/runtime/node/），不影响本机系统环境。"),
+                "确认卸载",
             ),
             _ => (
                 format!("确认删除 {id}"),
@@ -1317,7 +1650,11 @@ impl CodialApp {
                                             .px(px(space::LG))
                                             .py(px(space::SM))
                                             .rounded(px(radius::MD))
-                                            .bg(Theme::accent_red())
+                                            .bg(if is_node_missing {
+                                                Theme::accent_blue()
+                                            } else {
+                                                Theme::accent_red()
+                                            })
                                             .cursor_pointer()
                                             .text_size(px(text_size::BODY))
                                             .line_height(px(18.0))
@@ -1333,6 +1670,31 @@ impl CodialApp {
                                                     s.agent.settings.confirm_clear_data;
                                                 s.agent.settings.confirm = None;
                                                 s.agent.settings.confirm_clear_data = false;
+                                                if action == "node-missing" {
+                                                    if detail == "managed" {
+                                                        s.start_task(
+                                                            "__node__".into(),
+                                                            json!({"action": "install"}),
+                                                        );
+                                                    } else {
+                                                        s.agent_request(
+                                                            Request::NodeMode,
+                                                            "PUT",
+                                                            "node-mode".into(),
+                                                            json!({"mode": "managed"}),
+                                                        );
+                                                    }
+                                                    cx.notify();
+                                                    return;
+                                                }
+                                                if action == "node-uninstall" {
+                                                    s.start_task(
+                                                        "__node__".into(),
+                                                        json!({"action": "uninstall"}),
+                                                    );
+                                                    cx.notify();
+                                                    return;
+                                                }
                                                 // Clear stale task/session for this agent so re-login -> logout never stays stuck.
                                                 s.agent.tasks.remove(&id);
                                                 if s.agent.agent == id {

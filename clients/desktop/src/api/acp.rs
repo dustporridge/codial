@@ -111,7 +111,12 @@ impl CodialClient {
         body: Value,
         mut emit: impl FnMut(Value) -> bool,
     ) -> Result<()> {
-        let started = self.acp("POST", &endpoint("agents", id, "/tasks"), body)?;
+        let path = if id == "__node__" {
+            "node/tasks".to_owned()
+        } else {
+            endpoint("agents", id, "/tasks")
+        };
+        let started = self.acp("POST", &path, body)?;
         let seq = started["id"].as_u64().context("未返回任务编号")?;
         loop {
             let mut tasks = self.acp("GET", "tasks", Value::Null)?;

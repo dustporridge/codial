@@ -668,3 +668,111 @@ pub fn start(
     });
     Ok(seq)
 }
+
+pub const NODE_TASK_ID: &str = "__node__";
+
+pub fn start_node_task(manager: Arc<AcpManager>, action: &str) -> Result<u64> {
+    let action = match action {
+        "install" | "uninstall" => action.to_owned(),
+        other => anyhow::bail!("不支持的 Node 运行时操作：{other}"),
+    };
+    static NEXT_NODE: AtomicU64 = AtomicU64::new(100_000);
+    let seq = NEXT_NODE.fetch_add(1, Ordering::Relaxed);
+    let id = NODE_TASK_ID.to_owned();
+    let job = Arc::new(Job {
+        tasks: manager.tasks.0.clone(),
+        agent: id.clone(),
+    });
+    let version = codial_shared::node_runtime::managed_node_version();
+    let init_stage = if action == "uninstall" {
+        "uninstall"
+    } else {
+        "download"
+    };
+    let init_msg = if action == "uninstall" {
+        format!("准备卸载托管 Node.js {version}…")
+    } else {
+        format!("准备下载托管 Node.js {version}…")
+    };
+    ensure!(
+        job.tasks.send_if_modified(|map| {
+            if map
+                .get(&id)
+                .is_some_and(|t| matches!(t.status.as_str(), "running" | "cancelling"))
+            {
+                return false;
+            }
+            map.insert(
+                id.clone(),
+                Progress {
+                    id: seq,
+                    target_version: Some(version.clone()),
+                    agent_id: id.clone(),
+                    status: "running".into(),
+                    stage: init_stage.into(),
+                    message: init_msg.clone(),
+                    bytes: 0,
+                    total: None,
+                    percent: Some(2),
+                    started_at: SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64,
+                    log: vec![init_msg.clone()],
+                    result: None,
+                },
+            );
+            true
+        }),
+        "托管 Node.js 任务正在运行"
+    );
+
+    tokio::spawn(async move {
+        let j = job.clone();
+        let act = action.clone();
+        let outcome = tokio::task::spawn_blocking(move || match act.as_str() {
+            "install" => crate::managed::agent_install::install_managed_node(&*j).map(|_| ()),
+            "uninstall" => crate::managed::agent_install::uninstall_managed_node(),
+            _ => Ok(()),
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("任务调度异常：{e}"))
+        .and_then(|r| r);
+
+        job.tasks.send_modify(|map| {
+            let Some(t) = map.get_mut(&id) else {
+                return;
+            };
+            if t.status == "cancelling" {
+                t.status = "cancelled".into();
+                t.message = "已取消".into();
+                push_task_log(t, "任务已取消");
+                return;
+            }
+            match outcome {
+                Ok(()) => {
+                    t.status = "completed".into();
+                    t.stage = if action == "uninstall" {
+                        "uninstalled".into()
+                    } else {
+                        "installed".into()
+                    };
+                    t.percent = Some(100);
+                    t.message = if action == "uninstall" {
+                        format!("已卸载托管 Node.js {version}")
+                    } else {
+                        format!("Codial 托管 Node.js {version} 已就绪")
+                    };
+                    push_task_log(t, format!("完成：{}", t.message));
+                }
+                Err(err) => {
+                    t.status = "failed".into();
+                    t.message = format!("{err:#}");
+                    push_task_log(t, format!("失败：{}", t.message));
+                }
+            }
+        });
+    });
+
+    Ok(seq)
+}

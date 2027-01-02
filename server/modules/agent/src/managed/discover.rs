@@ -86,8 +86,8 @@ fn extra_search_dirs() -> Vec<PathBuf> {
         dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
         dirs.extend(crate::managed::agent_install::unix_node_manager_dirs());
     }
-    if let Some(managed) = codial_shared::node_runtime::managed_node_bin_dir() {
-        dirs.push(managed);
+    if let Some(active_node) = codial_shared::node_runtime::resolve_node_bin_dir() {
+        dirs.push(active_node);
     }
     dirs
 }

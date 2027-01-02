@@ -186,9 +186,11 @@ async fn discover_agents(State(app): State<App>) -> Response {
         .discover_agents()
         .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?;
     let npm_available = codial_agent::managed::agent_install::npm_available();
+    let node_runtime = codial_shared::node_runtime::inspect_status();
     Ok(Json(json!({
         "discovered": discovered,
-        "npmAvailable": npm_available
+        "npmAvailable": npm_available,
+        "nodeRuntime": node_runtime
     })))
 }
 
@@ -218,6 +220,39 @@ struct AcpSettingsBody {
     npm_registry: Option<String>,
     #[serde(default)]
     proxy_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NodeModeBody {
+    mode: codial_shared::node_runtime::NodeMode,
+}
+
+async fn save_node_mode(Json(body): Json<NodeModeBody>) -> Response {
+    codial_shared::node_runtime::set_node_mode(body.mode)
+        .map_err(|e| error(StatusCode::BAD_REQUEST, &e))?;
+    let npm_available = codial_agent::managed::agent_install::npm_available();
+    let node_runtime = codial_shared::node_runtime::inspect_status();
+    Ok(Json(json!({
+        "ok": true,
+        "npmAvailable": npm_available,
+        "nodeRuntime": node_runtime
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NodeTaskBody {
+    action: String,
+}
+
+async fn start_node_task(
+    State(app): State<App>,
+    Json(body): Json<NodeTaskBody>,
+) -> Response {
+    let task = codial_agent::acp::tasks::start_node_task(app.acp.clone(), &body.action)
+        .map_err(|e| error(StatusCode::CONFLICT, &e.to_string()))?;
+    Ok(Json(json!({ "id": task })))
 }
 
 async fn save_settings(State(app): State<App>, Json(body): Json<AcpSettingsBody>) -> Response {
@@ -921,6 +956,8 @@ pub fn router() -> Router<App> {
         .route("/api/acp/tasks/events", get(task_events))
         .route("/api/acp/agents/{id}/setup", post(setup_agent))
         .route("/api/acp/discover", get(discover_agents))
+        .route("/api/acp/node-mode", put(save_node_mode))
+        .route("/api/acp/node/tasks", post(start_node_task))
         .route("/api/acp/settings", put(save_settings))
         .route("/api/acp/permission-mode", put(save_permission_mode))
         .route("/api/acp/agents", get(list_agents))

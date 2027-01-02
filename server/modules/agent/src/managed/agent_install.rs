@@ -340,25 +340,32 @@ fn npm_search_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-fn find_npm_executable() -> Option<PathBuf> {
-    let mut dirs = npm_search_dirs();
-    // System Node.js always takes precedence; fall back to Codial-managed Node if installed.
-    if let Some(managed) = codial_shared::node_runtime::managed_node_bin_dir() {
-        dirs.push(managed);
-    }
+fn find_npm_in_dir(dir: &Path) -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        find_npm(dirs)
+        find_npm(std::iter::once(dir.to_path_buf()))
     }
     #[cfg(not(windows))]
     {
-        find_npm_unix(dirs).or_else(|| {
-            let mut fallback = probe_unix_login_shell_path();
-            if let Some(managed) = codial_shared::node_runtime::managed_node_bin_dir() {
-                fallback.push(managed);
+        find_npm_unix(std::iter::once(dir.to_path_buf()))
+    }
+}
+
+fn find_npm_executable() -> Option<PathBuf> {
+    use codial_shared::node_runtime::{get_node_mode, managed_node_bin_dir, NodeMode};
+    match get_node_mode() {
+        NodeMode::Managed => managed_node_bin_dir().and_then(|dir| find_npm_in_dir(&dir)),
+        NodeMode::System => {
+            let dirs = npm_search_dirs();
+            #[cfg(windows)]
+            {
+                find_npm(dirs)
             }
-            find_npm_unix(fallback)
-        })
+            #[cfg(not(windows))]
+            {
+                find_npm_unix(dirs).or_else(|| find_npm_unix(probe_unix_login_shell_path()))
+            }
+        }
     }
 }
 
@@ -447,21 +454,28 @@ fn build_npm_command(executable: PathBuf) -> Command {
     cmd
 }
 
-#[cfg(test)]
 fn npm_command() -> Result<Command> {
-    let executable = find_npm_executable().context(
-        "未检测到 Node.js / npm，请先安装 Node.js（推荐 v20+）后点击刷新或重启 Codial",
-    )?;
+    use codial_shared::node_runtime::{get_node_mode, managed_node_version, NodeMode};
+    let executable = find_npm_executable().with_context(|| match get_node_mode() {
+        NodeMode::System => {
+            "未检测到系统 Node.js / npm：请前往「Agent 设置 → Node.js 运行环境」切换为「Codial 自托管 Node」并下载，或自行安装本机 Node.js（推荐 v22.15+）后点刷新。".to_owned()
+        }
+        NodeMode::Managed => {
+            format!(
+                "已选择 Codial 自托管 Node.js，但尚未下载：请先在「Agent 设置 → Node.js 运行环境」中点击「下载托管 Node ({})」。",
+                managed_node_version()
+            )
+        }
+    })?;
     Ok(build_npm_command(executable))
 }
 
-/// Ensures a usable `npm` executable is available:
-/// 1. System-installed Node.js / npm (preferred)
-/// 2. Previously downloaded Codial-managed Node.js (`~/.codial/runtime/node/<ver>/`)
-/// 3. On-demand download of official Node.js LTS (with mirror fallback & SHA-256 verification)
-pub fn ensure_managed_node(monitor: &dyn Monitor) -> Result<PathBuf> {
-    if let Some(npm) = find_npm_executable() {
-        return Ok(npm);
+/// Explicitly downloads and installs Codial-managed Node.js LTS into `<CODIAL_HOME>/runtime/node/<ver>/`.
+pub fn install_managed_node(monitor: &dyn Monitor) -> Result<PathBuf> {
+    if let Some(dir) = codial_shared::node_runtime::managed_node_bin_dir() {
+        if let Some(npm) = find_npm_in_dir(&dir) {
+            return Ok(npm);
+        }
     }
 
     static NODE_DOWNLOAD_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> =
@@ -471,8 +485,10 @@ pub fn ensure_managed_node(monitor: &dyn Monitor) -> Result<PathBuf> {
         .lock()
         .map_err(|_| anyhow::anyhow!("托管 Node.js 下载锁异常"))?;
 
-    if let Some(npm) = find_npm_executable() {
-        return Ok(npm);
+    if let Some(dir) = codial_shared::node_runtime::managed_node_bin_dir() {
+        if let Some(npm) = find_npm_in_dir(&dir) {
+            return Ok(npm);
+        }
     }
 
     let version = codial_shared::node_runtime::managed_node_version();
@@ -686,27 +702,34 @@ pub fn ensure_managed_node(monitor: &dyn Monitor) -> Result<PathBuf> {
         let _ = fs::remove_file(&headers_path);
 
         monitor.report_percent(
-            "install",
-            &format!("托管 Node.js {version} 已就绪，继续安装 Agent…"),
+            "installed",
+            &format!("Codial 托管 Node.js {version} 已就绪"),
             0,
             None,
-            Some(95),
+            Some(100),
         );
-        return find_npm_executable()
+        let bin_dir = codial_shared::node_runtime::managed_node_bin_dir()
+            .context("托管 Node.js 已解压但未找到 node 可执行文件")?;
+        return find_npm_in_dir(&bin_dir)
             .context("托管 Node.js 已解压但未找到 npm 可执行文件");
     }
 
     Err(last_err.unwrap_or_else(|| {
-        anyhow::anyhow!("自动下载托管 Node.js {version} 失败，请检查网络连接或手动安装 Node.js")
+        anyhow::anyhow!("下载托管 Node.js {version} 失败，请检查网络连接或代理设置")
     }))
 }
 
-fn npm_command_for_monitor(monitor: &dyn Monitor) -> Result<Command> {
-    let executable = match find_npm_executable() {
-        Some(p) => p,
-        None => ensure_managed_node(monitor)?,
+/// Removes the downloaded Codial-managed Node.js directory.
+pub fn uninstall_managed_node() -> Result<()> {
+    let Some(target_root) = codial_shared::node_runtime::managed_node_root() else {
+        return Ok(());
     };
-    Ok(build_npm_command(executable))
+    if target_root.exists() {
+        fs::remove_dir_all(&target_root).with_context(|| {
+            format!("无法删除托管 Node.js 目录：{}", target_root.display())
+        })?;
+    }
+    Ok(())
 }
 
 fn strip_ansi(input: &str) -> String {
@@ -1462,7 +1485,7 @@ impl Package {
         let stage = tempfile::tempdir_in(&base)?;
         if let Some(name) = self.npm {
             fs::write(stage.path().join("package.json"), r#"{"private":true}"#)?;
-            let mut cmd = npm_command_for_monitor(monitor)?;
+            let mut cmd = npm_command()?;
             cmd.current_dir(stage.path()).args([
                 "install",
                 "--global=false",
