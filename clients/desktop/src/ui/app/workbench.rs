@@ -1142,7 +1142,7 @@ impl CodialApp {
                 .gap(px(12.)).text_color(Theme::text_secondary()).text_size(px(13.));
             if self.connected && !self.loading {
                 empty = empty.child(crate::i18n::t("bench-choose-root"))
-                    .child(agent::button("empty-choose-root", "新建或打开工作区", true, cx,
+                    .child(agent::button("empty-choose-root", crate::i18n::t("directory-new-workspace"), true, cx,
                         |s, cx| s.open_directory_form(DirectoryMode::Workspace, cx)));
             } else {
                 empty = empty.child(crate::i18n::t("bench-loading"));
@@ -1162,7 +1162,10 @@ impl CodialApp {
                 .gap(px(12.))
                 .text_color(Theme::text_secondary())
                 .text_size(px(13.))
-                .child(format!("「{}」还没有工程", self.current_workspace_name()))
+                .child(crate::tr!(
+                    "bench-workspace-empty",
+                    name = self.current_workspace_name()
+                ))
                 .child(
                     div()
                         .text_size(px(11.5))
@@ -1179,14 +1182,14 @@ impl CodialApp {
                         .when(self.can_add_project(), |v| {
                             v.child(agent::button(
                                 "empty-import",
-                                "导入工程",
+                                crate::i18n::t("directory-import"),
                                 true,
                                 cx,
                                 |s, cx| s.open_directory_form(DirectoryMode::Import, cx),
                             ))
                             .child(agent::button(
                                 "empty-create",
-                                "新建工程",
+                                crate::i18n::t("directory-new"),
                                 false,
                                 cx,
                                 |s, cx| s.open_directory_form(DirectoryMode::Create, cx),
@@ -1194,7 +1197,7 @@ impl CodialApp {
                         })
                         .child(agent::button(
                             "empty-open-spec",
-                            "打开 Spec",
+                            crate::i18n::t("bench-open-spec"),
                             false,
                             cx,
                             |s, _| {

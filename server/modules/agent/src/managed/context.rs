@@ -13,6 +13,7 @@ pub struct WorkspaceTargetInfo {
     pub root: PathBuf,
     pub name: String,
     pub projects: Vec<ProjectPathInfo>,
+    pub default_project_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,6 +87,12 @@ pub fn build_context_prefix(
             "You have access to the `codial` MCP server bound to this workspace (profile: `{profile}`)."
         ),
     ];
+    if let Some(dir) = ws.default_project_dir.as_ref() {
+        lines.push(format!(
+            "Default directory for scaffolding brand-new projects (when the user does not specify a path): {}",
+            dir.display()
+        ));
+    }
 
     if matches!(profile, "plan" | "project" | "classify") {
         lines.push(r#"For codial_classify_units only, each decisions[i] needs its own fingerprint, reason and non-empty evidence array. Copy the relevant queue or digest evidenceRef into the array, e.g. "evidence":[{"kind":"unit","id":"<actual unitId>"}]. For method evidence use kind "method" and id "<unitId>#<methods[].key>". Explain the observed behavior in reason. Never use display evidence labels as IDs. Re-read the queue after writes because the result set can change."#.to_owned());

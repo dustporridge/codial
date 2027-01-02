@@ -590,23 +590,21 @@ impl CodialClient {
         self.get_json("/api/workspaces")
     }
 
-    pub fn switch_workspace(&self, path: &str) -> Result<serde_json::Value> {
-        self.post_json("/api/workspace", &serde_json::json!({ "root": path }))
+    pub fn switch_workspace(&self, id: &str) -> Result<serde_json::Value> {
+        self.post_json("/api/workspace", &serde_json::json!({ "id": id }))
     }
 
-    pub fn open_workspace(&self, root: &str, name: &str) -> Result<serde_json::Value> {
+    pub fn create_workspace(&self, name: &str) -> Result<serde_json::Value> {
         self.post_json(
-            "/api/workspace",
-            &serde_json::json!({
-                "root": root, "name": name, "initialize": true
-            }),
+            "/api/workspaces/create",
+            &serde_json::json!({ "name": name }),
         )
     }
 
-    pub fn remove_workspace(&self, id: &str, path: &str) -> Result<serde_json::Value> {
+    pub fn remove_workspace(&self, id: &str) -> Result<serde_json::Value> {
         self.post_json(
             "/api/workspaces/remove",
-            &serde_json::json!({ "id": id, "path": path }),
+            &serde_json::json!({ "id": id }),
         )
     }
 
@@ -615,12 +613,16 @@ impl CodialClient {
         root: &str,
         path: &str,
         name: Option<&str>,
+        parent_dir: Option<&str>,
         create: bool,
     ) -> Result<serde_json::Value> {
         let mut body =
             serde_json::json!({ "root": root, "path": path, "scan": !create, "create": create });
         if let Some(n) = name.filter(|s| !s.trim().is_empty()) {
             body["name"] = serde_json::json!(n.trim());
+        }
+        if let Some(parent) = parent_dir.filter(|s| !s.trim().is_empty()) {
+            body["parentDir"] = serde_json::json!(parent.trim());
         }
         self.post_json("/api/projects", &body)
     }

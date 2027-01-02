@@ -32,13 +32,16 @@ pub(crate) async fn projects(State(app): State<App>) -> Json<Value> {
 #[utoipa::path(post, path="/api/projects",request_body=AddProject,responses((status=200,body=[WorkspaceProject])))]
 pub(crate) async fn add_project(State(app): State<App>, Json(input): Json<AddProject>) -> Response {
     let change = if input.create {
-        if input.root.is_none() {
-            return Err(super::error(
-                StatusCode::BAD_REQUEST,
-                "新建工程需要指定工作区",
-            ));
+        let parent_dir = input
+            .parent_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from);
+        Change::Create {
+            name: input.path,
+            parent_dir,
         }
-        Change::Create(input.path)
     } else {
         Change::Add(app_projects::AddProject {
             path: input.path,

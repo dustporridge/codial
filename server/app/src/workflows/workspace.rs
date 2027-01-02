@@ -41,6 +41,7 @@ impl Workspace {
                     path: p.path.clone(),
                 })
                 .collect(),
+            default_project_dir: codial_found::user_registry::current_default_project_dir().ok(),
         }
     }
     pub fn open(root: PathBuf) -> Result<Self> {

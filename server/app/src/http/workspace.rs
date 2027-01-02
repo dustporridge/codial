@@ -12,7 +12,7 @@ use std::sync::Arc;
 pub(super) fn router() -> Router<App> {
     Router::new()
         .route("/api/workspace", get(current).post(switch_workspace))
-        .route("/api/workspaces", get(list).post(register_workspace))
+        .route("/api/workspaces", get(list))
         .route("/api/workspaces/create", post(create_workspace))
         .route("/api/workspaces/reorder", post(reorder_workspaces))
         .route("/api/workspaces/update", post(update_workspace))
@@ -28,7 +28,12 @@ async fn current(State(app): State<App>) -> Json<Value> {
     let current = app.current.read().await;
     let ws = &current.0;
     let config = (!ws.root.as_os_str().is_empty()).then_some(&ws.config);
-    Json(json!({ "root": ws.root, "workspace": config }))
+    let default_project_dir = codial_found::user_registry::current_default_project_dir().ok();
+    Json(json!({
+        "root": ws.root,
+        "workspace": config,
+        "defaultProjectDir": default_project_dir
+    }))
 }
 
 async fn list(State(app): State<App>) -> Response {
@@ -81,10 +86,6 @@ async fn manage_action(app: App, action: &'static str, body: Value) -> Response 
 
 async fn switch_workspace(State(app): State<App>, Json(body): Json<Value>) -> Response {
     manage_action(app, "switch", body).await
-}
-
-async fn register_workspace(State(app): State<App>, Json(body): Json<Value>) -> Response {
-    manage_action(app, "register", body).await
 }
 
 async fn create_workspace(State(app): State<App>, Json(body): Json<Value>) -> Response {

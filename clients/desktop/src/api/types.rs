@@ -84,6 +84,8 @@ pub struct WorkspaceInfo {
     pub root: String,
     #[serde(default)]
     pub workspace: Option<WorkspaceConfig>,
+    #[serde(default)]
+    pub default_project_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, Default)]

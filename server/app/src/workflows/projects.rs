@@ -28,11 +28,34 @@ impl Workspace {
         let facts = next.scan_and_commit(options, &self.config)?;
         Ok((next, facts))
     }
-    fn create_empty_project(&self, name: &str) -> Result<Self> {
-        let (path, cfg) = codial_found::projects::create_empty(&self.root, &self.config, name)?;
+    fn create_empty_project(
+        &self,
+        name: &str,
+        parent_dir: Option<std::path::PathBuf>,
+    ) -> Result<Self> {
+        let resolved_parent = match parent_dir {
+            Some(dir) if !dir.as_os_str().is_empty() => {
+                let raw = dir.to_string_lossy();
+                if raw == "~" || raw.starts_with("~/") || raw.starts_with("~\\") {
+                    std::env::home_dir()
+                        .ok_or_else(|| anyhow::anyhow!("找不到用户主目录"))?
+                        .join(raw.get(2..).unwrap_or_default())
+                } else {
+                    std::path::absolute(dir)?
+                }
+            }
+            _ => codial_found::user_registry::current_default_project_dir()?,
+        };
+        let (path, cfg) = codial_found::projects::create_empty(
+            &self.root,
+            &resolved_parent,
+            &self.config,
+            name,
+        )?;
         let result = (|| {
             let next = Self::from_config(self.root.clone(), cfg)?;
             codial_found::registration::save(&self.root, &self.config, &next.config)?;
+            let _ = codial_found::user_registry::remember_default_project_dir(&resolved_parent);
             Ok(next)
         })();
         if result.is_err() {
@@ -46,7 +69,7 @@ impl Workspace {
         ensure!(!self.root.as_os_str().is_empty(), "请先打开工作区");
         let mut cfg = self.config.clone();
         let removed_id = match change {
-            Change::Create(name) => return self.create_empty_project(&name),
+            Change::Create { name, parent_dir } => return self.create_empty_project(&name, parent_dir),
             Change::Add(input) => {
                 cfg.projects.push(self.build_project(input)?);
                 None

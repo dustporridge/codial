@@ -52,24 +52,28 @@ async fn workspace_explorer_round_trip() {
         home,
         PathBuf::from(std::env::var_os("CODIAL_HOME").unwrap())
     );
-    let ws = codial_app::workflows::registry::closed_workspace().unwrap();
+    let default_root = codial_app::workflows::registry::ensure_default_workspace().unwrap();
+    assert!(default_root.starts_with(home.join("workspaces")));
+    assert!(default_root.join(".codial/state.sqlite3").is_file());
+    let ws = Workspace::open(default_root.clone()).unwrap();
     let state = Service::new(ws.clone(), ws.load().unwrap(), false);
     let api = build_router(state, None).unwrap();
     let current = "/api/workspace";
     let board = "/api/workbench";
     let projects = "/api/projects";
-    assert!(ok(&api, current, Value::Null).await["workspace"].is_null());
-    assert_eq!(request(&api, "/api/specs", Value::Null).await.0, 409);
+    assert_eq!(ok(&api, current, Value::Null).await["root"], json!(default_root));
     assert_eq!(
         request(&api, "/api/workspaces/create", json!({})).await.0,
         400
     );
-    let root = home.join("测试目录 A");
-    let open = json!({"root":root, "initialize":true, "name":"平台"});
-    ok(&api, current, open.clone()).await;
+    let created_a = ok(&api, "/api/workspaces/create", json!({"name": "平台"})).await;
+    let id_a = created_a["id"].as_str().unwrap().to_owned();
+    let root = PathBuf::from(created_a["root"].as_str().unwrap());
+    assert!(root.starts_with(home.join("workspaces")));
     assert_eq!(ok(&api, current, Value::Null).await["root"], json!(root));
     assert!(root.join(".codial/state.sqlite3").is_file());
     assert_eq!(ok(&api, board, Value::Null).await["projects"], json!([]));
+    let projects_parent = home.join("MyProjects");
     for path in [
         "",
         "..",
@@ -81,13 +85,17 @@ async fn workspace_explorer_round_trip() {
         ".git",
         ".codial",
     ] {
-        let req = json!({"root":root, "path":path, "create":true});
+        let req = json!({"root":root, "path":path, "parentDir":projects_parent, "create":true});
         assert_eq!(request(&api, projects, req).await.0, 400, "{path}");
     }
-    let create = json!({"root":root, "path":"backend", "create":true});
+    let create = json!({"root":root, "path":"backend", "parentDir":projects_parent, "create":true});
     ok(&api, projects, create.clone()).await;
-    let dir = root.join("backend");
+    let dir = projects_parent.join("backend");
     assert!(dir.is_dir());
+    assert_eq!(
+        ok(&api, current, Value::Null).await["defaultProjectDir"],
+        json!(projects_parent)
+    );
     std::fs::write(dir.join("app.py"), "def hello(): return 1").unwrap();
     assert_eq!(request(&api, projects, create.clone()).await.0, 400);
     assert_eq!(
@@ -107,19 +115,20 @@ async fn workspace_explorer_round_trip() {
     let facts = ok(&api, "/api/facts?workbench=1", Value::Null).await;
     assert_eq!(facts["workbench"]["projects"].as_array().unwrap().len(), 2);
     assert_eq!(facts["units"].as_array().unwrap().len(), 2);
-    let second = home.join("B");
-    ok(&api, current, json!({"root":second, "initialize":true})).await;
+    let created_b = ok(&api, "/api/workspaces/create", json!({"name": "B"})).await;
+    let id_b = created_b["id"].as_str().unwrap().to_owned();
+    let root_b = PathBuf::from(created_b["root"].as_str().unwrap());
     assert_eq!(request(&api, projects, create).await.0, 409);
-    assert!(!second.join("backend").exists());
     assert_eq!(ok(&api, board, Value::Null).await["projects"], json!([]));
-    ok(&api, current, open.clone()).await;
+    ok(&api, current, json!({"id": id_a})).await;
+    assert_eq!(ok(&api, current, Value::Null).await["root"], json!(root));
     assert_eq!(
         ok(&api, "/api/workspaces", Value::Null)
             .await
             .as_array()
             .unwrap()
             .len(),
-        2
+        3
     );
     assert_eq!(
         ok(&api, board, Value::Null).await["projects"]
@@ -137,33 +146,9 @@ async fn workspace_explorer_round_trip() {
             .len(),
         1
     );
-    let legacy = home.join("legacy");
-    std::fs::create_dir_all(legacy.join("codial")).unwrap();
-    std::fs::create_dir_all(legacy.join(".codial")).unwrap();
-    std::fs::write(legacy.join(".codial/.spec.lock"), "").unwrap();
-    let file = legacy.join("codial/workspace.json");
-    let raw=json!({"version":1,"name":"original","projects":[{"id":"external","path":external}],"modules":[]}).to_string();
-    std::fs::write(&file, &raw).unwrap();
-    let request_open = json!({"root":legacy,"initialize":true,"name":"22"});
-    ok(&api, current, json!({"root":legacy})).await;
-    let missing = home.join("missing");
-    assert_eq!(request(&api, current, json!({"root":missing})).await.0, 400);
-    assert!(!missing.exists());
-    assert_eq!(ok(&api, current, Value::Null).await["root"], json!(legacy));
-    ok(&api, current, open).await;
-    assert_eq!(ok(&api, current, Value::Null).await["root"], json!(root));
-    ok(&api, current, request_open.clone()).await;
-    assert_eq!(
-        ok(&api, board, Value::Null).await["projects"][0]["id"],
-        "external"
-    );
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), raw);
-    assert_eq!(
-        codial_found::registration::read(&legacy).unwrap().name,
-        "original"
-    );
-    std::fs::write(file, "invalid").unwrap();
-    ok(&api, current, request_open).await;
+    assert_eq!(request(&api, current, json!({"id":"missing"})).await.0, 400);
+    ok(&api, "/api/workspaces/remove", json!({"id": id_b})).await;
+    assert!(!root_b.exists());
     std::fs::write(home.join("verified"), "ok").unwrap();
 }
 

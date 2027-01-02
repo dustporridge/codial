@@ -23,24 +23,24 @@ pub struct Index {
     pub workspaces: Vec<Record>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_project_dir: Option<PathBuf>,
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
 }
 impl Default for Index {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: 2,
             workspaces: Vec::new(),
             active_id: None,
+            default_project_dir: None,
             extra: BTreeMap::new(),
         }
     }
 }
 impl Index {
-    pub fn register(&mut self, path: &Path, name: &str, now: String) -> &mut Record {
-        if let Some(pos) = self.workspaces.iter().position(|r| r.path == path) {
-            return &mut self.workspaces[pos];
-        }
+    pub fn allocate_id(&self, name: &str) -> String {
         let slug = name
             .to_lowercase()
             .split(|c: char| !c.is_alphanumeric())
@@ -58,6 +58,35 @@ impl Index {
             id = format!("{base}-{suffix}");
             suffix += 1;
         }
+        id
+    }
+
+    pub fn register_managed(
+        &mut self,
+        id: String,
+        path: PathBuf,
+        name: &str,
+        now: String,
+    ) -> &mut Record {
+        if let Some(pos) = self.workspaces.iter().position(|r| r.id == id) {
+            return &mut self.workspaces[pos];
+        }
+        self.workspaces.push(Record {
+            id,
+            name: name.to_owned(),
+            path,
+            created_at: now,
+            last_opened_at: None,
+            extra: BTreeMap::new(),
+        });
+        self.workspaces.last_mut().unwrap()
+    }
+
+    pub fn register(&mut self, path: &Path, name: &str, now: String) -> &mut Record {
+        if let Some(pos) = self.workspaces.iter().position(|r| r.path == path) {
+            return &mut self.workspaces[pos];
+        }
+        let id = self.allocate_id(name);
         self.workspaces.push(Record {
             id,
             name: name.to_owned(),

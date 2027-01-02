@@ -41,20 +41,14 @@ fn prefs_file_path() -> Option<std::path::PathBuf> {
     if cfg!(test) {
         return None;
     }
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
-    Some(std::path::PathBuf::from(home).join(".codial").join("desktop-agent-prefs.json"))
+    Some(crate::foundation::codial_home_dir()?.join("desktop-agent-prefs.json"))
 }
 
 fn session_store_path() -> Option<std::path::PathBuf> {
     if cfg!(test) {
         return None;
     }
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
-    Some(
-        std::path::PathBuf::from(home)
-            .join(".codial")
-            .join("desktop-agent-sessions.json"),
-    )
+    Some(crate::foundation::codial_home_dir()?.join("desktop-agent-sessions.json"))
 }
 
 pub(super) fn load_agent_prefs() -> HashMap<String, AgentPrefEntry> {

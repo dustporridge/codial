@@ -115,6 +115,20 @@ impl CodialApp {
         list.child(card)
     }
 
+    pub(super) fn default_project_parent_dir(&self) -> String {
+        if let Some(dir) = self
+            .workspace
+            .as_ref()
+            .and_then(|w| w.default_project_dir.as_deref())
+            .filter(|s| !s.trim().is_empty())
+        {
+            return dir.to_owned();
+        }
+        crate::foundation::default_projects_dir()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
+
     pub(super) fn open_directory_form(&mut self, mode: DirectoryMode, cx: &mut Context<Self>) {
         if self.directory_busy {
             return;
@@ -123,8 +137,13 @@ impl CodialApp {
         self.project_context_menu = None;
         self.directory_mode = Some(mode);
         self.directory_error = None;
+        let initial_path = if mode == DirectoryMode::Create {
+            self.default_project_parent_dir()
+        } else {
+            String::new()
+        };
         self.directory_path
-            .update(cx, |c, cx| c.set(String::new(), cx));
+            .update(cx, |c, cx| c.set(initial_path, cx));
         self.directory_name
             .update(cx, |c, cx| c.set(String::new(), cx));
         cx.notify();
@@ -139,11 +158,15 @@ impl CodialApp {
         }
         let path = self.directory_path.read(cx).text.trim().to_owned();
         let name = self.directory_name.read(cx).text.trim().to_owned();
+        if mode == DirectoryMode::Workspace && name.is_empty() {
+            self.directory_error = Some(crate::i18n::t("directory-missing-workspace-name"));
+            return;
+        }
         if mode == DirectoryMode::Create && name.is_empty() {
             self.directory_error = Some(crate::i18n::t("directory-missing-name"));
             return;
         }
-        if mode != DirectoryMode::Create && !std::path::Path::new(&path).is_absolute() {
+        if mode != DirectoryMode::Workspace && !std::path::Path::new(&path).is_absolute() {
             self.directory_error = Some(crate::i18n::t("directory-missing-path"));
             return;
         }
@@ -158,9 +181,9 @@ impl CodialApp {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let result = match mode {
-                DirectoryMode::Workspace => client.open_workspace(&path, &name),
-                DirectoryMode::Create => client.add_project(&root, &name, None, true),
-                DirectoryMode::Import => client.add_project(&root, &path, Some(&name), false),
+                DirectoryMode::Workspace => client.create_workspace(&name),
+                DirectoryMode::Create => client.add_project(&root, &name, None, Some(&path), true),
+                DirectoryMode::Import => client.add_project(&root, &path, Some(&name), None, false),
             }
             .map(|_| ())
             .map_err(|e| format!("{e:#}"));
@@ -174,11 +197,27 @@ impl CodialApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let busy = self.directory_busy;
+        let preview_path = if mode == DirectoryMode::Create {
+            let parent = self.directory_path.read(cx).text.trim().to_owned();
+            let leaf = self.directory_name.read(cx).text.trim().to_owned();
+            if parent.is_empty() {
+                String::new()
+            } else if leaf.is_empty() {
+                parent
+            } else {
+                std::path::Path::new(&parent)
+                    .join(&leaf)
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        } else {
+            String::new()
+        };
         let (title, submit, hint) = match mode {
             DirectoryMode::Workspace => (
-                crate::i18n::t("chrome-open-workspace"),
-                crate::i18n::t("directory-open"),
-                crate::i18n::t("directory-workspace-help"),
+                crate::i18n::t("directory-new-workspace"),
+                crate::i18n::t("directory-create-workspace"),
+                crate::i18n::t("directory-managed-workspace-help"),
             ),
             DirectoryMode::Import => (
                 crate::i18n::t("directory-add"),
@@ -188,9 +227,11 @@ impl CodialApp {
             DirectoryMode::Create => (
                 crate::i18n::t("directory-add"),
                 crate::i18n::t("directory-create"),
-                crate::i18n::t_with("directory-create-help", &[(
-                    "root", self.workspace.as_ref().map(|w| w.root.clone()).unwrap_or_default(),
-                )]),
+                if preview_path.is_empty() {
+                    crate::i18n::t("directory-create-default-help")
+                } else {
+                    crate::tr!("directory-create-preview", path = preview_path)
+                },
             ),
         };
         let workspace = mode == DirectoryMode::Workspace;
@@ -272,9 +313,9 @@ impl CodialApp {
                         )
                     })
                     .child(div().text_color(Theme::text_muted()).child(hint))
-                    .when(!create, |d| {
-                        d.child(if workspace {
-                            crate::i18n::t("panel-root")
+                    .when(!workspace, |d| {
+                        d.child(if create {
+                            crate::i18n::t("directory-parent-location")
                         } else {
                             crate::i18n::t("directory-project-path")
                         })

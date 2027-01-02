@@ -17,10 +17,13 @@ pub struct Health {
 
 #[derive(Deserialize, ToSchema)]
 pub struct AddProject {
-    /// With create=true, path is a single new directory name under root.
+    /// With create=true, path is a single new directory name created under parentDir (or defaultProjectDir).
     #[serde(default)]
     pub create: bool,
     pub root: Option<String>,
+    /// Optional parent directory when create=true. Defaults to remembered defaultProjectDir (`~/CodialProjects`).
+    #[serde(default, rename = "parentDir")]
+    pub parent_dir: Option<String>,
     /// Analyze only the newly registered project before publishing the workspace.
     #[serde(default)]
     pub scan: bool,

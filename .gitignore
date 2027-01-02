@@ -100,7 +100,10 @@ _tmp_*
 
 # ===== 桌面端打包与发布产物 ===== #
 *.dmg
+*.pkg
+*.msi
 *.app/
 *.sha256
 Codial-v*.zip
 Codial-v*.exe
+Codial-Setup-*.exe

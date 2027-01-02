@@ -16,7 +16,10 @@ pub struct RemoveProject {
 }
 pub enum Change {
     Add(AddProject),
-    Create(String),
+    Create {
+        name: String,
+        parent_dir: Option<PathBuf>,
+    },
     Remove(RemoveProject),
 }
 
@@ -85,6 +88,7 @@ pub fn build_project(
 
 pub fn create_empty(
     root: &Path,
+    parent_dir: &Path,
     config: &WorkspaceConfig,
     name: &str,
 ) -> Result<(PathBuf, WorkspaceConfig)> {
@@ -101,9 +105,12 @@ pub fn create_empty(
                 name.to_ascii_lowercase().as_str(),
                 "codial" | ".codial" | ".git"
             ),
-        "请填写一个有效的工程目录名，不能包含路径或使用工作区保留目录"
+        "请填写一个有效的工程目录名，不能包含路径或使用保留目录名"
     );
-    let path = root.join(name);
+    let parent = std::path::absolute(parent_dir)?;
+    std::fs::create_dir_all(&parent)
+        .with_context(|| format!("无法创建工程父目录：{}", parent.display()))?;
+    let path = parent.join(name);
     ensure!(
         !config.projects.iter().any(|p| root.join(&p.path) == path),
         "该工程已经登记"
@@ -112,7 +119,7 @@ pub fn create_empty(
     cfg.projects.push(ProjectConfig {
         id: ProjectId(cfg.derive_id(name)),
         name: Some(name.to_owned()),
-        path: name.into(),
+        path: path.clone(),
         // An empty stack list lets the scanner detect the language when source files arrive.
         scan: None,
         extra: Default::default(),

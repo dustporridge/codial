@@ -36,7 +36,7 @@ impl CodialApp {
                             this.open_directory_form(DirectoryMode::Workspace, cx);
                             cx.notify();
                         }))
-                        .child(labeled(Icon::Add, "新建或打开工作区…")),
+                        .child(labeled(Icon::Add, crate::i18n::t("sidebar-new-workspace"))),
                 )
             })
             .child(div().h(px(1.0)).w_full().my(px(2.0)).bg(Theme::border()));
@@ -51,16 +51,19 @@ impl CodialApp {
             );
         } else {
             for (idx, ws) in self.workspaces.iter().enumerate() {
-                let path = ws.path.clone();
-                let ws_available = ws.has_workspace;
-                let rm_id = ws.id.clone();
-                let rm_path = ws.path.clone();
-                let title = if !ws.has_workspace {
-                    format!("{} · 目录或工作区配置缺失", ws.name)
-                } else if ws.name.is_empty() {
-                    ws.path.clone()
+                let ws_id = ws.id.clone();
+                let ws_name = if ws.name.is_empty() {
+                    ws.id.clone()
                 } else {
                     ws.name.clone()
+                };
+                let ws_available = ws.has_workspace;
+                let rm_id = ws.id.clone();
+                let rm_name = ws_name.clone();
+                let title = if !ws.has_workspace {
+                    crate::tr!("sidebar-workspace-missing", name = ws_name)
+                } else {
+                    ws_name.clone()
                 };
                 let is_current = self
                     .workspace
@@ -88,10 +91,7 @@ impl CodialApp {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             if ws_available {
-                                this.trigger_switch_workspace(path.clone());
-                            } else {
-                                this.open_directory_form(DirectoryMode::Workspace, cx);
-                                this.directory_error = Some(format!("原工作区不可用，请重新选择目录：{path}"));
+                                this.trigger_switch_workspace(ws_id.clone(), ws_name.clone());
                             }
                             cx.notify();
                         }))
@@ -99,22 +99,14 @@ impl CodialApp {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(px(11.5))
-                                        .text_color(Theme::text_primary())
-                                        .child(SharedString::from(title)),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(9.5))
-                                        .text_color(Theme::text_muted())
-                                        .truncate()
-                                        .child(SharedString::from(ws.path.clone())),
-                                ),
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(if is_current {
+                                    Theme::accent_blue()
+                                } else {
+                                    Theme::text_primary()
+                                })
+                                .child(SharedString::from(title)),
                         )
                         .child(
                             div()
@@ -134,7 +126,7 @@ impl CodialApp {
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.trigger_remove_workspace(rm_id.clone(), rm_path.clone());
+                                    this.trigger_remove_workspace(rm_id.clone(), rm_name.clone());
                                     cx.notify();
                                 }))
                                 .child(crate::i18n::t("sidebar-delete")),

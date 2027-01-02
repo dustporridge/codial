@@ -110,21 +110,18 @@ async fn main() -> Result<()> {
             )
         }
         (None, None) => {
-            if let Some(recent) = codial_app::workflows::registry::recent()? {
+            if matches!(
+                command,
+                Command::Serve {
+                    read_only: false,
+                    ..
+                }
+            ) {
+                codial_app::workflows::registry::ensure_default_workspace()?
+            } else if let Some(recent) = codial_app::workflows::registry::recent()? {
                 recent
             } else {
-                if matches!(
-                    command,
-                    Command::Serve {
-                        read_only: false,
-                        ..
-                    }
-                ) {
-                    // First launch: the user chooses a root in the desktop explorer.
-                    PathBuf::new()
-                } else {
-                    codial_app::workflows::default_workspace()?
-                }
+                codial_app::workflows::default_workspace()?
             }
         }
     };

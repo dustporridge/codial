@@ -37,6 +37,24 @@ impl CodialApp {
                             .font_weight(FontWeight::BOLD)
                             .text_color(Theme::text_primary())
                             .child("Codial"),
+                    )
+                    .child(
+                        div()
+                            .id("topbar-build-version")
+                            .px(px(5.0))
+                            .py(px(1.0))
+                            .rounded(px(4.0))
+                            .bg(Theme::bg_card())
+                            .border_1()
+                            .border_color(Theme::border())
+                            .text_size(px(10.0))
+                            .text_color(Theme::text_muted())
+                            .tooltip(tree::tooltip(crate::tr!(
+                                "topbar-version-tooltip",
+                                version = env!("CARGO_PKG_VERSION"),
+                                commit = env!("CODIAL_GIT_HASH")
+                            )))
+                            .child(env!("CODIAL_BUILD_LABEL")),
                     ),
             )
             .child(
@@ -106,14 +124,14 @@ impl CodialApp {
                             })
                             .cursor_pointer()
                             .hover(|s| s.bg(Theme::bg_hover()))
-                            .tooltip(tree::tooltip("状态文档自动更新开关（工作台 / 工程 / 模块）"))
+                            .tooltip(tree::tooltip(crate::tr!("topbar-doc-sync-tooltip")))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.status_docs_menu_open = !this.status_docs_menu_open;
                                 this.locale_menu_open = false;
                                 cx.notify();
                             }))
                             .child(icon(Icon::Spec))
-                            .child("文档同步")
+                            .child(crate::tr!("topbar-doc-sync"))
                             .child(icon(Icon::Down)),
                     )
                     .child(
@@ -203,22 +221,22 @@ impl CodialApp {
             (
                 "status-doc-opt-ws",
                 "workspace",
-                "项目工作台状态文档",
-                "调用 /codial 时自动更新（默认开）",
+                crate::tr!("topbar-doc-sync-workspace"),
+                crate::tr!("topbar-doc-sync-workspace-desc"),
                 cfg.workspace,
             ),
             (
                 "status-doc-opt-proj",
                 "project",
-                "工程状态文档",
-                "调用 /codial 时自动更新（默认开）",
+                crate::tr!("topbar-doc-sync-project"),
+                crate::tr!("topbar-doc-sync-project-desc"),
                 cfg.project,
             ),
             (
                 "status-doc-opt-mod",
                 "module",
-                "模块状态文档",
-                "调用 /codial 时自动更新（默认关，可手动更新）",
+                crate::tr!("topbar-doc-sync-module"),
+                crate::tr!("topbar-doc-sync-module-desc"),
                 cfg.module,
             ),
         ];
@@ -247,7 +265,7 @@ impl CodialApp {
                     .text_size(px(10.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(Theme::text_muted())
-                    .child("/codial 自动更新状态文档"),
+                    .child(crate::tr!("topbar-doc-sync-header")),
             );
 
         for (id, field, title, desc, enabled) in options {
@@ -549,7 +567,7 @@ impl CodialApp {
                         "statusbar-node-toggle",
                         BottomPanelTab::Node,
                         "Node".to_owned(),
-                        "切换节点详情子画布面板".to_owned(),
+                        crate::i18n::t("chrome-toggle-node"),
                         None,
                         cx,
                     ))
@@ -557,7 +575,7 @@ impl CodialApp {
                         "statusbar-uid-toggle",
                         BottomPanelTab::UiDesign,
                         "UI-D".to_owned(),
-                        "切换 UI 设计面板 (UI-D)".to_owned(),
+                        crate::i18n::t("chrome-toggle-uid"),
                         None,
                         cx,
                     ))

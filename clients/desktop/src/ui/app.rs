@@ -236,8 +236,7 @@ impl Default for CanvasPrefs {
 }
 
 fn canvas_prefs_path() -> Option<std::path::PathBuf> {
-    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
-    Some(std::path::PathBuf::from(home).join(".codial").join("desktop-canvas-prefs.json"))
+    Some(crate::foundation::codial_home_dir()?.join("desktop-canvas-prefs.json"))
 }
 
 fn load_canvas_prefs() -> CanvasPrefs {
@@ -520,33 +519,33 @@ impl CodialApp {
         });
     }
 
-    fn trigger_switch_workspace(&mut self, path: String) {
+    fn trigger_switch_workspace(&mut self, id: String, name: String) {
         if self.directory_busy { return; }
         self.directory_busy = true;
         self.workspace_menu_open = false;
         self.project_context_menu = None;
         self.loading = true;
-        self.status_message = format!("正在切换工作区: {path}");
+        self.status_message = format!("正在切换工作区: {name}");
         let client = self.client.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let res = client
-                .switch_workspace(&path)
+                .switch_workspace(&id)
                 .map(|_| ())
                 .map_err(|e| format!("{e:#}"));
             let _ = tx.send(AsyncMsg::WorkspaceSwitched(res));
         });
     }
 
-    fn trigger_remove_workspace(&mut self, id: String, path: String) {
+    fn trigger_remove_workspace(&mut self, id: String, name: String) {
         self.workspace_menu_open = false;
         self.loading = true;
-        self.status_message = format!("正在移除工作区: {path}");
+        self.status_message = format!("正在移除工作区: {name}");
         let client = self.client.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let res = client
-                .remove_workspace(&id, &path)
+                .remove_workspace(&id)
                 .map(|_| "已移除工作区".to_string())
                 .map_err(|e| format!("{e:#}"));
             let _ = tx.send(AsyncMsg::WorkspaceMutated(res));
